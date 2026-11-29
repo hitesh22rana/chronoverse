@@ -175,21 +175,23 @@ it("retires a workflow after an ambiguous delete and an authoritative missing re
 })
 
 it.each([
-    [404, null, false, null],
-    [403, 200, true, "Delete request failed. The workflow is still available"],
+    [404, 404, false, null],
+    [404, 200, true, "The workflow was still present when checked. The delete outcome is unconfirmed."],
+    [403, 200, true, "The workflow was still present when checked. The delete outcome is unconfirmed."],
+    [504, 200, true, "The workflow was still present when checked. The delete outcome is unconfirmed."],
     [401, 401, false, null],
     [503, 500, true, "Could not confirm whether the workflow was deleted"],
 ] as const)("reconciles DELETE %s and scoped GET %s", async (deleteStatus, readStatus, visible, message) => {
     mocks.fetchApi.mockRejectedValueOnce(Object.assign(new Error("delete failed"), { status: deleteStatus }))
     if (readStatus === 200) mocks.fetchApi.mockResolvedValueOnce(new Response("{}"))
-    else if (readStatus) mocks.fetchApi.mockRejectedValueOnce(Object.assign(new Error("read failed"), { status: readStatus }))
+    else mocks.fetchApi.mockRejectedValueOnce(Object.assign(new Error("read failed"), { status: readStatus }))
     const { result } = renderUseWorkflowDetails()
     await waitFor(() => expect(result.current.workflow?.name).toBe("Nightly container"))
     if (readStatus === 401) {
         mocks.fetchApiJson.mockRejectedValue(Object.assign(new Error("still unauthorized"), { status: 401 }))
     }
     act(() => result.current.deleteWorkflow())
-    await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(readStatus ? 2 : 1))
+    await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(result.current.deleteError).toBeTruthy())
     expect(result.current.isWorkflowAvailable).toBe(visible)
     if (message) expect(mocks.toast.error).toHaveBeenCalledWith(message)

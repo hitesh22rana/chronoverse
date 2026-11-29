@@ -61,11 +61,7 @@ export function useDeleteWorkflow() {
         onError: async (error, scope) => {
             if (!scope.isCurrent()) return
             const status = statusOf(error)
-            if (status === 404) {
-                discardWorkflowReads(scope, true)
-                return
-            }
-            // An auth or CSRF rejection on DELETE does not prove the resource is gone.
+            // DELETE can return 404 if a concurrent edit reactivated the workflow.
             if (!shouldVerifyDeletion(error, status)) {
                 toast.error(error.message)
                 return
@@ -77,13 +73,13 @@ export function useDeleteWorkflow() {
                 return
             }
             toast.error(outcome === "available"
-                ? "Delete request failed. The workflow is still available"
+                ? "The workflow was still present when checked. The delete outcome is unconfirmed."
                 : "Could not confirm whether the workflow was deleted")
         },
     })
 }
 
 function shouldVerifyDeletion(error: Error, status: number | undefined) {
-    return error instanceof TypeError || status === 401 || status === 403 ||
+    return error instanceof TypeError || status === 401 || status === 403 || status === 404 ||
         status === 408 || (status !== undefined && status >= 500)
 }

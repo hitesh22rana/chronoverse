@@ -532,7 +532,7 @@ it("closes the live stream and prevents a pending export from saving after workf
     const { queryClient } = renderJobLogs("RUNNING")
     await waitFor(() => expect(mocks.sources).toHaveLength(1))
     const source = mocks.sources[0] as FakeEventSource
-    const searchKey = queryKeys.job.logSearch("w1", "j1", "timeout", "stderr")
+    const searchKey = queryKeys.job.logSearch("w1", "j1", "COMPLETED", "timeout", "stderr")
     const unaffectedKey = queryKeys.job.logs("w2", "j2", "COMPLETED")
     queryClient.setQueryDefaults(searchKey, { gcTime: Infinity })
     queryClient.setQueryDefaults(unaffectedKey, { gcTime: Infinity })

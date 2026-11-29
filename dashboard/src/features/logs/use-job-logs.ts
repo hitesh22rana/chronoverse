@@ -72,7 +72,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
     const download = useLogDownload(scope, jobId, searchQuery, streamFilter, getSearchQueryParams)
 
     const retainedKey = scope.queryKey(queryKeys.job.logs(workflowId, jobId, jobStatus))
-    const searchKey = scope.queryKey(queryKeys.job.logSearch(workflowId, jobId, searchQuery, streamFilter))
+    const searchKey = scope.queryKey(queryKeys.job.logSearch(workflowId, jobId, jobStatus, searchQuery, streamFilter))
 
     // Retained logs are newest-first; fetching the next page loads older logs.
     const jobLogsInfiniteQuery = useInfiniteQuery<JobLogsResponse, Error>({

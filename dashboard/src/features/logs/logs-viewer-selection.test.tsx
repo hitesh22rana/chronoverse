@@ -1318,7 +1318,7 @@ it.each(["mount", "offline mount", "Back to a cached filter", "failed refresh an
         const back = navigation === "Back to a cached filter"
         const offline = navigation === "offline mount"
         const cachedPage = back ? searchPage : newerPage
-        const key = back ? queryKeys.job.logSearch("w1", "j1", "timeout", "stderr")
+        const key = back ? queryKeys.job.logSearch("w1", "j1", "COMPLETED", "timeout", "stderr")
             : queryKeys.job.logs("w1", "j1", "COMPLETED")
         client.setQueryData(key, { pages: [cachedPage], pageParams: [null] })
         const refresh = Promise.withResolvers<typeof cachedPage>()
@@ -1448,4 +1448,87 @@ it.each(["same", "shifted", "missing"])("reconciles a second-page selection afte
     if (outcome === "same") {
         await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 24, align: "start" }))
     }
+})
+
+it("keeps a multi-page permalink positional when an older page fails and a retry shifts the range", async () => {
+    const firstPage = vi.fn()
+        .mockResolvedValueOnce(newerPage)
+        .mockResolvedValue({ ...newerPage, logs: [log(41, "indexed"), ...newerPage.logs.slice(0, -1)] })
+    const nextPage = vi.fn()
+        .mockRejectedValueOnce(new Error("older page failed"))
+        .mockResolvedValue({ ...olderPage, logs: [log(21, "retained"), ...olderPage.logs.slice(0, -1)] })
+    mocks.fetchApiJson.mockImplementation(async (url: string) => {
+        if (url.includes("cursor=page-2")) return nextPage()
+        if (url.endsWith("/logs")) return firstPage()
+        return workflow
+    })
+    window.history.replaceState(null, "", "#L19-L25")
+    renderViewer()
+
+    await screen.findByText("older page failed")
+    expect(fragment()).toBe("#L19-L25")
+    await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    await screen.findByText("indexed 41")
+
+    expect(fragment()).toBe("#L19-L25")
+    await loadedLines(40)
+    expect(row(19).textContent).toContain("retained 23")
+    expect(isSelected(19)).toBe(true)
+    expect(isSelected(25)).toBe(true)
+})
+
+it.each([
+    ["q=timeout", "timeout", "", true],
+    ["stream=stderr", "", "stderr", false],
+] as const)("rechecks a filtered selection before sharing after settlement (%s)", async (filters, search, stream, shifted) => {
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    mocks.search = filters
+    window.history.replaceState(null, "", `?${filters}`)
+    const view = renderViewer("RUNNING", client)
+    await screen.findByText("hit 40")
+    await clickLine(2)
+    expect(fragment()).toBe("#L2")
+
+    client.setQueryData(queryKeys.job.logSearch("w1", "j1", "COMPLETED", search, stream), { pages: [searchPage], pageParams: [null] })
+    const terminal = Promise.withResolvers<typeof searchPage>()
+    mocks.fetchApiJson.mockReturnValueOnce(terminal.promise)
+    view.setJobStatus("COMPLETED")
+    await waitFor(() => expect(mocks.fetchApiJson.mock.calls.filter(([url]) => url.includes("/logs/search"))).toHaveLength(2))
+    await user.click(row(2).querySelector('button[aria-label="Line options"]') as HTMLButtonElement)
+    expect((await screen.findByRole("menuitem", { name: "Copy permalink" })).hasAttribute("data-disabled")).toBe(true)
+    await user.keyboard("{Escape}")
+
+    await act(async () => {
+        terminal.resolve({
+            ...searchPage,
+            logs: shifted ? [log(41, "indexed"), ...searchPage.logs.slice(0, -1)] : searchPage.logs,
+        })
+    })
+    await waitFor(() => expect(fragment()).toBe(shifted ? "" : "#L2"))
+    expect(isSelected(2)).toBe(!shifted)
+    await user.click(row(2).querySelector('button[aria-label="Line options"]') as HTMLButtonElement)
+    expect((await screen.findByRole("menuitem", { name: "Copy permalink" })).hasAttribute("data-disabled")).toBe(false)
+})
+
+it("binds previously unavailable lines once a refresh fills an exhausted permalink range", async () => {
+    const first = { ...newerPage, cursor: undefined }
+    const complete = { ...first, logs: [...first.logs, ...olderPage.logs] }
+    const reindexed = { ...complete, logs: [...first.logs, ...olderPage.logs.slice(1), log(0, "indexed")] }
+    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/logs") ? first : workflow)
+    window.history.replaceState(null, "", "#L19-L25")
+    renderViewer()
+    await waitFor(() => expect(mocks.toast.warning).toHaveBeenCalledWith("Some selected log lines are unavailable"))
+
+    const refresh = () => userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    mocks.fetchApiJson.mockResolvedValueOnce(complete)
+    await refresh()
+    await loadedLines(40)
+    expect(isSelected(25)).toBe(true)
+
+    mocks.fetchApiJson.mockResolvedValueOnce(reindexed)
+    await refresh()
+    await screen.findByText("indexed 0")
+    expect(fragment()).toBe("")
+    expect(isSelected(25)).toBe(false)
 })

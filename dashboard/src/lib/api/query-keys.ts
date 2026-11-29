@@ -27,7 +27,7 @@ export const queryKeys = {
         detail: (workflowId: string, jobId: string) => ["job-details", workflowId, jobId] as const,
         logs: (workflowId: string, jobId: string, status: string) =>
             ["job-logs", workflowId, jobId, status] as const,
-        logSearch: (workflowId: string, jobId: string, search: string, stream: string) =>
-            ["job-logs/search", workflowId, jobId, search, stream] as const,
+        logSearch: (workflowId: string, jobId: string, status: string, search: string, stream: string) =>
+            ["job-logs/search", workflowId, jobId, status, search, stream] as const,
     },
 } as const

@@ -29,6 +29,7 @@ export type LogRowModel = {
     logs: JobLog[]
     lineSelection: LogLineSelection | null
     jobStatus: string
+    isLogReadPending: boolean
     disableLogInteractions: boolean
     parseLog: (_message: string, _highlightToken?: string) => ReactNode
     handleLogRowPointerDown: (_event: ReactPointerEvent<HTMLButtonElement>) => void
@@ -54,6 +55,7 @@ export function LogRow({ index, model }: { index: number; model: LogRowModel }) 
         logs,
         lineSelection,
         jobStatus,
+        isLogReadPending,
         disableLogInteractions,
         parseLog,
         handleLogRowPointerDown,
@@ -76,7 +78,7 @@ export function LogRow({ index, model }: { index: number; model: LogRowModel }) 
         : { start: lineNumber, end: lineNumber }
     const canCopyLines = actionSelection.end <= logs.length
     const canCopyPermalink = Boolean(
-        shareableJobStatuses.has(jobStatus) && !disableLogInteractions && canCopyLines,
+        shareableJobStatuses.has(jobStatus) && !isLogReadPending && !disableLogInteractions && canCopyLines,
     )
 
     return (

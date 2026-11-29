@@ -406,6 +406,7 @@ export function LogsViewer({
                 logs,
                 lineSelection,
                 jobStatus,
+                isLogReadPending,
                 disableLogInteractions,
                 parseLog,
                 handleLogRowPointerDown,
@@ -761,7 +762,6 @@ function useLogSelection({
     fetchNextPage,
     virtuosoRef,
 }: LogSelectionModel) {
-    const deepLinkFetchInFlightRef = useRef(false)
     const lastScrolledSelectionRef = useRef("")
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
@@ -786,7 +786,6 @@ function useLogSelection({
     )
 
     useEffect(() => {
-        deepLinkFetchInFlightRef.current = false
         pendingScrollSelectionRef.current = null
         lastScrolledSelectionRef.current = ""
     }, [datasetKey, jobStatus])
@@ -796,7 +795,7 @@ function useLogSelection({
     }
 
     useEffect(() => {
-        if (!selectionToResolve || isLogsLoading || isWorkflowLoading || logsError) {
+        if (isLogReadPending || !selectionToResolve || isLogsLoading || isWorkflowLoading || logsError) {
             return
         }
 
@@ -819,20 +818,12 @@ function useLogSelection({
         }
 
         if (shouldFetchMoreLogsForSelection(selectionToResolve, logs.length, Boolean(hasNextPage))) {
-            if (isFetchingNextPage || deepLinkFetchInFlightRef.current) {
-                return
-            }
-
-            deepLinkFetchInFlightRef.current = true
-            void fetchNextPage().finally(() => {
-                deepLinkFetchInFlightRef.current = false
-            })
-            return
+            void fetchNextPage()
         }
     }, [
         fetchNextPage,
         hasNextPage,
-        isFetchingNextPage,
+        isLogReadPending,
         isLogsLoading,
         isWorkflowLoading,
         selectionToResolve,
@@ -868,13 +859,16 @@ function logDatasetKey(pathname: string, filters: Pick<URLSearchParams, "get">) 
     return JSON.stringify([pathname, filters.get("q") || "", filters.get("stream") || ""])
 }
 
-function compareSelectedLogEvents(logs: JobLog[], startIndex: number, eventIds: string[], hasNextPage: boolean) {
+function compareSelectedLogEvents(logs: JobLog[], { range, eventIds }: SelectedLogRows, hasNextPage: boolean) {
+    if (!eventIds) return hasNextPage && logs.length < range.end ? "pending" : "unbound"
+    const startIndex = range.start - 1
     for (const [offset, id] of eventIds.entries()) {
         const log = logs[startIndex + offset]
         if (!log) return hasNextPage ? "pending" : "changed"
         if (log.event_id !== id) return "changed"
     }
-    return "matched"
+    // A later read can supply lines that were unavailable at the end of the cursor.
+    return startIndex + eventIds.length < Math.min(range.end, logs.length) ? "extend" : "matched"
 }
 
 function useStableLogSelection(
@@ -920,24 +914,22 @@ function useStableLogSelection(
     }, [logIdentity])
 
     if (current) {
-        const { range, eventIds } = current
-        const startIndex = range.start - 1
-        const comparison = eventIds && compareSelectedLogEvents(logs, startIndex, eventIds, hasNextPage)
-        if (!eventIds) {
-            if (canResolveSelection) setSelected(snapshot(range))
+        const { range } = current
+        const comparison = compareSelectedLogEvents(logs, current, hasNextPage)
+        if (comparison === "extend") {
+            setSelected(snapshot(range))
         } else if (comparison !== "matched") {
             lineSelection = null
             if (canResolveSelection) {
                 if (comparison === "pending") {
                     pendingPageSelection = range
+                } else if (comparison === "unbound") {
+                    setSelected(snapshot(range))
                 } else {
                     setSelected(null)
                     setExpired(range)
                 }
             }
-        } else if (startIndex + eventIds.length < Math.min(range.end, logs.length)) {
-            // Deep links can resolve across multiple pages.
-            setSelected(snapshot(range))
         }
     }
 

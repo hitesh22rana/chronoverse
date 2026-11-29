@@ -1,6 +1,7 @@
 "use client"
 
 import {
+    useCallback,
     useEffect,
     useEffectEvent,
     useLayoutEffect,
@@ -348,7 +349,7 @@ export function LogsViewer({
     const disableLogInteractions = isRetentionDisabled || isLogsUnsupportedForKind
     const parseJson = searchParams.get("json") === "true"
     const datasetKey = logDatasetKey(pathname, searchParams)
-    const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged } = useLogSelection({
+    const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged, handleScrollerRef } = useLogSelection({
         workflowId, jobId, jobStatus, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
         isFetchingNextPage, isLogReadPending, hasSuccessfulLogRead, hasNextPage, fetchNextPage, virtuosoRef,
     })
@@ -441,6 +442,7 @@ export function LogsViewer({
         streamFilter,
         isFetchingNextPage,
         virtuosoRef,
+        handleScrollerRef,
         renderLogRow,
         handleEndReached,
         handleRenderedRangeChanged,
@@ -688,7 +690,7 @@ const emptyLogMessages: Record<string, string> = {
 }
 
 function LogResults({ model }: { model: any }) {
-    const { isLogsLoading, jobStatus, isWorkflowLoading, logsError, logs, virtuosoRef, renderLogRow, handleEndReached, handleRenderedRangeChanged, isLogsUnsupportedForKind, isRetentionDisabled, workflowKind, searchQuery, streamFilter } = model
+    const { isLogsLoading, jobStatus, isWorkflowLoading, logsError, logs, virtuosoRef, handleScrollerRef, renderLogRow, handleEndReached, handleRenderedRangeChanged, isLogsUnsupportedForKind, isRetentionDisabled, workflowKind, searchQuery, streamFilter } = model
     if (isLogsLoading || !jobStatus || isWorkflowLoading) return (
         <div className="flex items-center justify-center h-full m-auto">
             <div className="flex items-center gap-2">
@@ -708,6 +710,7 @@ function LogResults({ model }: { model: any }) {
     if (logs.length > 0) return (
         <Virtuoso
             ref={virtuosoRef}
+            scrollerRef={handleScrollerRef}
             totalCount={logs.length}
             itemContent={renderLogRow}
             endReached={handleEndReached}
@@ -790,6 +793,12 @@ function useLogSelection({
         return () => { pendingScrollSelectionRef.current = null }
     }, [scrollSelectionKey])
 
+    const handleScrollerRef = useCallback((scroller: HTMLElement | Window | null) => {
+        if (scroller) return
+        lastScrolledSelectionRef.current = ""
+        pendingScrollSelectionRef.current = null
+    }, [])
+
     const handleRenderedRangeChanged = (range: ListRange) => {
         correctRenderedSelection(range, pendingScrollSelectionRef, lastScrolledSelectionRef, virtuosoRef)
     }
@@ -844,7 +853,7 @@ function useLogSelection({
         toast.warning(getUnavailableSelectionMessage(lineSelection))
     }, [isSelectionUnavailable, lineSelection, selectionKey])
 
-    return { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged }
+    return { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged, handleScrollerRef }
 }
 
 type SelectedLogRows = {

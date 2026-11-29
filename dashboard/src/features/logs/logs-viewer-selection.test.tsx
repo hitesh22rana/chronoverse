@@ -51,7 +51,7 @@ vi.mock("react-virtuoso", async () => {
         for (let index = 0; index < props.totalCount; index += 1) {
             rows.push(React.createElement("div", { key: index, "data-virtuoso-row": index }, props.itemContent(index, index)))
         }
-        return React.createElement("div", { "data-testid": "virtuoso-list" }, rows)
+        return React.createElement("div", { "data-testid": "virtuoso-list", ref: props.scrollerRef }, rows)
     })
     return { Virtuoso }
 })
@@ -512,6 +512,41 @@ it("drops a rendered-range correction whose selection was replaced first", async
     await rangeChanged(34, 39)
     await waitFor(() => expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1))
     expect((mocks.scrollIntoView.mock.calls[0][0] as { index: number }).index).toBe(34)
+})
+
+it.each([false, true])("restores a permalink scroll only if refresh remounts the list (fails=%s)", async (fails) => {
+    window.history.replaceState(null, "", "#L18")
+    renderViewer()
+    await loadedLines(20)
+    await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 17, align: "start" }))
+    await rangeChanged(13, 19)
+    await waitFor(() => expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1))
+    await act(async () => {
+        (mocks.scrollIntoView.mock.calls[0][0] as { done: () => void }).done()
+    })
+    const originalList = screen.getByTestId("virtuoso-list")
+    const refresh = () => userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    if (fails) {
+        mocks.fetchApiJson.mockRejectedValueOnce(new Error("refresh failed"))
+        await refresh()
+        await screen.findByText("refresh failed")
+        expect(screen.queryByTestId("virtuoso-list")).toBeNull()
+    }
+    mocks.fetchApiJson.mockResolvedValueOnce({ ...newerPage, logs: [...newerPage.logs.slice(0, -1), log(21, "refreshed")] })
+    await refresh()
+    await screen.findByText("refreshed 21")
+
+    expect(fragment()).toBe("#L18")
+    expect(isSelected(18)).toBe(true)
+    if (fails) {
+        expect(screen.getByTestId("virtuoso-list")).not.toBe(originalList)
+        await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledTimes(2))
+        expect(mocks.scrollToIndex).toHaveBeenLastCalledWith({ index: 17, align: "start" })
+    } else {
+        expect(screen.getByTestId("virtuoso-list")).toBe(originalList)
+        await flushFrame()
+        expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
+    }
 })
 
 it("drops a rendered-range correction after a refresh expires its selection", async () => {

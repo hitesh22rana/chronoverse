@@ -437,8 +437,12 @@ it("does not reset the address after creating from a different route", async () 
     expect(mocks.push).not.toHaveBeenCalled()
 })
 
-it.each(["authenticated read", "sign-in"])("restores a still-existing workflow after an authorization denial and %s", async (recovery) => {
-    const denied = Object.assign(new Error("session expired"), { status: 401 })
+it.each([
+    ["authenticated read", 401],
+    ["sign-in", 401],
+    ["authenticated read", 404],
+] as const)("restores a still-existing workflow after %s following a %s", async (recovery, status) => {
+    const denied = Object.assign(new Error("workflow unavailable"), { status })
     mocks.fetchApi
         .mockRejectedValueOnce(denied)
         .mockRejectedValueOnce(denied)

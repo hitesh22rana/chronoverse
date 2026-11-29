@@ -25,8 +25,8 @@ async function checkWorkflowAfterDelete(url: string, signal: AbortSignal) {
         return "available"
     } catch (error) {
         const status = statusOf(error)
-        if (status === 404) return "missing"
-        if (status === 401 || status === 403) return "inaccessible"
+        // The scoped GET also returns 404 for workflows owned by another account.
+        if (status === 401 || status === 403 || status === 404) return "unavailable"
         return "unknown"
     } finally {
         clearTimeout(timeout)
@@ -72,11 +72,9 @@ export function useDeleteWorkflow(scope: WorkflowScope) {
             }
             const outcome = await checkWorkflowAfterDelete(apiEndpoints.workflows.detail(scope.id), scope.signal())
             if (!scope.isCurrent()) return
-            if (outcome === "inaccessible") {
-                toast.error("Could not confirm deletion because access to the workflow was denied.")
-            }
-            if (outcome === "missing" || outcome === "inaccessible") {
-                discardWorkflowReads(scope, outcome === "missing")
+            if (outcome === "unavailable") {
+                discardWorkflowReads(scope, false)
+                toast.error("Could not confirm deletion because the workflow is unavailable.")
                 return
             }
             if (outcome === "available") {

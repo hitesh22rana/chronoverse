@@ -142,6 +142,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         refreshLogs,
         isFetchingNextPage: query.isFetchingNextPage,
         isLogReadPending: query.fetchStatus !== "idle" || workflowFetchStatus === "paused",
+        hasSuccessfulLogRead: canFetch && activeQuery.isSuccess,
         hasNextPage: query.hasNextPage,
         searchQuery,
         updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },

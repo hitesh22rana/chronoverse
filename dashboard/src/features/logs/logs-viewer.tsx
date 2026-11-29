@@ -331,6 +331,7 @@ export function LogsViewer({
         applyStreamFilter,
         isFetchingNextPage,
         isLogReadPending,
+        hasSuccessfulLogRead,
         hasNextPage,
         downloadLogsMutation,
         isDownloadLogsMutationLoading,
@@ -349,7 +350,7 @@ export function LogsViewer({
     const datasetKey = logDatasetKey(pathname, searchParams)
     const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged } = useLogSelection({
         workflowId, jobId, jobStatus, pathname, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
-        isFetchingNextPage, isLogReadPending, hasNextPage, fetchNextPage, virtuosoRef,
+        isFetchingNextPage, isLogReadPending, hasSuccessfulLogRead, hasNextPage, fetchNextPage, virtuosoRef,
     })
 
     const {
@@ -735,7 +736,7 @@ function LogResults({ model }: { model: any }) {
     )
 }
 
-type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isLogReadPending" | "hasNextPage" | "fetchNextPage"> & {
+type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isLogReadPending" | "hasSuccessfulLogRead" | "hasNextPage" | "fetchNextPage"> & {
     workflowId: string
     jobId: string
     jobStatus: string
@@ -758,6 +759,7 @@ function useLogSelection({
     logsError,
     isFetchingNextPage,
     isLogReadPending,
+    hasSuccessfulLogRead,
     hasNextPage,
     fetchNextPage,
     virtuosoRef,
@@ -768,7 +770,7 @@ function useLogSelection({
     const selectionAnchorRef = useRef<number | null>(null)
     const { lineSelection, pendingPageSelection, setLineSelection } = useStableLogSelection(
         pathname, datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
-        !isLogReadPending && !isWorkflowLoading && !logsError, Boolean(hasNextPage),
+        hasSuccessfulLogRead && !isLogReadPending, Boolean(hasNextPage),
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""

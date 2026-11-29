@@ -25,9 +25,10 @@ Termination stops future scheduling and coordinates active state changes. Deleti
 
 The dashboard keeps one delete attempt in progress per workflow in the current
 tab session, even if you switch away from Details and return. If the outcome is
-uncertain, it checks whether the workflow is still accessible. A denied check
-hides the current view and reports that deletion could not be confirmed. If the
-workflow is still accessible, the dashboard reloads its details and actions.
+uncertain, it checks whether the workflow is still accessible. A denied or
+not-found response hides the current view and reports that deletion could not
+be confirmed. A later authenticated read can restore the view if access returns.
+If the check finds the workflow, the dashboard reloads its details and actions.
 
 ## Mutation safety
 

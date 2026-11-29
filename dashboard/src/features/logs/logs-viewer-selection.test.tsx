@@ -1450,7 +1450,7 @@ it.each(["same", "shifted", "missing"])("reconciles a second-page selection afte
     }
 })
 
-it("keeps a multi-page permalink positional when an older page fails and a retry shifts the range", async () => {
+it.each(["COMPLETED", "QUEUED", ""])("keeps a multi-page permalink positional through retry from initial status %j", async (initialStatus) => {
     const firstPage = vi.fn()
         .mockResolvedValueOnce(newerPage)
         .mockResolvedValue({ ...newerPage, logs: [log(41, "indexed"), ...newerPage.logs.slice(0, -1)] })
@@ -1463,7 +1463,13 @@ it("keeps a multi-page permalink positional when an older page fails and a retry
         return workflow
     })
     window.history.replaceState(null, "", "#L19-L25")
-    renderViewer()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(queryKeys.workflow.detail("w1"), workflow)
+    const view = renderViewer(initialStatus, client)
+    if (initialStatus !== "COMPLETED") {
+        expect(firstPage).not.toHaveBeenCalled()
+        view.setJobStatus("COMPLETED")
+    }
 
     await screen.findByText("older page failed")
     expect(fragment()).toBe("#L19-L25")

@@ -158,7 +158,7 @@ it.each([false, true])("an acknowledged edit supersedes an outstanding read (cac
     expect(mocks.fetchApiJson).toHaveBeenCalledTimes(cached ? 3 : 2)
 })
 
-it("retires a workflow after an ambiguous delete and an authoritative missing response", async () => {
+it("evicts cached workflow reads after an inconclusive 404 verification", async () => {
     mocks.fetchApi
         .mockRejectedValueOnce(Object.assign(new Error("gateway error"), { status: 503 }))
         .mockRejectedValueOnce(Object.assign(new Error("workflow missing"), { status: 404 }))
@@ -166,22 +166,25 @@ it("retires a workflow after an ambiguous delete and an authoritative missing re
     await waitFor(() => expect(result.current.workflow?.name).toBe("Nightly container"))
     const refetch = result.current.refetch
     const refetchAnalytics = result.current.refetchAnalytics
+    mocks.fetchApiJson.mockRejectedValue(Object.assign(new Error("workflow still unavailable"), { status: 404 }))
     act(() => result.current.deleteWorkflow())
-    await waitFor(() => expect(result.current.isWorkflowAvailable).toBe(false))
+    await waitFor(() => expect(result.current.error?.message).toBe("workflow still unavailable"))
+    expect(result.current.isWorkflowAvailable).toBe(false)
+    const readCount = mocks.fetchApiJson.mock.calls.length
     act(() => { void refetch(); void refetchAnalytics() })
-    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(readCount)
     expect(queryClient.getQueryData(queryKeys.workflow.detail("w1"))).toBeUndefined()
     expect(mocks.fetchApi).toHaveBeenCalledTimes(2)
     expect(mocks.toast.success).not.toHaveBeenCalled()
 })
 
 it.each([
-    [404, 404, false, null],
+    [404, 404, false, "Could not confirm deletion because the workflow is unavailable."],
     [404, 200, true, "The workflow was still present when checked. The delete outcome is unconfirmed."],
     [403, 200, true, "The workflow was still present when checked. The delete outcome is unconfirmed."],
     [504, 200, true, "The workflow was still present when checked. The delete outcome is unconfirmed."],
-    [401, 401, false, "Could not confirm deletion because access to the workflow was denied."],
-    [504, 403, false, "Could not confirm deletion because access to the workflow was denied."],
+    [401, 401, false, "Could not confirm deletion because the workflow is unavailable."],
+    [504, 403, false, "Could not confirm deletion because the workflow is unavailable."],
     [503, 500, true, "Could not confirm whether the workflow was deleted"],
 ] as const)("reconciles DELETE %s and scoped GET %s", async (deleteStatus, readStatus, visible, message) => {
     mocks.fetchApi.mockRejectedValueOnce(Object.assign(new Error("delete failed"), { status: deleteStatus }))
@@ -195,7 +198,7 @@ it.each([
         expect(result.current.workflow.terminated_at).toBeTruthy()
         mocks.workflow = workflow({ name: "Reactivated workflow" })
     }
-    if (readStatus === 401 || readStatus === 403) {
+    if (!visible) {
         mocks.fetchApiJson.mockRejectedValue(Object.assign(new Error("still unauthorized"), { status: readStatus }))
     }
     act(() => result.current.deleteWorkflow())
@@ -206,8 +209,7 @@ it.each([
         await waitFor(() => expect(result.current.workflow?.name).toBe("Reactivated workflow"))
         expect(result.current.workflow.terminated_at).toBeUndefined()
     }
-    if (message) expect(mocks.toast.error).toHaveBeenCalledWith(message)
-    else expect(mocks.toast.error).not.toHaveBeenCalled()
+    expect(mocks.toast.error).toHaveBeenCalledWith(message)
     expect(mocks.toast.success).not.toHaveBeenCalled()
 })
 
@@ -337,7 +339,7 @@ it("verifies an ambiguous delete when AbortSignal.any is unavailable", async () 
         const { result } = renderUseWorkflowDetails()
         await waitFor(() => expect(result.current.workflow).toBeTruthy())
         act(() => result.current.deleteWorkflow())
-        await waitFor(() => expect(result.current.isWorkflowAvailable).toBe(false))
+        await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("Could not confirm deletion because the workflow is unavailable."))
         expect(mocks.fetchApi).toHaveBeenCalledTimes(2)
         expect(mocks.fetchApi.mock.calls[1][2].signal.aborted).toBe(false)
     } finally {

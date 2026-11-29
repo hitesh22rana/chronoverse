@@ -57,6 +57,33 @@ describe("fetchApi", () => {
         }
     })
 
+    it.each(["before", "during"])("cancels a workflow write %s CSRF bootstrap", async (when) => {
+        vi.stubGlobal("document", { cookie: "" })
+        const bootstrap = Promise.withResolvers<Response>()
+        const fetchRequest = vi.fn<typeof fetch>(() => bootstrap.promise)
+        vi.stubGlobal("fetch", fetchRequest)
+        const controller = new AbortController()
+        const reason = new DOMException("Workflow session changed", "AbortError")
+
+        try {
+            if (when === "before") controller.abort(reason)
+            const request = fetchApi("/workflows/w1", "delete failed", { method: "DELETE", signal: controller.signal })
+            if (when === "during") controller.abort(reason)
+            bootstrap.resolve(new Response(JSON.stringify({ csrfToken: "old-session-token" })))
+
+            await expect(request).rejects.toBe(reason)
+            if (when === "during") {
+                expect(fetchRequest).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/auth\/csrf$/), expect.objectContaining({
+                    signal: controller.signal,
+                }))
+            } else {
+                expect(fetchRequest).not.toHaveBeenCalled()
+            }
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
     it("refetches per mutation instead of reusing a stale token", async () => {
         vi.stubGlobal("document", { cookie: "" })
         const csrfCalls: string[] = []

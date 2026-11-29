@@ -1400,3 +1400,52 @@ it.each([false, true])("keeps a running selection pending while terminal logs lo
     expect(isSelected(2)).toBe(!shifted)
     expect(fragmentDuringLoad).toBe("#L2")
 })
+
+it.each(["same", "shifted", "missing"])("reconciles a second-page selection after the job finishes (%s)", async (outcome) => {
+    vi.stubGlobal("EventSource", class extends EventTarget { close() {} })
+    const view = renderViewer("RUNNING")
+    await loadedLines(20)
+    await endReached()
+    await loadedLines(40)
+    await clickLine(25)
+    expect(fragment()).toBe("#L25")
+    await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 24, align: "start" }))
+    await rangeChanged(20, 39)
+    await waitFor(() => expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1))
+    await act(async () => {
+        (mocks.scrollIntoView.mock.calls[0][0] as { done: () => void }).done()
+    })
+    mocks.scrollToIndex.mockClear()
+
+    const terminalPage = Promise.withResolvers<typeof olderPage>()
+    if (outcome === "missing") {
+        mocks.fetchApiJson.mockResolvedValueOnce({ ...newerPage, cursor: undefined })
+    } else {
+        mocks.fetchApiJson.mockResolvedValueOnce(newerPage).mockReturnValueOnce(terminalPage.promise)
+    }
+    view.setJobStatus("COMPLETED")
+    await loadedLines(20)
+
+    if (outcome === "missing") {
+        expect(fragment()).toBe("")
+        expect(pageRequests()).toHaveLength(1)
+        return
+    }
+
+    expect(fragment()).toBe("#L25")
+    await waitFor(() => expect(pageRequests()).toHaveLength(2))
+    await act(async () => {
+        terminalPage.resolve({
+            ...olderPage,
+            logs: outcome === "shifted" ? [...olderPage.logs.slice(1), log(0, "terminal")] : olderPage.logs,
+        })
+    })
+    await loadedLines(40)
+
+    expect(fragment()).toBe(outcome === "same" ? "#L25" : "")
+    expect(isSelected(25)).toBe(outcome === "same")
+    expect(row(25).textContent).toContain(outcome === "same" ? "retained 16" : "retained 15")
+    if (outcome === "same") {
+        await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 24, align: "start" }))
+    }
+})

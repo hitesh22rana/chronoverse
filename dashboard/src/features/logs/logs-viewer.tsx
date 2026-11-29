@@ -348,7 +348,7 @@ export function LogsViewer({
     const parseJson = searchParams.get("json") === "true"
     const datasetKey = logDatasetKey(pathname, searchParams)
     const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged } = useLogSelection({
-        workflowId, jobId, pathname, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
+        workflowId, jobId, jobStatus, pathname, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
         isFetchingNextPage, isLogReadPending, hasNextPage, fetchNextPage, virtuosoRef,
     })
 
@@ -737,6 +737,7 @@ function LogResults({ model }: { model: any }) {
 type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isLogReadPending" | "hasNextPage" | "fetchNextPage"> & {
     workflowId: string
     jobId: string
+    jobStatus: string
     pathname: string
     datasetKey: string
     isLogsLoading: boolean
@@ -747,6 +748,7 @@ type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflo
 function useLogSelection({
     workflowId,
     jobId,
+    jobStatus,
     pathname,
     datasetKey,
     logs,
@@ -764,13 +766,15 @@ function useLogSelection({
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | null>(null)
-    const { lineSelection, setLineSelection } = useStableLogSelection(
+    const { lineSelection, pendingPageSelection, setLineSelection } = useStableLogSelection(
         pathname, datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
-        !isLogReadPending && !isWorkflowLoading && !logsError,
+        !isLogReadPending && !isWorkflowLoading && !logsError, Boolean(hasNextPage),
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
     const selectionKey = `${datasetKey}${selectionFragment}`
+    const scrollSelectionKey = `${jobStatus}:${selectionKey}`
+    const selectionToResolve = lineSelection ?? pendingPageSelection
     const isSelectionUnavailable = Boolean(
         lineSelection &&
         !isLogsLoading &&
@@ -785,22 +789,22 @@ function useLogSelection({
         deepLinkFetchInFlightRef.current = false
         pendingScrollSelectionRef.current = null
         lastScrolledSelectionRef.current = ""
-    }, [datasetKey])
+    }, [datasetKey, jobStatus])
 
     const handleRenderedRangeChanged = (range: ListRange) => {
         correctRenderedSelection(range, pendingScrollSelectionRef, lastScrolledSelectionRef, virtuosoRef)
     }
 
     useEffect(() => {
-        if (!lineSelection || isLogsLoading || isWorkflowLoading || logsError) {
+        if (!selectionToResolve || isLogsLoading || isWorkflowLoading || logsError) {
             return
         }
 
-        if (logs.length >= lineSelection.end) {
-            if (lastScrolledSelectionRef.current !== selectionKey) {
-                const targetIndex = lineSelection.start - 1
+        if (logs.length >= selectionToResolve.end) {
+            if (lastScrolledSelectionRef.current !== scrollSelectionKey) {
+                const targetIndex = selectionToResolve.start - 1
                 pendingScrollSelectionRef.current = {
-                    key: selectionKey,
+                    key: scrollSelectionKey,
                     index: targetIndex,
                     correcting: false,
                 }
@@ -814,7 +818,7 @@ function useLogSelection({
             return
         }
 
-        if (shouldFetchMoreLogsForSelection(lineSelection, logs.length, Boolean(hasNextPage))) {
+        if (shouldFetchMoreLogsForSelection(selectionToResolve, logs.length, Boolean(hasNextPage))) {
             if (isFetchingNextPage || deepLinkFetchInFlightRef.current) {
                 return
             }
@@ -831,10 +835,10 @@ function useLogSelection({
         isFetchingNextPage,
         isLogsLoading,
         isWorkflowLoading,
-        lineSelection,
+        selectionToResolve,
         logs.length,
         logsError,
-        selectionKey,
+        scrollSelectionKey,
         virtuosoRef,
     ])
 
@@ -864,6 +868,15 @@ function logDatasetKey(pathname: string, filters: Pick<URLSearchParams, "get">) 
     return JSON.stringify([pathname, filters.get("q") || "", filters.get("stream") || ""])
 }
 
+function compareSelectedLogEvents(logs: JobLog[], startIndex: number, eventIds: string[], hasNextPage: boolean) {
+    for (const [offset, id] of eventIds.entries()) {
+        const log = logs[startIndex + offset]
+        if (!log) return hasNextPage ? "pending" : "changed"
+        if (log.event_id !== id) return "changed"
+    }
+    return "matched"
+}
+
 function useStableLogSelection(
     pathname: string,
     dataset: string,
@@ -871,11 +884,13 @@ function useStableLogSelection(
     selectionAnchorRef: React.RefObject<number | null>,
     logIdentity: string,
     canResolveSelection: boolean,
+    hasNextPage: boolean,
 ) {
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [expired, setExpired] = useState<LogLineSelection | null>(null)
     const current = selected?.dataset === dataset ? selected : null
     let lineSelection = current?.eventIds ? current.range : null
+    let pendingPageSelection: LogLineSelection | null = null
 
     function snapshot(range: LogLineSelection): SelectedLogRows {
         const eventIds = logs.slice(range.start - 1, range.end).map((log) => log.event_id)
@@ -907,13 +922,18 @@ function useStableLogSelection(
     if (current) {
         const { range, eventIds } = current
         const startIndex = range.start - 1
+        const comparison = eventIds && compareSelectedLogEvents(logs, startIndex, eventIds, hasNextPage)
         if (!eventIds) {
             if (canResolveSelection) setSelected(snapshot(range))
-        } else if (eventIds.some((id, index) => logs[startIndex + index]?.event_id !== id)) {
+        } else if (comparison !== "matched") {
             lineSelection = null
             if (canResolveSelection) {
-                setSelected(null)
-                setExpired(range)
+                if (comparison === "pending") {
+                    pendingPageSelection = range
+                } else {
+                    setSelected(null)
+                    setExpired(range)
+                }
             }
         } else if (startIndex + eventIds.length < Math.min(range.end, logs.length)) {
             // Deep links can resolve across multiple pages.
@@ -924,17 +944,22 @@ function useStableLogSelection(
     useLayoutEffect(() => {
         if (!expired) return
         selectionAnchorRef.current = null
-        const selection = parseLogLineSelection(window.location.hash)
-        if (selection?.start === expired.start && selection.end === expired.end) {
-            const url = new URL(window.location.href)
-            url.hash = ""
-            window.history.replaceState(window.history.state, "", url)
-        }
+        clearExpiredLogFragment(expired)
     }, [selectionAnchorRef, expired])
 
     return {
         lineSelection,
+        pendingPageSelection,
         setLineSelection: (range: LogLineSelection | null) => setSelected(range ? snapshot(range) : null),
+    }
+}
+
+function clearExpiredLogFragment(range: LogLineSelection) {
+    const selection = parseLogLineSelection(window.location.hash)
+    if (selection?.start === range.start && selection.end === range.end) {
+        const url = new URL(window.location.href)
+        url.hash = ""
+        window.history.replaceState(window.history.state, "", url)
     }
 }
 

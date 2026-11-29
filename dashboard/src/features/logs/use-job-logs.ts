@@ -128,6 +128,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         isLoading: false,
         error: null,
         isFetchingNextPage: false,
+        isRefetching: false,
         hasNextPage: false,
     }
     const logs = logsFromPages(query.data?.pages)
@@ -140,6 +141,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         canRefreshLogs: canFetch,
         refreshLogs,
         isFetchingNextPage: query.isFetchingNextPage,
+        isRefetching: query.isRefetching,
         hasNextPage: query.hasNextPage,
         searchQuery,
         updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },

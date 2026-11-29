@@ -1,6 +1,6 @@
 "use client"
 
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 
@@ -34,7 +34,7 @@ async function checkWorkflowAfterDelete(url: string, signal: AbortSignal) {
     }
 }
 
-export function useDeleteWorkflow() {
+export function useDeleteWorkflow(scope: WorkflowScope) {
     const router = useRouter()
     const queryClient = useQueryClient()
 
@@ -48,7 +48,11 @@ export function useDeleteWorkflow() {
             family === queryKeys.workflows.all[0] || family === queryKeys.userAnalytics[0] }, scope.isSessionCurrent)
     }
 
-    return useMutation({
+    const mutationKey = ["delete-workflow", scope.sessionGeneration, scope.id]
+    const pending = { mutationKey, exact: true }
+    const isDeleting = useIsMutating(pending) > 0
+    const mutation = useMutation({
+        mutationKey,
         mutationFn: async (scope: WorkflowScope) => {
             scope.requireCurrent()
             await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to delete workflow", { method: "DELETE", signal: scope.signal() })
@@ -80,6 +84,13 @@ export function useDeleteWorkflow() {
                 : "Could not confirm whether the workflow was deleted")
         },
     })
+    return {
+        deleteWorkflow: () => {
+            if (!queryClient.isMutating(pending)) mutation.mutate(scope)
+        },
+        isDeleting,
+        deleteError: mutation.error,
+    }
 }
 
 function shouldVerifyDeletion(error: Error, status: number | undefined) {

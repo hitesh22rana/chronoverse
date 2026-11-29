@@ -261,6 +261,11 @@ Build hashes prevent repeated image and execution preparation when the effective
 
 Termination stops future scheduling and coordinates active state changes. Deletion requires a terminated workflow with no incompatible active work. These checks are deliberate preconditions, not best-effort cleanup.
 
+The dashboard keeps one delete attempt in progress per workflow in the current
+tab session, even if you switch away from Details and return. If the outcome is
+uncertain, it checks whether the workflow is still accessible. A denied check
+hides the current view and reports that deletion could not be confirmed.
+
 ## Mutation safety
 
 Create and update requests require `Idempotency-Key`. Workflow state and its publication intent are committed together through the transactional outbox.
@@ -1008,7 +1013,7 @@ retries without highlights and reduces page size if needed.
 
 The dashboard tracks each log's position within the current descending result set without displaying line numbers. Click a log to store its position in the URL as `#L6`, or Shift-click another log to create a range such as `#L6-L19`. The first selected log exposes actions to copy the selected log text or its permalink. Search and stream filters remain part of a shared URL, so positions resolve against the same filtered or unfiltered result set. Changing either filter clears the current selection because it changes the positioned result set. The viewer also clears the selection and its URL fragment if a refresh moves or replaces a selected log entry. Selections remain in place when the same log entries keep the same positions.
 
-Opening a line link loads older cursor pages until the selected range is available, then scrolls to and highlights it. If a requested range extends beyond the available results, the dashboard reports that some selected log lines are unavailable. Running jobs support line selection, but the dashboard enables copying a share link only after the job reaches `COMPLETED`, `FAILED`, or `CANCELED`, because new live logs can change result positions.
+Opening a line link resolves its positions against the refreshed results when a refresh is in progress. The dashboard loads older cursor pages until the linked range is available, then scrolls to and highlights it. If a requested range extends beyond the available results, the dashboard reports that some selected log lines are unavailable. Running jobs support line selection, but the dashboard enables copying a share link only after the job reaches `COMPLETED`, `FAILED`, or `CANCELED`, because new live logs can change result positions.
 
 ## Raw downloads
 
@@ -2072,8 +2077,10 @@ paths:
       responses:
         '204': {description: Terminated workflow deleted}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: 'Workflow not found, inaccessible, or concurrently reactivated during deletion'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        '504': {description: Deletion deadline exceeded. The deletion outcome is unknown.}
   /workflows/{workflow_id}/jobs:
     get:
       operationId: listJobs

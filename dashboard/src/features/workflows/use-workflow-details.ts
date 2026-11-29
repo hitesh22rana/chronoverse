@@ -89,7 +89,7 @@ export function useWorkflowDetails(
         }
     })
 
-    const deleteWorkflowMutation = useDeleteWorkflow()
+    const deletion = useDeleteWorkflow(scope)
 
     const getWorkflowAnalyticsQuery = useQuery<WorkflowAnalytics, Error>({
         queryKey: scope.queryKey(queryKeys.workflow.analytics(workflowId)),
@@ -121,9 +121,7 @@ export function useWorkflowDetails(
         terminateWorkflow: () => terminateWorkflowMutation.mutate(scope),
         isTerminating: terminateWorkflowMutation.isPending,
         terminateError: terminateWorkflowMutation.error,
-        deleteWorkflow: () => deleteWorkflowMutation.mutate(scope),
-        isDeleting: deleteWorkflowMutation.isPending,
-        deleteError: deleteWorkflowMutation.error,
+        ...deletion,
         workflowAnalytics: scope.available ? getWorkflowAnalyticsQuery.data : undefined,
         isAnalyticsLoading: getWorkflowAnalyticsQuery.isLoading,
         isAnalyticsFetching: getWorkflowAnalyticsQuery.isFetching,

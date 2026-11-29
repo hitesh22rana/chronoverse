@@ -330,6 +330,7 @@ export function LogsViewer({
         streamFilter,
         applyStreamFilter,
         isFetchingNextPage,
+        isRefetching,
         hasNextPage,
         downloadLogsMutation,
         isDownloadLogsMutationLoading,
@@ -348,7 +349,7 @@ export function LogsViewer({
     const datasetKey = `${pathname}?q=${searchQuery}&stream=${streamFilter}`
     const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged } = useLogSelection({
         workflowId, jobId, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
-        isFetchingNextPage, hasNextPage, fetchNextPage, virtuosoRef,
+        isFetchingNextPage, isRefetching, hasNextPage, fetchNextPage, virtuosoRef,
     })
 
     const {
@@ -733,7 +734,7 @@ function LogResults({ model }: { model: any }) {
     )
 }
 
-type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "hasNextPage" | "fetchNextPage"> & {
+type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isRefetching" | "hasNextPage" | "fetchNextPage"> & {
     workflowId: string
     jobId: string
     datasetKey: string
@@ -751,6 +752,7 @@ function useLogSelection({
     isWorkflowLoading,
     logsError,
     isFetchingNextPage,
+    isRefetching,
     hasNextPage,
     fetchNextPage,
     virtuosoRef,
@@ -760,7 +762,9 @@ function useLogSelection({
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | null>(null)
-    const { lineSelection, setLineSelection } = useStableLogSelection(datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`)
+    const { lineSelection, setLineSelection } = useStableLogSelection(
+        datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`, isRefetching || isWorkflowLoading,
+    )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
     const selectionKey = `${datasetKey}${selectionFragment}`
@@ -850,7 +854,7 @@ function useLogSelection({
 type SelectedLogRows = {
     range: LogLineSelection
     dataset: string
-    eventIds: string[]
+    eventIds: string[] | null
 }
 
 function useStableLogSelection(
@@ -858,10 +862,11 @@ function useStableLogSelection(
     logs: JobLog[],
     selectionAnchorRef: React.RefObject<number | null>,
     logIdentity: string,
+    awaitingFreshLogs: boolean,
 ) {
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [expired, setExpired] = useState<LogLineSelection | null>(null)
-    let lineSelection = selected?.range ?? null
+    let lineSelection = selected?.eventIds ? selected.range : null
 
     function snapshot(range: LogLineSelection): SelectedLogRows {
         const eventIds = logs.slice(range.start - 1, range.end).map((log) => log.event_id)
@@ -870,7 +875,7 @@ function useStableLogSelection(
 
     const selectFromFragment = useEffectEvent(() => {
         const range = parseLogLineSelection(window.location.hash)
-        setSelected(range ? snapshot(range) : null)
+        setSelected(range && (awaitingFreshLogs ? { range, dataset, eventIds: null } : snapshot(range)))
         selectionAnchorRef.current = range?.start ?? null
     })
 
@@ -888,7 +893,9 @@ function useStableLogSelection(
     if (selected) {
         const { range, eventIds } = selected
         const startIndex = range.start - 1
-        if (selected.dataset !== dataset) {
+        if (!eventIds) {
+            if (!awaitingFreshLogs) setSelected(snapshot(range))
+        } else if (selected.dataset !== dataset) {
             setSelected(snapshot(range))
         } else if (eventIds.some((id, index) => logs[startIndex + index]?.event_id !== id)) {
             lineSelection = null

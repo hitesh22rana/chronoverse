@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { queryKeys } from "@/lib/api/query-keys"
 import type { Workflow } from "./types"
 import { useWorkflowDetails } from "./use-workflow-details"
+import { resetWorkflowSession } from "./workflow-freshness"
 
 const mocks = vi.hoisted(() => ({
     push: vi.fn(),
@@ -270,38 +271,50 @@ it("does not start a queued edit refresh after retirement intervenes during canc
     expect(mocks.fetchApiJson).toHaveBeenCalledTimes(1)
 })
 
-it.each(["success", "rejected", "verifying"])("ignores a competing DELETE that is %s after retirement", async (settlement) => {
-    const delayed = Promise.withResolvers<Response>()
-    const verification = Promise.withResolvers<Response>()
-    const ok = new Response(null, { status: 204 })
-    mocks.fetchApi.mockReturnValueOnce(delayed.promise)
-    if (settlement === "verifying") mocks.fetchApi.mockReturnValueOnce(verification.promise)
-    mocks.fetchApi.mockResolvedValueOnce(ok)
+it("keeps an in-flight delete authoritative across dialog remounts", async () => {
+    const pending = Promise.withResolvers<Response>()
+    const denied = Object.assign(new Error("session lookup unavailable"), { status: 401 })
+    mocks.fetchApi.mockReturnValueOnce(pending.promise).mockRejectedValue(denied)
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     )
-    const { result } = renderHook(() => ({
-        delayed: useWorkflowDetails("w1"),
-        winning: useWorkflowDetails("w1"),
-    }), { wrapper })
-    await waitFor(() => expect(result.current.delayed.workflow).toBeTruthy())
-    act(() => result.current.delayed.deleteWorkflow())
+    const first = renderHook(() => useWorkflowDetails("w1"), { wrapper })
+    await waitFor(() => expect(first.result.current.workflow).toBeTruthy())
+    act(() => first.result.current.deleteWorkflow())
     await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(1))
-    if (settlement === "verifying") {
-        await act(async () => { delayed.reject(new TypeError("lost DELETE response")) })
-        await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(2))
-    }
-    act(() => result.current.winning.deleteWorkflow())
-    await waitFor(() => expect(result.current.winning.isWorkflowAvailable).toBe(false))
-    await act(async () => {
-        if (settlement === "success") delayed.resolve(ok)
-        else if (settlement === "rejected") delayed.reject(new Error("late DELETE rejection"))
-        else verification.resolve(new Response("{}"))
-    })
-    await waitFor(() => expect(result.current.delayed.isDeleting).toBe(false))
+    first.unmount()
+
+    const second = renderHook(() => useWorkflowDetails("w1"), { wrapper })
+    await waitFor(() => expect(second.result.current.workflow).toBeTruthy())
+    expect(second.result.current.isDeleting).toBe(true)
+    await act(async () => { second.result.current.deleteWorkflow() })
+    await act(async () => { pending.resolve(new Response(null, { status: 204 })) })
+
+    await waitFor(() => expect(second.result.current.isWorkflowAvailable).toBe(false))
     expect(mocks.toast.success.mock.calls).toEqual([["workflow deleted successfully"]])
+    expect(mocks.fetchApi).toHaveBeenCalledTimes(1)
     expect(mocks.toast.error).not.toHaveBeenCalled()
+})
+
+it.each(["DELETE", "verification"])("cancels pending %s when the session changes", async (stage) => {
+    const pending = Promise.withResolvers<Response>()
+    if (stage === "verification") mocks.fetchApi.mockRejectedValueOnce(new TypeError("lost DELETE response"))
+    mocks.fetchApi.mockReturnValueOnce(pending.promise)
+    const { result, queryClient } = renderUseWorkflowDetails()
+    await waitFor(() => expect(result.current.workflow).toBeTruthy())
+    act(() => result.current.deleteWorkflow())
+    await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(stage === "DELETE" ? 1 : 2))
+    const request = mocks.fetchApi.mock.calls.at(-1)?.[2] as RequestInit
+    expect(request.signal?.aborted).toBe(false)
+
+    act(() => resetWorkflowSession(queryClient))
+    expect(request.signal?.aborted).toBe(true)
+    await act(async () => { pending.reject(new Error("old session request closed")) })
+    expect(result.current.isWorkflowAvailable).toBe(true)
+    expect(mocks.toast.success).not.toHaveBeenCalled()
+    expect(mocks.toast.error).not.toHaveBeenCalled()
+    expect(mocks.fetchApi).toHaveBeenCalledTimes(stage === "DELETE" ? 1 : 2)
 })
 
 it("verifies an ambiguous delete when AbortSignal.any is unavailable", async () => {

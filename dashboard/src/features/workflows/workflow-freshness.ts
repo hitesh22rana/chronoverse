@@ -91,6 +91,7 @@ export function useWorkflowScope(id: string) {
     const canRead = () => sameScope() && state.snapshot().get(id) !== true
     return {
         id,
+        sessionGeneration: state.generation(),
         available,
         readable: Boolean(id) && retired.get(id) !== true,
         canRead,

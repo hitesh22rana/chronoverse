@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { MockInstance } from "vitest"
 
 import { apiEndpoints } from "@/lib/api/endpoints"
+import { queryKeys } from "@/lib/api/query-keys"
 import { LogsViewer } from "./logs-viewer"
 
 const mocks = vi.hoisted(() => ({
@@ -167,10 +168,9 @@ const flushFrame = async () => {
     })
 }
 
-function renderViewer(jobStatus = "COMPLETED") {
-    const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
-    })
+function renderViewer(jobStatus = "COMPLETED", queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+})) {
 
     // Subscribes the tree so the fake router can re-render after a push, the
     // way the Next.js router would after a real navigation.
@@ -1307,4 +1307,26 @@ it.each([
     await user.click(row(2).querySelector('button[aria-label="Line options"]') as HTMLButtonElement)
     await user.click(await screen.findByRole("menuitem", { name: shifted ? "Copy line" : /Copy lines/ }))
     expect(await navigator.clipboard.readText()).toBe(shifted ? "retained 40" : "retained 39\nretained 38")
+})
+
+it("resolves a reopened permalink against refreshed logs even when rows are cached", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(queryKeys.workflow.detail("w1"), workflow)
+    client.setQueryData(queryKeys.job.logs("w1", "j1", "COMPLETED"), { pages: [newerPage], pageParams: [null] })
+    const refresh = Promise.withResolvers<typeof newerPage>()
+    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/logs") ? refresh.promise : workflow)
+    window.history.replaceState(null, "", "#L2")
+    renderViewer("COMPLETED", client)
+
+    expect(await screen.findByText("retained 39")).toBeTruthy()
+    expect(isSelected(2)).toBe(false)
+    await waitFor(() => expect(mocks.fetchApiJson.mock.calls.some(([url]) => url.endsWith("/logs"))).toBe(true))
+    await act(async () => {
+        refresh.resolve({ ...newerPage, logs: [log(41, "refreshed"), ...newerPage.logs.slice(0, -1)] })
+    })
+
+    expect(await screen.findByText("refreshed 41")).toBeTruthy()
+    expect(fragment()).toBe("#L2")
+    expect(isSelected(2)).toBe(true)
+    expect(row(2).textContent).toContain("retained 40")
 })

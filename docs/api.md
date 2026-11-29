@@ -249,7 +249,10 @@ Terminates the workflow and returns `204 No Content`.
 `DELETE /workflows/{workflow_id}`
 
 Deletes a terminated workflow and returns `204 No Content`. Active workflows or
-workflows with active jobs can fail with `412 Precondition Failed`.
+workflows with active jobs can fail with `412 Precondition Failed`. A missing or
+inaccessible workflow, or one concurrently reactivated during deletion, can
+return `404 Not Found`. An HTTP `504 Gateway Timeout` leaves the deletion outcome
+unknown.
 
 ## Jobs
 

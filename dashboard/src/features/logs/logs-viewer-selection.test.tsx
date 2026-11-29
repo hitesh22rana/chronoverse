@@ -1640,3 +1640,46 @@ it("leaves a live row unbound if it fills an exhausted range during refresh", as
     expect(isSelected(20)).toBe(true)
     expect(isSelected(21)).toBe(true)
 })
+
+it.each(["refresh", "settlement"])("keeps the Shift-click anchor through live prepends until %s changes positions", async (completion) => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    const view = renderViewer("RUNNING")
+    await loadedLines(20)
+    await clickLine(4)
+
+    const deliver = async (sequence: number) => {
+        await act(async () => {
+            source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(sequence, "live")) }))
+        })
+        await screen.findByText(`live ${sequence}`)
+    }
+
+    await deliver(41)
+    expect(fragment()).toBe("#L5")
+    expect(isSelected(5)).toBe(true)
+    expect(row(5).textContent).toContain("retained 37")
+
+    await clickLine(2, true)
+    mocks.fetchApiJson.mockResolvedValueOnce({ ...newerPage, logs: [...newerPage.logs.slice(0, -1), log(21, "reread")] })
+    await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    await screen.findByText("reread 21")
+    expect(fragment()).toBe("#L2-L5")
+
+    await deliver(42)
+    expect(fragment()).toBe("#L3-L6")
+    expect([2, 3, 6, 7].map(isSelected)).toEqual([false, true, true, false])
+    await clickLine(8, true)
+    expect(fragment()).toBe("#L6-L8")
+
+    if (completion === "refresh") {
+        mocks.fetchApiJson.mockResolvedValueOnce({ ...newerPage, logs: [log(43, "indexed"), ...newerPage.logs] })
+        await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+        await screen.findByText("indexed 43")
+    } else {
+        view.setJobStatus("COMPLETED")
+        await loadedLines(20)
+    }
+    expect(fragment()).toBe("")
+    expect(isSelected(6)).toBe(false)
+})

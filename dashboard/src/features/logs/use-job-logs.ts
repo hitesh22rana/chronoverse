@@ -103,7 +103,8 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         enabled: canFetch && Boolean(getSearchQueryParams),
     });
 
-    const liveLogs = useLiveJobLogs(sseURL, scope.signal, canFetch && isRunning && !getSearchQueryParams)
+    const streaming = canFetch && isRunning && !getSearchQueryParams
+    const liveLogs = useLiveJobLogs(sseURL, scope.signal, streaming)
 
     useEffect(() => {
         if (!scope.available) return
@@ -131,7 +132,8 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         fetchStatus: "idle",
         hasNextPage: false,
     }
-    const logs = logsFromPages(query.data?.pages)
+    const pages = query.data?.pages
+    const logs = logsFromPages(pages)
 
     return {
         logs: liveLogs.length ? mergeLiveLogs(logs, liveLogs) : logs,
@@ -143,6 +145,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         isFetchingNextPage: query.isFetchingNextPage,
         isLogReadPending: query.fetchStatus !== "idle" || workflowFetchStatus === "paused",
         hasSuccessfulLogRead: canFetch && activeQuery.isSuccess,
+        liveRead: streaming ? pages : null,
         hasNextPage: query.hasNextPage,
         searchQuery,
         updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },

@@ -68,6 +68,9 @@ export function useDeleteWorkflow() {
             }
             const outcome = await checkWorkflowAfterDelete(apiEndpoints.workflows.detail(scope.id), scope.signal())
             if (!scope.isCurrent()) return
+            if (outcome === "inaccessible") {
+                toast.error("Could not confirm deletion because access to the workflow was denied.")
+            }
             if (outcome === "missing" || outcome === "inaccessible") {
                 discardWorkflowReads(scope, outcome === "missing")
                 return

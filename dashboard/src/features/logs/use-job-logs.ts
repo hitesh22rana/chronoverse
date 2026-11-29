@@ -179,10 +179,14 @@ function useLogPagination(
     function refreshLogs() {
         const view = currentView()
         if (!view || view.refresh) return view?.refresh
-        const refresh = () => {
-            if (currentView() === view) return query.refetch({ cancelRefetch: false })
+        const refresh = async () => {
+            while (currentView() === view) {
+                const fetchStatus = client.getQueryState(key)?.fetchStatus
+                const result = await query.refetch({ cancelRefetch: false })
+                if (fetchStatus !== "fetching" && fetchStatus !== "paused") return result
+            }
         }
-        view.refresh = (view.pending ? view.pending.then(refresh) : Promise.resolve(refresh()))
+        view.refresh = (view.pending ? view.pending.then(refresh) : refresh())
             .finally(() => { view.refresh = undefined })
         return view.refresh
     }

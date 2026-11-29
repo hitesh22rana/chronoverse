@@ -696,3 +696,33 @@ it.each([false, true])("preserves page load before refresh (filter changed=%s)",
     await waitFor(() => expect(firstPages).toBe(2))
     expect(await screen.findByText("retained line 1")).toBeTruthy()
 })
+
+it("fetches newer logs once after a manual refresh joins an older background read", async () => {
+    const background = Promise.withResolvers<{ logs: ReturnType<typeof retainedLog>[] }>()
+    let reads = 0
+    let backgroundSignal: AbortSignal | null | undefined
+    mocks.fetchApiJson.mockImplementation((url: string, _message: string, init: RequestInit) => {
+        if (!url.includes("/logs")) return Promise.resolve(workflow)
+        reads++
+        if (reads === 2) {
+            backgroundSignal = init.signal
+            return background.promise
+        }
+        return Promise.resolve({ logs: [retainedLog(reads === 1 ? 1 : 2)] })
+    })
+    const { queryClient } = renderJobLogs("COMPLETED")
+    expect(await screen.findByText("retained line 1")).toBeTruthy()
+    act(() => {
+        void queryClient.refetchQueries({ queryKey: queryKeys.job.logs("w1", "j1", "COMPLETED") })
+    })
+    await waitFor(() => expect(reads).toBe(2))
+    act(() => {
+        screen.getByText("refresh logs").click()
+        screen.getByText("refresh logs").click()
+    })
+    expect(backgroundSignal?.aborted).toBe(false)
+    expect(reads).toBe(2)
+    await act(async () => { background.resolve({ logs: [retainedLog(1)] }) })
+    expect(await screen.findByText("retained line 2")).toBeTruthy()
+    expect(reads).toBe(3)
+})

@@ -349,7 +349,7 @@ export function LogsViewer({
     const parseJson = searchParams.get("json") === "true"
     const datasetKey = logDatasetKey(pathname, searchParams)
     const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged } = useLogSelection({
-        workflowId, jobId, jobStatus, pathname, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
+        workflowId, jobId, jobStatus, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
         isFetchingNextPage, isLogReadPending, hasSuccessfulLogRead, hasNextPage, fetchNextPage, virtuosoRef,
     })
 
@@ -740,7 +740,6 @@ type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflo
     workflowId: string
     jobId: string
     jobStatus: string
-    pathname: string
     datasetKey: string
     isLogsLoading: boolean
     logsError: ReturnType<typeof useJobLogs>["error"]
@@ -751,7 +750,6 @@ function useLogSelection({
     workflowId,
     jobId,
     jobStatus,
-    pathname,
     datasetKey,
     logs,
     isLogsLoading,
@@ -769,7 +767,7 @@ function useLogSelection({
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | null>(null)
     const { lineSelection, pendingPageSelection, setLineSelection } = useStableLogSelection(
-        pathname, datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
+        datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
         hasSuccessfulLogRead && !isLogReadPending, Boolean(hasNextPage),
     )
 
@@ -861,7 +859,12 @@ function logDatasetKey(pathname: string, filters: Pick<URLSearchParams, "get">) 
     return JSON.stringify([pathname, filters.get("q") || "", filters.get("stream") || ""])
 }
 
-function compareSelectedLogEvents(logs: JobLog[], { range, eventIds }: SelectedLogRows, hasNextPage: boolean) {
+function compareSelectedLogEvents(
+    logs: JobLog[],
+    { range, eventIds }: SelectedLogRows,
+    hasNextPage: boolean,
+    canExtend: boolean,
+) {
     if (!eventIds) return hasNextPage && logs.length < range.end ? "pending" : "unbound"
     const startIndex = range.start - 1
     for (const [offset, id] of eventIds.entries()) {
@@ -870,11 +873,10 @@ function compareSelectedLogEvents(logs: JobLog[], { range, eventIds }: SelectedL
         if (log.event_id !== id) return "changed"
     }
     // A later read can supply lines that were unavailable at the end of the cursor.
-    return startIndex + eventIds.length < Math.min(range.end, logs.length) ? "extend" : "matched"
+    return canExtend && startIndex + eventIds.length < Math.min(range.end, logs.length) ? "extend" : "matched"
 }
 
 function useStableLogSelection(
-    pathname: string,
     dataset: string,
     logs: JobLog[],
     selectionAnchorRef: React.RefObject<number | null>,
@@ -883,7 +885,7 @@ function useStableLogSelection(
     hasNextPage: boolean,
 ) {
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
-    const [expired, setExpired] = useState<LogLineSelection | null>(null)
+    const [expired, setExpired] = useState<Pick<SelectedLogRows, "range" | "dataset"> | null>(null)
     const current = selected?.dataset === dataset ? selected : null
     let lineSelection = current?.eventIds ? current.range : null
     let pendingPageSelection: LogLineSelection | null = null
@@ -894,11 +896,12 @@ function useStableLogSelection(
     }
 
     const selectFromFragment = useEffectEvent(() => {
-        const range = parseLogLineSelection(window.location.hash)
-        // History can move before Next commits the destination filters.
+        const url = new URL(window.location.href)
+        const range = parseLogLineSelection(url.hash)
+        // History can move before Next commits the destination URL.
         setSelected(range && {
             range,
-            dataset: logDatasetKey(pathname, new URLSearchParams(window.location.search)),
+            dataset: logDatasetKey(url.pathname, url.searchParams),
             eventIds: null,
         })
         selectionAnchorRef.current = range?.start ?? null
@@ -917,7 +920,7 @@ function useStableLogSelection(
 
     if (current) {
         const { range } = current
-        const comparison = compareSelectedLogEvents(logs, current, hasNextPage)
+        const comparison = compareSelectedLogEvents(logs, current, hasNextPage, canResolveSelection)
         if (comparison === "extend") {
             setSelected(snapshot(range))
         } else if (comparison !== "matched") {
@@ -929,7 +932,7 @@ function useStableLogSelection(
                     setSelected(snapshot(range))
                 } else {
                     setSelected(null)
-                    setExpired(range)
+                    setExpired({ range, dataset })
                 }
             }
         }
@@ -948,10 +951,12 @@ function useStableLogSelection(
     }
 }
 
-function clearExpiredLogFragment(range: LogLineSelection) {
-    const selection = parseLogLineSelection(window.location.hash)
+function clearExpiredLogFragment({ range, dataset }: Pick<SelectedLogRows, "range" | "dataset">) {
+    const url = new URL(window.location.href)
+    if (logDatasetKey(url.pathname, url.searchParams) !== dataset) return
+
+    const selection = parseLogLineSelection(url.hash)
     if (selection?.start === range.start && selection.end === range.end) {
-        const url = new URL(window.location.href)
         url.hash = ""
         window.history.replaceState(window.history.state, "", url)
     }

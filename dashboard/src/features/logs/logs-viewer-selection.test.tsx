@@ -1277,10 +1277,11 @@ it("refreshes the active search from the log viewer control", async () => {
 })
 
 it.each([
-    [true, false],
-    [false, false],
-    [true, true],
-])("keeps selection and copy tied to the same events after refresh (shifted=%s, address changed=%s)", async (shifted, addressChanged) => {
+    [true, null],
+    [false, null],
+    [true, "#details"],
+    [true, "?stream=stderr#L2-L3"],
+] as const)("keeps selection and copy tied to the same events after refresh (shifted=%s, destination=%s)", async (shifted, destination) => {
     const user = userEvent.setup()
     renderViewer()
     await loadedLines(20)
@@ -1291,7 +1292,7 @@ it.each([
     const refresh = Promise.withResolvers<typeof newerPage>()
     mocks.fetchApiJson.mockReturnValueOnce(refresh.promise)
     await user.click(screen.getByRole("button", { name: "Refresh logs" }))
-    if (addressChanged) window.history.replaceState(window.history.state, "", "#details")
+    if (destination) window.history.replaceState(window.history.state, "", destination)
     await act(async () => {
         refresh.resolve({
             ...newerPage,
@@ -1302,7 +1303,7 @@ it.each([
     })
     expect(await screen.findByText(shifted ? "refreshed 41" : "refreshed 21")).toBeTruthy()
 
-    expect(fragment()).toBe(addressChanged ? "#details" : shifted ? "" : "#L2-L3")
+    expect(fragment()).toBe(destination?.slice(destination.indexOf("#")) ?? (shifted ? "" : "#L2-L3"))
     expect(isSelected(2)).toBe(!shifted)
     expect(isSelected(3)).toBe(!shifted)
     await user.click(row(2).querySelector('button[aria-label="Line options"]') as HTMLButtonElement)
@@ -1537,4 +1538,50 @@ it("binds previously unavailable lines once a refresh fills an exhausted permali
     await screen.findByText("indexed 0")
     expect(fragment()).toBe("")
     expect(isSelected(25)).toBe(false)
+})
+
+it("restores a permalink when history changes the pathname spelling before Next commits it", async () => {
+    renderViewer()
+    await loadedLines(20)
+
+    await act(async () => {
+        window.history.replaceState(null, "", "/workflows/w1/jobs/%6A1#L2")
+        window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    await act(async () => {
+        mocks.pathname = window.location.pathname
+        mocks.notify?.()
+    })
+
+    expect(fragment()).toBe("#L2")
+    expect(isSelected(2)).toBe(true)
+    await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start" }))
+})
+
+it("leaves a live row unbound if it fills an exhausted range during refresh", async () => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    const first = { ...newerPage, cursor: undefined }
+    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/logs") ? first : workflow)
+    window.history.replaceState(null, "", "#L20-L21")
+    const view = renderViewer("RUNNING")
+    await waitFor(() => expect(mocks.toast.warning).toHaveBeenCalledWith("Some selected log lines are unavailable"))
+    expect(isSelected(20)).toBe(true)
+
+    const refresh = Promise.withResolvers<typeof first>()
+    mocks.fetchApiJson.mockReturnValueOnce(refresh.promise)
+    await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    await act(async () => {
+        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(20, "live")) }))
+    })
+    await screen.findByText("live 20")
+
+    mocks.fetchApiJson.mockResolvedValueOnce({ ...first, logs: [...first.logs, log(19, "terminal")] })
+    view.setJobStatus("COMPLETED")
+    await screen.findByText("terminal 19")
+    refresh.resolve(first)
+
+    expect(fragment()).toBe("#L20-L21")
+    expect(isSelected(20)).toBe(true)
+    expect(isSelected(21)).toBe(true)
 })

@@ -57,7 +57,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
     const workflowId = routeWorkflowId.toLowerCase()
     const jobId = routeJobId.toLowerCase()
     const scope = useWorkflowScope(workflowId)
-    const { workflow, isLoading: isWorkflowLoading } = useWorkflowDetails(workflowId)
+    const { workflow, isLoading: isWorkflowLoading, fetchStatus: workflowFetchStatus } = useWorkflowDetails(workflowId)
     const { searchQuery, streamFilter, updateSearchQuery, applyStreamFilter, getSearchQueryParams } = useLogFilters()
 
     const logsURL = apiEndpoints.workflows.jobs.logs(workflowId, jobId)
@@ -128,7 +128,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         isLoading: false,
         error: null,
         isFetchingNextPage: false,
-        isRefetching: false,
+        fetchStatus: "idle",
         hasNextPage: false,
     }
     const logs = logsFromPages(query.data?.pages)
@@ -141,7 +141,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         canRefreshLogs: canFetch,
         refreshLogs,
         isFetchingNextPage: query.isFetchingNextPage,
-        isRefetching: query.isRefetching,
+        isLogReadPending: query.fetchStatus !== "idle" || workflowFetchStatus === "paused",
         hasNextPage: query.hasNextPage,
         searchQuery,
         updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },

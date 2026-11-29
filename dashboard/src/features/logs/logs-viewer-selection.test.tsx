@@ -10,7 +10,7 @@
  * user sees (highlighted rows, permalink fragment, paged rows, warnings) and
  * about the scroll commands the viewer issues.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useEffect, useState } from "react"
@@ -342,7 +342,7 @@ it("pages in older logs once per end-reached while a page request is in flight",
 })
 
 it("follows a deep link past the loaded page, scrolls once, and corrects the rendered range", async () => {
-    window.location.hash = "#L30"
+    window.history.replaceState(null, "", "#L30")
 
     renderViewer()
     await loadedLines(20)
@@ -380,7 +380,7 @@ it("re-scrolls a preserved deep link when the dataset changes through history na
     // A shareable link that carries both a filter and a selection: opening it
     // scrolls the selection inside the filtered dataset.
     mocks.search = "stream=stderr"
-    window.location.hash = "#L30"
+    window.history.replaceState(null, "", "?stream=stderr#L30")
 
     renderViewer()
     await waitFor(() => expect(screen.getByText("hit 1")).toBeTruthy())
@@ -396,6 +396,7 @@ it("re-scrolls a preserved deep link when the dataset changes through history na
     // selection must be re-established and scrolled in the new dataset instead
     // of being assumed already visible.
     await act(async () => {
+        window.history.replaceState(null, "", `${window.location.pathname}#L30`)
         mocks.search = ""
         mocks.notify?.()
         window.dispatchEvent(new PopStateEvent("popstate"))
@@ -1309,24 +1310,59 @@ it.each([
     expect(await navigator.clipboard.readText()).toBe(shifted ? "retained 40" : "retained 39\nretained 38")
 })
 
-it("resolves a reopened permalink against refreshed logs even when rows are cached", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    client.setQueryData(queryKeys.workflow.detail("w1"), workflow)
-    client.setQueryData(queryKeys.job.logs("w1", "j1", "COMPLETED"), { pages: [newerPage], pageParams: [null] })
-    const refresh = Promise.withResolvers<typeof newerPage>()
-    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/logs") ? refresh.promise : workflow)
-    window.history.replaceState(null, "", "#L2")
-    renderViewer("COMPLETED", client)
+it.each(["mount", "offline mount", "Back to a cached filter"])(
+    "resolves a reopened permalink against refreshed logs after %s",
+    async (navigation) => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        client.setQueryData(queryKeys.workflow.detail("w1"), workflow)
+        const back = navigation === "Back to a cached filter"
+        const offline = navigation === "offline mount"
+        const cachedPage = back ? searchPage : newerPage
+        const key = back ? queryKeys.job.logSearch("w1", "j1", "timeout", "stderr")
+            : queryKeys.job.logs("w1", "j1", "COMPLETED")
+        client.setQueryData(key, { pages: [cachedPage], pageParams: [null] })
+        const refresh = Promise.withResolvers<typeof cachedPage>()
+        const logUrl = back ? "/workflows/w1/jobs/j1/logs/search?q=timeout&stream=stderr"
+            : "/workflows/w1/jobs/j1/logs"
+        mocks.fetchApiJson.mockImplementation(async (url: string) => {
+            if (url === logUrl) return refresh.promise
+            if (url.endsWith("/logs")) return newerPage
+            return workflow
+        })
+        if (!back) window.history.replaceState(null, "", "#L2")
+        if (offline) onlineManager.setOnline(false)
+        try {
+            renderViewer("COMPLETED", client)
+            if (back) {
+                await screen.findByText("retained 40")
+                await act(async () => {
+                    window.history.replaceState(null, "", "?q=timeout&stream=stderr#L2")
+                    window.dispatchEvent(new PopStateEvent("popstate"))
+                })
+                await act(async () => {
+                    mocks.search = window.location.search
+                    mocks.notify?.()
+                })
+            }
 
-    expect(await screen.findByText("retained 39")).toBeTruthy()
-    expect(isSelected(2)).toBe(false)
-    await waitFor(() => expect(mocks.fetchApiJson.mock.calls.some(([url]) => url.endsWith("/logs"))).toBe(true))
-    await act(async () => {
-        refresh.resolve({ ...newerPage, logs: [log(41, "refreshed"), ...newerPage.logs.slice(0, -1)] })
-    })
+            await screen.findByText(back ? "hit 39" : "retained 39")
+            const selectedWhileWaiting = isSelected(2)
+            if (offline) {
+                expect(mocks.fetchApiJson.mock.calls.some(([url]) => url === logUrl)).toBe(false)
+                act(() => onlineManager.setOnline(true))
+            }
+            await waitFor(() => expect(mocks.fetchApiJson.mock.calls.some(([url]) => url === logUrl)).toBe(true))
+            await act(async () => {
+                refresh.resolve({ ...cachedPage, logs: [log(41, "refreshed"), ...cachedPage.logs.slice(0, -1)] })
+            })
 
-    expect(await screen.findByText("refreshed 41")).toBeTruthy()
-    expect(fragment()).toBe("#L2")
-    expect(isSelected(2)).toBe(true)
-    expect(row(2).textContent).toContain("retained 40")
-})
+            expect(await screen.findByText("refreshed 41")).toBeTruthy()
+            expect(fragment()).toBe("#L2")
+            expect(isSelected(2)).toBe(true)
+            expect(row(2).textContent).toContain(back ? "hit 40" : "retained 40")
+            expect(selectedWhileWaiting).toBe(false)
+        } finally {
+            if (offline) onlineManager.setOnline(true)
+        }
+    },
+)

@@ -330,7 +330,7 @@ export function LogsViewer({
         streamFilter,
         applyStreamFilter,
         isFetchingNextPage,
-        isRefetching,
+        isLogReadPending,
         hasNextPage,
         downloadLogsMutation,
         isDownloadLogsMutationLoading,
@@ -346,10 +346,10 @@ export function LogsViewer({
     const [downloadFormat, setDownloadFormat] = useState<DownloadLogsFormat>("txt")
     const disableLogInteractions = isRetentionDisabled || isLogsUnsupportedForKind
     const parseJson = searchParams.get("json") === "true"
-    const datasetKey = `${pathname}?q=${searchQuery}&stream=${streamFilter}`
+    const datasetKey = logDatasetKey(pathname, searchParams)
     const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged } = useLogSelection({
-        workflowId, jobId, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
-        isFetchingNextPage, isRefetching, hasNextPage, fetchNextPage, virtuosoRef,
+        workflowId, jobId, pathname, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
+        isFetchingNextPage, isLogReadPending, hasNextPage, fetchNextPage, virtuosoRef,
     })
 
     const {
@@ -734,9 +734,10 @@ function LogResults({ model }: { model: any }) {
     )
 }
 
-type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isRefetching" | "hasNextPage" | "fetchNextPage"> & {
+type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isLogReadPending" | "hasNextPage" | "fetchNextPage"> & {
     workflowId: string
     jobId: string
+    pathname: string
     datasetKey: string
     isLogsLoading: boolean
     logsError: ReturnType<typeof useJobLogs>["error"]
@@ -746,13 +747,14 @@ type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflo
 function useLogSelection({
     workflowId,
     jobId,
+    pathname,
     datasetKey,
     logs,
     isLogsLoading,
     isWorkflowLoading,
     logsError,
     isFetchingNextPage,
-    isRefetching,
+    isLogReadPending,
     hasNextPage,
     fetchNextPage,
     virtuosoRef,
@@ -763,7 +765,7 @@ function useLogSelection({
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | null>(null)
     const { lineSelection, setLineSelection } = useStableLogSelection(
-        datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`, isRefetching || isWorkflowLoading,
+        pathname, datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`, isLogReadPending || isWorkflowLoading,
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
@@ -857,7 +859,12 @@ type SelectedLogRows = {
     eventIds: string[] | null
 }
 
+function logDatasetKey(pathname: string, filters: Pick<URLSearchParams, "get">) {
+    return JSON.stringify([pathname, filters.get("q") || "", filters.get("stream") || ""])
+}
+
 function useStableLogSelection(
+    pathname: string,
     dataset: string,
     logs: JobLog[],
     selectionAnchorRef: React.RefObject<number | null>,
@@ -866,7 +873,8 @@ function useStableLogSelection(
 ) {
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [expired, setExpired] = useState<LogLineSelection | null>(null)
-    let lineSelection = selected?.eventIds ? selected.range : null
+    const current = selected?.dataset === dataset ? selected : null
+    let lineSelection = current?.eventIds ? current.range : null
 
     function snapshot(range: LogLineSelection): SelectedLogRows {
         const eventIds = logs.slice(range.start - 1, range.end).map((log) => log.event_id)
@@ -875,7 +883,12 @@ function useStableLogSelection(
 
     const selectFromFragment = useEffectEvent(() => {
         const range = parseLogLineSelection(window.location.hash)
-        setSelected(range && (awaitingFreshLogs ? { range, dataset, eventIds: null } : snapshot(range)))
+        // History can move before Next commits the destination filters.
+        setSelected(range && {
+            range,
+            dataset: logDatasetKey(pathname, new URLSearchParams(window.location.search)),
+            eventIds: null,
+        })
         selectionAnchorRef.current = range?.start ?? null
     })
 
@@ -890,13 +903,11 @@ function useStableLogSelection(
         }
     }, [logIdentity])
 
-    if (selected) {
-        const { range, eventIds } = selected
+    if (current) {
+        const { range, eventIds } = current
         const startIndex = range.start - 1
         if (!eventIds) {
             if (!awaitingFreshLogs) setSelected(snapshot(range))
-        } else if (selected.dataset !== dataset) {
-            setSelected(snapshot(range))
         } else if (eventIds.some((id, index) => logs[startIndex + index]?.event_id !== id)) {
             lineSelection = null
             setSelected(null)

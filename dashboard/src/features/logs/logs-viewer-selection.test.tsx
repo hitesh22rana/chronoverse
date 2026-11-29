@@ -1641,12 +1641,18 @@ it("leaves a live row unbound if it fills an exhausted range during refresh", as
     expect(isSelected(21)).toBe(true)
 })
 
-it.each(["refresh", "settlement"])("keeps the Shift-click anchor through live prepends until %s changes positions", async (completion) => {
+it.each([
+    ["click", "refresh"],
+    ["click", "settlement"],
+    ["permalink", "settlement"],
+] as const)("keeps a %s Shift-click anchor through live prepends until %s changes positions", async (origin, completion) => {
     const source = new class extends EventTarget { close() {} }()
     vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    if (origin === "permalink") window.history.replaceState(null, "", "#L4")
     const view = renderViewer("RUNNING")
     await loadedLines(20)
-    await clickLine(4)
+    if (origin === "click") await clickLine(4)
+    await waitFor(() => expect(isSelected(4)).toBe(true))
 
     const deliver = async (sequence: number) => {
         await act(async () => {
@@ -1661,6 +1667,7 @@ it.each(["refresh", "settlement"])("keeps the Shift-click anchor through live pr
     expect(row(5).textContent).toContain("retained 37")
 
     await clickLine(2, true)
+    expect(fragment()).toBe("#L2-L5")
     mocks.fetchApiJson.mockResolvedValueOnce({ ...newerPage, logs: [...newerPage.logs.slice(0, -1), log(21, "reread")] })
     await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
     await screen.findByText("reread 21")

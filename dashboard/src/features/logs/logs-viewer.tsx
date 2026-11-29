@@ -978,6 +978,12 @@ function useStableLogSelection(
     }
 
     useLayoutEffect(() => {
+        const anchor = selectionAnchorRef.current
+        if (typeof anchor !== "number" || !current) return
+        selectionAnchorRef.current = current.eventIds?.[anchor - current.range.start] ?? anchor
+    }, [current, selectionAnchorRef])
+
+    useLayoutEffect(() => {
         if (!fragmentChange) return
         if (!fragmentChange.nextRange) selectionAnchorRef.current = null
         updateSelectionFragment(fragmentChange)

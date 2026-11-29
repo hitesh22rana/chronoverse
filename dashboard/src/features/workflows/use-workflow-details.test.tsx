@@ -187,8 +187,14 @@ it.each([
     mocks.fetchApi.mockRejectedValueOnce(Object.assign(new Error("delete failed"), { status: deleteStatus }))
     if (readStatus === 200) mocks.fetchApi.mockResolvedValueOnce(new Response("{}"))
     else mocks.fetchApi.mockRejectedValueOnce(Object.assign(new Error("read failed"), { status: readStatus }))
+    const reactivated = deleteStatus === 404 && readStatus === 200
+    if (reactivated) mocks.workflow = workflow({ terminated_at: "2026-01-02T00:00:00Z" })
     const { result } = renderUseWorkflowDetails()
     await waitFor(() => expect(result.current.workflow?.name).toBe("Nightly container"))
+    if (reactivated) {
+        expect(result.current.workflow.terminated_at).toBeTruthy()
+        mocks.workflow = workflow({ name: "Reactivated workflow" })
+    }
     if (readStatus === 401 || readStatus === 403) {
         mocks.fetchApiJson.mockRejectedValue(Object.assign(new Error("still unauthorized"), { status: readStatus }))
     }
@@ -196,6 +202,10 @@ it.each([
     await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(result.current.deleteError).toBeTruthy())
     expect(result.current.isWorkflowAvailable).toBe(visible)
+    if (reactivated) {
+        await waitFor(() => expect(result.current.workflow?.name).toBe("Reactivated workflow"))
+        expect(result.current.workflow.terminated_at).toBeUndefined()
+    }
     if (message) expect(mocks.toast.error).toHaveBeenCalledWith(message)
     else expect(mocks.toast.error).not.toHaveBeenCalled()
     expect(mocks.toast.success).not.toHaveBeenCalled()

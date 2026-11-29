@@ -870,7 +870,7 @@ function useStableLogSelection(
     logs: JobLog[],
     selectionAnchorRef: React.RefObject<number | null>,
     logIdentity: string,
-    canResolvePermalink: boolean,
+    canResolveSelection: boolean,
 ) {
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [expired, setExpired] = useState<LogLineSelection | null>(null)
@@ -908,11 +908,13 @@ function useStableLogSelection(
         const { range, eventIds } = current
         const startIndex = range.start - 1
         if (!eventIds) {
-            if (canResolvePermalink) setSelected(snapshot(range))
+            if (canResolveSelection) setSelected(snapshot(range))
         } else if (eventIds.some((id, index) => logs[startIndex + index]?.event_id !== id)) {
             lineSelection = null
-            setSelected(null)
-            setExpired(range)
+            if (canResolveSelection) {
+                setSelected(null)
+                setExpired(range)
+            }
         } else if (startIndex + eventIds.length < Math.min(range.end, logs.length)) {
             // Deep links can resolve across multiple pages.
             setSelected(snapshot(range))

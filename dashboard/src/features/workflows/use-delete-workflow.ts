@@ -79,6 +79,9 @@ export function useDeleteWorkflow(scope: WorkflowScope) {
                 discardWorkflowReads(scope, outcome === "missing")
                 return
             }
+            if (outcome === "available") {
+                void refreshQueries(queryClient, { queryKey: queryKeys.workflow.detail(scope.id), exact: true }, scope.isCurrent)
+            }
             toast.error(outcome === "available"
                 ? "The workflow was still present when checked. The delete outcome is unconfirmed."
                 : "Could not confirm whether the workflow was deleted")

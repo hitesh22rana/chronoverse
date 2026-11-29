@@ -1376,3 +1376,27 @@ it.each(["mount", "offline mount", "Back to a cached filter", "failed refresh an
         }
     },
 )
+
+it.each([false, true])("keeps a running selection pending while terminal logs load (shifted=%s)", async (shifted) => {
+    vi.stubGlobal("EventSource", class extends EventTarget { close() {} })
+    const view = renderViewer("RUNNING")
+    await loadedLines(20)
+    await clickLine(2)
+    expect(fragment()).toBe("#L2")
+
+    const terminal = Promise.withResolvers<typeof newerPage>()
+    mocks.fetchApiJson.mockReturnValueOnce(terminal.promise)
+    view.setJobStatus("COMPLETED")
+    await waitFor(() => expect(mocks.fetchApiJson.mock.calls.filter(([url]) => url.endsWith("/logs"))).toHaveLength(2))
+    const fragmentDuringLoad = fragment()
+    await act(async () => {
+        terminal.resolve({
+            ...newerPage,
+            logs: shifted ? [log(41, "terminal"), ...newerPage.logs.slice(0, -1)] : newerPage.logs,
+        })
+    })
+    await loadedLines(20)
+    expect(fragment()).toBe(shifted ? "" : "#L2")
+    expect(isSelected(2)).toBe(!shifted)
+    expect(fragmentDuringLoad).toBe("#L2")
+})

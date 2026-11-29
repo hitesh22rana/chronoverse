@@ -514,6 +514,26 @@ it("drops a rendered-range correction whose selection was replaced first", async
     expect((mocks.scrollIntoView.mock.calls[0][0] as { index: number }).index).toBe(34)
 })
 
+it("drops a rendered-range correction after a refresh expires its selection", async () => {
+    window.history.replaceState(null, "", "#L2")
+    renderViewer()
+    await loadedLines(20)
+    await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start" }))
+
+    mocks.fetchApiJson.mockResolvedValueOnce({
+        ...newerPage,
+        logs: [log(41, "refreshed"), ...newerPage.logs.slice(0, -1)],
+    })
+    await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    await screen.findByText("refreshed 41")
+    expect(fragment()).toBe("")
+    expect(isSelected(2)).toBe(false)
+
+    await rangeChanged(0, 19)
+    await flushFrame()
+    expect(mocks.scrollIntoView).not.toHaveBeenCalled()
+})
+
 it("does not mark a replaced selection as scrolled when its correction lands late", async () => {
     window.location.hash = "#L30"
 

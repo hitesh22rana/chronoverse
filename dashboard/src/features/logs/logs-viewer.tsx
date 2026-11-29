@@ -785,10 +785,10 @@ function useLogSelection({
         logs.length < lineSelection.end,
     )
 
-    useEffect(() => {
-        pendingScrollSelectionRef.current = null
+    useLayoutEffect(() => {
         lastScrolledSelectionRef.current = ""
-    }, [datasetKey, jobStatus])
+        return () => { pendingScrollSelectionRef.current = null }
+    }, [scrollSelectionKey])
 
     const handleRenderedRangeChanged = (range: ListRange) => {
         correctRenderedSelection(range, pendingScrollSelectionRef, lastScrolledSelectionRef, virtuosoRef)
@@ -802,12 +802,10 @@ function useLogSelection({
         if (logs.length >= selectionToResolve.end) {
             if (lastScrolledSelectionRef.current !== scrollSelectionKey) {
                 const targetIndex = selectionToResolve.start - 1
-                pendingScrollSelectionRef.current = {
-                    key: scrollSelectionKey,
-                    index: targetIndex,
-                    correcting: false,
-                }
+                const target = { key: scrollSelectionKey, index: targetIndex, correcting: false }
+                pendingScrollSelectionRef.current = target
                 requestAnimationFrame(() => {
+                    if (pendingScrollSelectionRef.current !== target) return
                     virtuosoRef.current?.scrollToIndex({
                         index: targetIndex,
                         align: "start",

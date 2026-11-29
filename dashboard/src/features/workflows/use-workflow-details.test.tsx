@@ -185,6 +185,9 @@ it.each([
     else if (readStatus) mocks.fetchApi.mockRejectedValueOnce(Object.assign(new Error("read failed"), { status: readStatus }))
     const { result } = renderUseWorkflowDetails()
     await waitFor(() => expect(result.current.workflow?.name).toBe("Nightly container"))
+    if (readStatus === 401) {
+        mocks.fetchApiJson.mockRejectedValue(Object.assign(new Error("still unauthorized"), { status: 401 }))
+    }
     act(() => result.current.deleteWorkflow())
     await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(readStatus ? 2 : 1))
     await waitFor(() => expect(result.current.deleteError).toBeTruthy())
@@ -296,4 +299,62 @@ it.each(["success", "rejected", "verifying"])("ignores a competing DELETE that i
     await waitFor(() => expect(result.current.delayed.isDeleting).toBe(false))
     expect(mocks.toast.success.mock.calls).toEqual([["workflow deleted successfully"]])
     expect(mocks.toast.error).not.toHaveBeenCalled()
+})
+
+it("verifies an ambiguous delete when AbortSignal.any is unavailable", async () => {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, "any")
+    Reflect.deleteProperty(AbortSignal, "any")
+    try {
+        mocks.fetchApi
+            .mockRejectedValueOnce(new TypeError("lost DELETE response"))
+            .mockRejectedValueOnce(Object.assign(new Error("missing"), { status: 404 }))
+        const { result } = renderUseWorkflowDetails()
+        await waitFor(() => expect(result.current.workflow).toBeTruthy())
+        act(() => result.current.deleteWorkflow())
+        await waitFor(() => expect(result.current.isWorkflowAvailable).toBe(false))
+        expect(mocks.fetchApi).toHaveBeenCalledTimes(2)
+        expect(mocks.fetchApi.mock.calls[1][2].signal.aborted).toBe(false)
+    } finally {
+        if (any) Object.defineProperty(AbortSignal, "any", any)
+    }
+})
+
+it("limits a stalled delete verification to its request budget", async () => {
+    const started = Promise.withResolvers<AbortSignal>()
+    mocks.fetchApi.mockRejectedValueOnce(new TypeError("lost DELETE response"))
+    mocks.fetchApi.mockImplementationOnce((_url, _message, { signal }: RequestInit) =>
+        new Promise((_resolve, reject) => {
+            started.resolve(signal!)
+            signal!.addEventListener("abort", () => reject(signal!.reason), { once: true })
+        }),
+    )
+    const { result } = renderUseWorkflowDetails()
+    await waitFor(() => expect(result.current.workflow).toBeTruthy())
+    vi.useFakeTimers()
+    try {
+        act(() => result.current.deleteWorkflow())
+        const signal = await started.promise
+        expect(signal.aborted).toBe(false)
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+        expect(signal.reason.name).toBe("TimeoutError")
+        expect(result.current.isWorkflowAvailable).toBe(true)
+        expect(mocks.toast.error).toHaveBeenCalledWith("Could not confirm whether the workflow was deleted")
+    } finally {
+        vi.useRealTimers()
+    }
+})
+
+it("restores a temporarily hidden workflow only after its scoped detail read succeeds", async () => {
+    const recovery = Promise.withResolvers<Workflow>()
+    const denied = Object.assign(new Error("session lookup unavailable"), { status: 401 })
+    const { result } = renderUseWorkflowDetails()
+    await waitFor(() => expect(result.current.workflow).toBeTruthy())
+    mocks.fetchApi.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied)
+    mocks.fetchApiJson.mockReturnValueOnce(recovery.promise)
+
+    act(() => result.current.deleteWorkflow())
+    await waitFor(() => expect(result.current.isWorkflowAvailable).toBe(false))
+    expect(result.current.workflow).toBeUndefined()
+    await act(async () => { recovery.resolve(workflow()) })
+    await waitFor(() => expect(result.current.workflow?.name).toBe("Nightly container"))
 })

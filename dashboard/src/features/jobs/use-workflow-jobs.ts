@@ -10,7 +10,7 @@ import { queryRefetchIntervals, queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
 import type { JobsResponse } from "@/features/jobs/types"
 
-import { refreshQueries, useWorkflowScope } from "@/features/workflows/workflow-freshness"
+import { refreshQueries, useWorkflowScope, type WorkflowScope } from "@/features/workflows/workflow-freshness"
 
 type UseWorkflowJobsOptions = {
     enabled?: boolean
@@ -149,9 +149,9 @@ export function useWorkflowJobs(
     }
 
     const manualRunJobMutation = useMutation({
-        mutationFn: async (idempotencyKey: string) => {
+        mutationFn: async ({ idempotencyKey, scope }: { idempotencyKey: string; scope: WorkflowScope }) => {
             scope.requireCurrent()
-            await fetchApi(apiEndpoints.workflows.jobs.schedule(workflowId), "Failed to schedule job", {
+            await fetchApi(apiEndpoints.workflows.jobs.schedule(scope.id), "Failed to schedule job", {
                 method: "POST",
                 signal: scope.signal(),
                 headers: {
@@ -159,12 +159,12 @@ export function useWorkflowJobs(
                 },
             })
         },
-        onSuccess: () => {
+        onSuccess: (_, { scope }) => {
             if (!scope.isCurrent()) return
-            void refreshQueries(queryClient, { queryKey: ["workflow-jobs", workflowId] }, scope.isCurrent)
+            void refreshQueries(queryClient, { queryKey: ["workflow-jobs", scope.id] }, scope.isCurrent)
             toast.success("Job scheduled successfully")
         },
-        onError: (error) => {
+        onError: (error, { scope }) => {
             if (scope.isCurrent()) toast.error(error.message)
         }
     })
@@ -188,7 +188,7 @@ export function useWorkflowJobs(
             resetPagination,
             currentPage: currentCursor ? 'paginated' : 'first'
         },
-        manualRunJob: () => manualRunJobMutation.mutate(createIdempotencyKey()),
+        manualRunJob: () => manualRunJobMutation.mutate({ idempotencyKey: createIdempotencyKey(), scope }),
         isManualRunJobPending: manualRunJobMutation.isPending,
         manualRunJobError: manualRunJobMutation.error,
     }

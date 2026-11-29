@@ -437,14 +437,17 @@ it("does not reset the address after creating from a different route", async () 
     expect(mocks.push).not.toHaveBeenCalled()
 })
 
-it("restores a still-existing workflow after an authorization denial and successful sign-in", async () => {
+it.each(["authenticated read", "sign-in"])("restores a still-existing workflow after an authorization denial and %s", async (recovery) => {
     const denied = Object.assign(new Error("session expired"), { status: 401 })
     mocks.fetchApi
         .mockRejectedValueOnce(denied)
         .mockRejectedValueOnce(denied)
         .mockResolvedValueOnce(new Response(null, { status: 204 }))
-    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/w1")
-        ? workflow() : { workflows: [workflow()] })
+    let deniedRead = false
+    mocks.fetchApiJson.mockImplementation(async (url: string) => {
+        if (deniedRead) throw denied
+        return url.endsWith("/w1") ? workflow() : { workflows: [workflow()] }
+    })
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -458,9 +461,16 @@ it("restores a still-existing workflow after an authorization denial and success
 
     await waitFor(() => expect(result.current.list.workflows).toHaveLength(1))
     const previousRead = result.current.details.refetch
+    deniedRead = true
     act(() => result.current.details.deleteWorkflow())
     await waitFor(() => expect(result.current.list.workflows).toEqual([]))
     expect(result.current.details.isWorkflowAvailable).toBe(false)
+    deniedRead = false
+    if (recovery === "authenticated read") {
+        await act(async () => { await result.current.list.refetch() })
+        expect(result.current.list.workflows.map(({ id }) => id)).toEqual(["w1"])
+        return
+    }
     const previousResource = result.current.activeWorkflow.signal()
     expect(previousResource.aborted).toBe(false)
     act(() => result.current.auth.login({ email: "owner@example.test", password: "password" }))
@@ -478,4 +488,95 @@ it("restores a still-existing workflow after an authorization denial and success
     const reads = listRequests().length
     await act(async () => { await previousRead() })
     expect(listRequests()).toHaveLength(reads)
+})
+
+it("ignores a DELETE acknowledgment submitted by the previous session", async () => {
+    const previous = Promise.withResolvers<Response>()
+    const ok = new Response(null, { status: 204 })
+    mocks.fetchApi.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(ok)
+    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/w1")
+        ? workflow() : { workflows: [workflow()] })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => ({
+        auth: useAuth(),
+        list: useWorkflows(),
+        details: useWorkflowDetails("w1"),
+    }), { wrapper })
+
+    await waitFor(() => expect(result.current.details.workflow).toBeTruthy())
+    const key = queryKeys.workflow.detail("w1")
+    const savedRead = queryClient.getQueryCache().find({ queryKey: key })?.options.queryFn
+    if (typeof savedRead !== "function") throw new Error("missing workflow read")
+    act(() => result.current.details.deleteWorkflow())
+    await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(1))
+    act(() => result.current.auth.login({ email: "owner@example.test", password: "password" }))
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/"))
+    await act(async () => { previous.resolve(ok) })
+    await expect(savedRead({
+        client: queryClient, queryKey: key, signal: new AbortController().signal, meta: undefined,
+    })).rejects.toThrow("Workflow is unavailable")
+    expect(result.current.details.isWorkflowAvailable).toBe(true)
+    expect(mocks.toast.success).not.toHaveBeenCalledWith("workflow deleted successfully")
+})
+
+it.each([true, false])("drops old list and create completions after sign-in (create succeeded=%s)", async (succeeded) => {
+    const oldList = Promise.withResolvers<{ workflows: Workflow[] }>()
+    const oldCreate = Promise.withResolvers<Response>()
+    const ok = new Response(null, { status: 204 })
+    mocks.fetchApi.mockReturnValueOnce(oldCreate.promise).mockResolvedValueOnce(ok)
+    mocks.fetchApiJson.mockReturnValueOnce(oldList.promise).mockResolvedValue({})
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => ({ auth: useAuth(), list: useWorkflows() }), { wrapper })
+    await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(1))
+    const callback = vi.fn()
+    act(() => result.current.list.createWorkflow(payload, callback))
+    await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(1))
+    act(() => result.current.auth.login({ email: "owner@example.test", password: "password" }))
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/"))
+
+    await act(async () => {
+        oldList.resolve({ workflows: [workflow()] })
+        if (succeeded) oldCreate.resolve(ok)
+        else oldCreate.reject(new Error("late create failure"))
+    })
+    await waitFor(() => expect(result.current.list.isCreating).toBe(false))
+    await act(async () => { await result.current.list.refetch() })
+    expect(result.current.list.workflows).toEqual([])
+    expect(callback).not.toHaveBeenCalled()
+    expect(mocks.toast.success).not.toHaveBeenCalled()
+    expect(mocks.toast.error).not.toHaveBeenCalled()
+    expect(mocks.push.mock.calls).toEqual([["/"]])
+})
+
+it("does not evict a new session's workflow when old deletion cleanup finishes", async () => {
+    mocks.fetchApi.mockResolvedValue(new Response(null, { status: 204 }))
+    mocks.fetchApiJson.mockResolvedValue(workflow())
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => ({
+        auth: useAuth(),
+        details: useWorkflowDetails("w1"),
+    }), { wrapper })
+    await waitFor(() => expect(result.current.details.workflow).toBeTruthy())
+    const cleanup = Promise.withResolvers<void>()
+    const cancel = queryClient.cancelQueries.bind(queryClient)
+    vi.spyOn(queryClient, "cancelQueries").mockImplementationOnce(async (...args) => {
+        await cancel(...args)
+        await cleanup.promise
+    })
+    act(() => result.current.details.deleteWorkflow())
+    await waitFor(() => expect(result.current.details.isWorkflowAvailable).toBe(false))
+    act(() => result.current.auth.login({ email: "owner@example.test", password: "password" }))
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/"))
+    await act(async () => { await result.current.details.refetch() })
+    await act(async () => { cleanup.resolve() })
+    expect(queryClient.getQueryData(queryKeys.workflow.detail("w1"))).toEqual(workflow())
 })

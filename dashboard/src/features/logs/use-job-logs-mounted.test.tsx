@@ -661,3 +661,38 @@ it.each(["filter change", "no next page", "refresh failure"] as const)(
         expect(cursors).toEqual([])
     },
 )
+
+it.each([false, true])("preserves page load before refresh (filter changed=%s)", async (changed) => {
+    const older = Promise.withResolvers<{ logs: ReturnType<typeof retainedLog>[] }>()
+    let pageSignal: AbortSignal | undefined
+    let firstPages = 0
+    mocks.fetchApiJson.mockImplementation((url: string, _message: string, init: RequestInit) => {
+        if (!url.includes("/logs")) return Promise.resolve(workflow)
+        if (url.includes("/search")) return Promise.resolve({ logs: [retainedLog(7)] })
+        if (url.includes("cursor=")) {
+            pageSignal = init.signal ?? undefined
+            return older.promise
+        }
+        firstPages++
+        return Promise.resolve({ logs: [retainedLog(2)], cursor: "older" })
+    })
+    renderJobLogs("COMPLETED")
+    expect(await screen.findByText("retained line 2")).toBeTruthy()
+    act(() => screen.getByText("load more").click())
+    await waitFor(() => expect(pageSignal).toBeDefined())
+    act(() => screen.getByText("refresh logs").click())
+    expect(pageSignal?.aborted).toBe(false)
+    expect(firstPages).toBe(1)
+    if (changed) {
+        act(() => screen.getByText("search timeout").click())
+        expect(await screen.findByText("retained line 7")).toBeTruthy()
+    }
+    await act(async () => older.resolve({ logs: [retainedLog(1)] }))
+    if (changed) {
+        expect(firstPages).toBe(1)
+        expect(screen.queryByText("retained line 1")).toBeNull()
+        return
+    }
+    await waitFor(() => expect(firstPages).toBe(2))
+    expect(await screen.findByText("retained line 1")).toBeTruthy()
+})

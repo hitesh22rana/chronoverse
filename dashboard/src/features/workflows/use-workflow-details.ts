@@ -12,7 +12,7 @@ import {
     normalizeWorkflowAnalytics,
     type WorkflowAnalyticsPayload,
 } from "@/features/analytics/analytics-data"
-import { refreshWorkflowEdit, useWorkflowScope } from "./workflow-freshness"
+import { refreshWorkflowEdit, useWorkflowScope, type WorkflowScope } from "./workflow-freshness"
 import { useDeleteWorkflow } from "./use-delete-workflow"
 import type { UpdateWorkflowDetails, Workflow } from "@/features/workflows/types"
 
@@ -30,11 +30,9 @@ export function useWorkflowDetails(
 
     const getWorkflowQuery = useQuery<Workflow, Error>({
         queryKey: scope.queryKey(queryKeys.workflow.detail(workflowId)),
-        queryFn: ({ signal }) => {
-            scope.requireCurrent()
-            return fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal })
-        },
-        enabled: scope.available,
+        queryFn: ({ signal }) => scope.read(signal, () =>
+            fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal })),
+        enabled: scope.readable,
         refetchInterval: (query) => {
             const buildStatus = query.state.data?.build_status
             return buildStatus === "QUEUED" || buildStatus === "STARTED"
@@ -49,9 +47,10 @@ export function useWorkflowDetails(
     }
 
     const updateWorkflowMutation = useMutation({
-        mutationFn: async (command: { payload: UpdateWorkflowDetails; idempotencyKey: string }) => {
+        mutationFn: async (command: { payload: UpdateWorkflowDetails; idempotencyKey: string; scope: WorkflowScope }) => {
+            const { scope } = command
             scope.requireCurrent()
-            await fetchApi(apiEndpoints.workflows.detail(workflowId), "failed to update workflow", {
+            await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to update workflow", {
                 method: "PUT",
                 signal: scope.signal(),
                 headers: {
@@ -60,37 +59,37 @@ export function useWorkflowDetails(
                 body: JSON.stringify(command.payload),
             })
         },
-        onSuccess: () => {
+        onSuccess: (_, submitted) => {
+            const scope = submitted.scope
             if (!scope.isCurrent()) return
-            void refreshWorkflowEdit(queryClient, workflowId, true, scope.isCurrent)
+            void refreshWorkflowEdit(queryClient, scope.id, true, scope.isCurrent)
             toast.success("workflow updated successfully")
         },
-        onError: (error) => {
+        onError: (error, submitted) => {
+            const scope = submitted.scope
             if (scope.isCurrent()) toast.error(error.message)
         }
     })
 
     const terminateWorkflowMutation = useMutation({
-        mutationFn: async () => {
+        mutationFn: async (scope: WorkflowScope) => {
             scope.requireCurrent()
-            await fetchApi(apiEndpoints.workflows.detail(workflowId), "failed to terminate workflow", {
+            await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to terminate workflow", {
                 method: "PATCH",
                 signal: scope.signal(),
             })
-
-            return workflowId
         },
-        onSuccess: () => {
+        onSuccess: (_, scope) => {
             if (!scope.isCurrent()) return
-            void refreshWorkflowEdit(queryClient, workflowId, false, scope.isCurrent)
+            void refreshWorkflowEdit(queryClient, scope.id, false, scope.isCurrent)
             toast.success("workflow terminated successfully")
         },
-        onError: (error) => {
+        onError: (error, scope) => {
             if (scope.isCurrent()) toast.error(error.message)
         }
     })
 
-    const deleteWorkflowMutation = useDeleteWorkflow(workflowId, scope)
+    const deleteWorkflowMutation = useDeleteWorkflow()
 
     const getWorkflowAnalyticsQuery = useQuery<WorkflowAnalytics, Error>({
         queryKey: scope.queryKey(queryKeys.workflow.analytics(workflowId)),
@@ -111,17 +110,18 @@ export function useWorkflowDetails(
         isLoading: getWorkflowQuery.isLoading,
         fetchStatus: getWorkflowQuery.fetchStatus,
         error: getWorkflowQuery.error,
-        refetch: () => scope.isCurrent() ? getWorkflowQuery.refetch() : undefined,
+        refetch: () => scope.canRead() ? getWorkflowQuery.refetch() : undefined,
         updateWorkflow: (payload: UpdateWorkflowDetails, onSuccess?: () => void) => updateWorkflowMutation.mutate({
             payload,
+            scope,
             idempotencyKey: createIdempotencyKey(),
         }, { onSuccess: () => { if (scope.isCurrent()) onSuccess?.() } }),
         isUpdating: updateWorkflowMutation.isPending,
         updateError: updateWorkflowMutation.error,
-        terminateWorkflow: terminateWorkflowMutation.mutate,
+        terminateWorkflow: () => terminateWorkflowMutation.mutate(scope),
         isTerminating: terminateWorkflowMutation.isPending,
         terminateError: terminateWorkflowMutation.error,
-        deleteWorkflow: deleteWorkflowMutation.mutate,
+        deleteWorkflow: () => deleteWorkflowMutation.mutate(scope),
         isDeleting: deleteWorkflowMutation.isPending,
         deleteError: deleteWorkflowMutation.error,
         workflowAnalytics: scope.available ? getWorkflowAnalyticsQuery.data : undefined,

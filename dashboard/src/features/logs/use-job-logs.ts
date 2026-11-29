@@ -21,7 +21,7 @@ import {
 } from "@tanstack/react-query"
 import { toast } from "sonner"
 
-import { useWorkflowScope } from "@/features/workflows/workflow-freshness"
+import { useWorkflowScope, type WorkflowScope } from "@/features/workflows/workflow-freshness"
 import { useWorkflowDetails } from "@/features/workflows/use-workflow-details"
 import type { Workflow } from "@/features/workflows/types"
 
@@ -69,7 +69,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         logAvailability(workflow, jobStatus)
     const canFetch = scope.available && shouldFetch && Boolean(jobId)
 
-    const download = useLogDownload(scope, workflowId, jobId, searchQuery, streamFilter, getSearchQueryParams)
+    const download = useLogDownload(scope, jobId, searchQuery, streamFilter, getSearchQueryParams)
 
     const retainedKey = scope.queryKey(queryKeys.job.logs(workflowId, jobId, jobStatus))
     const searchKey = scope.queryKey(queryKeys.job.logSearch(workflowId, jobId, searchQuery, streamFilter))
@@ -117,9 +117,9 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
 
     const isSearching = shouldFetch && Boolean(getSearchQueryParams)
     const activeQuery = isSearching ? jobLogsSearchInfiniteQuery : jobLogsInfiniteQuery
-    const fetchNextPage = useLogPagination(
+    const { fetchNextPage, refreshLogs } = useLogPagination(
         isSearching ? searchKey : retainedKey,
-        activeQuery.fetchNextPage,
+        activeQuery,
         scope.isCurrent,
         canFetch,
     )
@@ -127,7 +127,6 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         data: undefined,
         isLoading: false,
         error: null,
-        refetch: undefined,
         isFetchingNextPage: false,
         hasNextPage: false,
     }
@@ -139,7 +138,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         error: query.error,
         fetchNextPage,
         canRefreshLogs: canFetch,
-        refreshLogs: () => canFetch && scope.isCurrent() ? query.refetch?.() : undefined,
+        refreshLogs,
         isFetchingNextPage: query.isFetchingNextPage,
         hasNextPage: query.hasNextPage,
         searchQuery,
@@ -157,28 +156,51 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
 
 type NextLogPage = UseInfiniteQueryResult<unknown, Error>["fetchNextPage"]
 
-function useLogPagination(key: QueryKey, fetchPage: NextLogPage, isCurrent: () => boolean, enabled: boolean) {
+function useLogPagination(
+    key: QueryKey,
+    query: Pick<UseInfiniteQueryResult<unknown, Error>, "fetchNextPage" | "refetch">,
+    isCurrent: () => boolean,
+    enabled: boolean,
+) {
     const client = useQueryClient()
     const dataset = JSON.stringify(key)
-    const active = useRef<{ dataset: string, pending?: Promise<void> } | null>(null)
+    const active = useRef<{ dataset: string; pending?: Promise<void>; refresh?: Promise<unknown> } | null>(null)
 
     useLayoutEffect(() => {
         if (enabled) active.current = { dataset }
         return () => { active.current = null }
     }, [dataset, enabled, isCurrent])
 
-    return async () => {
+    function currentView() {
         const view = active.current
-        if (!view || view.dataset !== dataset || !isCurrent()) return
+        return view?.dataset === dataset && isCurrent() ? view : undefined
+    }
+
+    function refreshLogs() {
+        const view = currentView()
+        if (!view || view.refresh) return view?.refresh
+        const refresh = () => {
+            if (currentView() === view) return query.refetch({ cancelRefetch: false })
+        }
+        view.refresh = (view.pending ? view.pending.then(refresh) : Promise.resolve(refresh()))
+            .finally(() => { view.refresh = undefined })
+        return view.refresh
+    }
+
+    async function fetchNextPage() {
+        const view = currentView()
+        if (!view) return
         if (!view.pending) {
             view.pending = fetchNextLogPage(
                 () => client.getQueryState(key),
-                fetchPage,
-                () => active.current === view && isCurrent(),
+                query.fetchNextPage,
+                () => currentView() === view,
             ).finally(() => { view.pending = undefined })
         }
         await view.pending
     }
+
+    return { fetchNextPage, refreshLogs }
 }
 
 async function fetchNextLogPage(
@@ -239,33 +261,38 @@ function useLiveJobLogs(sseURL: string, resourceSignal: () => AbortSignal, enabl
 }
 
 function useLogDownload(
-    scope: ReturnType<typeof useWorkflowScope>,
-    workflowId: string,
+    scope: WorkflowScope,
     jobId: string,
     searchQuery: string,
     streamFilter: string,
     searchParams: string,
 ) {
     const download = useMutation({
-        mutationFn: async ({ filename, format }: DownloadLogsOptions) => {
+        mutationFn: async ({ filename, format, scope, jobId, searchQuery, streamFilter, searchParams }: DownloadLogsOptions & {
+            scope: WorkflowScope
+            jobId: string
+            searchQuery: string
+            streamFilter: string
+            searchParams: string
+        }) => {
             scope.requireCurrent()
-            const url = apiEndpoints.workflows.jobs.rawLogs(workflowId, jobId)
+            const url = apiEndpoints.workflows.jobs.rawLogs(scope.id, jobId)
             const response = await fetchApi(withQuery(url, searchParams), "failed to download logs", {
                 signal: scope.signal(),
             })
             const blob = await readLogDownload(response, {
                 format,
                 id: jobId,
-                workflow_id: workflowId,
+                workflow_id: scope.id,
                 filters: { q: searchQuery, stream: streamFilter || "all" },
             }, logDownloadLimitBytes)
             scope.requireCurrent()
             saveLogDownload(blob, getDownloadFilename(filename, format))
         },
-        onSuccess: () => {
+        onSuccess: (_, { scope }) => {
             if (scope.isCurrent()) toast.success("Logs downloaded successfully")
         },
-        onError: (error) => {
+        onError: (error, { scope }) => {
             if (scope.isCurrent()) toast.error(error.message)
         },
     })
@@ -274,7 +301,7 @@ function useLogDownload(
         isPending: download.isPending,
         mutate: (options: DownloadLogsOptions, callbacks?: { onSuccess?: () => void }) => {
             if (!scope.isCurrent()) return
-            download.mutate(options, {
+            download.mutate({ ...options, scope, jobId, searchQuery, streamFilter, searchParams }, {
                 onSuccess: () => { if (scope.isCurrent()) callbacks?.onSuccess?.() },
             })
         },

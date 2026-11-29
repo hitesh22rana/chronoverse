@@ -19,11 +19,9 @@ export function useJobDetails(routeWorkflowId: string, routeJobId: string) {
     const scope = useWorkflowScope(workflowId)
     const getJobDetailsQuery = useQuery<Job, Error>({
         queryKey: scope.queryKey(queryKeys.job.detail(workflowId, jobId)),
-        queryFn: ({ signal }) => {
-            scope.requireCurrent()
-            return fetchApiJson<Job>(apiEndpoints.workflows.jobs.detail(workflowId, jobId), "failed to fetch job details", { signal })
-        },
-        enabled: scope.available,
+        queryFn: ({ signal }) => scope.read(signal, () =>
+            fetchApiJson<Job>(apiEndpoints.workflows.jobs.detail(workflowId, jobId), "failed to fetch job details", { signal })),
+        enabled: scope.readable,
         refetchInterval: (query) => {
             const status = query.state.data?.status
             return status && refetchableJobStatus.includes(status)
@@ -42,6 +40,6 @@ export function useJobDetails(routeWorkflowId: string, routeJobId: string) {
         isWorkflowAvailable: scope.available,
         isLoading: getJobDetailsQuery.isLoading,
         error: getJobDetailsQuery.error,
-        refetch: () => scope.isCurrent() ? getJobDetailsQuery.refetch() : undefined,
+        refetch: () => scope.canRead() ? getJobDetailsQuery.refetch() : undefined,
     }
 }

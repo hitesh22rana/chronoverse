@@ -2,6 +2,8 @@
 
 import {
     useEffect,
+    useEffectEvent,
+    useLayoutEffect,
     useRef,
     useState,
     useTransition,
@@ -397,6 +399,7 @@ export function LogsViewer({
 
     const renderLogRow = (index: number) => (
         <LogRow
+            key={logs[index]?.event_id}
             index={index}
             model={{
                 logs,
@@ -756,8 +759,8 @@ function useLogSelection({
     const lastScrolledSelectionRef = useRef("")
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
-    const [lineSelection, setLineSelection] = useState<LogLineSelection | null>(null)
     const selectionAnchorRef = useRef<number | null>(null)
+    const { lineSelection, setLineSelection } = useStableLogSelection(datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`)
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
     const selectionKey = `${datasetKey}${selectionFragment}`
@@ -780,23 +783,6 @@ function useLogSelection({
     const handleRenderedRangeChanged = (range: ListRange) => {
         correctRenderedSelection(range, pendingScrollSelectionRef, lastScrolledSelectionRef, virtuosoRef)
     }
-
-    useEffect(() => {
-        const syncSelectionFromFragment = () => {
-            const selection = parseLogLineSelection(window.location.hash)
-            setLineSelection(selection)
-            selectionAnchorRef.current = selection?.start ?? null
-        }
-
-        syncSelectionFromFragment()
-        window.addEventListener("hashchange", syncSelectionFromFragment)
-        window.addEventListener("popstate", syncSelectionFromFragment)
-
-        return () => {
-            window.removeEventListener("hashchange", syncSelectionFromFragment)
-            window.removeEventListener("popstate", syncSelectionFromFragment)
-        }
-    }, [workflowId, jobId])
 
     useEffect(() => {
         if (!lineSelection || isLogsLoading || isWorkflowLoading || logsError) {
@@ -859,6 +845,76 @@ function useLogSelection({
     }, [isSelectionUnavailable, lineSelection, selectionKey])
 
     return { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged }
+}
+
+type SelectedLogRows = {
+    range: LogLineSelection
+    dataset: string
+    eventIds: string[]
+}
+
+function useStableLogSelection(
+    dataset: string,
+    logs: JobLog[],
+    selectionAnchorRef: React.RefObject<number | null>,
+    logIdentity: string,
+) {
+    const [selected, setSelected] = useState<SelectedLogRows | null>(null)
+    const [expired, setExpired] = useState<LogLineSelection | null>(null)
+    let lineSelection = selected?.range ?? null
+
+    function snapshot(range: LogLineSelection): SelectedLogRows {
+        const eventIds = logs.slice(range.start - 1, range.end).map((log) => log.event_id)
+        return { range, dataset, eventIds }
+    }
+
+    const selectFromFragment = useEffectEvent(() => {
+        const range = parseLogLineSelection(window.location.hash)
+        setSelected(range ? snapshot(range) : null)
+        selectionAnchorRef.current = range?.start ?? null
+    })
+
+    useEffect(() => {
+        const sync = () => selectFromFragment()
+        sync()
+        window.addEventListener("hashchange", sync)
+        window.addEventListener("popstate", sync)
+        return () => {
+            window.removeEventListener("hashchange", sync)
+            window.removeEventListener("popstate", sync)
+        }
+    }, [logIdentity])
+
+    if (selected) {
+        const { range, eventIds } = selected
+        const startIndex = range.start - 1
+        if (selected.dataset !== dataset) {
+            setSelected(snapshot(range))
+        } else if (eventIds.some((id, index) => logs[startIndex + index]?.event_id !== id)) {
+            lineSelection = null
+            setSelected(null)
+            setExpired(range)
+        } else if (startIndex + eventIds.length < Math.min(range.end, logs.length)) {
+            // Deep links can resolve across multiple pages.
+            setSelected(snapshot(range))
+        }
+    }
+
+    useLayoutEffect(() => {
+        if (!expired) return
+        selectionAnchorRef.current = null
+        const selection = parseLogLineSelection(window.location.hash)
+        if (selection?.start === expired.start && selection.end === expired.end) {
+            const url = new URL(window.location.href)
+            url.hash = ""
+            window.history.replaceState(window.history.state, "", url)
+        }
+    }, [selectionAnchorRef, expired])
+
+    return {
+        lineSelection,
+        setLineSelection: (range: LogLineSelection | null) => setSelected(range ? snapshot(range) : null),
+    }
 }
 
 function correctRenderedSelection(

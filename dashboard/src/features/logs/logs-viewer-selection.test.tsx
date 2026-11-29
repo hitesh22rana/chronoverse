@@ -1274,3 +1274,37 @@ it("refreshes the active search from the log viewer control", async () => {
     expect(screen.queryByText("hit 40")).toBeNull()
     expect(mocks.fetchApiJson.mock.calls.at(-1)?.[0]).toBe("/workflows/w1/jobs/j1/logs/search?q=timeout&stream=stderr")
 })
+
+it.each([
+    [true, false],
+    [false, false],
+    [true, true],
+])("keeps selection and copy tied to the same events after refresh (shifted=%s, address changed=%s)", async (shifted, addressChanged) => {
+    const user = userEvent.setup()
+    renderViewer()
+    await loadedLines(20)
+    await clickLine(2)
+    await clickLine(3, true)
+    expect(fragment()).toBe("#L2-L3")
+
+    const refresh = Promise.withResolvers<typeof newerPage>()
+    mocks.fetchApiJson.mockReturnValueOnce(refresh.promise)
+    await user.click(screen.getByRole("button", { name: "Refresh logs" }))
+    if (addressChanged) window.history.replaceState(window.history.state, "", "#details")
+    await act(async () => {
+        refresh.resolve({
+            ...newerPage,
+            logs: shifted
+                ? [log(41, "refreshed"), ...newerPage.logs.slice(0, -1)]
+                : [...newerPage.logs.slice(0, -1), log(21, "refreshed")],
+        })
+    })
+    expect(await screen.findByText(shifted ? "refreshed 41" : "refreshed 21")).toBeTruthy()
+
+    expect(fragment()).toBe(addressChanged ? "#details" : shifted ? "" : "#L2-L3")
+    expect(isSelected(2)).toBe(!shifted)
+    expect(isSelected(3)).toBe(!shifted)
+    await user.click(row(2).querySelector('button[aria-label="Line options"]') as HTMLButtonElement)
+    await user.click(await screen.findByRole("menuitem", { name: shifted ? "Copy line" : /Copy lines/ }))
+    expect(await navigator.clipboard.readText()).toBe(shifted ? "retained 40" : "retained 39\nretained 38")
+})

@@ -765,7 +765,8 @@ function useLogSelection({
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | null>(null)
     const { lineSelection, setLineSelection } = useStableLogSelection(
-        pathname, datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`, isLogReadPending || isWorkflowLoading,
+        pathname, datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
+        !isLogReadPending && !isWorkflowLoading && !logsError,
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
@@ -869,7 +870,7 @@ function useStableLogSelection(
     logs: JobLog[],
     selectionAnchorRef: React.RefObject<number | null>,
     logIdentity: string,
-    awaitingFreshLogs: boolean,
+    canResolvePermalink: boolean,
 ) {
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [expired, setExpired] = useState<LogLineSelection | null>(null)
@@ -907,7 +908,7 @@ function useStableLogSelection(
         const { range, eventIds } = current
         const startIndex = range.start - 1
         if (!eventIds) {
-            if (!awaitingFreshLogs) setSelected(snapshot(range))
+            if (canResolvePermalink) setSelected(snapshot(range))
         } else if (eventIds.some((id, index) => logs[startIndex + index]?.event_id !== id)) {
             lineSelection = null
             setSelected(null)

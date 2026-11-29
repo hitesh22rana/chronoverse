@@ -1310,7 +1310,7 @@ it.each([
     expect(await navigator.clipboard.readText()).toBe(shifted ? "retained 40" : "retained 39\nretained 38")
 })
 
-it.each(["mount", "offline mount", "Back to a cached filter"])(
+it.each(["mount", "offline mount", "Back to a cached filter", "failed refresh and manual retry"])(
     "resolves a reopened permalink against refreshed logs after %s",
     async (navigation) => {
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -1322,10 +1322,13 @@ it.each(["mount", "offline mount", "Back to a cached filter"])(
             : queryKeys.job.logs("w1", "j1", "COMPLETED")
         client.setQueryData(key, { pages: [cachedPage], pageParams: [null] })
         const refresh = Promise.withResolvers<typeof cachedPage>()
+        const readLogs = vi.fn().mockReturnValue(refresh.promise)
+        const failsFirst = navigation === "failed refresh and manual retry"
+        if (failsFirst) readLogs.mockRejectedValueOnce(new Error("log refresh failed"))
         const logUrl = back ? "/workflows/w1/jobs/j1/logs/search?q=timeout&stream=stderr"
             : "/workflows/w1/jobs/j1/logs"
         mocks.fetchApiJson.mockImplementation(async (url: string) => {
-            if (url === logUrl) return refresh.promise
+            if (url === logUrl) return readLogs()
             if (url.endsWith("/logs")) return newerPage
             return workflow
         })
@@ -1346,7 +1349,14 @@ it.each(["mount", "offline mount", "Back to a cached filter"])(
             }
 
             await screen.findByText(back ? "hit 39" : "retained 39")
-            const selectedWhileWaiting = isSelected(2)
+            if (failsFirst) {
+                await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("log refresh failed"))
+            }
+            const selectedWhileWaiting = row(2)?.hasAttribute("data-selected") ?? false
+            if (failsFirst) {
+                await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+                await waitFor(() => expect(readLogs).toHaveBeenCalledTimes(2))
+            }
             if (offline) {
                 expect(mocks.fetchApiJson.mock.calls.some(([url]) => url === logUrl)).toBe(false)
                 act(() => onlineManager.setOnline(true))

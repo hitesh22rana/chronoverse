@@ -23,6 +23,10 @@ Build hashes prevent repeated image and execution preparation when the effective
 
 Termination stops future scheduling and coordinates active state changes. Deletion requires a terminated workflow with no incompatible active work. These checks are deliberate preconditions, not best-effort cleanup.
 
+The dashboard gives the delete request, including any CSRF lookup, ten seconds.
+If it times out, the dashboard makes a separate check with its own ten-second
+budget. The workflow may still be deleted after either deadline.
+
 The dashboard keeps one delete attempt in progress per workflow in the current
 tab session, even if you switch away from Details and return. If the outcome is
 uncertain, it checks whether the workflow is still accessible. A denied or

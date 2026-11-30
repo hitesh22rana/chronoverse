@@ -347,6 +347,37 @@ it("verifies an ambiguous delete when AbortSignal.any is unavailable", async () 
     }
 })
 
+it("releases the shared delete guard after a stalled write and verification", async () => {
+    const started = Promise.withResolvers<AbortSignal>()
+    mocks.fetchApi.mockImplementationOnce((_url, _message, { signal }: RequestInit) =>
+        new Promise((_resolve, reject) => {
+            signal!.addEventListener("abort", () => reject(signal!.reason), { once: true })
+            started.resolve(signal!)
+        }),
+    ).mockResolvedValueOnce(new Response("{}"))
+    const { result } = renderUseWorkflowDetails()
+    await waitFor(() => expect(result.current.workflow).toBeTruthy())
+    vi.useFakeTimers()
+    try {
+        act(() => result.current.deleteWorkflow())
+        const signal = await started.promise
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_010) })
+        expect(signal.reason?.name).toBe("TimeoutError")
+        expect(mocks.fetchApi.mock.calls[1][2].method).toBeUndefined()
+        expect(mocks.toast.error).toHaveBeenCalledWith("The workflow was still present when checked. The delete outcome is unconfirmed.")
+        expect(result.current.isDeleting).toBe(false)
+        mocks.fetchApi.mockResolvedValueOnce(new Response(null, { status: 204 }))
+        await act(async () => {
+            result.current.deleteWorkflow()
+            await vi.advanceTimersByTimeAsync(1)
+        })
+        expect(mocks.fetchApi.mock.calls[2][2].method).toBe("DELETE")
+        expect(mocks.toast.success).toHaveBeenCalledWith("workflow deleted successfully")
+    } finally {
+        vi.useRealTimers()
+    }
+})
+
 it("limits a stalled delete verification to its request budget", async () => {
     const started = Promise.withResolvers<AbortSignal>()
     mocks.fetchApi.mockRejectedValueOnce(new TypeError("lost DELETE response"))

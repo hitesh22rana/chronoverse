@@ -15,22 +15,28 @@ function statusOf(error: unknown) {
     return error instanceof Error && "status" in error ? Number(error.status) : undefined
 }
 
-async function checkWorkflowAfterDelete(url: string, signal: AbortSignal) {
+async function requestWithinDeleteBudget(signal: AbortSignal, request: (_signal: AbortSignal) => Promise<Response>) {
     const controller = new AbortController()
     const abort = () => controller.abort(signal.reason)
     signal.addEventListener("abort", abort, { once: true })
-    const timeout = setTimeout(() => controller.abort(new DOMException("Verification timed out", "TimeoutError")), 10_000)
+    const timeout = setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), 10_000)
     try {
-        await fetchApi(url, "failed to verify workflow", { signal: controller.signal })
+        return await request(controller.signal)
+    } finally {
+        clearTimeout(timeout)
+        signal.removeEventListener("abort", abort)
+    }
+}
+
+async function checkWorkflowAfterDelete(url: string, signal: AbortSignal) {
+    try {
+        await requestWithinDeleteBudget(signal, (signal) => fetchApi(url, "failed to verify workflow", { signal }))
         return "available"
     } catch (error) {
         const status = statusOf(error)
         // The scoped GET also returns 404 for workflows owned by another account.
         if (status === 401 || status === 403 || status === 404) return "unavailable"
         return "unknown"
-    } finally {
-        clearTimeout(timeout)
-        signal.removeEventListener("abort", abort)
     }
 }
 
@@ -55,7 +61,9 @@ export function useDeleteWorkflow(scope: WorkflowScope) {
         mutationKey,
         mutationFn: async (scope: WorkflowScope) => {
             scope.requireCurrent()
-            await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to delete workflow", { method: "DELETE", signal: scope.signal() })
+            await requestWithinDeleteBudget(scope.signal(), (signal) =>
+                fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to delete workflow", { method: "DELETE", signal }),
+            )
         },
         onSuccess: (_, scope) => {
             if (!scope.isCurrent()) return
@@ -95,6 +103,6 @@ export function useDeleteWorkflow(scope: WorkflowScope) {
 }
 
 function shouldVerifyDeletion(error: Error, status: number | undefined) {
-    return error instanceof TypeError || status === 401 || status === 403 || status === 404 ||
+    return error instanceof TypeError || error.name === "TimeoutError" || status === 401 || status === 403 || status === 404 ||
         status === 408 || (status !== undefined && status >= 500)
 }

@@ -76,7 +76,7 @@ const stepHeading = () => screen.getByRole("heading", { level: 3 })
 const shownNow = (field: HTMLElement) => expect(field.closest("[hidden]")).toBeNull()
 const shownLater = (field: HTMLElement) => expect(field.closest("[hidden]")).not.toBeNull()
 
-/** Applies a value the way a keystroke would, so zod's onChange mode runs. */
+/** Applies a value through the input's change handler to exercise validation. */
 const type = (field: HTMLInputElement, value: string) =>
     act(() => {
         fireEvent.change(field, { target: { value } })

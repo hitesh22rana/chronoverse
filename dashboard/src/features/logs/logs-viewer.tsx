@@ -772,14 +772,16 @@ function useLogSelection({
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | string | null>(null)
-    const { lineSelection, pendingPageSelection, setLineSelection } = useStableLogSelection(
+    const { lineSelection, pendingPageSelection, scrollRange, setLineSelection } = useStableLogSelection(
         datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
         hasSuccessfulLogRead && !isLogReadPending, Boolean(hasNextPage), liveRead,
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
     const selectionKey = `${datasetKey}${selectionFragment}`
-    const scrollSelectionKey = `${jobStatus}:${selectionKey}`
+    const scrollSelectionKey = `${jobStatus}:${datasetKey}${scrollRange ? formatLogLineSelection(scrollRange) : ""}`
+    const scrollTargetKey = `${scrollSelectionKey}:${selectionFragment}`
+    const fetchSelectionPage = useEffectEvent(() => { void fetchNextPage() })
     const selectionToResolve = lineSelection ?? pendingPageSelection
     const isSelectionUnavailable = Boolean(
         lineSelection &&
@@ -793,8 +795,9 @@ function useLogSelection({
 
     useLayoutEffect(() => {
         lastScrolledSelectionRef.current = ""
-        return () => { pendingScrollSelectionRef.current = null }
     }, [scrollSelectionKey])
+
+    useLayoutEffect(() => () => { pendingScrollSelectionRef.current = null }, [scrollTargetKey])
 
     const handleScrollerRef = useCallback((scroller: HTMLElement | Window | null) => {
         if (scroller) return
@@ -812,7 +815,7 @@ function useLogSelection({
         }
 
         if (logs.length >= selectionToResolve.end) {
-            if (lastScrolledSelectionRef.current !== scrollSelectionKey) {
+            if (lastScrolledSelectionRef.current !== scrollSelectionKey && pendingScrollSelectionRef.current === null) {
                 const targetIndex = selectionToResolve.start - 1
                 const target = { key: scrollSelectionKey, index: targetIndex, correcting: false }
                 pendingScrollSelectionRef.current = target
@@ -828,10 +831,9 @@ function useLogSelection({
         }
 
         if (shouldFetchMoreLogsForSelection(selectionToResolve, logs.length, Boolean(hasNextPage))) {
-            void fetchNextPage()
+            fetchSelectionPage()
         }
     }, [
-        fetchNextPage,
         hasNextPage,
         isLogReadPending,
         isLogsLoading,
@@ -861,6 +863,7 @@ function useLogSelection({
 
 type SelectedLogRows = {
     range: LogLineSelection
+    scrollRange: LogLineSelection
     dataset: string
     eventIds: string[] | null
     liveRead: ReturnType<typeof useJobLogs>["liveRead"]
@@ -886,6 +889,13 @@ function moveLiveLogSelection(logs: JobLog[], current: SelectedLogRows, eventIds
     }
 }
 
+function isLiveReadUnchanged(previous: SelectedLogRows["liveRead"], next: SelectedLogRows["liveRead"]) {
+    if (next === null) return false
+    if (next === previous) return true
+    return Boolean(previous && next && previous.length < next.length &&
+        previous.every((page, index) => page === next[index]))
+}
+
 function compareSelectedLogEvents(
     logs: JobLog[],
     current: SelectedLogRows,
@@ -898,15 +908,15 @@ function compareSelectedLogEvents(
         if (!canResolveSelection) return "matched"
         return hasNextPage && logs.length < range.end ? "pending" : "snapshot"
     }
-    const sameLiveRead = liveRead !== null && current.liveRead === liveRead
+    const sameLiveRead = isLiveReadUnchanged(current.liveRead, liveRead)
     const startIndex = range.start - 1
     for (const [offset, id] of eventIds.entries()) {
         const log = logs[startIndex + offset]
         if (!log) return hasNextPage ? "pending" : "changed"
-        if (log.event_id !== id) return sameLiveRead ? moveLiveLogSelection(logs, current, eventIds) : "changed"
+        if (log.event_id !== id) return sameLiveRead ? { ...moveLiveLogSelection(logs, current, eventIds), liveRead } : "changed"
     }
-    if (canResolveSelection && !sameLiveRead &&
-        (current.liveRead !== liveRead || startIndex + eventIds.length < Math.min(range.end, logs.length))) {
+    if (canResolveSelection &&
+        (current.liveRead !== liveRead || (!sameLiveRead && startIndex + eventIds.length < Math.min(range.end, logs.length)))) {
         return "snapshot"
     }
     return "matched"
@@ -927,9 +937,9 @@ function useStableLogSelection(
     let lineSelection = current?.eventIds ? current.range : null
     let pendingPageSelection: LogLineSelection | null = null
 
-    function snapshot(range: LogLineSelection): SelectedLogRows {
+    function snapshot(range: LogLineSelection, scrollRange = range): SelectedLogRows {
         const eventIds = logs.slice(range.start - 1, range.end).map((log) => log.event_id)
-        return { range, dataset, eventIds, liveRead }
+        return { range, scrollRange, dataset, eventIds, liveRead }
     }
 
     const selectFromFragment = useEffectEvent(() => {
@@ -938,6 +948,7 @@ function useStableLogSelection(
         // History can move before Next commits the destination URL.
         setSelected(range && {
             range,
+            scrollRange: range,
             dataset: logDatasetKey(url.pathname, url.searchParams),
             eventIds: null,
             liveRead,
@@ -963,7 +974,7 @@ function useStableLogSelection(
             setSelected(comparison)
             setFragmentChange({ range, dataset, nextRange: comparison.range })
         } else if (comparison === "snapshot") {
-            setSelected(snapshot(range))
+            setSelected(snapshot(range, current.scrollRange))
         } else if (comparison !== "matched") {
             lineSelection = null
             if (canResolveSelection) {
@@ -992,6 +1003,7 @@ function useStableLogSelection(
     return {
         lineSelection,
         pendingPageSelection,
+        scrollRange: current?.scrollRange,
         setLineSelection: (range: LogLineSelection | null) => setSelected(range ? snapshot(range) : null),
     }
 }

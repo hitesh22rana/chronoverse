@@ -491,6 +491,73 @@ it("keeps a resolved deep link in place when the address re-delivers it", async 
     expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1)
 })
 
+it("completes an armed correction through an unrelated render", async () => {
+    window.history.replaceState(null, "", "#L8")
+    renderViewer()
+    await loadedLines(20)
+    await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 7, align: "start" }))
+    await act(async () => {
+        mocks.virtuosoProps?.rangeChanged({ startIndex: 0, endIndex: 19 })
+        fireEvent.focus(screen.getByPlaceholderText("Search logs... (Ctrl+F)"))
+    })
+    await flushFrame()
+    expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1)
+})
+
+it("preserves a completed scroll when live rows move the selected event", async () => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    window.history.replaceState(null, "", "#L4")
+    renderViewer("RUNNING")
+    await loadedLines(20)
+    await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1))
+    await rangeChanged(0, 19)
+    await waitFor(() => expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1))
+    await act(async () => {
+        (mocks.scrollIntoView.mock.calls[0][0] as { done: () => void }).done()
+    })
+    await act(async () => {
+        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "live")) }))
+    })
+    await screen.findByText("live 41")
+    expect(fragment()).toBe("#L5")
+    expect(isSelected(5)).toBe(true)
+    await flushFrame()
+    expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
+})
+
+it("remaps a live prepend batched with completion of older pagination", async () => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderViewer("RUNNING", client)
+    await loadedLines(20)
+    await clickLine(4)
+
+    const older = Promise.withResolvers<typeof olderPage>()
+    mocks.fetchApiJson.mockReturnValueOnce(older.promise)
+    await endReached()
+    await waitFor(() => expect(pageRequests()).toHaveLength(1))
+    const settled = Promise.withResolvers<void>()
+    const unsubscribe = client.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "success" && event.query.queryKey[0] === "job-logs") {
+            source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "live")) }))
+            settled.resolve()
+        }
+    })
+    try {
+        await act(async () => {
+            older.resolve(olderPage)
+            await settled.promise
+        })
+    } finally {
+        unsubscribe()
+    }
+    await loadedLines(41)
+    expect(fragment()).toBe("#L5")
+    expect(isSelected(5)).toBe(true)
+})
+
 it("drops a rendered-range correction whose selection was replaced first", async () => {
     window.location.hash = "#L30"
 

@@ -1680,7 +1680,7 @@ it("restores a permalink when history changes the pathname spelling before Next 
     await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start" }))
 })
 
-it.each(["pending", "before arrival", "after arrival"])("binds a live row only after a successful read sees it (%s)", async (completion) => {
+it.each(["pending", "before arrival", "before arrival in one render", "after arrival"])("binds a live row only after a successful read sees it (%s)", async (completion) => {
     const source = new class extends EventTarget { close() {} }()
     vi.stubGlobal("EventSource", vi.fn(function () { return source }))
     const first = { ...newerPage, cursor: undefined }
@@ -1702,10 +1702,28 @@ it.each(["pending", "before arrival", "after arrival"])("binds a live row only a
         expect(client.getQueryData(key)).toBe(originalRead)
         await flushFrame()
     }
-    if (completion === "before arrival") await finishRefresh()
-    await act(async () => {
-        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(20, "live")) }))
-    })
+    const deliver = () => source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(20, "live")) }))
+    if (completion === "before arrival in one render") {
+        const delivered = Promise.withResolvers<void>()
+        const unsubscribe = client.getQueryCache().subscribe((event) => {
+            if (event.type === "updated" && event.action.type === "success" && event.query.queryKey[0] === "job-logs") {
+                deliver()
+                delivered.resolve()
+            }
+        })
+        try {
+            await act(async () => {
+                refresh.resolve(first)
+                await delivered.promise
+            })
+        } finally {
+            unsubscribe()
+        }
+        expect(client.getQueryData(key)).toBe(originalRead)
+    } else {
+        if (completion === "before arrival") await finishRefresh()
+        await act(async () => { deliver() })
+    }
     await screen.findByText("live 20")
     const bound = completion === "after arrival"
     if (bound) await finishRefresh()

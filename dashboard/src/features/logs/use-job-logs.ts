@@ -2,6 +2,7 @@
 
 import {
     useEffect,
+    useEffectEvent,
     useLayoutEffect,
     useRef,
     useState,
@@ -15,6 +16,7 @@ import {
     useInfiniteQuery,
     useMutation,
     useQueryClient,
+    type QueryClient,
     type QueryKey,
     type QueryState,
     type UseInfiniteQueryResult,
@@ -105,7 +107,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
     });
 
     const streaming = canFetch && isRunning && !getSearchQueryParams
-    const liveLogs = useLiveJobLogs(sseURL, scope.signal, streaming)
+    const liveLogs = useLiveJobLogs(sseURL, scope.signal, streaming, retainedKey)
 
     useEffect(() => {
         if (!scope.available) return
@@ -149,7 +151,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         hasSuccessfulLogRead: canFetch && activeQuery.isSuccess,
         liveRead: streaming ? pages : null,
         // A successful read advances this count even when all page objects are reused.
-        readCount: queryClient.getQueryState(activeKey)?.dataUpdateCount,
+        readCount: completedLogReads(queryClient, activeKey),
         hasNextPage: query.hasNextPage,
         searchQuery,
         updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },
@@ -244,7 +246,13 @@ function logAvailability(workflow: Workflow | undefined, jobStatus: string) {
     }
 }
 
-function useLiveJobLogs(sseURL: string, resourceSignal: () => AbortSignal, enabled: boolean) {
+function completedLogReads(client: QueryClient, key: QueryKey) {
+    return client.getQueryState(key)?.dataUpdateCount ?? 0
+}
+
+function useLiveJobLogs(sseURL: string, resourceSignal: () => AbortSignal, enabled: boolean, retainedKey: QueryKey) {
+    const client = useQueryClient()
+    const readCountAtArrival = useEffectEvent(() => completedLogReads(client, retainedKey))
     const [live, setLive] = useState<{ url: string, logs: JobLog[] } | null>(null)
 
     useEffect(() => {
@@ -255,9 +263,10 @@ function useLiveJobLogs(sseURL: string, resourceSignal: () => AbortSignal, enabl
         const signal = resourceSignal()
         if (signal.aborted) return
         const close = subscribeToJobLogs(sseURL, (log) => {
+            const received = { ...log, completedReadsAtArrival: readCountAtArrival() }
             setLive((existing) => ({
                 url: sseURL,
-                logs: mergeLiveLogs(existing?.url === sseURL ? existing.logs : [], [log]),
+                logs: mergeLiveLogs(existing?.url === sseURL ? existing.logs : [], [received]),
             }))
         })
         const retire = () => {

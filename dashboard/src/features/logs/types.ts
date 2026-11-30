@@ -1,6 +1,7 @@
 export type JobLog = {
     event_id: string
     highlightToken?: string
+    completedReadsAtArrival?: number
     timestamp: string
     message: string
     sequence_num: number

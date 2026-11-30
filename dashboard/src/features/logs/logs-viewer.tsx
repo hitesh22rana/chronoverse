@@ -869,7 +869,7 @@ type SelectedLogRows = {
     dataset: string
     eventIds: string[] | null
     liveRead: ReturnType<typeof useJobLogs>["liveRead"]
-    readCount: number | undefined
+    readCount: number
 }
 
 type LogFragmentChange = Pick<SelectedLogRows, "range" | "dataset"> & { nextRange: LogLineSelection | null }
@@ -928,6 +928,15 @@ function compareSelectedLogEvents(
     return "matched"
 }
 
+function selectedEventIds(rows: JobLog[], readCount: number, boundIds: string[] | null | undefined) {
+    const boundCount = boundIds === undefined ? rows.length : boundIds?.length ?? 0
+    // Keep the bound prefix and stop before rows received after the read.
+    const unconfirmed = rows.findIndex((log, index) =>
+        index >= boundCount && (log.completedReadsAtArrival ?? -1) >= readCount,
+    )
+    return rows.slice(0, unconfirmed === -1 ? rows.length : unconfirmed).map((log) => log.event_id)
+}
+
 function useStableLogSelection(
     dataset: string,
     logs: JobLog[],
@@ -944,8 +953,8 @@ function useStableLogSelection(
     let lineSelection = current?.eventIds ? current.range : null
     let pendingPageSelection: LogLineSelection | null = null
 
-    function snapshot(range: LogLineSelection, scrollRange = range): SelectedLogRows {
-        const eventIds = logs.slice(range.start - 1, range.end).map((log) => log.event_id)
+    function snapshot(range: LogLineSelection, scrollRange = range, boundIds?: string[] | null): SelectedLogRows {
+        const eventIds = selectedEventIds(logs.slice(range.start - 1, range.end), readCount, boundIds)
         return { range, scrollRange, dataset, eventIds, liveRead, readCount }
     }
 
@@ -982,7 +991,7 @@ function useStableLogSelection(
             setSelected(comparison)
             setFragmentChange({ range, dataset, nextRange: comparison.range })
         } else if (comparison === "snapshot") {
-            setSelected(snapshot(range, current.scrollRange))
+            setSelected(snapshot(range, current.scrollRange, current.eventIds))
         } else if (comparison !== "matched") {
             lineSelection = null
             if (canResolveSelection) {

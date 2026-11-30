@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("react", () => ({
     useEffect: (effect: () => void | (() => void)) => mocks.effects.push(effect),
+    useEffectEvent: (callback: () => unknown) => callback,
     useLayoutEffect: () => {},
     useRef: (initial: unknown) => ({ current: initial }),
     useState: (initial: unknown) => [initial, mocks.setLogs],
@@ -84,7 +85,7 @@ it("opens a credentialed native stream, normalizes logs, and cleans up", () => {
     expect(constructor).toHaveBeenCalledWith(expect.stringContaining("/events"), { withCredentials: true })
 
     source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log) }))
-    expect(mocks.setLogs.mock.calls[0][0](null).logs).toEqual([log])
+    expect(mocks.setLogs.mock.calls[0][0](null).logs).toEqual([{ ...log, completedReadsAtArrival: 0 }])
     source.dispatchEvent(new MessageEvent("log", { data: "invalid json" }))
     expect(mocks.setLogs).toHaveBeenCalledTimes(1)
 

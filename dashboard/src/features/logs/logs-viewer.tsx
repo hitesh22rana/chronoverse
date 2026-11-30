@@ -900,6 +900,12 @@ function isLiveReadUnchanged(previous: SelectedLogRows["liveRead"], next: Select
         previous.every((page, index) => page === next[index]))
 }
 
+function selectedPositionsMatchAtRead(logs: JobLog[], startIndex: number, eventIds: string[], readCount: number) {
+    // Live events received after the read can arrive in the same render as its result.
+    const logsAtRead = logs.filter((log) => (log.completedReadsAtArrival ?? -1) < readCount)
+    return eventIds.every((id, offset) => logsAtRead[startIndex + offset]?.event_id === id)
+}
+
 function compareSelectedLogEvents(
     logs: JobLog[],
     current: SelectedLogRows,
@@ -918,7 +924,11 @@ function compareSelectedLogEvents(
     for (const [offset, id] of eventIds.entries()) {
         const log = logs[startIndex + offset]
         if (!log) return hasNextPage ? "pending" : "changed"
-        if (log.event_id !== id) return sameLiveRead ? { ...moveLiveLogSelection(logs, current, eventIds), liveRead } : "changed"
+        if (log.event_id !== id) {
+            const canRemap = sameLiveRead ||
+                (liveRead !== null && selectedPositionsMatchAtRead(logs, startIndex, eventIds, readCount))
+            return canRemap ? { ...moveLiveLogSelection(logs, current, eventIds), liveRead } : "changed"
+        }
     }
     if (canResolveSelection &&
         (current.readCount !== readCount || current.liveRead !== liveRead ||

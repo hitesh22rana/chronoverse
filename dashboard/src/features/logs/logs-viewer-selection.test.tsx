@@ -526,37 +526,46 @@ it("preserves a completed scroll when live rows move the selected event", async 
     expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
 })
 
-it("remaps a live prepend batched with completion of older pagination", async () => {
-    const source = new class extends EventTarget { close() {} }()
-    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    renderViewer("RUNNING", client)
-    await loadedLines(20)
-    await clickLine(4)
+it.each(["older page", "refresh with unchanged positions", "refresh with shifted positions"])(
+    "checks a live prepend batched with %s",
+    async (read) => {
+        const source = new class extends EventTarget { close() {} }()
+        vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        renderViewer("RUNNING", client)
+        await loadedLines(20)
+        await clickLine(4)
 
-    const older = Promise.withResolvers<typeof olderPage>()
-    mocks.fetchApiJson.mockReturnValueOnce(older.promise)
-    await endReached()
-    await waitFor(() => expect(pageRequests()).toHaveLength(1))
-    const settled = Promise.withResolvers<void>()
-    const unsubscribe = client.getQueryCache().subscribe((event) => {
-        if (event.type === "updated" && event.action.type === "success" && event.query.queryKey[0] === "job-logs") {
-            source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "live")) }))
-            settled.resolve()
-        }
-    })
-    try {
-        await act(async () => {
-            older.resolve(olderPage)
-            await settled.promise
+        const isPage = read === "older page"
+        const shifted = read === "refresh with shifted positions"
+        const pending = Promise.withResolvers<typeof olderPage | typeof newerPage>()
+        mocks.fetchApiJson.mockReturnValueOnce(pending.promise)
+        if (isPage) await endReached()
+        else await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+        await waitFor(() => expect(mocks.fetchApiJson.mock.calls.filter(([url]) => url.includes("/logs"))).toHaveLength(2))
+        const settled = Promise.withResolvers<void>()
+        const unsubscribe = client.getQueryCache().subscribe((event) => {
+            if (event.type === "updated" && event.action.type === "success" && event.query.queryKey[0] === "job-logs") {
+                source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "live")) }))
+                settled.resolve()
+            }
         })
-    } finally {
-        unsubscribe()
-    }
-    await loadedLines(41)
-    expect(fragment()).toBe("#L5")
-    expect(isSelected(5)).toBe(true)
-})
+        try {
+            await act(async () => {
+                pending.resolve(isPage ? olderPage : {
+                    ...newerPage,
+                    logs: shifted ? [log(42, "indexed"), ...newerPage.logs] : [...newerPage.logs, log(20, "indexed")],
+                })
+                await settled.promise
+            })
+        } finally {
+            unsubscribe()
+        }
+        await loadedLines(isPage ? 41 : 22)
+        expect(fragment()).toBe(shifted ? "" : "#L5")
+        expect(isSelected(5)).toBe(!shifted)
+    },
+)
 
 it("drops a rendered-range correction whose selection was replaced first", async () => {
     window.location.hash = "#L30"

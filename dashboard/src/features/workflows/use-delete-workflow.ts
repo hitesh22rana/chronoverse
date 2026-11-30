@@ -59,6 +59,8 @@ export function useDeleteWorkflow(scope: WorkflowScope) {
     const isDeleting = useIsMutating(pending) > 0
     const mutation = useMutation({
         mutationKey,
+        networkMode: "always",
+        retry: false,
         mutationFn: async (scope: WorkflowScope) => {
             scope.requireCurrent()
             await requestWithinDeleteBudget(scope.signal(), (signal) =>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Rejected mutations preserve the cache and location through the real query lifecycle.
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
@@ -344,6 +344,26 @@ it("verifies an ambiguous delete when AbortSignal.any is unavailable", async () 
         expect(mocks.fetchApi.mock.calls[1][2].signal.aborted).toBe(false)
     } finally {
         if (any) Object.defineProperty(AbortSignal, "any", any)
+    }
+})
+
+it("does not defer an offline delete until reconnection", async () => {
+    const { result } = renderUseWorkflowDetails()
+    await waitFor(() => expect(result.current.workflow).toBeTruthy())
+    mocks.fetchApi.mockRejectedValueOnce(new TypeError("offline"))
+        .mockRejectedValueOnce(new TypeError("offline"))
+    onlineManager.setOnline(false)
+    try {
+        act(() => result.current.deleteWorkflow())
+        await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("Could not confirm whether the workflow was deleted"))
+        expect(result.current.isDeleting).toBe(false)
+        expect(mocks.fetchApi.mock.calls.map((call) => call[2].method)).toEqual(["DELETE", undefined])
+
+        await act(async () => { onlineManager.setOnline(true) })
+        expect(mocks.fetchApi).toHaveBeenCalledTimes(2)
+        expect(result.current.isWorkflowAvailable).toBe(true)
+    } finally {
+        onlineManager.setOnline(true)
     }
 })
 

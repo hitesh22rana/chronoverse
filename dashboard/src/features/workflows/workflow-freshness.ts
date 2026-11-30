@@ -81,6 +81,7 @@ export function useWorkflowRetirement() {
 }
 
 export function useWorkflowScope(id: string) {
+    const client = useQueryClient()
     const { state, retired, isSessionCurrent } = useWorkflowRetirement()
     const revision = state.revision(id)
     const sameScope = useCallback(() => isSessionCurrent() && Boolean(id) && revision === state.revision(id),
@@ -96,11 +97,14 @@ export function useWorkflowScope(id: string) {
         readable: Boolean(id) && retired.get(id) !== true,
         canRead,
         isSessionCurrent,
-        async read<T>(signal: AbortSignal, fetch: () => Promise<T>) {
+        async read<T>(key: readonly unknown[], signal: AbortSignal, fetch: () => Promise<T>) {
             if (!canRead()) throw new DOMException("Workflow is unavailable", "AbortError")
             const result = await fetch()
             if (signal.aborted || !canRead()) throw new DOMException("Workflow is unavailable", "AbortError")
-            state.restore([id])
+            if (state.snapshot().get(id) === false) {
+                client.setQueryData(key, result)
+                state.restore([id])
+            }
             return result
         },
         isCurrent,

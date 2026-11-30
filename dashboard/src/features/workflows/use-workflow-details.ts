@@ -27,10 +27,11 @@ export function useWorkflowDetails(
     const workflowId = routeWorkflowId.toLowerCase()
     const queryClient = useQueryClient()
     const scope = useWorkflowScope(workflowId)
+    const detailKey = queryKeys.workflow.detail(workflowId)
 
     const getWorkflowQuery = useQuery<Workflow, Error>({
-        queryKey: scope.queryKey(queryKeys.workflow.detail(workflowId)),
-        queryFn: ({ signal }) => scope.read(signal, () =>
+        queryKey: scope.queryKey(detailKey),
+        queryFn: ({ signal }) => scope.read(detailKey, signal, () =>
             fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal })),
         enabled: scope.readable,
         refetchInterval: (query) => {

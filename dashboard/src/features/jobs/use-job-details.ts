@@ -17,9 +17,10 @@ export function useJobDetails(routeWorkflowId: string, routeJobId: string) {
     const workflowId = routeWorkflowId.toLowerCase()
     const jobId = routeJobId.toLowerCase()
     const scope = useWorkflowScope(workflowId)
+    const detailKey = queryKeys.job.detail(workflowId, jobId)
     const getJobDetailsQuery = useQuery<Job, Error>({
-        queryKey: scope.queryKey(queryKeys.job.detail(workflowId, jobId)),
-        queryFn: ({ signal }) => scope.read(signal, () =>
+        queryKey: scope.queryKey(detailKey),
+        queryFn: ({ signal }) => scope.read(detailKey, signal, () =>
             fetchApiJson<Job>(apiEndpoints.workflows.jobs.detail(workflowId, jobId), "failed to fetch job details", { signal })),
         enabled: scope.readable,
         refetchInterval: (query) => {

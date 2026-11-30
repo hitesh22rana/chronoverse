@@ -335,6 +335,7 @@ export function LogsViewer({
         isLogReadPending,
         hasSuccessfulLogRead,
         liveRead,
+        readCount,
         hasNextPage,
         downloadLogsMutation,
         isDownloadLogsMutationLoading,
@@ -353,7 +354,7 @@ export function LogsViewer({
     const datasetKey = logDatasetKey(pathname, searchParams)
     const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged, handleScrollerRef } = useLogSelection({
         workflowId, jobId, jobStatus, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
-        isFetchingNextPage, isLogReadPending, hasSuccessfulLogRead, liveRead, hasNextPage, fetchNextPage, virtuosoRef,
+        isFetchingNextPage, isLogReadPending, hasSuccessfulLogRead, liveRead, readCount, hasNextPage, fetchNextPage, virtuosoRef,
     })
 
     const {
@@ -741,7 +742,7 @@ function LogResults({ model }: { model: any }) {
     )
 }
 
-type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isLogReadPending" | "hasSuccessfulLogRead" | "liveRead" | "hasNextPage" | "fetchNextPage"> & {
+type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isLogReadPending" | "hasSuccessfulLogRead" | "liveRead" | "readCount" | "hasNextPage" | "fetchNextPage"> & {
     workflowId: string
     jobId: string
     jobStatus: string
@@ -764,6 +765,7 @@ function useLogSelection({
     isLogReadPending,
     hasSuccessfulLogRead,
     liveRead,
+    readCount,
     hasNextPage,
     fetchNextPage,
     virtuosoRef,
@@ -774,7 +776,7 @@ function useLogSelection({
     const selectionAnchorRef = useRef<number | string | null>(null)
     const { lineSelection, pendingPageSelection, scrollRange, setLineSelection } = useStableLogSelection(
         datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
-        hasSuccessfulLogRead && !isLogReadPending, Boolean(hasNextPage), liveRead,
+        hasSuccessfulLogRead && !isLogReadPending, Boolean(hasNextPage), liveRead, readCount,
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
@@ -867,6 +869,7 @@ type SelectedLogRows = {
     dataset: string
     eventIds: string[] | null
     liveRead: ReturnType<typeof useJobLogs>["liveRead"]
+    readCount: number | undefined
 }
 
 type LogFragmentChange = Pick<SelectedLogRows, "range" | "dataset"> & { nextRange: LogLineSelection | null }
@@ -892,6 +895,7 @@ function moveLiveLogSelection(logs: JobLog[], current: SelectedLogRows, eventIds
 function isLiveReadUnchanged(previous: SelectedLogRows["liveRead"], next: SelectedLogRows["liveRead"]) {
     if (next === null) return false
     if (next === previous) return true
+    // TanStack Query preserves unchanged page objects when older pagination appends.
     return Boolean(previous && next && previous.length < next.length &&
         previous.every((page, index) => page === next[index]))
 }
@@ -902,6 +906,7 @@ function compareSelectedLogEvents(
     hasNextPage: boolean,
     canResolveSelection: boolean,
     liveRead: SelectedLogRows["liveRead"],
+    readCount: SelectedLogRows["readCount"],
 ) {
     const { range, eventIds } = current
     if (!eventIds) {
@@ -916,7 +921,8 @@ function compareSelectedLogEvents(
         if (log.event_id !== id) return sameLiveRead ? { ...moveLiveLogSelection(logs, current, eventIds), liveRead } : "changed"
     }
     if (canResolveSelection &&
-        (current.liveRead !== liveRead || (!sameLiveRead && startIndex + eventIds.length < Math.min(range.end, logs.length)))) {
+        (current.readCount !== readCount || current.liveRead !== liveRead ||
+            (!sameLiveRead && startIndex + eventIds.length < Math.min(range.end, logs.length)))) {
         return "snapshot"
     }
     return "matched"
@@ -929,7 +935,8 @@ function useStableLogSelection(
     logIdentity: string,
     canResolveSelection: boolean,
     hasNextPage: boolean,
-    liveRead: ReturnType<typeof useJobLogs>["liveRead"],
+    liveRead: SelectedLogRows["liveRead"],
+    readCount: SelectedLogRows["readCount"],
 ) {
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [fragmentChange, setFragmentChange] = useState<LogFragmentChange | null>(null)
@@ -939,7 +946,7 @@ function useStableLogSelection(
 
     function snapshot(range: LogLineSelection, scrollRange = range): SelectedLogRows {
         const eventIds = logs.slice(range.start - 1, range.end).map((log) => log.event_id)
-        return { range, scrollRange, dataset, eventIds, liveRead }
+        return { range, scrollRange, dataset, eventIds, liveRead, readCount }
     }
 
     const selectFromFragment = useEffectEvent(() => {
@@ -952,6 +959,7 @@ function useStableLogSelection(
             dataset: logDatasetKey(url.pathname, url.searchParams),
             eventIds: null,
             liveRead,
+            readCount,
         })
         selectionAnchorRef.current = range?.start ?? null
     })
@@ -969,7 +977,7 @@ function useStableLogSelection(
 
     if (current) {
         const { range } = current
-        const comparison = compareSelectedLogEvents(logs, current, hasNextPage, canResolveSelection, liveRead)
+        const comparison = compareSelectedLogEvents(logs, current, hasNextPage, canResolveSelection, liveRead, readCount)
         if (typeof comparison === "object") {
             setSelected(comparison)
             setFragmentChange({ range, dataset, nextRange: comparison.range })

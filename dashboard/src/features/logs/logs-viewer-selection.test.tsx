@@ -1680,32 +1680,44 @@ it("restores a permalink when history changes the pathname spelling before Next 
     await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start" }))
 })
 
-it("leaves a live row unbound if it fills an exhausted range during refresh", async () => {
+it.each(["pending", "before arrival", "after arrival"])("binds a live row only after a successful read sees it (%s)", async (completion) => {
     const source = new class extends EventTarget { close() {} }()
     vi.stubGlobal("EventSource", vi.fn(function () { return source }))
     const first = { ...newerPage, cursor: undefined }
     mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/logs") ? first : workflow)
     window.history.replaceState(null, "", "#L20-L21")
-    const view = renderViewer("RUNNING")
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const key = queryKeys.job.logs("w1", "j1", "RUNNING")
+    const view = renderViewer("RUNNING", client)
     await waitFor(() => expect(mocks.toast.warning).toHaveBeenCalledWith("Some selected log lines are unavailable"))
     expect(isSelected(20)).toBe(true)
 
+    const originalRead = client.getQueryData(key)
     const refresh = Promise.withResolvers<typeof first>()
     mocks.fetchApiJson.mockReturnValueOnce(refresh.promise)
     await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    const finishRefresh = async () => {
+        await act(async () => { refresh.resolve(first) })
+        await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("idle"))
+        expect(client.getQueryData(key)).toBe(originalRead)
+        await flushFrame()
+    }
+    if (completion === "before arrival") await finishRefresh()
     await act(async () => {
         source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(20, "live")) }))
     })
     await screen.findByText("live 20")
+    const bound = completion === "after arrival"
+    if (bound) await finishRefresh()
 
     mocks.fetchApiJson.mockResolvedValueOnce({ ...first, logs: [...first.logs, log(19, "terminal")] })
     view.setJobStatus("COMPLETED")
     await screen.findByText("terminal 19")
     refresh.resolve(first)
 
-    expect(fragment()).toBe("#L20-L21")
-    expect(isSelected(20)).toBe(true)
-    expect(isSelected(21)).toBe(true)
+    expect(fragment()).toBe(bound ? "" : "#L20-L21")
+    expect(isSelected(20)).toBe(!bound)
+    expect(isSelected(21)).toBe(!bound)
 })
 
 it.each([

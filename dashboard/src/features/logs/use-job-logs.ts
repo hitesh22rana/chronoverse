@@ -57,6 +57,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
     const workflowId = routeWorkflowId.toLowerCase()
     const jobId = routeJobId.toLowerCase()
     const scope = useWorkflowScope(workflowId)
+    const queryClient = useQueryClient()
     const { workflow, isLoading: isWorkflowLoading, fetchStatus: workflowFetchStatus } = useWorkflowDetails(workflowId)
     const { searchQuery, streamFilter, updateSearchQuery, applyStreamFilter, getSearchQueryParams } = useLogFilters()
 
@@ -118,8 +119,9 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
 
     const isSearching = shouldFetch && Boolean(getSearchQueryParams)
     const activeQuery = isSearching ? jobLogsSearchInfiniteQuery : jobLogsInfiniteQuery
+    const activeKey = isSearching ? searchKey : retainedKey
     const { fetchNextPage, refreshLogs } = useLogPagination(
-        isSearching ? searchKey : retainedKey,
+        activeKey,
         activeQuery,
         scope.isCurrent,
         canFetch,
@@ -146,6 +148,8 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         isLogReadPending: query.fetchStatus !== "idle" || workflowFetchStatus === "paused",
         hasSuccessfulLogRead: canFetch && activeQuery.isSuccess,
         liveRead: streaming ? pages : null,
+        // A successful read advances this count even when all page objects are reused.
+        readCount: queryClient.getQueryState(activeKey)?.dataUpdateCount,
         hasNextPage: query.hasNextPage,
         searchQuery,
         updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },

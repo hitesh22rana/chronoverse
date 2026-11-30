@@ -22,7 +22,7 @@ vi.mock("next/navigation", () => ({
     useSearchParams: () => mocks.params,
 }))
 vi.mock("@tanstack/react-query", () => ({
-    useQueryClient: () => ({}),
+    useQueryClient: () => ({ getQueryState: () => undefined }),
     useInfiniteQuery: mocks.query,
     useMutation: () => ({ isPending: false }),
 }))

@@ -947,6 +947,11 @@ function selectedEventIds(rows: JobLog[], readCount: number, boundIds: string[] 
     return rows.slice(0, unconfirmed === -1 ? rows.length : unconfirmed).map((log) => log.event_id)
 }
 
+function visibleLogSelection(range: LogLineSelection | null, eventIds: string[] | null | undefined) {
+    if (!range || !eventIds?.length) return null
+    return { start: range.start, end: range.start + eventIds.length - 1 }
+}
+
 function useStableLogSelection(
     dataset: string,
     logs: JobLog[],
@@ -1027,11 +1032,8 @@ function useStableLogSelection(
         updateSelectionFragment(fragmentChange)
     }, [selectionAnchorRef, fragmentChange])
 
-    const boundCount = current?.eventIds?.length ?? 0
     return {
-        lineSelection: resolvedRange && boundCount
-            ? { start: resolvedRange.start, end: resolvedRange.start + boundCount - 1 }
-            : null,
+        lineSelection: visibleLogSelection(resolvedRange, current?.eventIds),
         resolvedRange,
         pendingPageSelection,
         scrollRange: current?.scrollRange,

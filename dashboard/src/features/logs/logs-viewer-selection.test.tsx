@@ -1689,6 +1689,35 @@ it("restores a permalink when history changes the pathname spelling before Next 
     await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start" }))
 })
 
+it("keeps a reopened live-only line unselected until a successful log read", async () => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    renderViewer("RUNNING")
+    await loadedLines(20)
+
+    const prepend = async (sequence: number) => {
+        await act(async () => {
+            source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(sequence, "live")) }))
+        })
+        await screen.findByText(`live ${sequence}`)
+    }
+    await prepend(41)
+    await act(async () => { setFragment("#L1") })
+    expect(isSelected(1)).toBe(false)
+
+    await prepend(42)
+    expect(fragment()).toBe("#L1")
+    expect([1, 2].map(isSelected)).toEqual([false, false])
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    await waitFor(() => expect(isSelected(1)).toBe(true))
+
+    await prepend(43)
+    expect(fragment()).toBe("#L2")
+    expect(isSelected(2)).toBe(true)
+    expect(row(2).textContent).toContain("live 42")
+})
+
 it.each(["pending", "before arrival", "before arrival in one render", "after arrival"])("binds a live row only after a successful read sees it (%s)", async (completion) => {
     const source = new class extends EventTarget { close() {} }()
     vi.stubGlobal("EventSource", vi.fn(function () { return source }))
@@ -1736,6 +1765,8 @@ it.each(["pending", "before arrival", "before arrival in one render", "after arr
     await screen.findByText("live 20")
     const bound = completion === "after arrival"
     if (bound) await finishRefresh()
+    expect(isSelected(20)).toBe(true)
+    expect(isSelected(21)).toBe(bound)
 
     mocks.fetchApiJson.mockResolvedValueOnce({ ...first, logs: [...first.logs, log(19, "terminal")] })
     view.setJobStatus("COMPLETED")

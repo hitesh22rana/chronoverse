@@ -774,25 +774,25 @@ function useLogSelection({
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | string | null>(null)
-    const { lineSelection, pendingPageSelection, scrollRange, setLineSelection } = useStableLogSelection(
+    const { lineSelection, resolvedRange, pendingPageSelection, scrollRange, setLineSelection } = useStableLogSelection(
         datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
         hasSuccessfulLogRead && !isLogReadPending, Boolean(hasNextPage), liveRead, readCount,
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
-    const selectionKey = `${datasetKey}${selectionFragment}`
+    const selectionKey = `${datasetKey}${resolvedRange ? formatLogLineSelection(resolvedRange) : ""}`
     const scrollSelectionKey = `${jobStatus}:${datasetKey}${scrollRange ? formatLogLineSelection(scrollRange) : ""}`
     const scrollTargetKey = `${scrollSelectionKey}:${selectionFragment}`
     const fetchSelectionPage = useEffectEvent(() => { void fetchNextPage() })
-    const selectionToResolve = lineSelection ?? pendingPageSelection
+    const selectionToResolve = resolvedRange ?? pendingPageSelection
     const isSelectionUnavailable = Boolean(
-        lineSelection &&
+        resolvedRange &&
         !isLogsLoading &&
         !isWorkflowLoading &&
         !logsError &&
         !isFetchingNextPage &&
         hasNextPage === false &&
-        logs.length < lineSelection.end,
+        logs.length < resolvedRange.end,
     )
 
     useLayoutEffect(() => {
@@ -848,7 +848,7 @@ function useLogSelection({
     ])
 
     useEffect(() => {
-        if (!isSelectionUnavailable || !lineSelection) {
+        if (!isSelectionUnavailable || !resolvedRange) {
             return
         }
 
@@ -857,8 +857,8 @@ function useLogSelection({
         }
 
         lastUnavailableSelectionRef.current = selectionKey
-        toast.warning(getUnavailableSelectionMessage(lineSelection))
-    }, [isSelectionUnavailable, lineSelection, selectionKey])
+        toast.warning(getUnavailableSelectionMessage(resolvedRange))
+    }, [isSelectionUnavailable, resolvedRange, selectionKey])
 
     return { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged, handleScrollerRef }
 }
@@ -960,7 +960,7 @@ function useStableLogSelection(
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [fragmentChange, setFragmentChange] = useState<LogFragmentChange | null>(null)
     const current = selected?.dataset === dataset ? selected : null
-    let lineSelection = current?.eventIds ? current.range : null
+    let resolvedRange = current?.eventIds ? current.range : null
     let pendingPageSelection: LogLineSelection | null = null
 
     function snapshot(range: LogLineSelection, scrollRange = range, boundIds?: string[] | null): SelectedLogRows {
@@ -1003,7 +1003,7 @@ function useStableLogSelection(
         } else if (comparison === "snapshot") {
             setSelected(snapshot(range, current.scrollRange, current.eventIds))
         } else if (comparison !== "matched") {
-            lineSelection = null
+            resolvedRange = null
             if (canResolveSelection) {
                 if (comparison === "pending") {
                     pendingPageSelection = range
@@ -1027,8 +1027,12 @@ function useStableLogSelection(
         updateSelectionFragment(fragmentChange)
     }, [selectionAnchorRef, fragmentChange])
 
+    const boundCount = current?.eventIds?.length ?? 0
     return {
-        lineSelection,
+        lineSelection: resolvedRange && boundCount
+            ? { start: resolvedRange.start, end: resolvedRange.start + boundCount - 1 }
+            : null,
+        resolvedRange,
         pendingPageSelection,
         scrollRange: current?.scrollRange,
         setLineSelection: (range: LogLineSelection | null) => setSelected(range ? snapshot(range) : null),

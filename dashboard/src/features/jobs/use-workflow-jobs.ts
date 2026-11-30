@@ -1,6 +1,6 @@
 "use client"
 
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
@@ -19,9 +19,8 @@ type UseWorkflowJobsOptions = {
 type SearchParams = Pick<URLSearchParams, "get" | "toString">
 type JobFilters = { status?: string; trigger?: string }
 
-function readJobFilters(path: string, workflowId: string, searchParams: SearchParams) {
-    const isJobsPage = path?.toLowerCase() === `/workflows/${workflowId}` && searchParams.get("tab") === "jobs"
-    const params = isJobsPage ? searchParams : new URLSearchParams()
+function readJobFilters(searchParams: SearchParams) {
+    const params = searchParams.get("tab") === "jobs" ? searchParams : new URLSearchParams()
     return {
         currentCursor: params.get("cursor") || "",
         statusFilter: params.get("status") || "",
@@ -71,10 +70,9 @@ export function useWorkflowJobs(
     const scope = useWorkflowScope(workflowId)
     const queryClient = useQueryClient()
     const router = useRouter()
-    const path = usePathname()
     const searchParams = useSearchParams()
 
-    const filters = readJobFilters(path, workflowId, searchParams)
+    const filters = readJobFilters(searchParams)
     const { currentCursor, statusFilter, triggerFilter } = filters
     const getJobQueryParams = jobQueryParams(filters)
 

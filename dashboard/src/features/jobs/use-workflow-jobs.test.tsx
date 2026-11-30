@@ -48,7 +48,7 @@ const job = (overrides: Partial<Job> = {}): Job => ({
     ...overrides,
 })
 
-function renderUseWorkflowJobs(search: string) {
+function renderUseWorkflowJobs(search: string, workflowId = "w1") {
     mocks.search = search
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
@@ -56,7 +56,7 @@ function renderUseWorkflowJobs(search: string) {
     const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     )
-    return renderHook(() => useWorkflowJobs("w1"), { wrapper })
+    return renderHook(() => useWorkflowJobs(workflowId), { wrapper })
 }
 
 /** The mocked transport records `[url, errorMessage]` per list request. */
@@ -128,12 +128,15 @@ it("hands a previous-page request back to browser history", async () => {
     expect(mocks.push).not.toHaveBeenCalled()
 })
 
-it("resets pagination by dropping only the cursor from the address", async () => {
-    const { result } = renderUseWorkflowJobs("tab=jobs&cursor=cursor-2&status=FAILED&trigger=MANUAL")
+it.each(["a", "%61"])("resets pagination from a workflow address starting with %s", async (firstSegment) => {
+    const tail = "1111111-1111-4111-8111-111111111111"
+    const id = `a${tail}`
+    mocks.pathname = `/workflows/${firstSegment}${tail}`
+    const { result } = renderUseWorkflowJobs("tab=jobs&cursor=cursor-2&status=FAILED&trigger=MANUAL", id)
 
     await waitFor(() => expect(result.current.jobs).toHaveLength(1))
     expect(result.current.pagination.hasPreviousPage).toBe(true)
-    expect(lastListRequest()).toBe("/workflows/w1/jobs?cursor=cursor-2&status=FAILED&trigger=MANUAL")
+    expect(lastListRequest()).toBe(`/workflows/${id}/jobs?cursor=cursor-2&status=FAILED&trigger=MANUAL`)
 
     act(() => {
         result.current.pagination.resetPagination()

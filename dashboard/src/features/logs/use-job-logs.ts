@@ -62,67 +62,31 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
     const scope = useWorkflowScope(workflowId)
     const queryClient = useQueryClient()
     const { workflow, isLoading: isWorkflowLoading, fetchStatus: workflowFetchStatus } = useWorkflowDetails(workflowId)
-    const { searchQuery, streamFilter, updateSearchQuery, applyStreamFilter, getSearchQueryParams } = useLogFilters()
+    const filters = useLogFilters()
+    const { searchQuery, streamFilter, updateSearchQuery, applyStreamFilter, getSearchQueryParams } = filters
 
-    const logsURL = apiEndpoints.workflows.jobs.logs(workflowId, jobId)
-    const sseURL = apiEndpoints.workflows.jobs.logEvents(workflowId, jobId)
-    const searchURL = apiEndpoints.workflows.jobs.searchLogs(workflowId, jobId)
-
-    const isRunning = jobStatus === "RUNNING"
     const { hasLogs, workflowKind, isRetentionDisabled, isLogsUnsupportedForKind, shouldFetch } =
         logAvailability(workflow, jobStatus)
     const canFetch = scope.available && shouldFetch && Boolean(jobId)
+    const { retainedKey, activeKey, activeQuery, retainedError, searchError } = useLogPageQueries(
+        scope, jobId, jobStatus, filters, canFetch, shouldFetch,
+    )
 
-    const download = useLogDownload(scope, jobId, searchQuery, streamFilter, getSearchQueryParams)
-
-    const retainedKey = scope.queryKey(queryKeys.job.logs(workflowId, jobId, jobStatus))
-    const searchKey = scope.queryKey(queryKeys.job.logSearch(workflowId, jobId, jobStatus, searchQuery, streamFilter))
-
-    // Retained logs are newest-first; fetching the next page loads older logs.
-    const jobLogsInfiniteQuery = useInfiniteQuery<JobLogsResponse, Error>({
-        queryKey: retainedKey,
-        queryFn: async ({ pageParam, signal }) => {
-            scope.requireCurrent()
-            const res = await fetchLogPage(logsURL, pageParam, signal)
-
-            return retainedLogPage(res)
-        },
-        initialPageParam: null,
-        getNextPageParam: (lastPage) => lastPage?.cursor || null,
-        refetchOnMount: "always",
-        enabled: canFetch && !getSearchQueryParams,
-    })
-
-    const jobLogsSearchInfiniteQuery = useInfiniteQuery<JobLogsResponse, Error>({
-        queryKey: searchKey,
-        queryFn: async ({ pageParam, signal }) => {
-            scope.requireCurrent()
-            const res = await fetchLogPage(searchURL, pageParam, signal, getSearchQueryParams)
-
-            return searchedLogPage(res, workflowId, jobId)
-        },
-        initialPageParam: null,
-        getNextPageParam: (lastPage) => lastPage?.cursor || null,
-        refetchOnMount: "always",
-        enabled: canFetch && Boolean(getSearchQueryParams),
-    });
-
-    const streaming = canFetch && isRunning && !getSearchQueryParams
+    const streaming = canFetch && jobStatus === "RUNNING" && !getSearchQueryParams
+    const sseURL = apiEndpoints.workflows.jobs.logEvents(workflowId, jobId)
     const liveLogs = useLiveJobLogs(sseURL, scope.signal, streaming, retainedKey)
+    const download = useLogDownload(scope, jobId, searchQuery, streamFilter, getSearchQueryParams)
 
     useEffect(() => {
         if (!scope.available) return
-        if (jobLogsSearchInfiniteQuery.error instanceof Error) {
-            toast.error(jobLogsSearchInfiniteQuery.error.message)
+        if (searchError instanceof Error) {
+            toast.error(searchError.message)
         }
-        if (jobLogsInfiniteQuery.error instanceof Error) {
-            toast.error(jobLogsInfiniteQuery.error.message)
+        if (retainedError instanceof Error) {
+            toast.error(retainedError.message)
         }
-    }, [jobLogsSearchInfiniteQuery.error, jobLogsInfiniteQuery.error, scope.available])
+    }, [searchError, retainedError, scope.available])
 
-    const isSearching = shouldFetch && Boolean(getSearchQueryParams)
-    const activeQuery = isSearching ? jobLogsSearchInfiniteQuery : jobLogsInfiniteQuery
-    const activeKey = isSearching ? searchKey : retainedKey
     const { fetchNextPage, refreshLogs } = useLogPagination(
         activeKey,
         activeQuery,
@@ -171,6 +135,61 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         isLogsUnsupportedForKind,
         workflowKind,
         isWorkflowLoading,
+    }
+}
+
+function useLogPageQueries(
+    scope: WorkflowScope,
+    jobId: string,
+    jobStatus: string,
+    { searchQuery, streamFilter, getSearchQueryParams }: ReturnType<typeof useLogFilters>,
+    canFetch: boolean,
+    shouldFetch: boolean,
+) {
+    const workflowId = scope.id
+    const logsURL = apiEndpoints.workflows.jobs.logs(workflowId, jobId)
+    const searchURL = apiEndpoints.workflows.jobs.searchLogs(workflowId, jobId)
+    const retainedKey = scope.queryKey(queryKeys.job.logs(workflowId, jobId, jobStatus))
+    const searchKey = scope.queryKey(queryKeys.job.logSearch(workflowId, jobId, jobStatus, searchQuery, streamFilter))
+
+    // Retained logs are newest-first; fetching the next page loads older logs.
+    const jobLogsInfiniteQuery = useInfiniteQuery<JobLogsResponse, Error>({
+        queryKey: retainedKey,
+        queryFn: async ({ pageParam, signal }) => {
+            scope.requireCurrent()
+            const res = await fetchLogPage(logsURL, pageParam, signal)
+
+            return retainedLogPage(res)
+        },
+        initialPageParam: null,
+        getNextPageParam: (lastPage) => lastPage?.cursor || null,
+        refetchOnMount: "always",
+        enabled: canFetch && !getSearchQueryParams,
+    })
+
+    const jobLogsSearchInfiniteQuery = useInfiniteQuery<JobLogsResponse, Error>({
+        queryKey: searchKey,
+        queryFn: async ({ pageParam, signal }) => {
+            scope.requireCurrent()
+            const res = await fetchLogPage(searchURL, pageParam, signal, getSearchQueryParams)
+
+            return searchedLogPage(res, workflowId, jobId)
+        },
+        initialPageParam: null,
+        getNextPageParam: (lastPage) => lastPage?.cursor || null,
+        refetchOnMount: "always",
+        enabled: canFetch && Boolean(getSearchQueryParams),
+    });
+
+    const isSearching = shouldFetch && Boolean(getSearchQueryParams)
+    const activeQuery = isSearching ? jobLogsSearchInfiniteQuery : jobLogsInfiniteQuery
+    const activeKey = isSearching ? searchKey : retainedKey
+    return {
+        retainedKey,
+        activeKey,
+        activeQuery,
+        retainedError: jobLogsInfiniteQuery.error,
+        searchError: jobLogsSearchInfiniteQuery.error,
     }
 }
 

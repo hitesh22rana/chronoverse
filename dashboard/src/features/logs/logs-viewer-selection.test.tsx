@@ -742,7 +742,7 @@ it.each([
                     status: stateAtCallback === "failed" ? "error" : "success",
                     dataUpdateCount: originalReadCount! + (stateAtCallback === "failed" ? 0 : 1),
                 })
-                expect(screen.queryByText(stateAtCallback === "failed" ? "refresh failed" : "refreshed 20")).toBeNull()
+                if (stateAtCallback === "failed") expect(screen.queryByText("refresh failed")).toBeNull()
             }
             runQueued()
         })

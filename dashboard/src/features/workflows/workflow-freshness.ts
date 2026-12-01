@@ -6,31 +6,36 @@ import { useQueryClient, type QueryClient, type QueryFilters } from "@tanstack/r
 import { queryKeys } from "@/lib/api/query-keys"
 
 function createWorkflowState() {
-    let retired = new Map<string, boolean>()
-    let generation = 0
     let session = new AbortController()
+    let snapshot = {
+        retired: new Map<string, boolean>(),
+        revisions: new Map<string, number>(),
+        generation: 0,
+        sessionSignal: session.signal,
+    }
     const listeners = new Set<() => void>()
     const resources = new Map<string, AbortController>()
-    const revisions = new Map<string, number>()
+    const notify = () => { listeners.forEach((listener) => listener()) }
 
     return {
         subscribe(listener: () => void) {
             listeners.add(listener)
             return () => { listeners.delete(listener) }
         },
-        snapshot: () => retired,
-        generation: () => generation,
-        revision: (id: string) => revisions.get(id) ?? 0,
-        sessionSignal: () => session.signal,
+        snapshot: () => snapshot,
         reset() {
-            generation++
-            session.abort()
+            const previousSession = session
             session = new AbortController()
-            retired = new Map()
+            snapshot = {
+                retired: new Map(),
+                revisions: new Map(),
+                generation: snapshot.generation + 1,
+                sessionSignal: session.signal,
+            }
+            previousSession.abort()
             resources.forEach((resource) => resource.abort())
             resources.clear()
-            revisions.clear()
-            listeners.forEach((listener) => listener())
+            notify()
         },
         signal(id: string) {
             let resource = resources.get(id)
@@ -43,20 +48,24 @@ function createWorkflowState() {
         restore(ids: Iterable<string>) {
             let next: Map<string, boolean> | undefined
             for (const id of ids) {
-                if (retired.get(id) !== false) continue
-                next ??= new Map(retired)
+                if (snapshot.retired.get(id) !== false) continue
+                next ??= new Map(snapshot.retired)
                 next.delete(id)
             }
             if (!next) return
-            retired = next
-            listeners.forEach((listener) => listener())
+            snapshot = { ...snapshot, retired: next }
+            notify()
         },
         retire(id: string, deleted: boolean) {
-            revisions.set(id, (revisions.get(id) ?? 0) + 1)
-            retired = new Map(retired).set(id, deleted)
+            const { retired, revisions } = snapshot
+            snapshot = {
+                ...snapshot,
+                retired: new Map(retired).set(id, deleted),
+                revisions: new Map(revisions).set(id, (revisions.get(id) ?? 0) + 1),
+            }
             resources.get(id)?.abort()
             resources.delete(id)
-            listeners.forEach((listener) => listener())
+            notify()
         },
     }
 }
@@ -74,25 +83,25 @@ export function useWorkflowRetirement() {
         state = createWorkflowState()
         states.set(client, state)
     }
-    const retired = useSyncExternalStore(state.subscribe, state.snapshot, state.snapshot)
-    const owner = state.generation()
-    const isSessionCurrent = useCallback(() => owner === state.generation(), [state, owner])
-    return { retired, state, isSessionCurrent, sessionSignal: state.sessionSignal() }
+    const snapshot = useSyncExternalStore(state.subscribe, state.snapshot, state.snapshot)
+    const generation = snapshot.generation
+    const isSessionCurrent = useCallback(() => generation === state.snapshot().generation, [state, generation])
+    return { ...snapshot, state, isSessionCurrent }
 }
 
 export function useWorkflowScope(id: string) {
     const client = useQueryClient()
-    const { state, retired, isSessionCurrent } = useWorkflowRetirement()
-    const revision = state.revision(id)
-    const sameScope = useCallback(() => isSessionCurrent() && Boolean(id) && revision === state.revision(id),
+    const { state, retired, revisions, generation, isSessionCurrent } = useWorkflowRetirement()
+    const revision = revisions.get(id) ?? 0
+    const sameScope = useCallback(() => isSessionCurrent() && Boolean(id) && revision === (state.snapshot().revisions.get(id) ?? 0),
         [state, id, revision, isSessionCurrent])
-    const isCurrent = useCallback(() => sameScope() && !state.snapshot().has(id), [sameScope, state, id])
+    const isCurrent = useCallback(() => sameScope() && !state.snapshot().retired.has(id), [sameScope, state, id])
     const signal = useCallback(() => isCurrent() ? state.signal(id) : AbortSignal.abort(), [state, id, isCurrent])
     const available = Boolean(id) && !retired.has(id)
-    const canRead = () => sameScope() && state.snapshot().get(id) !== true
+    const canRead = () => sameScope() && state.snapshot().retired.get(id) !== true
     return {
         id,
-        sessionGeneration: state.generation(),
+        sessionGeneration: generation,
         available,
         readable: Boolean(id) && retired.get(id) !== true,
         canRead,
@@ -101,7 +110,7 @@ export function useWorkflowScope(id: string) {
             if (!canRead()) throw new DOMException("Workflow is unavailable", "AbortError")
             const result = await fetch()
             if (signal.aborted || !canRead()) throw new DOMException("Workflow is unavailable", "AbortError")
-            if (state.snapshot().get(id) === false) {
+            if (state.snapshot().retired.get(id) === false) {
                 client.setQueryData(key, result)
                 state.restore([id])
             }

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("react", () => ({
+    useCallback: (callback: () => unknown) => callback,
+    useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
     useEffect: (effect: () => void | (() => void)) => mocks.effects.push(effect),
     useEffectEvent: (callback: () => unknown) => callback,
     useLayoutEffect: () => {},
@@ -23,7 +25,7 @@ vi.mock("next/navigation", () => ({
     useSearchParams: () => mocks.params,
 }))
 vi.mock("@tanstack/react-query", () => ({
-    useQueryClient: () => ({ getQueryState: () => undefined }),
+    useQueryClient: () => ({ getQueryState: () => undefined, getQueryCache: () => ({}) }),
     useInfiniteQuery: mocks.query,
     useMutation: () => ({ isPending: false }),
 }))

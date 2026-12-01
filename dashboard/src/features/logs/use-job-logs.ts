@@ -1,11 +1,13 @@
 "use client"
 
 import {
+    useCallback,
     useEffect,
     useEffectEvent,
     useLayoutEffect,
     useRef,
     useState,
+    useSyncExternalStore,
 } from "react"
 import {
     usePathname,
@@ -103,7 +105,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
     }
     const pages = query.data?.pages
     const logs = logsFromPages(pages)
-    const readCount = completedLogReads(queryClient, activeKey)
+    const readCount = useCompletedLogReads(queryClient, activeKey)
 
     return {
         logs: liveLogs.length ? mergeLiveLogs(logs, liveLogs) : logs,
@@ -271,6 +273,13 @@ function logAvailability(workflow: Workflow | undefined, jobStatus: string) {
         isLogsUnsupportedForKind: Boolean(workflow) && !supportsLogs,
         shouldFetch: supportsLogs && Boolean(workflow?.log_retention) && hasLogs,
     }
+}
+
+function useCompletedLogReads(client: QueryClient, key: QueryKey) {
+    const cache = client.getQueryCache()
+    const subscribe = useCallback((onChange: () => void) => cache.subscribe(onChange), [cache])
+    const getSnapshot = () => completedLogReads(client, key)
+    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 function completedLogReads(client: QueryClient, key: QueryKey) {

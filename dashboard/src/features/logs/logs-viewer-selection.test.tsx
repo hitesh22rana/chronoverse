@@ -110,7 +110,7 @@ const searchPage = {
     highlight_token: "timeout",
 }
 
-const row = (lineNumber: number) => document.getElementById(`L${lineNumber}`) as HTMLElement
+const row = (lineNumber: number) => document.querySelector<HTMLElement>(`[data-line-number="${lineNumber}"]`)!
 /** The row body button; the first button in a row is the line-options trigger. */
 const rowButton = (lineNumber: number) => row(lineNumber).querySelector('button[aria-label="Select log entry"]') as HTMLButtonElement
 const visibleLines = () =>
@@ -504,7 +504,7 @@ it("completes an armed correction through an unrelated render", async () => {
     expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1)
 })
 
-it("preserves a completed scroll when live rows move the selected event", async () => {
+it.each(["no reopen", "same event", "different event"])("preserves the scroll after a live prepend unless a link selects a different event (%s)", async (reopen) => {
     const source = new class extends EventTarget { close() {} }()
     vi.stubGlobal("EventSource", vi.fn(function () { return source }))
     window.history.replaceState(null, "", "#L4")
@@ -524,6 +524,19 @@ it("preserves a completed scroll when live rows move the selected event", async 
     expect(isSelected(5)).toBe(true)
     await flushFrame()
     expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
+    if (reopen === "no reopen") return
+
+    await act(async () => { setFragment(reopen === "same event" ? "#L5" : "#L4") })
+    if (reopen === "same event") {
+        await flushFrame()
+        expect(isSelected(5)).toBe(true)
+        expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
+    } else {
+        expect(isSelected(4)).toBe(true)
+        expect(row(4).textContent).toContain("retained 38")
+        await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledTimes(2))
+        expect(mocks.scrollToIndex).toHaveBeenLastCalledWith({ index: 3, align: "start" })
+    }
 })
 
 it.each(["idle", "pending", "batched"])("clears the range when a delayed live row separates selected events (%s refresh)", async (refresh) => {
@@ -1898,6 +1911,9 @@ it("keeps a reopened live-only line unselected until a successful log read", asy
     await prepend(41)
     await act(async () => { setFragment("#L1") })
     expect(isSelected(1)).toBe(false)
+    expect(document.getElementById("L1")).toBeNull()
+    await flushFrame()
+    expect(mocks.scrollToIndex).not.toHaveBeenCalled()
 
     await prepend(42)
     expect(fragment()).toBe("#L1")
@@ -1905,6 +1921,8 @@ it("keeps a reopened live-only line unselected until a successful log read", asy
 
     await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
     await waitFor(() => expect(isSelected(1)).toBe(true))
+    await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 0, align: "start" }))
+    expect(row(1).textContent).toContain("live 42")
 
     await prepend(43)
     expect(fragment()).toBe("#L2")

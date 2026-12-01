@@ -83,7 +83,6 @@ export function LogRow({ index, model }: { index: number; model: LogRowModel }) 
 
     return (
         <div
-            id={`L${lineNumber}`}
             className={cn(
                 "group flex min-h-6 hover:bg-muted/50",
                 getLogStreamStyles(log.stream),

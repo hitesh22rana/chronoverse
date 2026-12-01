@@ -758,6 +758,11 @@ type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflo
     virtuosoRef: React.RefObject<VirtuosoHandle | null>
 }
 
+function boundLogScrollIndex(selection: LogLineSelection | null, requested: LogLineSelection | null) {
+    if (!selection || selection.end !== requested?.end) return -1
+    return selection.start - 1
+}
+
 function useLogSelection({
     workflowId,
     jobId,
@@ -782,15 +787,14 @@ function useLogSelection({
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | string | null>(null)
     const canResolveSelection = hasSuccessfulLogRead && !isLogReadPending
-    const { lineSelection, resolvedRange, pendingPageSelection, scrollRange, setLineSelection } = useStableLogSelection(
+    const { lineSelection, resolvedRange, pendingPageSelection, setLineSelection } = useStableLogSelection(
         datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
         canResolveSelection, Boolean(hasNextPage), liveRead, liveLogs, readCount,
     )
 
-    const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
     const selectionKey = `${datasetKey}${resolvedRange ? formatLogLineSelection(resolvedRange) : ""}`
-    const scrollSelectionKey = `${jobStatus}:${datasetKey}${scrollRange ? formatLogLineSelection(scrollRange) : ""}`
-    const scrollTargetKey = `${scrollSelectionKey}:${selectionFragment}`
+    const scrollIndex = boundLogScrollIndex(lineSelection, resolvedRange)
+    const scrollSelectionKey = JSON.stringify([jobStatus, datasetKey, logs[scrollIndex]?.event_id])
     const fetchSelectionPage = useEffectEvent(() => { void fetchNextPage() })
     const selectionToResolve = resolvedRange ?? pendingPageSelection
     const isSelectionUnavailable = Boolean(
@@ -800,11 +804,8 @@ function useLogSelection({
         logs.length < resolvedRange.end,
     )
 
-    useLayoutEffect(() => {
-        lastScrolledSelectionRef.current = ""
-    }, [scrollSelectionKey])
-
-    useLayoutEffect(() => () => { pendingScrollSelectionRef.current = null }, [scrollTargetKey, isLogReadPending, readCount])
+    useLayoutEffect(() => () => { pendingScrollSelectionRef.current = null },
+        [scrollSelectionKey, scrollIndex, isLogReadPending, readCount])
 
     const handleScrollerRef = useCallback((scroller: HTMLElement | Window | null) => {
         if (scroller) return
@@ -821,15 +822,15 @@ function useLogSelection({
             return
         }
 
-        if (logs.length >= selectionToResolve.end) {
+        if (scrollIndex >= 0) {
             if (lastScrolledSelectionRef.current !== scrollSelectionKey && pendingScrollSelectionRef.current === null) {
-                const targetIndex = selectionToResolve.start - 1
-                const target = { key: scrollSelectionKey, index: targetIndex, correcting: false }
+                const target = { key: scrollSelectionKey, index: scrollIndex, correcting: false }
                 pendingScrollSelectionRef.current = target
                 requestAnimationFrame(() => {
                     if (pendingScrollSelectionRef.current !== target || !isCurrentLogRead()) return
+                    lastScrolledSelectionRef.current = ""
                     virtuosoRef.current?.scrollToIndex({
-                        index: targetIndex,
+                        index: target.index,
                         align: "start",
                     })
                 })
@@ -851,6 +852,7 @@ function useLogSelection({
         readCount,
         isCurrentLogRead,
         scrollSelectionKey,
+        scrollIndex,
         virtuosoRef,
     ])
 
@@ -872,7 +874,6 @@ function useLogSelection({
 
 type SelectedLogRows = {
     range: LogLineSelection
-    scrollRange: LogLineSelection
     dataset: string
     eventIds: string[] | null
     liveRead: ReturnType<typeof useJobLogs>["liveRead"]
@@ -985,9 +986,9 @@ function useStableLogSelection(
     let resolvedRange = current?.eventIds ? current.range : null
     let pendingPageSelection: LogLineSelection | null = null
 
-    function snapshot(range: LogLineSelection, scrollRange = range, boundIds?: string[] | null): SelectedLogRows {
+    function snapshot(range: LogLineSelection, boundIds?: string[] | null): SelectedLogRows {
         const eventIds = selectedEventIds(logs.slice(range.start - 1, range.end), readCount, boundIds)
-        return { range, scrollRange, dataset, eventIds, liveRead, readCount }
+        return { range, dataset, eventIds, liveRead, readCount }
     }
 
     const selectFromFragment = useEffectEvent(() => {
@@ -996,7 +997,6 @@ function useStableLogSelection(
         // History can move before Next commits the destination URL.
         setSelected(range && {
             range,
-            scrollRange: range,
             dataset: logDatasetKey(url.pathname, url.searchParams),
             eventIds: null,
             liveRead,
@@ -1023,7 +1023,7 @@ function useStableLogSelection(
             setSelected(comparison)
             setFragmentChange({ range, dataset, nextRange: comparison.range })
         } else if (comparison === "snapshot") {
-            setSelected(snapshot(range, current.scrollRange, current.eventIds))
+            setSelected(snapshot(range, current.eventIds))
         } else if (comparison !== "matched") {
             resolvedRange = null
             if (comparison === "pending") {
@@ -1051,7 +1051,6 @@ function useStableLogSelection(
         lineSelection: visibleLogSelection(resolvedRange, current?.eventIds),
         resolvedRange,
         pendingPageSelection,
-        scrollRange: current?.scrollRange,
         setLineSelection: (range: LogLineSelection | null) => setSelected(range ? snapshot(range) : null),
     }
 }

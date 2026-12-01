@@ -8,6 +8,8 @@ export type JobLog = {
     stream: "stdout" | "stderr"
 }
 
+export type LiveJobLog = JobLog & { completedReadsAtArrival: number }
+
 export type JobLogsResponse = {
     id: string
     workflow_id: string

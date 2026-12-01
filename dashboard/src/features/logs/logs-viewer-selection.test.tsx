@@ -526,10 +526,11 @@ it("preserves a completed scroll when live rows move the selected event", async 
     expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
 })
 
-it.each([false, true])("clears the range when a delayed live row separates selected events (refresh pending=%s)", async (refreshPending) => {
+it.each(["idle", "pending", "batched"])("clears the range when a delayed live row separates selected events (%s refresh)", async (refresh) => {
     const source = new class extends EventTarget { close() {} }()
     vi.stubGlobal("EventSource", vi.fn(function () { return source }))
-    renderViewer("RUNNING")
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderViewer("RUNNING", client)
     await loadedLines(20)
 
     await act(async () => {
@@ -541,15 +542,29 @@ it.each([false, true])("clears the range when a delayed live row separates selec
     expect(fragment()).toBe("#L1-L2")
 
     const pending = Promise.withResolvers<typeof newerPage>()
-    if (refreshPending) {
+    if (refresh !== "idle") {
         mocks.fetchApiJson.mockReturnValueOnce(pending.promise)
         await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
         await waitFor(() => expect(mocks.fetchApiJson.mock.calls.filter(([url]) => url.includes("/logs"))).toHaveLength(2))
     }
 
-    await act(async () => {
-        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "delayed")) }))
+    const settled = Promise.withResolvers<void>()
+    const unsubscribe = client.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "success" && event.query.queryKey[0] === "job-logs") {
+            settled.resolve()
+        }
     })
+    try {
+        await act(async () => {
+            source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "delayed")) }))
+            if (refresh === "batched") {
+                pending.resolve({ ...newerPage, cursor: "refreshed-cursor" })
+                await settled.promise
+            }
+        })
+    } finally {
+        unsubscribe()
+    }
     await screen.findByText("delayed 41")
     expect(fragment()).toBe("")
     expect([1, 2, 3].map(isSelected)).toEqual([false, false, false])
@@ -561,6 +576,7 @@ it.each([
     ["refresh with unchanged positions", [...newerPage.logs, log(20, "indexed")], 22, "#L5"],
     ["refresh with shifted positions", [log(42, "indexed"), ...newerPage.logs], 22, ""],
     ["refresh with a removed row masked by the live prepend", newerPage.logs.slice(1), 20, ""],
+    ["cursor-only refresh after the prepend", newerPage.logs, 21, "#L5"],
 ] satisfies [string, typeof newerPage.logs, number, string][])(
     "checks a live prepend batched with %s",
     async (read, logs, expectedCount, expectedFragment) => {
@@ -577,16 +593,19 @@ it.each([
         if (isPage) await endReached()
         else await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
         await waitFor(() => expect(mocks.fetchApiJson.mock.calls.filter(([url]) => url.includes("/logs"))).toHaveLength(2))
+        const arrivesBeforeRead = read === "cursor-only refresh after the prepend"
+        const prepend = () => source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "live")) }))
         const settled = Promise.withResolvers<void>()
         const unsubscribe = client.getQueryCache().subscribe((event) => {
             if (event.type === "updated" && event.action.type === "success" && event.query.queryKey[0] === "job-logs") {
-                source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "live")) }))
+                if (!arrivesBeforeRead) prepend()
                 settled.resolve()
             }
         })
         try {
             await act(async () => {
-                pending.resolve(isPage ? olderPage : { ...newerPage, logs })
+                if (arrivesBeforeRead) prepend()
+                pending.resolve(isPage ? olderPage : { ...newerPage, logs, cursor: "refreshed-cursor" })
                 await settled.promise
             })
         } finally {
@@ -654,6 +673,73 @@ it.each([false, true])("restores a permalink scroll only if refresh remounts the
         expect(screen.getByTestId("virtuoso-list")).toBe(originalList)
         await flushFrame()
         expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
+    }
+})
+
+it.each([
+    ["initial frame", true],
+    ["correction frame", false],
+    ["correction frame", true],
+    ["correction completion", true],
+] as const)("defers a queued %s until refresh settles (selection survives=%s)", async (phase, survives) => {
+    window.history.replaceState(null, "", "#L2")
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const queued = Promise.withResolvers<FrameRequestCallback>()
+    const holdNextFrame = () => vi.spyOn(window, "requestAnimationFrame")
+        .mockImplementationOnce((callback) => { queued.resolve(callback); return 1 })
+    const initialFrame = phase === "initial frame" ? holdNextFrame() : null
+    renderViewer("COMPLETED", client)
+    await loadedLines(20)
+
+    let runQueued: () => void
+    if (initialFrame) {
+        const callback = await queued.promise
+        initialFrame.mockRestore()
+        runQueued = () => callback(0)
+    } else {
+        await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start" }))
+        if (phase === "correction frame") {
+            const frame = holdNextFrame()
+            await rangeChanged(0, 19)
+            const callback = await queued.promise
+            frame.mockRestore()
+            runQueued = () => callback(0)
+        } else {
+            await rangeChanged(0, 19)
+            await waitFor(() => expect(mocks.scrollIntoView).toHaveBeenCalledTimes(1))
+            runQueued = (mocks.scrollIntoView.mock.calls[0][0] as { done: () => void }).done
+        }
+    }
+
+    const initialScrolls = phase === "initial frame" ? 0 : 1
+    const corrections = phase === "correction completion" ? 1 : 0
+    const pending = Promise.withResolvers<typeof newerPage>()
+    mocks.fetchApiJson.mockReturnValueOnce(pending.promise)
+    const queryKey = queryKeys.job.logs("w1", "j1", "COMPLETED")
+    await act(async () => {
+        if (phase === "initial frame") void client.refetchQueries({ queryKey, exact: true })
+        else fireEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+        expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching")
+        runQueued()
+    })
+    expect(mocks.scrollToIndex).toHaveBeenCalledTimes(initialScrolls)
+    expect(mocks.scrollIntoView).toHaveBeenCalledTimes(corrections)
+
+    await act(async () => {
+        pending.resolve({
+            ...newerPage,
+            logs: survives ? [...newerPage.logs, log(20, "refreshed")] : [log(41, "refreshed"), ...newerPage.logs],
+        })
+    })
+    await screen.findByText(survives ? "refreshed 20" : "refreshed 41")
+    expect(fragment()).toBe(survives ? "#L2" : "")
+    if (survives) {
+        await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledTimes(initialScrolls + 1))
+        await rangeChanged(0, 20)
+        await waitFor(() => expect(mocks.scrollIntoView).toHaveBeenCalledTimes(corrections + 1))
+    } else {
+        await flushFrame()
+        expect(mocks.scrollToIndex).toHaveBeenCalledTimes(initialScrolls)
     }
 })
 

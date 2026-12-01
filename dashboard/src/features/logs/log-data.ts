@@ -21,10 +21,10 @@ const compareLogsDesc = (a: JobLog, b: JobLog): number => {
     return b.timestamp.localeCompare(a.timestamp)
 }
 
-const sortLogsDesc = (logs: JobLog[]): JobLog[] => [...logs].sort(compareLogsDesc)
+const sortLogsDesc = <T extends JobLog>(logs: T[]): T[] => [...logs].sort(compareLogsDesc)
 
-const uniqueLogsByKey = (logs: JobLog[]): JobLog[] => {
-    const uniqueLogs = new Map<string, JobLog>()
+const uniqueLogsByKey = <T extends JobLog>(logs: T[]): T[] => {
+    const uniqueLogs = new Map<string, T>()
 
     for (const log of logs) {
         const key = log.event_id
@@ -57,7 +57,7 @@ export const normalizeJobLog = (log: JobLogWire, highlightToken?: string): JobLo
     }
 }
 
-export const mergeLiveLogs = (existingLogs: JobLog[], newLogs: JobLog[]): JobLog[] =>
+export const mergeLiveLogs = <T extends JobLog>(existingLogs: T[], newLogs: T[]): T[] =>
     sortLogsDesc(uniqueLogsByKey([...existingLogs, ...newLogs]))
 
 // Callers pass pages normalized by the query layer (use-job-logs); raw wire pages may omit logs.

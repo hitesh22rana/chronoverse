@@ -34,6 +34,7 @@ import type {
     DownloadLogsFormat,
     JobLog,
     JobLogsResponse,
+    LiveJobLog,
 } from "@/features/logs/types"
 import {
     getDownloadFilename,
@@ -138,6 +139,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
     }
     const pages = query.data?.pages
     const logs = logsFromPages(pages)
+    const readCount = completedLogReads(queryClient, activeKey)
 
     return {
         logs: liveLogs.length ? mergeLiveLogs(logs, liveLogs) : logs,
@@ -150,8 +152,14 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         isLogReadPending: query.fetchStatus !== "idle" || workflowFetchStatus === "paused",
         hasSuccessfulLogRead: canFetch && activeQuery.isSuccess,
         liveRead: streaming ? pages : null,
+        liveLogs,
         // A successful read advances this count even when all page objects are reused.
-        readCount: completedLogReads(queryClient, activeKey),
+        readCount,
+        isCurrentLogRead: () => {
+            // Scroll callbacks can run before React receives the query update.
+            const state = queryClient.getQueryState(activeKey)
+            return state?.fetchStatus === "idle" && state.dataUpdateCount === readCount
+        },
         hasNextPage: query.hasNextPage,
         searchQuery,
         updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },
@@ -253,7 +261,7 @@ function completedLogReads(client: QueryClient, key: QueryKey) {
 function useLiveJobLogs(sseURL: string, resourceSignal: () => AbortSignal, enabled: boolean, retainedKey: QueryKey) {
     const client = useQueryClient()
     const readCountAtArrival = useEffectEvent(() => completedLogReads(client, retainedKey))
-    const [live, setLive] = useState<{ url: string, logs: JobLog[] } | null>(null)
+    const [live, setLive] = useState<{ url: string, logs: LiveJobLog[] } | null>(null)
 
     useEffect(() => {
         if (!enabled) {

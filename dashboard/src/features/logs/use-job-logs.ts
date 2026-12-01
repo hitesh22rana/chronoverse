@@ -158,7 +158,7 @@ export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatu
         isCurrentLogRead: () => {
             // Scroll callbacks can run before React receives the query update.
             const state = queryClient.getQueryState(activeKey)
-            return state?.fetchStatus === "idle" && state.dataUpdateCount === readCount
+            return state?.status === "success" && state.fetchStatus === "idle" && state.dataUpdateCount === readCount
         },
         hasNextPage: query.hasNextPage,
         searchQuery,

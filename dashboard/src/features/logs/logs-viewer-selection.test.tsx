@@ -677,11 +677,13 @@ it.each([false, true])("restores a permalink scroll only if refresh remounts the
 })
 
 it.each([
-    ["initial frame", true],
-    ["correction frame", false],
-    ["correction frame", true],
-    ["correction completion", true],
-] as const)("defers a queued %s until refresh settles (selection survives=%s)", async (phase, survives) => {
+    ["initial frame", true, "pending"],
+    ["correction frame", false, "pending"],
+    ["correction frame", true, "pending"],
+    ["correction completion", true, "pending"],
+    ["correction frame", true, "failed"],
+    ["correction frame", true, "completed"],
+] as const)("rechecks a queued %s during refresh (selection survives=%s, read=%s)", async (phase, survives, stateAtCallback) => {
     window.history.replaceState(null, "", "#L2")
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const queued = Promise.withResolvers<FrameRequestCallback>()
@@ -716,21 +718,47 @@ it.each([
     const pending = Promise.withResolvers<typeof newerPage>()
     mocks.fetchApiJson.mockReturnValueOnce(pending.promise)
     const queryKey = queryKeys.job.logs("w1", "j1", "COMPLETED")
-    await act(async () => {
-        if (phase === "initial frame") void client.refetchQueries({ queryKey, exact: true })
-        else fireEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
-        expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching")
-        runQueued()
+    const originalReadCount = client.getQueryState(queryKey)?.dataUpdateCount
+    const refreshed = {
+        ...newerPage,
+        logs: survives ? [...newerPage.logs, log(20, "refreshed")] : [log(41, "refreshed"), ...newerPage.logs],
+    }
+    const settled = Promise.withResolvers<void>()
+    const unsubscribe = client.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.query.queryKey[0] === "job-logs" &&
+            (event.action.type === "success" || event.action.type === "error")) settled.resolve()
     })
+    try {
+        await act(async () => {
+            if (phase === "initial frame") void client.refetchQueries({ queryKey, exact: true })
+            else fireEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+            expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching")
+            if (stateAtCallback !== "pending") {
+                if (stateAtCallback === "failed") pending.reject(new Error("refresh failed"))
+                else pending.resolve(refreshed)
+                await settled.promise
+                expect(client.getQueryState(queryKey)).toMatchObject({
+                    fetchStatus: "idle",
+                    status: stateAtCallback === "failed" ? "error" : "success",
+                    dataUpdateCount: originalReadCount! + (stateAtCallback === "failed" ? 0 : 1),
+                })
+                expect(screen.queryByText(stateAtCallback === "failed" ? "refresh failed" : "refreshed 20")).toBeNull()
+            }
+            runQueued()
+        })
+    } finally {
+        unsubscribe()
+    }
     expect(mocks.scrollToIndex).toHaveBeenCalledTimes(initialScrolls)
     expect(mocks.scrollIntoView).toHaveBeenCalledTimes(corrections)
 
-    await act(async () => {
-        pending.resolve({
-            ...newerPage,
-            logs: survives ? [...newerPage.logs, log(20, "refreshed")] : [log(41, "refreshed"), ...newerPage.logs],
-        })
-    })
+    if (stateAtCallback === "failed") {
+        await screen.findByText("refresh failed")
+        mocks.fetchApiJson.mockResolvedValueOnce(refreshed)
+        await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    } else if (stateAtCallback === "pending") {
+        await act(async () => { pending.resolve(refreshed) })
+    }
     await screen.findByText(survives ? "refreshed 20" : "refreshed 41")
     expect(fragment()).toBe(survives ? "#L2" : "")
     if (survives) {

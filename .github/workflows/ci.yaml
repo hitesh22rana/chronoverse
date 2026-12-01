@@ -252,6 +252,9 @@ jobs:
       - name: Run tests with coverage
         run: npm run test:coverage
 
+      - name: Test dashboard with React Compiler
+        run: npm run test:compiler
+
       - name: Upload dashboard coverage report
         uses: actions/upload-artifact@v7.0.2
         with:

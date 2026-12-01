@@ -3592,11 +3592,13 @@ Integration tests live as `*_integration_test.go` files. Testcontainers-backed s
 ```bash
 make lint
 make build/all
-cd dashboard && npm test && npm run lint && npm run build
+cd dashboard && npm test && npm run test:compiler && npm run lint && npm run build
 cd ../static && npm run check
 ```
 
 Use `npm ci` in both frontend workspaces when reproducing CI from their committed lockfiles. `npm run check` in `static/` validates the MDX/OpenAPI registry, lints, type-checks, and performs the static Next.js export.
+
+The dashboard's `npm run test:compiler` reruns mounted workflow and log tests with React Compiler enabled to check that live query and session updates still reach the rendered view.
 
 Run Go lint as `./.bin/golangci-lint`, which is what `make lint` invokes. `make tools` installs a build of it there, and `GO_BIN` defaults to that directory. A `golangci-lint` found on `PATH` is usually a different build of a different Go toolchain; when it predates the Go version in `go.mod` it aborts with `can't load config: the Go language version ... is lower than the targeted Go version`, which reads like a config bug but is only a toolchain mismatch. To lint a subset, pass package patterns to the pinned binary: `./.bin/golangci-lint run ./internal/pkg/kafka/...`.
 

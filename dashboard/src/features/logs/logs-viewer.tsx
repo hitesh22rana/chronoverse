@@ -357,7 +357,7 @@ export function LogsViewer({
     const datasetKey = logDatasetKey(pathname, searchParams)
     const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged, handleScrollerRef } = useLogSelection({
         workflowId, jobId, jobStatus, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
-        isFetchingNextPage, isLogReadPending, isCurrentLogRead, hasSuccessfulLogRead, liveRead, liveLogs, readCount,
+        isLogReadPending, isCurrentLogRead, hasSuccessfulLogRead, liveRead, liveLogs, readCount,
         hasNextPage, fetchNextPage, virtuosoRef,
     })
 
@@ -439,6 +439,7 @@ export function LogsViewer({
         logs,
         isLogsLoading,
         isWorkflowLoading,
+        isLogReadPending,
         canRefreshLogs,
         refreshLogs,
         logsError,
@@ -697,8 +698,9 @@ const emptyLogMessages: Record<string, string> = {
 }
 
 function LogResults({ model }: { model: any }) {
-    const { isLogsLoading, jobStatus, isWorkflowLoading, logsError, logs, virtuosoRef, handleScrollerRef, renderLogRow, handleEndReached, handleRenderedRangeChanged, isLogsUnsupportedForKind, isRetentionDisabled, workflowKind, searchQuery, streamFilter } = model
-    if (isLogsLoading || !jobStatus || isWorkflowLoading) return (
+    const { isLogsLoading, jobStatus, isWorkflowLoading, isLogReadPending, canRefreshLogs, logsError, logs, virtuosoRef, handleScrollerRef, renderLogRow, handleEndReached, handleRenderedRangeChanged, isLogsUnsupportedForKind, isRetentionDisabled, workflowKind, searchQuery, streamFilter } = model
+    const isWaitingForFirstPage = canRefreshLogs && isLogReadPending && logs.length === 0
+    if (isLogsLoading || !jobStatus || isWorkflowLoading || isWaitingForFirstPage) return (
         <div className="flex items-center justify-center h-full m-auto">
             <div className="flex items-center gap-2">
                 <Loader2 className="h-6 w-6 animate-spin" />
@@ -746,7 +748,7 @@ function LogResults({ model }: { model: any }) {
     )
 }
 
-type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "isLogReadPending" | "isCurrentLogRead" | "hasSuccessfulLogRead" | "liveRead" | "liveLogs" | "readCount" | "hasNextPage" | "fetchNextPage"> & {
+type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isLogReadPending" | "isCurrentLogRead" | "hasSuccessfulLogRead" | "liveRead" | "liveLogs" | "readCount" | "hasNextPage" | "fetchNextPage"> & {
     workflowId: string
     jobId: string
     jobStatus: string
@@ -765,7 +767,6 @@ function useLogSelection({
     isLogsLoading,
     isWorkflowLoading,
     logsError,
-    isFetchingNextPage,
     isLogReadPending,
     isCurrentLogRead,
     hasSuccessfulLogRead,
@@ -780,9 +781,10 @@ function useLogSelection({
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
     const selectionAnchorRef = useRef<number | string | null>(null)
+    const canResolveSelection = hasSuccessfulLogRead && !isLogReadPending
     const { lineSelection, resolvedRange, pendingPageSelection, scrollRange, setLineSelection } = useStableLogSelection(
         datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
-        hasSuccessfulLogRead && !isLogReadPending, Boolean(hasNextPage), liveRead, liveLogs, readCount,
+        canResolveSelection, Boolean(hasNextPage), liveRead, liveLogs, readCount,
     )
 
     const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
@@ -793,10 +795,7 @@ function useLogSelection({
     const selectionToResolve = resolvedRange ?? pendingPageSelection
     const isSelectionUnavailable = Boolean(
         resolvedRange &&
-        !isLogsLoading &&
-        !isWorkflowLoading &&
-        !logsError &&
-        !isFetchingNextPage &&
+        canResolveSelection &&
         hasNextPage === false &&
         logs.length < resolvedRange.end,
     )

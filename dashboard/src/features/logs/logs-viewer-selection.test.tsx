@@ -1679,6 +1679,54 @@ it.each([false, true])("keeps a running selection pending while terminal logs lo
     expect(fragmentDuringLoad).toBe("#L2")
 })
 
+it.each(["retained", "missing"])("waits for a paused terminal read before resolving a live-only line (%s)", async (outcome) => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    const runningPage = { ...newerPage, cursor: undefined }
+    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/logs") ? runningPage : workflow)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = renderViewer("RUNNING", client)
+    await loadedLines(20)
+    await act(async () => {
+        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(20, "live")) }))
+    })
+    await screen.findByText("live 20")
+    await act(async () => { setFragment("#L21") })
+    expect(mocks.toast.warning).not.toHaveBeenCalled()
+
+    const terminalPage = Promise.withResolvers<typeof runningPage>()
+    mocks.fetchApiJson.mockReturnValueOnce(terminalPage.promise)
+    onlineManager.setOnline(false)
+    try {
+        view.setJobStatus("COMPLETED")
+        const key = queryKeys.job.logs("w1", "j1", "COMPLETED")
+        await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("paused"))
+        const prematureWarning = mocks.toast.warning.mock.calls.length
+        const prematureEmpty = screen.queryByText("No logs available") !== null
+        expect(fragment()).toBe("#L21")
+
+        await act(async () => { onlineManager.setOnline(true) })
+        await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("fetching"))
+        await act(async () => {
+            terminalPage.resolve(outcome === "missing" ? runningPage : {
+                ...runningPage,
+                logs: [...runningPage.logs, log(20, "terminal")],
+            })
+        })
+        await loadedLines(outcome === "missing" ? 20 : 21)
+
+        expect({ prematureWarning, prematureEmpty }).toEqual({ prematureWarning: 0, prematureEmpty: false })
+        if (outcome === "missing") {
+            expect(mocks.toast.warning.mock.calls).toEqual([["Log line 21 is unavailable"]])
+        } else {
+            expect(mocks.toast.warning).not.toHaveBeenCalled()
+            expect(isSelected(21)).toBe(true)
+        }
+    } finally {
+        onlineManager.setOnline(true)
+    }
+})
+
 it.each(["same", "shifted", "missing"])("reconciles a second-page selection after the job finishes (%s)", async (outcome) => {
     vi.stubGlobal("EventSource", class extends EventTarget { close() {} })
     const view = renderViewer("RUNNING")

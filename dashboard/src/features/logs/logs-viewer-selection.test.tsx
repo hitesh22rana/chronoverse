@@ -526,9 +526,44 @@ it("preserves a completed scroll when live rows move the selected event", async 
     expect(mocks.scrollToIndex).toHaveBeenCalledTimes(1)
 })
 
-it.each(["older page", "refresh with unchanged positions", "refresh with shifted positions"])(
+it.each([false, true])("clears the range when a delayed live row separates selected events (refresh pending=%s)", async (refreshPending) => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    renderViewer("RUNNING")
+    await loadedLines(20)
+
+    await act(async () => {
+        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(42, "live")) }))
+    })
+    await screen.findByText("live 42")
+    await clickLine(1)
+    await clickLine(2, true)
+    expect(fragment()).toBe("#L1-L2")
+
+    const pending = Promise.withResolvers<typeof newerPage>()
+    if (refreshPending) {
+        mocks.fetchApiJson.mockReturnValueOnce(pending.promise)
+        await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+        await waitFor(() => expect(mocks.fetchApiJson.mock.calls.filter(([url]) => url.includes("/logs"))).toHaveLength(2))
+    }
+
+    await act(async () => {
+        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(41, "delayed")) }))
+    })
+    await screen.findByText("delayed 41")
+    expect(fragment()).toBe("")
+    expect([1, 2, 3].map(isSelected)).toEqual([false, false, false])
+    await act(async () => { pending.resolve(newerPage) })
+})
+
+it.each([
+    ["older page", olderPage.logs, 41, "#L5"],
+    ["refresh with unchanged positions", [...newerPage.logs, log(20, "indexed")], 22, "#L5"],
+    ["refresh with shifted positions", [log(42, "indexed"), ...newerPage.logs], 22, ""],
+    ["refresh with a removed row masked by the live prepend", newerPage.logs.slice(1), 20, ""],
+] satisfies [string, typeof newerPage.logs, number, string][])(
     "checks a live prepend batched with %s",
-    async (read) => {
+    async (read, logs, expectedCount, expectedFragment) => {
         const source = new class extends EventTarget { close() {} }()
         vi.stubGlobal("EventSource", vi.fn(function () { return source }))
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -537,7 +572,6 @@ it.each(["older page", "refresh with unchanged positions", "refresh with shifted
         await clickLine(4)
 
         const isPage = read === "older page"
-        const shifted = read === "refresh with shifted positions"
         const pending = Promise.withResolvers<typeof olderPage | typeof newerPage>()
         mocks.fetchApiJson.mockReturnValueOnce(pending.promise)
         if (isPage) await endReached()
@@ -552,18 +586,16 @@ it.each(["older page", "refresh with unchanged positions", "refresh with shifted
         })
         try {
             await act(async () => {
-                pending.resolve(isPage ? olderPage : {
-                    ...newerPage,
-                    logs: shifted ? [log(42, "indexed"), ...newerPage.logs] : [...newerPage.logs, log(20, "indexed")],
-                })
+                pending.resolve(isPage ? olderPage : { ...newerPage, logs })
                 await settled.promise
             })
         } finally {
             unsubscribe()
         }
-        await loadedLines(isPage ? 41 : 22)
-        expect(fragment()).toBe(shifted ? "" : "#L5")
-        expect(isSelected(5)).toBe(!shifted)
+        await screen.findByText("live 41")
+        await loadedLines(expectedCount)
+        expect(fragment()).toBe(expectedFragment)
+        expect(isSelected(5)).toBe(expectedFragment === "#L5")
     },
 )
 

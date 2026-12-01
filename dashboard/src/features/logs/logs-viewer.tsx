@@ -878,17 +878,19 @@ function logDatasetKey(pathname: string, filters: Pick<URLSearchParams, "get">) 
     return JSON.stringify([pathname, filters.get("q") || "", filters.get("stream") || ""])
 }
 
-function moveLiveLogSelection(logs: JobLog[], current: SelectedLogRows, eventIds: string[]): SelectedLogRows {
-    // The same retained pages plus live arrivals still contain the selected endpoints.
-    const first = logs.findIndex((log) => log.event_id === eventIds[0])
-    const last = logs.findIndex((log) => log.event_id === eventIds.at(-1))
-    const start = Math.min(first, last)
-    const end = Math.max(first, last)
-    const missing = current.range.end - current.range.start + 1 - eventIds.length
+function logSelectionMismatch(logs: JobLog[], start: number, eventIds: string[]) {
+    return eventIds.findIndex((id, offset) => logs[start + offset]?.event_id !== id)
+}
+
+function moveLiveLogSelection(logs: JobLog[], current: SelectedLogRows, eventIds: string[], liveRead: SelectedLogRows["liveRead"]) {
+    const start = logs.findIndex((log) => log.event_id === eventIds[0])
+    // A line fragment can only represent a contiguous range of the original events.
+    if (logSelectionMismatch(logs, start, eventIds) !== -1) return "changed" as const
+    const offset = start + 1 - current.range.start
     return {
         ...current,
-        range: { start: start + 1, end: Math.min(end + 1 + missing, Number.MAX_SAFE_INTEGER) },
-        eventIds: logs.slice(start, end + 1).map((log) => log.event_id),
+        range: { start: start + 1, end: Math.min(current.range.end + offset, Number.MAX_SAFE_INTEGER) },
+        liveRead,
     }
 }
 
@@ -898,12 +900,6 @@ function isLiveReadUnchanged(previous: SelectedLogRows["liveRead"], next: Select
     // TanStack Query preserves unchanged page objects when older pagination appends.
     return Boolean(previous && next && previous.length < next.length &&
         previous.every((page, index) => page === next[index]))
-}
-
-function selectedPositionsMatchAtRead(logs: JobLog[], startIndex: number, eventIds: string[], readCount: number) {
-    // Live events received after the read can arrive in the same render as its result.
-    const logsAtRead = logs.filter((log) => (log.completedReadsAtArrival ?? -1) < readCount)
-    return eventIds.every((id, offset) => logsAtRead[startIndex + offset]?.event_id === id)
 }
 
 function compareSelectedLogEvents(
@@ -921,14 +917,20 @@ function compareSelectedLogEvents(
     }
     const sameLiveRead = isLiveReadUnchanged(current.liveRead, liveRead)
     const startIndex = range.start - 1
-    for (const [offset, id] of eventIds.entries()) {
-        const log = logs[startIndex + offset]
-        if (!log) return hasNextPage ? "pending" : "changed"
-        if (log.event_id !== id) {
-            const canRemap = sameLiveRead ||
-                (liveRead !== null && selectedPositionsMatchAtRead(logs, startIndex, eventIds, readCount))
-            return canRemap ? { ...moveLiveLogSelection(logs, current, eventIds), liveRead } : "changed"
+    // Live arrivals in the same render can hide or mimic a change made by the read.
+    const logsAtRead = sameLiveRead || liveRead === null
+        ? logs
+        : logs.filter((log) => (log.completedReadsAtArrival ?? -1) < readCount)
+    const mismatch = logSelectionMismatch(logsAtRead, startIndex, eventIds)
+    if (mismatch !== -1) {
+        if (sameLiveRead && logsAtRead[startIndex + mismatch]) {
+            return moveLiveLogSelection(logs, current, eventIds, liveRead)
         }
+        if (!canResolveSelection) return "waiting"
+        return !logsAtRead[startIndex + mismatch] && hasNextPage ? "pending" : "changed"
+    }
+    if (logsAtRead !== logs && logSelectionMismatch(logs, startIndex, eventIds) !== -1) {
+        return moveLiveLogSelection(logs, current, eventIds, liveRead)
     }
     if (canResolveSelection &&
         (current.readCount !== readCount || current.liveRead !== liveRead ||
@@ -1009,13 +1011,11 @@ function useStableLogSelection(
             setSelected(snapshot(range, current.scrollRange, current.eventIds))
         } else if (comparison !== "matched") {
             resolvedRange = null
-            if (canResolveSelection) {
-                if (comparison === "pending") {
-                    pendingPageSelection = range
-                } else {
-                    setSelected(null)
-                    setFragmentChange({ range, dataset, nextRange: null })
-                }
+            if (comparison === "pending") {
+                pendingPageSelection = range
+            } else if (comparison === "changed") {
+                setSelected(null)
+                setFragmentChange({ range, dataset, nextRange: null })
             }
         }
     }

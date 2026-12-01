@@ -792,16 +792,17 @@ function useLogSelection({
         canResolveSelection, Boolean(hasNextPage), liveRead, liveLogs, readCount,
     )
 
-    const selectionKey = `${datasetKey}${resolvedRange ? formatLogLineSelection(resolvedRange) : ""}`
+    const selectionKey = `${jobStatus}:${datasetKey}${resolvedRange ? formatLogLineSelection(resolvedRange) : ""}`
     const scrollIndex = boundLogScrollIndex(lineSelection, resolvedRange)
     const scrollSelectionKey = JSON.stringify([jobStatus, datasetKey, logs[scrollIndex]?.event_id])
+    const confirmedSelectionEnd = lineSelection?.end ?? 0
     const fetchSelectionPage = useEffectEvent(() => { void fetchNextPage() })
     const selectionToResolve = resolvedRange ?? pendingPageSelection
     const isSelectionUnavailable = Boolean(
         resolvedRange &&
         canResolveSelection &&
         hasNextPage === false &&
-        logs.length < resolvedRange.end,
+        confirmedSelectionEnd < resolvedRange.end,
     )
 
     useLayoutEffect(() => () => { pendingScrollSelectionRef.current = null },
@@ -838,7 +839,7 @@ function useLogSelection({
             return
         }
 
-        if (shouldFetchMoreLogsForSelection(selectionToResolve, logs.length, Boolean(hasNextPage))) {
+        if (shouldFetchMoreLogsForSelection(selectionToResolve, confirmedSelectionEnd, Boolean(hasNextPage))) {
             fetchSelectionPage()
         }
     }, [
@@ -848,6 +849,7 @@ function useLogSelection({
         isWorkflowLoading,
         selectionToResolve,
         logs.length,
+        confirmedSelectionEnd,
         logsError,
         readCount,
         isCurrentLogRead,
@@ -922,7 +924,8 @@ function compareSelectedLogEvents(
     const { range, eventIds } = current
     if (!eventIds) {
         if (!canResolveSelection) return "matched"
-        return hasNextPage && logs.length < range.end ? "pending" : "snapshot"
+        const confirmed = selectedEventIds(logs.slice(range.start - 1, range.end), readCount, null)
+        return hasNextPage && confirmed.length < range.end - range.start + 1 ? "pending" : "snapshot"
     }
     const sameLiveRead = isLiveReadUnchanged(current.liveRead, liveRead)
     const startIndex = range.start - 1

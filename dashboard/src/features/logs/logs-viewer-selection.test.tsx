@@ -1705,7 +1705,8 @@ it.each(["retained", "missing"])("waits for a paused terminal read before resolv
     })
     await screen.findByText("live 20")
     await act(async () => { setFragment("#L21") })
-    expect(mocks.toast.warning).not.toHaveBeenCalled()
+    expect(mocks.toast.warning).toHaveBeenCalledWith("Log line 21 is unavailable")
+    mocks.toast.warning.mockClear()
 
     const terminalPage = Promise.withResolvers<typeof runningPage>()
     mocks.fetchApiJson.mockReturnValueOnce(terminalPage.promise)
@@ -1896,6 +1897,51 @@ it("restores a permalink when history changes the pathname spelling before Next 
     await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start" }))
 })
 
+it.each([
+    ["prepend", true],
+    ["prepend", false],
+    ["inside range", true],
+    ["inside range", false],
+] as const)("resolves a range masked by an unconfirmed %s (cursor=%s)", async (arrival, cursor) => {
+    const source = new class extends EventTarget { close() {} }()
+    vi.stubGlobal("EventSource", vi.fn(function () { return source }))
+    const first = {
+        ...newerPage,
+        logs: Array.from({ length: 20 }, (_, index) => log(60 - index * 2, "retained")),
+        cursor: cursor ? "page-2" : undefined,
+    }
+    mocks.fetchApiJson.mockImplementation(async (url: string) => {
+        if (url.includes("cursor=page-2")) return olderPage
+        if (url.endsWith("/logs")) return first
+        return workflow
+    })
+    renderViewer("RUNNING")
+    await loadedLines(20)
+    const sequence = arrival === "prepend" ? 61 : 59
+    await act(async () => {
+        source.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(log(sequence, "live")) }))
+    })
+    await loadedLines(21)
+    const end = arrival === "prepend" ? 21 : 20
+    await act(async () => { setFragment(`#L1-L${end}`) })
+
+    if (cursor) {
+        await loadedLines(41)
+        expect(pageRequests()).toHaveLength(1)
+        expect(isSelected(end)).toBe(true)
+        await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 0, align: "start" }))
+        expect(mocks.toast.warning).not.toHaveBeenCalled()
+    } else {
+        await waitFor(() => expect(mocks.toast.warning).toHaveBeenCalledWith("Some selected log lines are unavailable"))
+        expect(pageRequests()).toHaveLength(0)
+        expect(mocks.scrollToIndex).not.toHaveBeenCalled()
+        await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+        await waitFor(() => expect(isSelected(end)).toBe(true))
+        await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 0, align: "start" }))
+        expect(mocks.toast.warning).toHaveBeenCalledTimes(1)
+    }
+})
+
 it("keeps a reopened live-only line unselected until a successful log read", async () => {
     const source = new class extends EventTarget { close() {} }()
     vi.stubGlobal("EventSource", vi.fn(function () { return source }))
@@ -1908,6 +1954,8 @@ it("keeps a reopened live-only line unselected until a successful log read", asy
         })
         await screen.findByText(`live ${sequence}`)
     }
+    const older = Promise.withResolvers<typeof olderPage>()
+    mocks.fetchApiJson.mockReturnValueOnce(older.promise)
     await prepend(41)
     await act(async () => { setFragment("#L1") })
     expect(isSelected(1)).toBe(false)
@@ -1919,7 +1967,7 @@ it("keeps a reopened live-only line unselected until a successful log read", asy
     expect(fragment()).toBe("#L1")
     expect([1, 2].map(isSelected)).toEqual([false, false])
 
-    await userEvent.click(screen.getByRole("button", { name: "Refresh logs" }))
+    await act(async () => { older.resolve(olderPage) })
     await waitFor(() => expect(isSelected(1)).toBe(true))
     await waitFor(() => expect(mocks.scrollToIndex).toHaveBeenCalledWith({ index: 0, align: "start" }))
     expect(row(1).textContent).toContain("live 42")

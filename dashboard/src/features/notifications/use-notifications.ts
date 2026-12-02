@@ -22,6 +22,7 @@ type UseNotificationsOptions = {
 }
 
 export function useNotifications({ poll = false }: UseNotificationsOptions = {}) {
+    // Keep the authoritative User query observed while notifications are open or polling.
     useUsers()
     const queryClient = useQueryClient()
 
@@ -53,6 +54,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
         enabled,
     })
 
+    // oxlint-disable-next-line react-doctor/query-mutation-missing-invalidation -- Settlement retires the old cursor chain through the coordinator.
     const markAsReadMutation = useMutation({
         networkMode: "always",
         mutationFn: async ({ ids, current, session }: {

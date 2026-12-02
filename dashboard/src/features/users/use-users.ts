@@ -27,6 +27,7 @@ export function useUsers() {
         staleTime: queryStaleTimes.user,
     })
 
+    // oxlint-disable-next-line react-doctor/query-mutation-missing-invalidation -- The coordinator reads User after settlement and replaces notification pages.
     const updateUser = useMutation({
         networkMode: "always",
         mutationFn: async ({ updatedUser, session }: { updatedUser: UpdateUserDetails; session: AbortSignal }) => {
@@ -51,6 +52,7 @@ export function useUsers() {
 
     return {
         user: getUserQuery.data as User,
+        session: view.session,
         isLoading: getUserQuery.isLoading,
         error: getUserQuery.error,
         refetch: getUserQuery.refetch,

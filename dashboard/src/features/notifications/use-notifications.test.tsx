@@ -301,3 +301,29 @@ it.each([false, true])("only repairs a retired view for the same account (replac
   expect(result.current.markUncertain).toBe(!replaced)
   act(() => notificationStore(client).reset())
 })
+
+it.each([1, 101])("repairs a dispatched timeout when marking %i notifications read", async (count) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  mocks.fetchApiJson.mockResolvedValue({ notifications: [notification("unread")] })
+  mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+    options.beforeDispatch()
+    await new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })
+    })
+  })
+  const { result, client } = mount()
+  try {
+    await waitFor(() => expect(result.current.notifications).toHaveLength(1))
+    act(() => result.current.markAsRead(Array.from({ length: count }, (_, i) => String(i))))
+    await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(Math.ceil(count / 100)))
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await waitFor(() => expect(result.current.markUncertain).toBe(true))
+    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(result.current.markUncertain).toBe(false)
+    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(3)
+  } finally {
+    act(() => notificationStore(client).reset())
+    vi.useRealTimers()
+  }
+})

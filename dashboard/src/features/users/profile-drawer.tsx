@@ -58,11 +58,11 @@ interface ProfileDrawerProps {
 }
 
 export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
-    const { user, updateUser, isUpdating } = useUsers()
+    const { user, session, updateUser, isUpdating } = useUsers()
     const { logout, isLogoutLoading } = useAuth()
 
-    const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
-    const [newPreference, setNewPreference] = useState("")
+    const [draft, setDraft] = useState<{ preference: string; session: AbortSignal }>()
+    const currentDraft = draft?.session === session ? draft : undefined
 
     const initials = user?.email
         ? user.email
@@ -77,14 +77,12 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
     const handlePreferenceChange = (value: string) => {
         if (value === user?.notification_preference) return
 
-        setNewPreference(value)
-        setConfirmDialogOpen(true)
+        setDraft({ preference: value, session })
     }
 
     const handleConfirmUpdate = () => {
-        updateUser({
-            notification_preference: newPreference
-        }, () => setConfirmDialogOpen(false))
+        if (!currentDraft || session?.aborted) return
+        updateUser({ notification_preference: currentDraft.preference }, () => setDraft(undefined))
     }
 
     const handleSignOut = () => {
@@ -175,7 +173,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                 </SheetContent>
             </Sheet>
 
-            <Dialog open={confirmDialogOpen} onOpenChange={setConfirmDialogOpen}>
+            <Dialog open={Boolean(currentDraft)} onOpenChange={(open) => { if (!open) setDraft(undefined) }}>
                 <DialogContent className="sm:max-w-sm">
                     <DialogHeader>
                         <DialogTitle>Confirm Changes</DialogTitle>
@@ -188,7 +186,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                             type="button"
                             variant="outline"
                             onClick={() => {
-                                setConfirmDialogOpen(false)
+                                setDraft(undefined)
                             }}
                             disabled={isUpdating}
                             className="cursor-pointer w-full"
@@ -198,7 +196,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                         <Button
                             type="button"
                             onClick={handleConfirmUpdate}
-                            disabled={!newPreference || isUpdating}
+                            disabled={!currentDraft || isUpdating}
                             className="cursor-pointer w-full"
                         >
                             {isUpdating ? "Updating..." : "Confirm"}

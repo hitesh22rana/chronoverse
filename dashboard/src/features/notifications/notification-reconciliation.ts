@@ -24,9 +24,7 @@ export async function notificationAction<T>(signal: AbortSignal, run: (_signal: 
     }
     const timeout = setTimeout(expire, budget)
     try {
-        const result = await run(controller.signal, checkBudget)
-        checkBudget()
-        return result
+        return await run(controller.signal, checkBudget)
     } finally {
         clearTimeout(timeout)
         signal.removeEventListener("abort", retire)

@@ -217,3 +217,15 @@ it("reports sign-out failures and still redirects to login", async () => {
     expect(mocks.replace).toHaveBeenCalledWith("/login")
     expect(mocks.refresh).toHaveBeenCalledOnce()
 })
+
+it("discards an open preference confirmation when the account changes", async () => {
+    const { user, queryClient } = mount()
+    await changePreference(user)
+    mocks.fetchApiJson.mockImplementation(async (url: string) => isRoute("/users", url)
+        ? { ...account, email: "replacement@example.com" }
+        : { notifications: [] })
+    await act(async () => { await queryClient.refetchQueries({ queryKey: queryKeys.user }) })
+    expect(await screen.findByText("replacement@example.com")).toBeTruthy()
+    expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull()
+    expect(writesTo("/users")).toHaveLength(0)
+})

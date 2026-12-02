@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { queryKeys } from "@/lib/api/query-keys"
 
+import { useNotifications } from "@/features/notifications/use-notifications"
 import { ProfileDrawer } from "./profile-drawer"
 import type { User } from "./types"
 
@@ -66,13 +67,18 @@ afterEach(() => {
     })
 })
 
+function NotificationObserver() {
+    useNotifications()
+    return null
+}
+
 function mount(open = true) {
     // gcTime 0 would collect unobserved entries before assertions run.
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 }, mutations: { retry: false } } })
     clients.push(queryClient)
     const onClose = vi.fn()
     const user = userEvent.setup()
-    const view = render(<QueryClientProvider client={queryClient}><ProfileDrawer open={open} onClose={onClose} /></QueryClientProvider>)
+    const view = render(<QueryClientProvider client={queryClient}><NotificationObserver /><ProfileDrawer open={open} onClose={onClose} /></QueryClientProvider>)
     return { ...view, user, onClose, queryClient }
 }
 
@@ -151,18 +157,19 @@ it.each([
     await waitFor(() => expect(writesTo("/users")).toHaveLength(1))
     expect(writesTo("/users")[0].slice(1)).toEqual([
         "failed to update user",
-        { method: "PUT", body: JSON.stringify({ notification_preference: preference }) },
+        expect.objectContaining({ method: "PUT", body: JSON.stringify({ notification_preference: preference }) }),
     ])
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull())
     expect(mocks.toast.success).toHaveBeenCalledWith("user updated successfully")
     // Confirmed changes refresh the account and notification list.
     await waitFor(() => {
         expect(readsOf("/users")).toBeGreaterThan(userReads)
-        expect(readsOf("/notifications")).toBeGreaterThan(notificationReads)
+        if (optedOut) expect(readsOf("/notifications")).toBe(notificationReads)
+        else expect(readsOf("/notifications")).toBeGreaterThan(notificationReads)
     })
     // The updated account disables notifications after opting out.
     await waitFor(() => expect(queryClient.getQueryData<User>(queryKeys.user)?.notification_preference).toBe(preference))
-    const notifications = queryClient.getQueryCache().find({ queryKey: queryKeys.notifications })
+    const notifications = queryClient.getQueryCache().findAll({ queryKey: queryKeys.notifications }).at(-1)
     expect(notifications?.isDisabled()).toBe(optedOut)
 })
 

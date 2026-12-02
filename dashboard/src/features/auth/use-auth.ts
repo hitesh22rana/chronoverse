@@ -7,6 +7,7 @@ import { toast } from "sonner"
 
 import { createIdempotencyKey, fetchApi } from "@/lib/api/client"
 import { apiEndpoints } from "@/lib/api/endpoints"
+import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { resetWorkflowSession } from "@/features/workflows/workflow-freshness"
 import {
   fingerprintSignupCredentials,
@@ -32,6 +33,7 @@ export function useAuth() {
   const signupAttemptRef = useRef<SignupAttempt | null>(null)
 
   function clearSessionState() {
+    notificationStore(queryClient).reset()
     resetWorkflowSession(queryClient)
     queryClient.clear()
   }

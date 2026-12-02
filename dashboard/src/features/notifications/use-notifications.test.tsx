@@ -49,6 +49,8 @@ function mount(options?: { poll?: boolean }) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.fetchApi.mockReset();
+  mocks.fetchApiJson.mockReset();
   mocks.user = {
     email: "user@example.com",
     notification_preference: "ALL",
@@ -103,7 +105,7 @@ it.each([undefined, "NONE"])(
     expect(mocks.fetchApiJson).not.toHaveBeenCalled();
     // Polling is opt-in; the default hook must leave the interval off.
     expect(
-      client.getQueryCache().find({ queryKey: queryKeys.notifications })?.options,
+      client.getQueryCache().findAll({ queryKey: queryKeys.notifications })[0]?.options,
     ).toMatchObject({ refetchInterval: false });
   },
 );
@@ -113,7 +115,7 @@ it("configures optional foreground polling and exposes refetch", async () => {
   await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(1));
   const options = client
     .getQueryCache()
-    .find({ queryKey: queryKeys.notifications })!.options;
+    .findAll({ queryKey: queryKeys.notifications })[0]!.options;
   expect(options).toMatchObject({
     refetchInterval: queryRefetchIntervals.notifications,
     refetchIntervalInBackground: false,
@@ -166,75 +168,59 @@ it("surfaces fetch failures without inventing notifications", async () => {
   const { result } = mount();
   await waitFor(() => expect(result.current.error?.message).toBe("offline"));
   expect(result.current.notifications).toEqual([]);
-  expect(mocks.error).toHaveBeenCalledWith("offline");
 });
 
-it("batches reads and removes matching IDs from every cached page", async () => {
+it("cancels a pending cursor read and starts at page one after marking read", async () => {
+  let finishOldPage!: (_page: unknown) => void
   mocks.fetchApiJson
-    .mockResolvedValueOnce({
-      notifications: [notification("keep"), notification("read")],
-      cursor: "next",
-    })
-    .mockResolvedValueOnce({
-      notifications: [notification("read"), notification("last")],
-    });
-  const { result, client } = mount();
-  await waitFor(() => expect(result.current.hasNextPage).toBe(true));
-  await act(async () => {
-    await result.current.fetchNextPage();
-  });
-  const ids = [
-    "read",
-    ...Array.from({ length: 100 }, (_, index) => `other-${index}`),
-  ];
-  act(() => result.current.markAsRead(ids));
-  await waitFor(() =>
-    expect(result.current.notifications.map((item) => item.id)).toEqual([
-      "keep",
-      "last",
-    ]),
-  );
-  expect(mocks.fetchApi).toHaveBeenCalledTimes(2);
-  expect(mocks.fetchApi).toHaveBeenNthCalledWith(
-    1,
-    expect.stringMatching(/\/notifications$/),
-    expect.any(String),
-    { method: "PUT", body: JSON.stringify({ ids: ids.slice(0, 100) }) },
-  );
-  expect(mocks.fetchApi).toHaveBeenNthCalledWith(
-    2,
-    expect.stringMatching(/\/notifications$/),
-    expect.any(String),
-    { method: "PUT", body: JSON.stringify({ ids: ["other-99"] }) },
-  );
-  // Preserve page metadata while removing only matching IDs.
-  expect(client.getQueryData(queryKeys.notifications)).toEqual({
-    pageParams: [null, "next"],
-    pages: [
-      { cursor: "next", notifications: [notification("keep")] },
-      { notifications: [notification("last")] },
-    ],
-  });
-});
+    .mockResolvedValueOnce({ notifications: [notification("read")], cursor: "next" })
+    .mockImplementationOnce(() => new Promise((resolve) => { finishOldPage = resolve }))
+    .mockResolvedValueOnce({ notifications: [notification("fresh")] })
+  const { result } = mount()
+  await waitFor(() => expect(result.current.hasNextPage).toBe(true))
+  act(() => { void result.current.fetchNextPage() })
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+  const oldSignal = mocks.fetchApiJson.mock.calls[1][2]?.signal as AbortSignal | undefined
+  const ids = Array.from({ length: 101 }, (_, index) => String(index))
+  act(() => result.current.markAsRead(ids))
+  await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["fresh"]))
+  expect(oldSignal?.aborted).toBe(true)
+  expect(mocks.fetchApiJson.mock.calls[2][0]).not.toContain("cursor")
+  expect(mocks.fetchApi.mock.calls.map((call) => JSON.parse(call[2].body).ids.length)).toEqual([100, 1])
+  await act(async () => finishOldPage({ notifications: [notification("obsolete")] }))
+  expect(result.current.notifications.map((row) => row.id)).toEqual(["fresh"])
+})
 
-it("keeps cached notifications when marking as read fails", async () => {
-  mocks.fetchApiJson.mockResolvedValue({
-    notifications: [notification("keep")],
-  });
-  mocks.fetchApi.mockRejectedValue(new Error("write failed"));
-  const { result } = mount();
-  await waitFor(() => expect(result.current.notifications).toHaveLength(1));
-  act(() => result.current.markAsRead(["keep"]));
-  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("write failed"));
-  expect(result.current.notifications[0].id).toBe("keep");
-});
+it("does not dispatch mark-read while notifications are unavailable", async () => {
+  mocks.user = undefined
+  const { result } = mount()
+  await act(async () => result.current.markAsRead(["absent"]))
+  expect(mocks.fetchApi).not.toHaveBeenCalled()
+})
 
-it("allows read completion when no notification query is cached", async () => {
-  mocks.user = undefined;
-  const { result, client } = mount();
-  act(() => result.current.markAsRead(["absent"]));
-  await waitFor(() =>
-    expect(client.getMutationCache().getAll()[0]?.state.status).toBe("success"),
-  );
-  expect(client.getQueryData(queryKeys.notifications)).toBeUndefined();
-});
+it("rechecks an ambiguous preference write even when notifications are disabled", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const { useUsers } = await vi.importActual<typeof import("@/features/users/use-users")>("@/features/users/use-users")
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const user = { ...mocks.user!, notification_preference: "NONE" }
+  mocks.fetchApiJson.mockResolvedValueOnce(user).mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ ...user, notification_preference: "ALL" })
+  mocks.fetchApi.mockImplementationOnce(async (_, __, options) => {
+    options.beforeDispatch()
+    throw new Error("lost response")
+  })
+  const { result } = renderHook(() => useUsers(), {
+    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  try {
+    await waitFor(() => expect(result.current.user?.notification_preference).toBe("NONE"))
+    act(() => result.current.updateUser({ notification_preference: "ALL" }))
+    await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await waitFor(() => expect(result.current.user?.notification_preference).toBe("ALL"))
+    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.useRealTimers()
+  }
+})

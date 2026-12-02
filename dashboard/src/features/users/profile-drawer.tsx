@@ -51,7 +51,6 @@ import { Button } from "@/components/ui/button"
 
 import { useUsers } from "@/features/users/use-users"
 import { useAuth } from "@/features/auth/use-auth"
-import { useNotifications } from "@/features/notifications/use-notifications"
 
 interface ProfileDrawerProps {
     open: boolean;
@@ -61,7 +60,6 @@ interface ProfileDrawerProps {
 export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
     const { user, updateUser, isUpdating } = useUsers()
     const { logout, isLogoutLoading } = useAuth()
-    const { refetch: refetchNotifications } = useNotifications()
 
     const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
     const [newPreference, setNewPreference] = useState("")
@@ -86,12 +84,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
     const handleConfirmUpdate = () => {
         updateUser({
             notification_preference: newPreference
-        }, {
-            onSuccess: () => {
-                setConfirmDialogOpen(false)
-                refetchNotifications()
-            }
-        })
+        }, () => setConfirmDialogOpen(false))
     }
 
     const handleSignOut = () => {

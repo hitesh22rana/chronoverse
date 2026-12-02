@@ -74,17 +74,6 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
             .slice(0, 2)
         : "U"
 
-    const handlePreferenceChange = (value: string) => {
-        if (value === user?.notification_preference) return
-
-        setDraft({ preference: value, session })
-    }
-
-    const handleConfirmUpdate = () => {
-        if (!currentDraft || session?.aborted) return
-        updateUser({ notification_preference: currentDraft.preference }, () => setDraft(undefined))
-    }
-
     const handleSignOut = () => {
         logout()
     }
@@ -142,7 +131,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                                     <Label htmlFor="notification-preference">Notification Preference</Label>
                                     <Select
                                         value={user.notification_preference}
-                                        onValueChange={handlePreferenceChange}
+                                        onValueChange={(preference) => setDraft({ preference, session })}
                                     >
                                         <SelectTrigger id="notification-preference">
                                             <SelectValue placeholder="Select preference" />
@@ -173,37 +162,39 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                 </SheetContent>
             </Sheet>
 
-            <Dialog open={Boolean(currentDraft)} onOpenChange={(open) => { if (!open) setDraft(undefined) }}>
-                <DialogContent className="sm:max-w-sm">
-                    <DialogHeader>
-                        <DialogTitle>Confirm Changes</DialogTitle>
-                        <DialogDescription>
-                            Your notification preferences will be updated after confirmation.
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => {
-                                setDraft(undefined)
-                            }}
-                            disabled={isUpdating}
-                            className="cursor-pointer w-full"
-                        >
-                            Cancel
-                        </Button>
-                        <Button
-                            type="button"
-                            onClick={handleConfirmUpdate}
-                            disabled={!currentDraft || isUpdating}
-                            className="cursor-pointer w-full"
-                        >
-                            {isUpdating ? "Updating..." : "Confirm"}
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+            {currentDraft && (
+                <Dialog open onOpenChange={() => setDraft(undefined)}>
+                    <DialogContent className="sm:max-w-sm">
+                        <DialogHeader>
+                            <DialogTitle>Confirm Changes</DialogTitle>
+                            <DialogDescription>
+                                Your notification preferences will be updated after confirmation.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <DialogFooter className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                    setDraft(undefined)
+                                }}
+                                disabled={isUpdating}
+                                className="cursor-pointer w-full"
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                type="button"
+                                onClick={() => updateUser({ notification_preference: currentDraft.preference }, () => setDraft(undefined))}
+                                disabled={isUpdating}
+                                className="cursor-pointer w-full"
+                            >
+                                {isUpdating ? "Updating..." : "Confirm"}
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+            )}
         </Fragment>
     )
 }

@@ -252,3 +252,19 @@ describe("fetchApiJson", () => {
         }
     })
 })
+
+it("rechecks write authority after CSRF lookup before sending the request", async () => {
+    vi.stubGlobal("document", { cookie: "" })
+    const request = vi.fn(async () => new Response(JSON.stringify({ csrfToken: "token" })))
+    vi.stubGlobal("fetch", request)
+    const retired = new DOMException("Notification view retired", "AbortError")
+    try {
+        await expect(fetchApi("/notifications", "mark-read failed", {
+            method: "PUT",
+            beforeDispatch: () => { throw retired },
+        })).rejects.toBe(retired)
+        expect(request).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/auth\/csrf$/), expect.anything())
+    } finally {
+        vi.unstubAllGlobals()
+    }
+})

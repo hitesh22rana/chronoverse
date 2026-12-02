@@ -31,14 +31,40 @@ export async function notificationAction<T>(signal: AbortSignal, run: (_signal: 
     }
 }
 
+function createRecovery(start: () => void, accept: (_user: User) => void, fail: () => void) {
+    let controller = new AbortController()
+    let pending: Promise<void> | undefined
+
+    return {
+        cancel() {
+            controller.abort()
+            controller = new AbortController()
+            pending = undefined
+        },
+        read() {
+            if (pending) return pending
+            const signal = controller.signal
+            start()
+            pending = notificationAction(signal, async (signal, checkBudget) => {
+                const user = await fetchApiJson<User>(apiEndpoints.users, "failed to verify notification preference", { signal })
+                checkBudget()
+                accept(user)
+            }).catch(() => {
+                if (!signal.aborted) fail()
+            }).finally(() => {
+                if (!signal.aborted) pending = undefined
+            })
+            return pending
+        },
+    }
+}
+
 function createStore(client: QueryClient) {
     let lifetime = new AbortController()
     let snapshot = { revision: 0, phase: "idle" as "idle" | "checking" | "unavailable", uncertain: false, writing: false, markUncertain: false, session: lifetime.signal, user: undefined as User | undefined }
     let target: string | undefined
-    let recovery = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let markTimer: ReturnType<typeof setTimeout> | undefined
-    let pending: Promise<void> | undefined
     const listeners = new Set<() => void>()
 
     function publish(change: Partial<typeof snapshot>, rotate = false) {
@@ -78,32 +104,21 @@ function createStore(client: QueryClient) {
         }, reopen || previous?.notification_preference !== user.notification_preference)
     }
 
-    function stopRecovery() {
-        clearTimeout(timer)
-        recovery.abort()
-        recovery = new AbortController()
-        pending = undefined
-    }
-
-    function reconcile() {
-        if (pending) return pending
-        const signal = recovery.signal
-        void client.cancelQueries({ queryKey: queryKeys.user, exact: true })
-        publish({ phase: "checking" }, snapshot.phase === "idle")
-        pending = notificationAction(signal, async (signal, checkBudget) => {
-            const user = await fetchApiJson<User>(apiEndpoints.users, "failed to verify notification preference", { signal })
-            checkBudget()
-            return user
-        }).then((user) => {
-            if (signal.aborted) return
+    const recovery = createRecovery(
+        () => {
+            void client.cancelQueries({ queryKey: queryKeys.user, exact: true })
+            publish({ phase: "checking" }, snapshot.phase === "idle")
+        },
+        (user) => {
             observe(user, true)
             client.setQueryData(queryKeys.user, user)
-        }).catch(() => {
-            if (!signal.aborted) publish({ phase: "unavailable" })
-        }).finally(() => {
-            if (!signal.aborted) pending = undefined
-        })
-        return pending
+        },
+        () => publish({ phase: "unavailable" }),
+    )
+
+    function stopRecovery() {
+        clearTimeout(timer)
+        recovery.cancel()
     }
 
     return {
@@ -116,7 +131,7 @@ function createStore(client: QueryClient) {
         retry: () => {
             if (snapshot.writing) return
             clearTimeout(timer)
-            return reconcile()
+            return recovery.read()
         },
         async preference(session: AbortSignal, requested: string, write: (_signal: AbortSignal, _beforeDispatch: () => void) => Promise<unknown>) {
             session.throwIfAborted()
@@ -139,10 +154,10 @@ function createStore(client: QueryClient) {
                 throw error
             } finally {
                 if (!session.aborted) {
-                    await reconcile()
+                    await recovery.read()
                     if (!session.aborted) {
                         publish({ writing: false })
-                        if (snapshot.uncertain) timer = setTimeout(() => { void reconcile() }, budget)
+                        if (snapshot.uncertain) timer = setTimeout(() => { void recovery.read() }, budget)
                     }
                 }
             }

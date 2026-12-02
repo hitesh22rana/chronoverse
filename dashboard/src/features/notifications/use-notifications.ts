@@ -21,6 +21,10 @@ type UseNotificationsOptions = {
     poll?: boolean
 }
 
+function requireCurrentView(current: () => boolean) {
+    if (!current()) throw new DOMException("Notification view retired", "AbortError")
+}
+
 export function useNotifications({ poll = false }: UseNotificationsOptions = {}) {
     // Keep the authoritative User query observed while notifications are open or polling.
     useUsers()
@@ -35,7 +39,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
     const query = useInfiniteQuery<NotificationsResponse, Error>({
         queryKey: [...queryKeys.notifications, user?.email, user?.notification_preference, view.revision],
         queryFn: async ({ pageParam, signal }) => {
-            if (!isCurrent()) throw new DOMException("Notification view retired", "AbortError")
+            requireCurrentView(isCurrent)
             const params = new URLSearchParams()
             if (pageParam) {
                 params.set("cursor", String(pageParam))
@@ -62,7 +66,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
             current: () => boolean
             session: AbortSignal
         }) => {
-            if (!current()) return
+            requireCurrentView(current)
             const results = await notificationAction(session, (signal, checkBudget) =>
                 Promise.all(batchNotificationIds(ids).map(async (batch) => {
                     let dispatched = false
@@ -72,7 +76,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
                             body: JSON.stringify({ ids: batch }),
                             signal,
                             beforeDispatch: () => {
-                                if (!current()) throw new DOMException("Notification view retired", "AbortError")
+                                requireCurrentView(current)
                                 checkBudget()
                                 dispatched = true
                             },

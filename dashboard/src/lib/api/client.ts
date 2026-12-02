@@ -32,7 +32,8 @@ async function resolveCsrfToken(signal: RequestInit["signal"]): Promise<string> 
 type ApiRequestOptions = RequestInit & { beforeDispatch?: () => void }
 
 async function fetchWithCredentials(url: string, options: ApiRequestOptions = {}) {
-    const { signal, beforeDispatch, ...request } = options
+    const { beforeDispatch, ...request } = options
+    const { signal } = request
     signal?.throwIfAborted()
     const headers = new Headers(options.headers)
     if (!headers.has("Content-Type")) {
@@ -50,7 +51,6 @@ async function fetchWithCredentials(url: string, options: ApiRequestOptions = {}
     beforeDispatch?.()
     return fetch(url, {
         ...request,
-        ...(signal === undefined ? {} : { signal }),
         ...(method === "GET" || method === "HEAD" ? { cache: "no-store" } : {}),
         credentials: "include",
         headers,

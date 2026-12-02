@@ -8,6 +8,12 @@ import { NotificationsDrawer } from "./notifications-drawer";
 
 const state = vi.hoisted(() => ({
   notifications: [] as Notification[],
+  unavailable: false,
+  uncertain: false,
+  markUncertain: false,
+  error: null as Error | null,
+  retryPreference: vi.fn(),
+  refetch: vi.fn(),
   isLoading: false,
   markAsRead: vi.fn(),
   fetchNextPage: vi.fn(),
@@ -81,6 +87,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(state, {
     notifications: [],
+    unavailable: false, uncertain: false, markUncertain: false, error: null,
     isLoading: false,
     isFetchingNextPage: false,
     hasNextPage: false,
@@ -293,3 +300,16 @@ it("requests pages only when available and idle and shows a pending footer", () 
   fireEvent.click(screen.getByRole("button", { name: "Load next page" }));
   expect(state.fetchNextPage).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  [{ unavailable: true }, "Notification preferences could not be checked.", "retryPreference"],
+  [{ uncertain: true }, "The preference update could not be confirmed.", "retryPreference"],
+  [{ markUncertain: true }, "Some read receipts could not be confirmed.", "refetch"],
+  [{ error: new Error("offline") }, "Notifications could not be refreshed.", "refetch"],
+] as const)("offers recovery for %j", (flags, message, action) => {
+  Object.assign(state, flags)
+  mount()
+  expect(screen.getByRole("status").textContent).toContain(message)
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state[action]).toHaveBeenCalledOnce()
+})

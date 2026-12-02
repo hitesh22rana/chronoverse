@@ -23,7 +23,7 @@ vi.mock("@/lib/api/client", () => ({
   fetchApi: mocks.fetchApi,
   fetchApiJson: mocks.fetchApiJson,
 }));
-vi.mock("sonner", () => ({ toast: { error: mocks.error } }));
+vi.mock("sonner", () => ({ toast: { error: mocks.error, success: vi.fn() } }));
 const clients: QueryClient[] = [];
 const notification = (id: string) => ({
   id,
@@ -344,4 +344,132 @@ it("rejects a reconciliation response received after the deadline before the abo
   } finally {
     clock.mockRestore()
   }
+})
+
+it.each([[400, false], [408, true], [503, true]] as const)(
+  "distinguishes a rejected mark-read response %i from an unknown outcome",
+  async (status, unknown) => {
+    mocks.fetchApiJson.mockResolvedValue({ notifications: [notification("unread")] })
+    mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+      options.beforeDispatch()
+      throw Object.assign(new Error("mark-read failed"), { status })
+    })
+    const { result, client } = mount()
+    await waitFor(() => expect(result.current.notifications).toHaveLength(1))
+    act(() => result.current.markAsRead(["unread"]))
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledOnce())
+    expect(result.current.markUncertain).toBe(unknown)
+    expect(mocks.error.mock.calls[0][0]).toContain(unknown ? "may have been marked" : "Could not mark")
+    act(() => notificationStore(client).reset())
+  },
+)
+
+it("rejects stale pagination, refresh, and writes once recovery starts", async () => {
+  mocks.fetchApiJson.mockResolvedValue({ notifications: [notification("unread")], cursor: "next" })
+  const { result, client } = mount()
+  await waitFor(() => expect(result.current.hasNextPage).toBe(true))
+  let resume!: () => void
+  mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+    await new Promise<void>((resolve) => { resume = resolve })
+    options.beforeDispatch()
+  })
+  const old = result.current
+  act(() => old.markAsRead(["unread"]))
+  await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledOnce())
+  mocks.fetchApiJson.mockImplementationOnce(() => new Promise(() => {}))
+  act(() => { void old.retryPreference() })
+  await act(async () => {
+    resume()
+    await old.refetch()
+    await old.fetchNextPage()
+    old.markAsRead(["unread"])
+  })
+  expect(mocks.fetchApi).toHaveBeenCalledOnce()
+  expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+  act(() => notificationStore(client).reset())
+})
+
+it("joins manual checks and ignores a late User response after session reset", async () => {
+  const { result, client } = mount()
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledOnce())
+  const held = Promise.withResolvers<User>()
+  mocks.fetchApiJson.mockReturnValueOnce(held.promise)
+  act(() => {
+    void result.current.retryPreference()
+    void result.current.retryPreference()
+  })
+  expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+  const signal = mocks.fetchApiJson.mock.calls[1][2].signal as AbortSignal
+  act(() => notificationStore(client).reset())
+  await act(async () => held.resolve(mocks.user!))
+  expect(signal.aborted).toBe(true)
+  expect(client.getQueryData(queryKeys.user)).toBeUndefined()
+  expect(result.current.notifications).toEqual([])
+})
+
+it("recovers an unavailable list when the next authoritative User read succeeds", async () => {
+  const { result, client } = mount()
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledOnce())
+  mocks.fetchApiJson.mockResolvedValueOnce(null)
+  await act(async () => { await result.current.retryPreference() })
+  expect(result.current.unavailable).toBe(true)
+  mocks.fetchApiJson.mockResolvedValueOnce({ notifications: [notification("fresh")] })
+  act(() => notificationStore(client).observe(mocks.user!))
+  await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["fresh"]))
+})
+
+it.each([false, true])("suppresses stale preference callbacks and settlement feedback (reject: %s)", async (reject) => {
+  const { useUsers } = await vi.importActual<typeof import("@/features/users/use-users")>("@/features/users/use-users")
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const response = Promise.withResolvers<void>()
+  mocks.fetchApiJson.mockResolvedValue(mocks.user)
+  mocks.fetchApi.mockReturnValueOnce(response.promise)
+  const { result } = renderHook(() => useUsers(), {
+    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  await waitFor(() => expect(result.current.user?.email).toBe(mocks.user?.email))
+  const submit = result.current.updateUser
+  const applied = vi.fn()
+  act(() => submit({ notification_preference: "ALERTS" }, applied))
+  await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledOnce())
+  act(() => {
+    notificationStore(client).reset()
+    submit({ notification_preference: "NONE" }, applied)
+  })
+  await act(async () => {
+    if (reject) response.reject(new Error("response lost"))
+    else response.resolve()
+  })
+  expect(mocks.fetchApi).toHaveBeenCalledOnce()
+  expect(applied).not.toHaveBeenCalled()
+  expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it("keeps a preference write exclusive and leaves a retired reconciliation silent", async () => {
+  const { result, client } = mount()
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledOnce())
+  const store = notificationStore(client)
+  const session = store.snapshot().session
+  const write = Promise.withResolvers<void>()
+  let first!: Promise<boolean>
+  act(() => { first = store.preference(session, "ALERTS", () => write.promise) })
+  expect(result.current.retryPreference()).toBeUndefined()
+  const otherWrite = vi.fn()
+  await expect(store.preference(session, "NONE", otherWrite)).resolves.toBe(false)
+  expect(otherWrite).not.toHaveBeenCalled()
+
+  const read = Promise.withResolvers<User>()
+  mocks.fetchApiJson.mockReturnValueOnce(read.promise)
+  await act(async () => write.resolve())
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+  act(() => store.reset())
+  await act(async () => {
+    read.reject(new Error("retired read failed"))
+    await first
+    store.markSettled(session, true)
+  })
+  expect(result.current.unavailable).toBe(false)
+  expect(result.current.markUncertain).toBe(false)
+  expect(client.getQueryData(queryKeys.user)).toBeUndefined()
 })

@@ -127,10 +127,11 @@ it("closes the drawer without signing out", async () => {
     expect(mocks.fetchApi).not.toHaveBeenCalled()
 })
 
-it("cancels a preference change without writing it", async () => {
+it.each(["Cancel", "Escape"])("cancels a preference change without writing it via %s", async (dismiss) => {
     const { user } = mount()
     const dialog = await changePreference(user)
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    if (dismiss === "Escape") await user.keyboard("{Escape}")
+    else await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull())
     expect(mocks.fetchApi).not.toHaveBeenCalled()
 })

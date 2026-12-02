@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { queryKeys } from "@/lib/api/query-keys";
 import { queryRefetchIntervals } from "@/lib/api/query-policy";
 import type { User } from "@/features/users/types";
+import { notificationStore } from "./notification-reconciliation";
 import { useNotifications } from "./use-notifications";
 
 const mocks = vi.hoisted(() => ({
@@ -39,6 +40,7 @@ function mount(options?: { poll?: boolean }) {
     },
   });
   clients.push(client);
+  if (mocks.user) notificationStore(client).observe(mocks.user);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -220,7 +222,82 @@ it("rechecks an ambiguous preference write even when notifications are disabled"
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
     await waitFor(() => expect(result.current.user?.notification_preference).toBe("ALL"))
     expect(mocks.fetchApiJson).toHaveBeenCalledTimes(3)
+    expect(notificationStore(client).snapshot().uncertain).toBe(false)
   } finally {
     vi.useRealTimers()
   }
+})
+
+it.each(["NONE", "ALERTS"] as const)("retires the old cursor chain when User reports %s", async (preference) => {
+  mocks.fetchApiJson
+    .mockResolvedValueOnce({ notifications: [notification("old")], cursor: "next" })
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValue({ notifications: [notification("fresh")] })
+  const { result, client } = mount()
+  await waitFor(() => expect(result.current.hasNextPage).toBe(true))
+  act(() => { void result.current.fetchNextPage() })
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+  const signal = mocks.fetchApiJson.mock.calls[1][2].signal as AbortSignal
+  act(() => notificationStore(client).observe({ ...mocks.user!, notification_preference: preference }))
+  if (preference === "ALERTS") {
+    await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["fresh"]))
+    expect(mocks.fetchApiJson.mock.calls[2][0]).not.toContain("cursor")
+  } else {
+    expect(result.current.notifications).toEqual([])
+  }
+  expect(signal.aborted).toBe(true)
+  expect(mocks.fetchApiJson).toHaveBeenCalledTimes(preference === "ALERTS" ? 3 : 2)
+})
+
+it("rejects dispatch once the elapsed budget passes even before the abort timer fires", async () => {
+  const { useUsers } = await vi.importActual<typeof import("@/features/users/use-users")>("@/features/users/use-users")
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  mocks.fetchApiJson.mockResolvedValue(mocks.user)
+  const dispatched = vi.fn()
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0)
+  mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+    clock.mockReturnValue(10_001)
+    expect(options.signal.aborted).toBe(false)
+    options.beforeDispatch()
+    dispatched()
+  })
+  try {
+    const { result } = renderHook(() => useUsers(), {
+      wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    await waitFor(() => expect(result.current.user?.email).toBe(mocks.user?.email))
+    act(() => result.current.updateUser({ notification_preference: "ALERTS" }))
+    await waitFor(() => expect(result.current.updateError?.name).toBe("TimeoutError"))
+    expect(dispatched).not.toHaveBeenCalled()
+    expect(notificationStore(client).snapshot().uncertain).toBe(false)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it.each([false, true])("only repairs a retired view for the same account (replacement: %s)", async (replaced) => {
+  mocks.fetchApiJson.mockResolvedValue({ notifications: [notification("unread")] })
+  let loseResponse!: () => void
+  mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+    options.beforeDispatch()
+    await new Promise((_resolve, reject) => {
+      loseResponse = () => reject(new Error("lost response"))
+    })
+  })
+  const { result, client } = mount()
+  await waitFor(() => expect(result.current.notifications).toHaveLength(1))
+  act(() => result.current.markAsRead(["unread"]))
+  await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledOnce())
+  act(() => notificationStore(client).observe({
+    ...mocks.user!,
+    email: replaced ? "replacement@example.com" : mocks.user!.email,
+    notification_preference: "ALERTS",
+  }))
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+  await act(async () => loseResponse())
+  if (!replaced) await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(3))
+  else expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+  expect(result.current.markUncertain).toBe(!replaced)
+  act(() => notificationStore(client).reset())
 })

@@ -143,7 +143,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                                 <div className="grid gap-4">
                                     <Label htmlFor="notification-preference">Notification Preference</Label>
                                     <Select
-                                        defaultValue={user.notification_preference}
+                                        value={user.notification_preference}
                                         onValueChange={handlePreferenceChange}
                                     >
                                         <SelectTrigger id="notification-preference">

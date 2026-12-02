@@ -15,6 +15,7 @@ export default mergeConfig(config, defineConfig({
             "src/features/workflows/use-workflows.test.tsx",
             "src/features/jobs/use-workflow-jobs.test.tsx",
             "src/features/notifications/use-notifications.test.tsx",
+            "src/features/notifications/notifications-drawer.test.tsx",
             "src/features/users/profile-drawer.test.tsx",
         ],
     },

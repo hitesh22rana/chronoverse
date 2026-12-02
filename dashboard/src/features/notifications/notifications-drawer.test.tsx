@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   isFetchingNextPage: false,
   hasNextPage: false,
 }));
-vi.mock("./use-notifications", () => ({ useNotifications: () => state }));
+vi.mock("./use-notifications", () => ({ useNotifications: () => ({ ...state }) }));
 vi.mock("next/link", () => ({
   default: ({
     prefetch,

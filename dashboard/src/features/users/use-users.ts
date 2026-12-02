@@ -30,7 +30,7 @@ export function useUsers() {
     const updateUser = useMutation({
         networkMode: "always",
         mutationFn: async ({ updatedUser, session }: { updatedUser: UpdateUserDetails; session: AbortSignal }) => {
-            return store.preference(session, (signal, beforeDispatch) => fetchApi(apiEndpoints.users, "failed to update user", {
+            return store.preference(session, updatedUser.notification_preference, (signal, beforeDispatch) => fetchApi(apiEndpoints.users, "failed to update user", {
                 method: "PUT",
                 body: JSON.stringify(updatedUser),
                 signal,
@@ -55,8 +55,8 @@ export function useUsers() {
         error: getUserQuery.error,
         refetch: getUserQuery.refetch,
         updateUser: (updatedUser: UpdateUserDetails, onSuccess?: () => void) => {
-            if (store.snapshot().writing) return
-            updateUser.mutate({ updatedUser, session: store.session() }, {
+            if (view.session.aborted || store.snapshot().writing) return
+            updateUser.mutate({ updatedUser, session: view.session }, {
                 onSuccess: (applied, { session }) => { if (applied && !session.aborted) onSuccess?.() },
             })
         },

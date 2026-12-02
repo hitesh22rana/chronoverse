@@ -22,12 +22,12 @@ type UseNotificationsOptions = {
 }
 
 export function useNotifications({ poll = false }: UseNotificationsOptions = {}) {
-    const { user } = useUsers()
+    useUsers()
     const queryClient = useQueryClient()
 
     const store = notificationStore(queryClient)
     const view = useNotificationView(queryClient)
-    const session = view.session
+    const { session, user } = view
     const enabled = view.phase === "idle" && canReceiveNotifications(user)
     const isCurrent = () => !session.aborted && store.snapshot().revision === view.revision && enabled
 
@@ -61,7 +61,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
             session: AbortSignal
         }) => {
             if (!current()) return
-            const results = await notificationAction(session, (signal) =>
+            const results = await notificationAction(session, (signal, checkBudget) =>
                 Promise.all(batchNotificationIds(ids).map(async (batch) => {
                     let dispatched = false
                     try {
@@ -71,6 +71,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
                             signal,
                             beforeDispatch: () => {
                                 if (!current()) throw new DOMException("Notification view retired", "AbortError")
+                                checkBudget()
                                 dispatched = true
                             },
                         })

@@ -5,7 +5,7 @@
   "overrides": {
     "postcss": "8.5.32",
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.10"
     }
   },
   "scripts": {

@@ -6,6 +6,7 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import type { Job } from "@/features/jobs/types"
+import { useWorkflowDetails } from "@/features/workflows/use-workflow-details"
 import { useWorkflowJobs } from "./use-workflow-jobs"
 
 const mocks = vi.hoisted(() => ({
@@ -47,7 +48,7 @@ const job = (overrides: Partial<Job> = {}): Job => ({
     ...overrides,
 })
 
-function renderUseWorkflowJobs(search: string) {
+function renderUseWorkflowJobs(search: string, workflowId = "w1") {
     mocks.search = search
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
@@ -55,7 +56,7 @@ function renderUseWorkflowJobs(search: string) {
     const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     )
-    return renderHook(() => useWorkflowJobs("w1"), { wrapper })
+    return renderHook(() => useWorkflowJobs(workflowId), { wrapper })
 }
 
 /** The mocked transport records `[url, errorMessage]` per list request. */
@@ -127,12 +128,15 @@ it("hands a previous-page request back to browser history", async () => {
     expect(mocks.push).not.toHaveBeenCalled()
 })
 
-it("resets pagination by dropping only the cursor from the address", async () => {
-    const { result } = renderUseWorkflowJobs("tab=jobs&cursor=cursor-2&status=FAILED&trigger=MANUAL")
+it.each(["a", "%61"])("resets pagination from a workflow address starting with %s", async (firstSegment) => {
+    const tail = "1111111-1111-4111-8111-111111111111"
+    const id = `a${tail}`
+    mocks.pathname = `/workflows/${firstSegment}${tail}`
+    const { result } = renderUseWorkflowJobs("tab=jobs&cursor=cursor-2&status=FAILED&trigger=MANUAL", id)
 
     await waitFor(() => expect(result.current.jobs).toHaveLength(1))
     expect(result.current.pagination.hasPreviousPage).toBe(true)
-    expect(lastListRequest()).toBe("/workflows/w1/jobs?cursor=cursor-2&status=FAILED&trigger=MANUAL")
+    expect(lastListRequest()).toBe(`/workflows/${id}/jobs?cursor=cursor-2&status=FAILED&trigger=MANUAL`)
 
     act(() => {
         result.current.pagination.resetPagination()
@@ -167,4 +171,46 @@ it("clears filters and pagination while keeping the open jobs tab", async () => 
 
     expect(mocks.push).toHaveBeenCalledTimes(1)
     expect(lastPush()).toBe("?tab=jobs")
+})
+
+it.each([true, false])("ignores late scheduling and saved list actions after deletion (success=%s)", async (success) => {
+    const schedule = Promise.withResolvers<Response>()
+    mocks.fetchApi.mockImplementation((_url, _message, init: RequestInit) => init.method === "POST"
+        ? schedule.promise
+        : Promise.resolve(new Response(null, { status: 204 })))
+    mocks.fetchApiJson.mockImplementation(async (url: string) => url.includes("/jobs")
+        ? { jobs: [job()], cursor: "next" }
+        : { id: "w1", name: "Workflow" })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => ({
+        jobs: useWorkflowJobs("w1"),
+        workflow: useWorkflowDetails("w1"),
+    }), { wrapper })
+    await waitFor(() => expect(result.current.jobs.jobs).toHaveLength(1))
+    const old = result.current.jobs
+    act(() => old.manualRunJob())
+    await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(1))
+    act(() => result.current.workflow.deleteWorkflow())
+    await waitFor(() => expect(result.current.jobs.jobs).toEqual([]))
+
+    const requests = listRequests().length
+    await act(async () => {
+        if (success) schedule.resolve(new Response(null, { status: 204 }))
+        else schedule.reject(new Error("late schedule failure"))
+        void old.refetch()
+        expect(old.pagination.goToNextPage()).toBe(false)
+        expect(old.pagination.goToPreviousPage()).toBe(false)
+        old.pagination.resetPagination()
+        old.applyAllFilters({ status: "RUNNING" })
+        old.clearAllFilters()
+    })
+    await waitFor(() => expect(result.current.jobs.isManualRunJobPending).toBe(false))
+    expect(listRequests()).toHaveLength(requests)
+    expect(mocks.toast.success).not.toHaveBeenCalledWith("Job scheduled successfully")
+    expect(mocks.toast.error).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(mocks.back).not.toHaveBeenCalled()
 })

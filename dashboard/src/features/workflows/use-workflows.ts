@@ -12,6 +12,8 @@ import type { CreateWorkflowPayload, WorkflowsResponse } from "@/features/workfl
 
 import { normalizeIntervalFilter } from "@/features/workflows/interval-filter"
 
+import { refreshQueries, useWorkflowRetirement } from "./workflow-freshness"
+
 type UseWorkflowsOptions = {
     poll?: boolean
 }
@@ -112,6 +114,7 @@ function applyWorkflowFilters(params: URLSearchParams, filters: WorkflowFilters)
 
 export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
     const queryClient = useQueryClient()
+    const { retired, state, isSessionCurrent, sessionSignal } = useWorkflowRetirement()
     const router = useRouter()
     const path = usePathname()
     const searchParams = useSearchParams()
@@ -129,10 +132,14 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
             intervalMin,
             intervalMax,
         ),
-        queryFn: () => fetchApiJson<WorkflowsResponse>(
-            withQuery(apiEndpoints.workflows.list, getWorkflowQueryParams),
-            "failed to fetch workflows",
-        ),
+        queryFn: async ({ signal }) => {
+            const result = await fetchApiJson<WorkflowsResponse>(
+                withQuery(apiEndpoints.workflows.list, getWorkflowQueryParams), "failed to fetch workflows", { signal },
+            )
+            if (signal.aborted || !isSessionCurrent()) throw new DOMException("Workflow list is unavailable", "AbortError")
+            state.restore((result.workflows ?? []).map(({ id }) => id.toLowerCase()))
+            return result
+        },
         refetchInterval: poll
             ? (query) => {
                 const workflows = query.state.data?.workflows ?? []
@@ -209,33 +216,48 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
     }
 
     const createWorkflowMutation = useMutation({
-        mutationFn: async (command: { payload: CreateWorkflowPayload; idempotencyKey: string }) => {
+        mutationFn: async (command: {
+            payload: CreateWorkflowPayload
+            idempotencyKey: string
+            signal: AbortSignal
+            eligible: () => boolean
+            path: string
+        }) => {
             await fetchApi(apiEndpoints.workflows.list, "failed to create workflow", {
                 method: "POST",
+                signal: command.signal,
                 headers: {
                     "Idempotency-Key": command.idempotencyKey,
                 },
                 body: JSON.stringify(command.payload)
             })
         },
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: queryKeys.workflows.all })
-            resetPagination()
+        onSuccess: (_, command) => {
+            if (!command.eligible()) return
+            void refreshQueries(queryClient, { queryKey: queryKeys.workflows.all }, command.eligible)
+            if (window.location.pathname === "/" && command.path === "/") {
+                const params = new URLSearchParams(window.location.search)
+                params.delete("cursor")
+                router.push(`?${params.toString()}`)
+            }
             toast.success("workflow created successfully")
         },
-        onError: (error) => {
-            toast.error(error.message)
+        onError: (error, command) => {
+            if (command.eligible()) toast.error(error.message)
         }
     })
 
     return {
-        workflows: getWorkflowQuery?.data?.workflows || [],
+        workflows: (getWorkflowQuery.data?.workflows ?? []).filter(({ id }) => !retired.has(id.toLowerCase())),
         isLoading: getWorkflowQuery.isLoading,
         error: getWorkflowQuery.error,
         createWorkflow: (payload: CreateWorkflowPayload, onSuccess?: () => void) => createWorkflowMutation.mutate({
             payload,
             idempotencyKey: createIdempotencyKey(),
-        }, { onSuccess }),
+            signal: sessionSignal,
+            eligible: isSessionCurrent,
+            path,
+        }, { onSuccess: () => { if (isSessionCurrent()) onSuccess?.() } }),
         isCreating: createWorkflowMutation.isPending,
         refetch: getWorkflowQuery.refetch,
         refetchLoading: getWorkflowQuery.isRefetching,

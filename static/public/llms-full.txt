@@ -261,6 +261,18 @@ Build hashes prevent repeated image and execution preparation when the effective
 
 Termination stops future scheduling and coordinates active state changes. Deletion requires a terminated workflow with no incompatible active work. These checks are deliberate preconditions, not best-effort cleanup.
 
+The dashboard gives the delete request, including any CSRF lookup, ten seconds.
+It does not queue the request for reconnection when the browser is offline.
+If it times out, the dashboard makes a separate check with its own ten-second
+budget. The workflow may still be deleted after either deadline.
+
+The dashboard keeps one delete attempt in progress per workflow in the current
+tab session, even if you switch away from Details and return. If the outcome is
+uncertain, it checks whether the workflow is still accessible. A denied or
+not-found response hides the current view and reports that deletion could not
+be confirmed. A later authenticated read can restore the view if access returns.
+If the check finds the workflow, the dashboard reloads its details and actions.
+
 ## Mutation safety
 
 Create and update requests require `Idempotency-Key`. Workflow state and its publication intent are committed together through the transactional outbox.
@@ -980,7 +992,11 @@ Running container jobs expose `GET /workflows/{workflow_id}/jobs/{job_id}/events
 
 ## Retained listing
 
-`GET .../logs` reads ClickHouse in descending sequence order. It is available only when the workflow supports retained logs.
+`GET .../logs` reads ClickHouse in descending sequence order. It is available only when the workflow supports retained logs. After a job
+settles, select **Refresh logs** to reread the current retained or filtered
+results as log replay and indexing finish. Deleting a workflow clears its
+dashboard views, closes its log streams and cancels pending exports in the
+tab that performed the deletion.
 
 ## Search and filtering
 
@@ -1002,9 +1018,9 @@ retries without highlights and reduces page size if needed.
 
 ## Shareable line selections
 
-The dashboard tracks each log's position within the current descending result set without displaying line numbers. Click a log to store its position in the URL as `#L6`, or Shift-click another log to create a range such as `#L6-L19`. The first selected log exposes actions to copy the selected log text or its permalink. Search and stream filters remain part of a shared URL, so positions resolve against the same filtered or unfiltered result set. Changing either filter clears the current selection because it changes the positioned result set.
+The dashboard tracks each log's position within the current descending result set without displaying line numbers. Click a log to store its position in the URL as `#L6`, or Shift-click another log to create a range such as `#L6-L19`. The first selected log exposes actions to copy the selected log text or its permalink. Search and stream filters remain part of a shared URL, so positions resolve against the same filtered or unfiltered result set. Changing either filter clears the current selection because it changes the positioned result set. If a successful refresh moves or replaces a selected log entry in the same results, the viewer clears the selection and its URL fragment and cancels any queued scroll to that line. A read pauses queued scrolling until the viewer verifies that the selection still applies. The viewer checks whether the retained read itself moved the entries, even when a live row arrives at the same time. While logs are streaming, new rows move the selection and its Shift-click anchor as long as the selected entries stay together. If a delayed entry lands between selected entries, the viewer clears the selection and its URL fragment so the new entry cannot be copied as part of the original range. Once the viewer has scrolled to a selection, live arrivals let you keep browsing older output without jumping back to it. When a running job finishes, the viewer reloads retained or filtered results and fetches any older pages needed to check the selection. It clears the selection if the retained results confirm that a selected entry has moved or is missing.
 
-Opening a line link loads older cursor pages until the selected range is available, then scrolls to and highlights it. If a requested range extends beyond the available results, the dashboard reports that some selected log lines are unavailable. Running jobs support line selection, but the dashboard enables copying a share link only after the job reaches `COMPLETED`, `FAILED`, or `CANCELED`, because new live logs can change result positions.
+Opening a line link, including when returning with Back or Forward, resolves its positions against that URL’s filters. The link remains pending until the first successful log read, including while the job is queued. It also stays pending while a required read is in progress, paused offline, or has failed. After a failure, select **Refresh logs** to retry. If the selected entries are still in place, the viewer scrolls back to the selection. The dashboard keeps the link positional until the entire range is confirmed or the cursor runs out. It keeps loading older pages while requested entries remain unconfirmed, even if live arrivals fill the displayed range. The viewer scrolls only after the full range is bound to log events. Reopening a link scrolls again if it resolves to a different entry. If the cursor runs out first, the viewer highlights the confirmed lines and reports the unresolved positions as unavailable. A job-status change requires a new retained read before that warning can be shown again. During live streaming, a line link highlights and copies only entries it has bound to event IDs. A later successful read can confirm positions filled by new live rows. Running jobs support line selection, but the dashboard enables copying a share link only after the job reaches `COMPLETED`, `FAILED`, or `CANCELED` and the current log read succeeds.
 
 ## Raw downloads
 
@@ -2068,8 +2084,10 @@ paths:
       responses:
         '204': {description: Terminated workflow deleted}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: 'Workflow not found, inaccessible, or concurrently reactivated during deletion'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        '504': {description: Deletion deadline exceeded. The deletion outcome is unknown.}
   /workflows/{workflow_id}/jobs:
     get:
       operationId: listJobs
@@ -3574,11 +3592,13 @@ Integration tests live as `*_integration_test.go` files. Testcontainers-backed s
 ```bash
 make lint
 make build/all
-cd dashboard && npm test && npm run lint && npm run build
+cd dashboard && npm test && npm run test:compiler && npm run lint && npm run build
 cd ../static && npm run check
 ```
 
 Use `npm ci` in both frontend workspaces when reproducing CI from their committed lockfiles. `npm run check` in `static/` validates the MDX/OpenAPI registry, lints, type-checks, and performs the static Next.js export.
+
+The dashboard's `npm run test:compiler` reruns mounted workflow and log tests with React Compiler enabled to check that live query and session updates still reach the rendered view.
 
 Run Go lint as `./.bin/golangci-lint`, which is what `make lint` invokes. `make tools` installs a build of it there, and `GO_BIN` defaults to that directory. A `golangci-lint` found on `PATH` is usually a different build of a different Go toolchain; when it predates the Go version in `go.mod` it aborts with `can't load config: the Go language version ... is lower than the targeted Go version`, which reads like a config bug but is only a toolchain mismatch. To lint a subset, pass package patterns to the pinned binary: `./.bin/golangci-lint run ./internal/pkg/kafka/...`.
 

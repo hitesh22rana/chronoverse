@@ -7,7 +7,7 @@ function getCookie(name: string) {
         ?.split("=")[1] ?? ""
 }
 
-async function resolveCsrfToken(): Promise<string> {
+async function resolveCsrfToken(signal: RequestInit["signal"]): Promise<string> {
     const fromCookie = getCookie("csrf")
     if (fromCookie) {
         return fromCookie
@@ -17,6 +17,7 @@ async function resolveCsrfToken(): Promise<string> {
         const res = await fetch(apiEndpoints.auth.csrf, {
             cache: "no-store",
             credentials: "include",
+            signal,
         })
         if (res.ok) {
             const data = (await res.json()) as { csrfToken?: string }
@@ -29,13 +30,16 @@ async function resolveCsrfToken(): Promise<string> {
 }
 
 async function fetchWithCredentials(url: string, options: RequestInit = {}) {
+    const { signal } = options
+    signal?.throwIfAborted()
     const headers = new Headers(options.headers)
     if (!headers.has("Content-Type")) {
         headers.set("Content-Type", "application/json")
     }
     const method = (options.method ?? "GET").toUpperCase()
     if (!headers.has("X-CSRF-Token") && method !== "GET" && method !== "HEAD" && typeof document !== "undefined") {
-        const csrf = await resolveCsrfToken()
+        const csrf = await resolveCsrfToken(signal)
+        signal?.throwIfAborted()
         if (csrf) {
             headers.set("X-CSRF-Token", csrf)
         }
@@ -62,7 +66,7 @@ export async function fetchApi(
         } catch {
             // Unreadable body; fall back to the generic message.
         }
-        throw new Error(detail ? `${errorMessage}: ${detail}` : errorMessage)
+        throw Object.assign(new Error(detail ? `${errorMessage}: ${detail}` : errorMessage), { status: response.status })
     }
 
     return response

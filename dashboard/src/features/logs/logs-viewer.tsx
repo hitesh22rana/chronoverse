@@ -1,7 +1,10 @@
 "use client"
 
 import {
+    useCallback,
     useEffect,
+    useEffectEvent,
+    useLayoutEffect,
     useRef,
     useState,
     useTransition,
@@ -15,7 +18,7 @@ import {
     useRouter,
     useSearchParams,
 } from "next/navigation"
-import { Download, Filter, Loader2, Search } from "lucide-react"
+import { Download, Filter, Loader2, RefreshCw, Search } from "lucide-react"
 import { toast } from "sonner"
 import { Virtuoso } from "react-virtuoso"
 import type { ListRange, VirtuosoHandle } from "react-virtuoso"
@@ -37,10 +40,11 @@ import {
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
+import { logsFromPages, mergeLiveLogs } from "@/features/logs/log-data"
 import { useJobLogs } from "@/features/logs/use-job-logs"
 import { LogRow } from "@/features/logs/log-row"
 import { parseLogMessage } from "@/features/logs/log-message"
-import type { DownloadLogsFormat, JobLog } from "@/features/logs/types"
+import type { DownloadLogsFormat, JobLog, LiveJobLog } from "@/features/logs/types"
 
 import { cn } from "@/lib/utils"
 import {
@@ -199,11 +203,12 @@ function useLogLineSelectionActions(model: any) {
     }
 
     const selectLogLine = (lineNumber: number, extendSelection: boolean) => {
-        const anchor = selectionAnchorRef.current ?? lineSelection?.start ?? null
-        const selection = getNextLogLineSelection(lineNumber, anchor, extendSelection)
+        const anchor = selectionAnchorRef.current
+        const anchorLine = typeof anchor === "string" ? logs.findIndex((log: JobLog) => log.event_id === anchor) + 1 : anchor
+        const selection = getNextLogLineSelection(lineNumber, anchorLine || lineSelection?.start || null, extendSelection)
 
         if (!extendSelection) {
-            selectionAnchorRef.current = lineNumber
+            selectionAnchorRef.current = logs[lineNumber - 1].event_id
         }
         updateLineSelection(selection)
     }
@@ -321,11 +326,19 @@ export function LogsViewer({
         isLoading: isLogsLoading,
         error: logsError,
         fetchNextPage,
+        canRefreshLogs,
+        refreshLogs,
         searchQuery,
         updateSearchQuery,
         streamFilter,
         applyStreamFilter,
         isFetchingNextPage,
+        isLogReadPending,
+        isCurrentLogRead,
+        hasSuccessfulLogRead,
+        liveRead,
+        liveLogs,
+        readCount,
         hasNextPage,
         downloadLogsMutation,
         isDownloadLogsMutationLoading,
@@ -341,10 +354,11 @@ export function LogsViewer({
     const [downloadFormat, setDownloadFormat] = useState<DownloadLogsFormat>("txt")
     const disableLogInteractions = isRetentionDisabled || isLogsUnsupportedForKind
     const parseJson = searchParams.get("json") === "true"
-    const datasetKey = `${pathname}?q=${searchQuery}&stream=${streamFilter}`
-    const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged } = useLogSelection({
-        workflowId, jobId, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
-        isFetchingNextPage, hasNextPage, fetchNextPage, virtuosoRef,
+    const datasetKey = logDatasetKey(pathname, searchParams)
+    const { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged, handleScrollerRef } = useLogSelection({
+        workflowId, jobId, jobStatus, datasetKey, logs, isLogsLoading, isWorkflowLoading, logsError,
+        isLogReadPending, isCurrentLogRead, hasSuccessfulLogRead, liveRead, liveLogs, readCount,
+        hasNextPage, fetchNextPage, virtuosoRef,
     })
 
     const {
@@ -395,11 +409,13 @@ export function LogsViewer({
 
     const renderLogRow = (index: number) => (
         <LogRow
+            key={logs[index]?.event_id}
             index={index}
             model={{
                 logs,
                 lineSelection,
                 jobStatus,
+                isLogReadPending,
                 disableLogInteractions,
                 parseLog,
                 handleLogRowPointerDown,
@@ -423,6 +439,9 @@ export function LogsViewer({
         logs,
         isLogsLoading,
         isWorkflowLoading,
+        isLogReadPending,
+        canRefreshLogs,
+        refreshLogs,
         logsError,
         isLogsUnsupportedForKind,
         workflowKind,
@@ -431,6 +450,7 @@ export function LogsViewer({
         streamFilter,
         isFetchingNextPage,
         virtuosoRef,
+        handleScrollerRef,
         renderLogRow,
         handleEndReached,
         handleRenderedRangeChanged,
@@ -493,7 +513,14 @@ function LogsViewerView({ model }: { model: any }) {
     return (
         <Card className="flex flex-col flex-1 w-full min-h-dvh h-full">
             <CardHeader className="sticky top-0 z-30 bg-card/95 backdrop-blur supports-backdrop-filter:bg-card/60 border-b space-y-4 p-6 rounded-t-2xl">
-                <CardTitle>Logs</CardTitle>
+                <div className="flex items-center justify-between gap-2">
+                    <CardTitle>Logs</CardTitle>
+                    <Button variant="outline" size="icon" aria-label="Refresh logs"
+                        disabled={!model.canRefreshLogs || model.isLogsLoading}
+                        onClick={model.refreshLogs}>
+                        <RefreshCw className="size-4" />
+                    </Button>
+                </div>
 
                 <div className="flex lg:flex-row flex-col items-center justify-between gap-4">
                     <div className="relative w-full flex items-center gap-2">
@@ -671,8 +698,9 @@ const emptyLogMessages: Record<string, string> = {
 }
 
 function LogResults({ model }: { model: any }) {
-    const { isLogsLoading, jobStatus, isWorkflowLoading, logsError, logs, virtuosoRef, renderLogRow, handleEndReached, handleRenderedRangeChanged, isLogsUnsupportedForKind, isRetentionDisabled, workflowKind, searchQuery, streamFilter } = model
-    if (isLogsLoading || !jobStatus || isWorkflowLoading) return (
+    const { isLogsLoading, jobStatus, isWorkflowLoading, isLogReadPending, canRefreshLogs, logsError, logs, virtuosoRef, handleScrollerRef, renderLogRow, handleEndReached, handleRenderedRangeChanged, isLogsUnsupportedForKind, isRetentionDisabled, workflowKind, searchQuery, streamFilter } = model
+    const isWaitingForFirstPage = canRefreshLogs && isLogReadPending && logs.length === 0
+    if (isLogsLoading || !jobStatus || isWorkflowLoading || isWaitingForFirstPage) return (
         <div className="flex items-center justify-center h-full m-auto">
             <div className="flex items-center gap-2">
                 <Loader2 className="h-6 w-6 animate-spin" />
@@ -691,6 +719,7 @@ function LogResults({ model }: { model: any }) {
     if (logs.length > 0) return (
         <Virtuoso
             ref={virtuosoRef}
+            scrollerRef={handleScrollerRef}
             totalCount={logs.length}
             itemContent={renderLogRow}
             endReached={handleEndReached}
@@ -719,90 +748,90 @@ function LogResults({ model }: { model: any }) {
     )
 }
 
-type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isFetchingNextPage" | "hasNextPage" | "fetchNextPage"> & {
+type LogSelectionModel = Pick<ReturnType<typeof useJobLogs>, "logs" | "isWorkflowLoading" | "isLogReadPending" | "isCurrentLogRead" | "hasSuccessfulLogRead" | "liveRead" | "liveLogs" | "readCount" | "hasNextPage" | "fetchNextPage"> & {
     workflowId: string
     jobId: string
+    jobStatus: string
     datasetKey: string
     isLogsLoading: boolean
     logsError: ReturnType<typeof useJobLogs>["error"]
     virtuosoRef: React.RefObject<VirtuosoHandle | null>
 }
 
+function boundLogScrollIndex(selection: LogLineSelection | null, requested: LogLineSelection | null) {
+    if (!selection || selection.end !== requested?.end) return -1
+    return selection.start - 1
+}
+
 function useLogSelection({
     workflowId,
     jobId,
+    jobStatus,
     datasetKey,
     logs,
     isLogsLoading,
     isWorkflowLoading,
     logsError,
-    isFetchingNextPage,
+    isLogReadPending,
+    isCurrentLogRead,
+    hasSuccessfulLogRead,
+    liveRead,
+    liveLogs,
+    readCount,
     hasNextPage,
     fetchNextPage,
     virtuosoRef,
 }: LogSelectionModel) {
-    const deepLinkFetchInFlightRef = useRef(false)
     const lastScrolledSelectionRef = useRef("")
     const pendingScrollSelectionRef = useRef<{ key: string; index: number; correcting: boolean } | null>(null)
     const lastUnavailableSelectionRef = useRef("")
-    const [lineSelection, setLineSelection] = useState<LogLineSelection | null>(null)
-    const selectionAnchorRef = useRef<number | null>(null)
-
-    const selectionFragment = lineSelection ? formatLogLineSelection(lineSelection) : ""
-    const selectionKey = `${datasetKey}${selectionFragment}`
-    const isSelectionUnavailable = Boolean(
-        lineSelection &&
-        !isLogsLoading &&
-        !isWorkflowLoading &&
-        !logsError &&
-        !isFetchingNextPage &&
-        hasNextPage === false &&
-        logs.length < lineSelection.end,
+    const selectionAnchorRef = useRef<number | string | null>(null)
+    const canResolveSelection = hasSuccessfulLogRead && !isLogReadPending
+    const { lineSelection, resolvedRange, pendingPageSelection, setLineSelection } = useStableLogSelection(
+        datasetKey, logs, selectionAnchorRef, `${workflowId}:${jobId}`,
+        canResolveSelection, Boolean(hasNextPage), liveRead, liveLogs, readCount,
     )
 
-    useEffect(() => {
-        deepLinkFetchInFlightRef.current = false
-        pendingScrollSelectionRef.current = null
+    const selectionKey = `${jobStatus}:${datasetKey}${resolvedRange ? formatLogLineSelection(resolvedRange) : ""}`
+    const scrollIndex = boundLogScrollIndex(lineSelection, resolvedRange)
+    const scrollSelectionKey = JSON.stringify([jobStatus, datasetKey, logs[scrollIndex]?.event_id])
+    const confirmedSelectionEnd = lineSelection?.end ?? 0
+    const fetchSelectionPage = useEffectEvent(() => { void fetchNextPage() })
+    const selectionToResolve = resolvedRange ?? pendingPageSelection
+    const isSelectionUnavailable = Boolean(
+        resolvedRange &&
+        canResolveSelection &&
+        hasNextPage === false &&
+        confirmedSelectionEnd < resolvedRange.end,
+    )
+
+    useLayoutEffect(() => () => { pendingScrollSelectionRef.current = null },
+        [scrollSelectionKey, scrollIndex, isLogReadPending, readCount])
+
+    const handleScrollerRef = useCallback((scroller: HTMLElement | Window | null) => {
+        if (scroller) return
         lastScrolledSelectionRef.current = ""
-    }, [datasetKey])
+        pendingScrollSelectionRef.current = null
+    }, [])
 
     const handleRenderedRangeChanged = (range: ListRange) => {
-        correctRenderedSelection(range, pendingScrollSelectionRef, lastScrolledSelectionRef, virtuosoRef)
+        correctRenderedSelection(range, pendingScrollSelectionRef, lastScrolledSelectionRef, virtuosoRef, isCurrentLogRead)
     }
 
     useEffect(() => {
-        const syncSelectionFromFragment = () => {
-            const selection = parseLogLineSelection(window.location.hash)
-            setLineSelection(selection)
-            selectionAnchorRef.current = selection?.start ?? null
-        }
-
-        syncSelectionFromFragment()
-        window.addEventListener("hashchange", syncSelectionFromFragment)
-        window.addEventListener("popstate", syncSelectionFromFragment)
-
-        return () => {
-            window.removeEventListener("hashchange", syncSelectionFromFragment)
-            window.removeEventListener("popstate", syncSelectionFromFragment)
-        }
-    }, [workflowId, jobId])
-
-    useEffect(() => {
-        if (!lineSelection || isLogsLoading || isWorkflowLoading || logsError) {
+        if (isLogReadPending || !selectionToResolve || isLogsLoading || isWorkflowLoading || logsError) {
             return
         }
 
-        if (logs.length >= lineSelection.end) {
-            if (lastScrolledSelectionRef.current !== selectionKey) {
-                const targetIndex = lineSelection.start - 1
-                pendingScrollSelectionRef.current = {
-                    key: selectionKey,
-                    index: targetIndex,
-                    correcting: false,
-                }
+        if (scrollIndex >= 0) {
+            if (lastScrolledSelectionRef.current !== scrollSelectionKey && pendingScrollSelectionRef.current === null) {
+                const target = { key: scrollSelectionKey, index: scrollIndex, correcting: false }
+                pendingScrollSelectionRef.current = target
                 requestAnimationFrame(() => {
+                    if (pendingScrollSelectionRef.current !== target || !isCurrentLogRead()) return
+                    lastScrolledSelectionRef.current = ""
                     virtuosoRef.current?.scrollToIndex({
-                        index: targetIndex,
+                        index: target.index,
                         align: "start",
                     })
                 })
@@ -810,32 +839,27 @@ function useLogSelection({
             return
         }
 
-        if (shouldFetchMoreLogsForSelection(lineSelection, logs.length, Boolean(hasNextPage))) {
-            if (isFetchingNextPage || deepLinkFetchInFlightRef.current) {
-                return
-            }
-
-            deepLinkFetchInFlightRef.current = true
-            void fetchNextPage().finally(() => {
-                deepLinkFetchInFlightRef.current = false
-            })
-            return
+        if (shouldFetchMoreLogsForSelection(selectionToResolve, confirmedSelectionEnd, Boolean(hasNextPage))) {
+            fetchSelectionPage()
         }
     }, [
-        fetchNextPage,
         hasNextPage,
-        isFetchingNextPage,
+        isLogReadPending,
         isLogsLoading,
         isWorkflowLoading,
-        lineSelection,
+        selectionToResolve,
         logs.length,
+        confirmedSelectionEnd,
         logsError,
-        selectionKey,
+        readCount,
+        isCurrentLogRead,
+        scrollSelectionKey,
+        scrollIndex,
         virtuosoRef,
     ])
 
     useEffect(() => {
-        if (!isSelectionUnavailable || !lineSelection) {
+        if (!isSelectionUnavailable || !resolvedRange) {
             return
         }
 
@@ -844,10 +868,205 @@ function useLogSelection({
         }
 
         lastUnavailableSelectionRef.current = selectionKey
-        toast.warning(getUnavailableSelectionMessage(lineSelection))
-    }, [isSelectionUnavailable, lineSelection, selectionKey])
+        toast.warning(getUnavailableSelectionMessage(resolvedRange))
+    }, [isSelectionUnavailable, resolvedRange, selectionKey])
 
-    return { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged }
+    return { lineSelection, setLineSelection, selectionAnchorRef, handleRenderedRangeChanged, handleScrollerRef }
+}
+
+type SelectedLogRows = {
+    range: LogLineSelection
+    dataset: string
+    eventIds: string[] | null
+    liveRead: ReturnType<typeof useJobLogs>["liveRead"]
+    readCount: number
+}
+
+type LogFragmentChange = Pick<SelectedLogRows, "range" | "dataset"> & { nextRange: LogLineSelection | null }
+
+function logDatasetKey(pathname: string, filters: Pick<URLSearchParams, "get">) {
+    return JSON.stringify([pathname, filters.get("q") || "", filters.get("stream") || ""])
+}
+
+function logSelectionMismatch(logs: JobLog[], start: number, eventIds: string[]) {
+    return eventIds.findIndex((id, offset) => logs[start + offset]?.event_id !== id)
+}
+
+function moveLiveLogSelection(logs: JobLog[], current: SelectedLogRows, eventIds: string[], liveRead: SelectedLogRows["liveRead"]) {
+    const start = logs.findIndex((log) => log.event_id === eventIds[0])
+    // A line fragment can only represent a contiguous range of the original events.
+    if (logSelectionMismatch(logs, start, eventIds) !== -1) return "changed" as const
+    const offset = start + 1 - current.range.start
+    return {
+        ...current,
+        range: { start: start + 1, end: Math.min(current.range.end + offset, Number.MAX_SAFE_INTEGER) },
+        liveRead,
+    }
+}
+
+function isLiveReadUnchanged(previous: SelectedLogRows["liveRead"], next: SelectedLogRows["liveRead"]) {
+    if (next === null) return false
+    if (next === previous) return true
+    // TanStack Query preserves unchanged page objects when older pagination appends.
+    return Boolean(previous && next && previous.length < next.length &&
+        previous.every((page, index) => page === next[index]))
+}
+
+function compareSelectedLogEvents(
+    logs: JobLog[],
+    current: SelectedLogRows,
+    hasNextPage: boolean,
+    canResolveSelection: boolean,
+    liveRead: SelectedLogRows["liveRead"],
+    liveLogs: LiveJobLog[],
+    readCount: SelectedLogRows["readCount"],
+) {
+    const { range, eventIds } = current
+    if (!eventIds) {
+        if (!canResolveSelection) return "matched"
+        const confirmed = selectedEventIds(logs.slice(range.start - 1, range.end), readCount, null)
+        return hasNextPage && confirmed.length < range.end - range.start + 1 ? "pending" : "snapshot"
+    }
+    const sameLiveRead = isLiveReadUnchanged(current.liveRead, liveRead)
+    const startIndex = range.start - 1
+    let logsAtRead = logs
+    let startAtRead = startIndex
+    if (!sameLiveRead && liveRead && current.liveRead) {
+        // Compare both retained snapshots with the same live arrivals, even when React batches them.
+        const liveBeforeRead = liveLogs.filter((log) => log.completedReadsAtArrival < readCount)
+        const previous = mergeLiveLogs(logsFromPages(current.liveRead), liveBeforeRead)
+        startAtRead = previous.findIndex((log) => log.event_id === eventIds[0])
+        if (logSelectionMismatch(previous, startAtRead, eventIds) !== -1) return "changed"
+        logsAtRead = mergeLiveLogs(logsFromPages(liveRead), liveBeforeRead)
+    }
+    const mismatch = logSelectionMismatch(logsAtRead, startAtRead, eventIds)
+    if (mismatch !== -1) {
+        if (sameLiveRead && logsAtRead[startAtRead + mismatch]) {
+            return moveLiveLogSelection(logs, current, eventIds, liveRead)
+        }
+        if (!canResolveSelection) return "waiting"
+        return !logsAtRead[startAtRead + mismatch] && hasNextPage ? "pending" : "changed"
+    }
+    if (logsAtRead !== logs && logSelectionMismatch(logs, startIndex, eventIds) !== -1) {
+        return moveLiveLogSelection(logs, current, eventIds, liveRead)
+    }
+    if (canResolveSelection &&
+        (current.readCount !== readCount || current.liveRead !== liveRead ||
+            (!sameLiveRead && startIndex + eventIds.length < Math.min(range.end, logs.length)))) {
+        return "snapshot"
+    }
+    return "matched"
+}
+
+function selectedEventIds(rows: JobLog[], readCount: number, boundIds: string[] | null | undefined) {
+    const boundCount = boundIds === undefined ? rows.length : boundIds?.length ?? 0
+    // Keep the bound prefix and stop before rows received after the read.
+    const unconfirmed = rows.findIndex((log, index) =>
+        index >= boundCount && (log.completedReadsAtArrival ?? -1) >= readCount,
+    )
+    return rows.slice(0, unconfirmed === -1 ? rows.length : unconfirmed).map((log) => log.event_id)
+}
+
+function visibleLogSelection(range: LogLineSelection | null, eventIds: string[] | null | undefined) {
+    if (!range || !eventIds?.length) return null
+    return { start: range.start, end: range.start + eventIds.length - 1 }
+}
+
+function useStableLogSelection(
+    dataset: string,
+    logs: JobLog[],
+    selectionAnchorRef: React.RefObject<number | string | null>,
+    logIdentity: string,
+    canResolveSelection: boolean,
+    hasNextPage: boolean,
+    liveRead: SelectedLogRows["liveRead"],
+    liveLogs: LiveJobLog[],
+    readCount: SelectedLogRows["readCount"],
+) {
+    const [selected, setSelected] = useState<SelectedLogRows | null>(null)
+    const [fragmentChange, setFragmentChange] = useState<LogFragmentChange | null>(null)
+    const current = selected?.dataset === dataset ? selected : null
+    let resolvedRange = current?.eventIds ? current.range : null
+    let pendingPageSelection: LogLineSelection | null = null
+
+    function snapshot(range: LogLineSelection, boundIds?: string[] | null): SelectedLogRows {
+        const eventIds = selectedEventIds(logs.slice(range.start - 1, range.end), readCount, boundIds)
+        return { range, dataset, eventIds, liveRead, readCount }
+    }
+
+    const selectFromFragment = useEffectEvent(() => {
+        const url = new URL(window.location.href)
+        const range = parseLogLineSelection(url.hash)
+        // History can move before Next commits the destination URL.
+        setSelected(range && {
+            range,
+            dataset: logDatasetKey(url.pathname, url.searchParams),
+            eventIds: null,
+            liveRead,
+            readCount,
+        })
+        selectionAnchorRef.current = range?.start ?? null
+    })
+
+    useEffect(() => {
+        const sync = () => selectFromFragment()
+        sync()
+        window.addEventListener("hashchange", sync)
+        window.addEventListener("popstate", sync)
+        return () => {
+            window.removeEventListener("hashchange", sync)
+            window.removeEventListener("popstate", sync)
+        }
+    }, [logIdentity])
+
+    if (current) {
+        const { range } = current
+        const comparison = compareSelectedLogEvents(logs, current, hasNextPage, canResolveSelection, liveRead, liveLogs, readCount)
+        if (typeof comparison === "object") {
+            setSelected(comparison)
+            setFragmentChange({ range, dataset, nextRange: comparison.range })
+        } else if (comparison === "snapshot") {
+            setSelected(snapshot(range, current.eventIds))
+        } else if (comparison !== "matched") {
+            resolvedRange = null
+            if (comparison === "pending") {
+                pendingPageSelection = range
+            } else if (comparison === "changed") {
+                setSelected(null)
+                setFragmentChange({ range, dataset, nextRange: null })
+            }
+        }
+    }
+
+    useLayoutEffect(() => {
+        const anchor = selectionAnchorRef.current
+        if (typeof anchor !== "number" || !current) return
+        selectionAnchorRef.current = current.eventIds?.[anchor - current.range.start] ?? anchor
+    }, [current, selectionAnchorRef])
+
+    useLayoutEffect(() => {
+        if (!fragmentChange) return
+        if (!fragmentChange.nextRange) selectionAnchorRef.current = null
+        updateSelectionFragment(fragmentChange)
+    }, [selectionAnchorRef, fragmentChange])
+
+    return {
+        lineSelection: visibleLogSelection(resolvedRange, current?.eventIds),
+        resolvedRange,
+        pendingPageSelection,
+        setLineSelection: (range: LogLineSelection | null) => setSelected(range ? snapshot(range) : null),
+    }
+}
+
+function updateSelectionFragment({ range, dataset, nextRange }: LogFragmentChange) {
+    const url = new URL(window.location.href)
+    if (logDatasetKey(url.pathname, url.searchParams) !== dataset) return
+
+    const selection = parseLogLineSelection(url.hash)
+    if (selection?.start === range.start && selection.end === range.end) {
+        url.hash = nextRange ? formatLogLineSelection(nextRange) : ""
+        window.history.replaceState(window.history.state, "", url)
+    }
 }
 
 function correctRenderedSelection(
@@ -855,6 +1074,7 @@ function correctRenderedSelection(
     pendingScrollSelectionRef: React.RefObject<{ key: string; index: number; correcting: boolean } | null>,
     lastScrolledSelectionRef: React.RefObject<string>,
     virtuosoRef: React.RefObject<VirtuosoHandle | null>,
+    isCurrentLogRead: () => boolean,
 ) {
     const pendingScroll = pendingScrollSelectionRef.current
     if (
@@ -868,7 +1088,7 @@ function correctRenderedSelection(
 
     pendingScroll.correcting = true
     requestAnimationFrame(() => {
-        if (pendingScrollSelectionRef.current !== pendingScroll) {
+        if (pendingScrollSelectionRef.current !== pendingScroll || !isCurrentLogRead()) {
             return
         }
 
@@ -880,7 +1100,7 @@ function correctRenderedSelection(
                 align: "start",
             }),
             done: () => {
-                if (pendingScrollSelectionRef.current !== pendingScroll) {
+                if (pendingScrollSelectionRef.current !== pendingScroll || !isCurrentLogRead()) {
                     return
                 }
 

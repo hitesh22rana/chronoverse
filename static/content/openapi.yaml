@@ -209,8 +209,10 @@ paths:
       responses:
         '204': {description: Terminated workflow deleted}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: 'Workflow not found, inaccessible, or concurrently reactivated during deletion'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        '504': {description: Deletion deadline exceeded. The deletion outcome is unknown.}
   /workflows/{workflow_id}/jobs:
     get:
       operationId: listJobs

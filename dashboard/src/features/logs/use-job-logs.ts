@@ -1,8 +1,13 @@
 "use client"
 
 import {
+    useCallback,
     useEffect,
+    useEffectEvent,
+    useLayoutEffect,
+    useRef,
     useState,
+    useSyncExternalStore,
 } from "react"
 import {
     usePathname,
@@ -12,10 +17,17 @@ import {
 import {
     useInfiniteQuery,
     useMutation,
+    useQueryClient,
+    type QueryClient,
+    type QueryKey,
+    type QueryState,
+    type UseInfiniteQueryResult,
 } from "@tanstack/react-query"
 import { toast } from "sonner"
 
+import { useWorkflowScope, type WorkflowScope } from "@/features/workflows/workflow-freshness"
 import { useWorkflowDetails } from "@/features/workflows/use-workflow-details"
+import type { Workflow } from "@/features/workflows/types"
 
 import { fetchApi, fetchApiJson } from "@/lib/api/client"
 import { apiEndpoints, withQuery } from "@/lib/api/endpoints"
@@ -24,6 +36,7 @@ import type {
     DownloadLogsFormat,
     JobLog,
     JobLogsResponse,
+    LiveJobLog,
 } from "@/features/logs/types"
 import {
     getDownloadFilename,
@@ -45,63 +58,108 @@ const logDownloadLimitBytes = 8 * 1024 * 1024
 const kindsWithLogs = ['CONTAINER']
 const statusesWithLogs = ['RUNNING', 'COMPLETED', 'FAILED', 'CANCELED']
 
-export function useJobLogs(workflowId: string, jobId: string, jobStatus: string) {
-    const { workflow, isLoading: isWorkflowLoading } = useWorkflowDetails(workflowId)
-    const { searchQuery, streamFilter, updateSearchQuery, applyStreamFilter, getSearchQueryParams } = useLogFilters()
+export function useJobLogs(routeWorkflowId: string, routeJobId: string, jobStatus: string) {
+    const workflowId = routeWorkflowId.toLowerCase()
+    const jobId = routeJobId.toLowerCase()
+    const scope = useWorkflowScope(workflowId)
+    const queryClient = useQueryClient()
+    const { workflow, isLoading: isWorkflowLoading, fetchStatus: workflowFetchStatus } = useWorkflowDetails(workflowId)
+    const filters = useLogFilters()
+    const { searchQuery, streamFilter, updateSearchQuery, applyStreamFilter, getSearchQueryParams } = filters
 
-    const [liveLogs, setLiveLogs] = useState<JobLog[]>([])
+    const { hasLogs, workflowKind, isRetentionDisabled, isLogsUnsupportedForKind, shouldFetch } =
+        logAvailability(workflow, jobStatus)
+    const canFetch = scope.available && shouldFetch && Boolean(jobId)
+    const { retainedKey, activeKey, activeQuery, retainedError, searchError } = useLogPageQueries(
+        scope, jobId, jobStatus, filters, canFetch, shouldFetch,
+    )
 
-    const logsURL = apiEndpoints.workflows.jobs.logs(workflowId, jobId)
+    const streaming = canFetch && jobStatus === "RUNNING" && !getSearchQueryParams
     const sseURL = apiEndpoints.workflows.jobs.logEvents(workflowId, jobId)
-    const logsDownloadURL = apiEndpoints.workflows.jobs.rawLogs(workflowId, jobId)
-    const searchURL = apiEndpoints.workflows.jobs.searchLogs(workflowId, jobId)
+    const liveLogs = useLiveJobLogs(sseURL, scope.signal, streaming, retainedKey)
+    const download = useLogDownload(scope, jobId, searchQuery, streamFilter, getSearchQueryParams)
 
-    const isRunning = jobStatus === "RUNNING"
-    const hasLogs = statusesWithLogs.includes(jobStatus)
-    const workflowKind = workflow?.kind || ""
-    const supportsLogs = kindsWithLogs.includes(workflowKind)
-    const isLogsUnsupportedForKind = Boolean(workflow) && !supportsLogs
-    const isRetentionDisabled = supportsLogs && !workflow.log_retention
-    const shouldFetch = supportsLogs && !isRetentionDisabled && hasLogs
-
-    const canFetch = shouldFetch && Boolean(workflowId) && Boolean(jobId)
-
-    const downloadLogsMutation = useMutation({
-        mutationFn: async ({ filename, format }: DownloadLogsOptions) => {
-            const response = await fetchApi(
-                withQuery(logsDownloadURL, getSearchQueryParams),
-                "failed to download logs",
-            )
-
-            const blob = await readLogDownload(response, {
-                format,
-                id: jobId,
-                workflow_id: workflowId,
-                filters: { q: searchQuery, stream: streamFilter || "all" },
-            }, logDownloadLimitBytes)
-            const objectUrl = URL.createObjectURL(blob)
-            const a = document.createElement("a")
-            a.href = objectUrl
-            a.download = getDownloadFilename(filename, format)
-            document.body.appendChild(a)
-            a.click()
-            a.remove()
-            URL.revokeObjectURL(objectUrl)
-
-        },
-        onSuccess: () => {
-            toast.success("Logs downloaded successfully")
-        },
-        onError: (error) => {
-            toast.error(error.message)
+    useEffect(() => {
+        if (!scope.available) return
+        if (searchError instanceof Error) {
+            toast.error(searchError.message)
         }
-    })
+        if (retainedError instanceof Error) {
+            toast.error(retainedError.message)
+        }
+    }, [searchError, retainedError, scope.available])
+
+    const { fetchNextPage, refreshLogs } = useLogPagination(
+        activeKey,
+        activeQuery,
+        scope.isCurrent,
+        canFetch,
+    )
+    const query = scope.available && hasLogs ? activeQuery : {
+        data: undefined,
+        isLoading: false,
+        error: null,
+        isFetchingNextPage: false,
+        fetchStatus: "idle",
+        hasNextPage: false,
+    }
+    const pages = query.data?.pages
+    const logs = logsFromPages(pages)
+    const readCount = useCompletedLogReads(queryClient, activeKey)
+
+    return {
+        logs: liveLogs.length ? mergeLiveLogs(logs, liveLogs) : logs,
+        isLoading: query.isLoading,
+        error: query.error,
+        fetchNextPage,
+        canRefreshLogs: canFetch,
+        refreshLogs,
+        isFetchingNextPage: query.isFetchingNextPage,
+        isLogReadPending: query.fetchStatus !== "idle" || workflowFetchStatus === "paused",
+        hasSuccessfulLogRead: canFetch && activeQuery.isSuccess,
+        liveRead: streaming ? pages : null,
+        liveLogs,
+        // A successful read advances this count even when all page objects are reused.
+        readCount,
+        isCurrentLogRead: () => {
+            // Scroll callbacks can run before React receives the query update.
+            const state = queryClient.getQueryState(activeKey)
+            return state?.status === "success" && state.fetchStatus === "idle" && state.dataUpdateCount === readCount
+        },
+        hasNextPage: query.hasNextPage,
+        searchQuery,
+        updateSearchQuery: (value: string) => { if (scope.isCurrent()) updateSearchQuery(value) },
+        streamFilter,
+        applyStreamFilter: (value: string) => { if (scope.isCurrent()) applyStreamFilter(value) },
+        downloadLogsMutation: { mutate: download.mutate },
+        isDownloadLogsMutationLoading: download.isPending,
+        isRetentionDisabled,
+        isLogsUnsupportedForKind,
+        workflowKind,
+        isWorkflowLoading,
+    }
+}
+
+function useLogPageQueries(
+    scope: WorkflowScope,
+    jobId: string,
+    jobStatus: string,
+    { searchQuery, streamFilter, getSearchQueryParams }: ReturnType<typeof useLogFilters>,
+    canFetch: boolean,
+    shouldFetch: boolean,
+) {
+    const workflowId = scope.id
+    const logsURL = apiEndpoints.workflows.jobs.logs(workflowId, jobId)
+    const searchURL = apiEndpoints.workflows.jobs.searchLogs(workflowId, jobId)
+    const retainedKey = scope.queryKey(queryKeys.job.logs(workflowId, jobId, jobStatus))
+    const searchKey = scope.queryKey(queryKeys.job.logSearch(workflowId, jobId, jobStatus, searchQuery, streamFilter))
 
     // Retained logs are newest-first; fetching the next page loads older logs.
     const jobLogsInfiniteQuery = useInfiniteQuery<JobLogsResponse, Error>({
-        queryKey: queryKeys.job.logs(workflowId, jobId, jobStatus),
-        queryFn: async ({ pageParam }) => {
-            const res = await fetchLogPage(logsURL, pageParam)
+        queryKey: retainedKey,
+        queryFn: async ({ pageParam, signal }) => {
+            scope.requireCurrent()
+            const res = await fetchLogPage(logsURL, pageParam, signal)
 
             return retainedLogPage(res)
         },
@@ -112,9 +170,10 @@ export function useJobLogs(workflowId: string, jobId: string, jobStatus: string)
     })
 
     const jobLogsSearchInfiniteQuery = useInfiniteQuery<JobLogsResponse, Error>({
-        queryKey: queryKeys.job.logSearch(workflowId, jobId, searchQuery, streamFilter),
-        queryFn: async ({ pageParam }) => {
-            const res = await fetchLogPage(searchURL, pageParam, getSearchQueryParams)
+        queryKey: searchKey,
+        queryFn: async ({ pageParam, signal }) => {
+            scope.requireCurrent()
+            const res = await fetchLogPage(searchURL, pageParam, signal, getSearchQueryParams)
 
             return searchedLogPage(res, workflowId, jobId)
         },
@@ -124,51 +183,201 @@ export function useJobLogs(workflowId: string, jobId: string, jobStatus: string)
         enabled: canFetch && Boolean(getSearchQueryParams),
     });
 
+    const isSearching = shouldFetch && Boolean(getSearchQueryParams)
+    const activeQuery = isSearching ? jobLogsSearchInfiniteQuery : jobLogsInfiniteQuery
+    const activeKey = isSearching ? searchKey : retainedKey
+    return {
+        retainedKey,
+        activeKey,
+        activeQuery,
+        retainedError: jobLogsInfiniteQuery.error,
+        searchError: jobLogsSearchInfiniteQuery.error,
+    }
+}
+
+type NextLogPage = UseInfiniteQueryResult<unknown, Error>["fetchNextPage"]
+
+function useLogPagination(
+    key: QueryKey,
+    query: Pick<UseInfiniteQueryResult<unknown, Error>, "fetchNextPage" | "refetch">,
+    isCurrent: () => boolean,
+    enabled: boolean,
+) {
+    const client = useQueryClient()
+    const dataset = JSON.stringify(key)
+    const active = useRef<{ dataset: string; pending?: Promise<void>; refresh?: Promise<unknown> } | null>(null)
+
+    useLayoutEffect(() => {
+        if (enabled) active.current = { dataset }
+        return () => { active.current = null }
+    }, [dataset, enabled, isCurrent])
+
+    function currentView() {
+        const view = active.current
+        return view?.dataset === dataset && isCurrent() ? view : undefined
+    }
+
+    function refreshLogs() {
+        const view = currentView()
+        if (!view || view.refresh) return view?.refresh
+        const refresh = async () => {
+            while (currentView() === view) {
+                const fetchStatus = client.getQueryState(key)?.fetchStatus
+                const result = await query.refetch({ cancelRefetch: false })
+                if (fetchStatus !== "fetching" && fetchStatus !== "paused") return result
+            }
+        }
+        view.refresh = (view.pending ? view.pending.then(refresh) : refresh())
+            .finally(() => { view.refresh = undefined })
+        return view.refresh
+    }
+
+    async function fetchNextPage() {
+        const view = currentView()
+        if (!view) return
+        if (!view.pending) {
+            view.pending = fetchNextLogPage(
+                () => client.getQueryState(key),
+                query.fetchNextPage,
+                () => currentView() === view,
+            ).finally(() => { view.pending = undefined })
+        }
+        await view.pending
+    }
+
+    return { fetchNextPage, refreshLogs }
+}
+
+async function fetchNextLogPage(
+    readState: () => QueryState | undefined,
+    fetchPage: NextLogPage,
+    isCurrent: () => boolean,
+) {
+    while (isCurrent()) {
+        const state = readState()
+        const joiningRefresh = state && state.fetchStatus !== "idle" && state.fetchMeta?.fetchMore?.direction !== "forward"
+        const result = await fetchPage({ cancelRefetch: false })
+        if (!joiningRefresh || result.isError || !result.hasNextPage) return
+    }
+}
+
+function logAvailability(workflow: Workflow | undefined, jobStatus: string) {
+    const hasLogs = statusesWithLogs.includes(jobStatus)
+    const workflowKind = workflow?.kind ?? ""
+    const supportsLogs = kindsWithLogs.includes(workflowKind)
+    const isRetentionDisabled = supportsLogs && !workflow?.log_retention
+    return {
+        hasLogs,
+        workflowKind,
+        isRetentionDisabled,
+        isLogsUnsupportedForKind: Boolean(workflow) && !supportsLogs,
+        shouldFetch: supportsLogs && Boolean(workflow?.log_retention) && hasLogs,
+    }
+}
+
+function useCompletedLogReads(client: QueryClient, key: QueryKey) {
+    const cache = client.getQueryCache()
+    const subscribe = useCallback((onChange: () => void) => cache.subscribe(onChange), [cache])
+    const getSnapshot = () => completedLogReads(client, key)
+    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+function completedLogReads(client: QueryClient, key: QueryKey) {
+    return client.getQueryState(key)?.dataUpdateCount ?? 0
+}
+
+function useLiveJobLogs(sseURL: string, resourceSignal: () => AbortSignal, enabled: boolean, retainedKey: QueryKey) {
+    const client = useQueryClient()
+    const readCountAtArrival = useEffectEvent(() => completedLogReads(client, retainedKey))
+    const [live, setLive] = useState<{ url: string, logs: LiveJobLog[] } | null>(null)
+
     useEffect(() => {
-        if (!canFetch || !isRunning || getSearchQueryParams) {
+        if (!enabled) {
             return
         }
 
-        return subscribeToJobLogs(sseURL, setLiveLogs)
-    }, [sseURL, isRunning, canFetch, getSearchQueryParams])
-
-    useEffect(() => {
-        if (jobLogsSearchInfiniteQuery.error instanceof Error) {
-            toast.error(jobLogsSearchInfiniteQuery.error.message)
+        const signal = resourceSignal()
+        if (signal.aborted) return
+        const close = subscribeToJobLogs(sseURL, (log) => {
+            const received = { ...log, completedReadsAtArrival: readCountAtArrival() }
+            setLive((existing) => ({
+                url: sseURL,
+                logs: mergeLiveLogs(existing?.url === sseURL ? existing.logs : [], [received]),
+            }))
+        })
+        const retire = () => {
+            close()
+            setLive(null)
         }
-        if (jobLogsInfiniteQuery.error instanceof Error) {
-            toast.error(jobLogsInfiniteQuery.error.message)
+        signal.addEventListener("abort", retire, { once: true })
+        return () => {
+            signal.removeEventListener("abort", retire)
+            close()
         }
-    }, [jobLogsSearchInfiniteQuery.error, jobLogsInfiniteQuery.error])
+    }, [sseURL, enabled, resourceSignal])
 
-    const isSearching = shouldFetch && Boolean(getSearchQueryParams)
-    const query = hasLogs ? (isSearching ? jobLogsSearchInfiniteQuery : jobLogsInfiniteQuery) : {
-        data: undefined,
-        isLoading: false,
-        error: null,
-        fetchNextPage: () => Promise.resolve(),
-        isFetchingNextPage: false,
-        hasNextPage: false,
-    }
-    const logs = logsFromPages(query.data?.pages)
+    return enabled && live?.url === sseURL ? live.logs : []
+}
+
+function useLogDownload(
+    scope: WorkflowScope,
+    jobId: string,
+    searchQuery: string,
+    streamFilter: string,
+    searchParams: string,
+) {
+    const download = useMutation({
+        mutationFn: async ({ filename, format, scope, jobId, searchQuery, streamFilter, searchParams }: DownloadLogsOptions & {
+            scope: WorkflowScope
+            jobId: string
+            searchQuery: string
+            streamFilter: string
+            searchParams: string
+        }) => {
+            scope.requireCurrent()
+            const url = apiEndpoints.workflows.jobs.rawLogs(scope.id, jobId)
+            const response = await fetchApi(withQuery(url, searchParams), "failed to download logs", {
+                signal: scope.signal(),
+            })
+            const blob = await readLogDownload(response, {
+                format,
+                id: jobId,
+                workflow_id: scope.id,
+                filters: { q: searchQuery, stream: streamFilter || "all" },
+            }, logDownloadLimitBytes)
+            scope.requireCurrent()
+            saveLogDownload(blob, getDownloadFilename(filename, format))
+        },
+        onSuccess: (_, { scope }) => {
+            if (scope.isCurrent()) toast.success("Logs downloaded successfully")
+        },
+        onError: (error, { scope }) => {
+            if (scope.isCurrent()) toast.error(error.message)
+        },
+    })
 
     return {
-        logs: isRunning && !isSearching ? mergeLiveLogs(logs, liveLogs) : logs,
-        isLoading: query.isLoading,
-        error: query.error,
-        fetchNextPage: query.fetchNextPage,
-        isFetchingNextPage: query.isFetchingNextPage,
-        hasNextPage: query.hasNextPage,
-        searchQuery,
-        updateSearchQuery,
-        streamFilter,
-        applyStreamFilter,
-        downloadLogsMutation,
-        isDownloadLogsMutationLoading: downloadLogsMutation.isPending,
-        isRetentionDisabled,
-        isLogsUnsupportedForKind,
-        workflowKind,
-        isWorkflowLoading,
+        isPending: download.isPending,
+        mutate: (options: DownloadLogsOptions, callbacks?: { onSuccess?: () => void }) => {
+            if (!scope.isCurrent()) return
+            download.mutate({ ...options, scope, jobId, searchQuery, streamFilter, searchParams }, {
+                onSuccess: () => { if (scope.isCurrent()) callbacks?.onSuccess?.() },
+            })
+        },
+    }
+}
+
+function saveLogDownload(blob: Blob, filename: string) {
+    const link = document.createElement("a")
+    const url = URL.createObjectURL(blob)
+    try {
+        link.href = url
+        link.download = filename
+        document.body.appendChild(link)
+        link.click()
+    } finally {
+        link.remove()
+        URL.revokeObjectURL(url)
     }
 }
 
@@ -203,23 +412,25 @@ function useLogFilters() {
     }
 }
 
-function subscribeToJobLogs(sseURL: string, setLiveLogs: React.Dispatch<React.SetStateAction<JobLog[]>>) {
+function subscribeToJobLogs(sseURL: string, append: (_log: JobLog) => void) {
+    let closed = false
     const eventSource = new EventSource(sseURL, {
         withCredentials: true,
     })
 
     const handleLog = (event: MessageEvent<string>) => {
+        if (closed) return
         try {
             const logData = normalizeJobLog(JSON.parse(event.data) as JobLogWire)
 
-            setLiveLogs((existingLogs) => mergeLiveLogs(existingLogs, [logData]))
+            append(logData)
         } catch {
             /* ignore parsing errors */
         }
     }
 
     const handleError = () => {
-        toast.error("Log streaming error occurred")
+        if (!closed) toast.error("Log streaming error occurred")
     }
 
     eventSource.addEventListener("log", handleLog)
@@ -227,25 +438,28 @@ function subscribeToJobLogs(sseURL: string, setLiveLogs: React.Dispatch<React.Se
 
     eventSource.onerror = () => {
         // Silent on normal disconnects.
-        if (eventSource.readyState !== EventSource.CLOSED) {
+        if (!closed && eventSource.readyState !== EventSource.CLOSED) {
             toast.error("Lost connection to log stream")
         }
     }
 
     return () => {
+        if (closed) return
+        closed = true
+        eventSource.onerror = null
         eventSource.removeEventListener("log", handleLog)
         eventSource.removeEventListener("error", handleError)
         eventSource.close()
     }
 }
 
-function fetchLogPage(url: string, pageParam: unknown, search = "") {
+function fetchLogPage(url: string, pageParam: unknown, signal: AbortSignal, search = "") {
     const params = new URLSearchParams(search)
     if (pageParam) params.set("cursor", String(pageParam))
     return fetchApiJson<JobLogsResponse>(
         withQuery(url, params),
         "failed to fetch job logs",
-        { cache: "no-store" },
+        { signal },
     )
 }
 

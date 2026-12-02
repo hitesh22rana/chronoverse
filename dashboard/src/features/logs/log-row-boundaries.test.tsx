@@ -11,6 +11,7 @@ it("renders nothing for a virtualized index removed from the current log dataset
         logs: [],
         lineSelection: null,
         jobStatus: "COMPLETED",
+        isLogReadPending: false,
         disableLogInteractions: false,
         parseLog: vi.fn(),
         handleLogRowPointerDown: vi.fn(),

@@ -108,6 +108,24 @@ export function NotificationsDrawer({ open, onClose }: NotificationsDrawerProps)
     return <NotificationView key={view.revision} open={open} onClose={onClose} view={view} />
 }
 
+function NotificationRecovery({ view }: { view: ReturnType<typeof useNotifications> }) {
+    const { unavailable, uncertain, markUncertain, error, retryPreference, refetch } = view
+    if (!unavailable && !uncertain && !markUncertain && !error) return null
+
+    const message = unavailable ? "Notification preferences could not be checked."
+        : uncertain ? "The preference update could not be confirmed."
+        : markUncertain ? "Some read receipts could not be confirmed."
+        : "Notifications could not be refreshed."
+    const retry = unavailable || uncertain ? retryPreference : refetch
+
+    return (
+        <div role="status" className="px-4 py-2">
+            <p>{message}</p>
+            <Button variant="outline" size="sm" onClick={() => { void retry() }}>Retry</Button>
+        </div>
+    )
+}
+
 function NotificationView({ open, onClose, view }: NotificationsDrawerProps & { view: ReturnType<typeof useNotifications> }) {
     const {
         notifications,
@@ -255,18 +273,7 @@ function NotificationView({ open, onClose, view }: NotificationsDrawerProps & { 
                     </div>
                 </SheetHeader>
 
-                {(view.unavailable || view.uncertain || view.markUncertain || view.error) && (
-                    <div role="status" className="px-4 py-2">
-                        <p>{view.unavailable ? "Notification preferences could not be checked."
-                            : view.uncertain ? "The preference update could not be confirmed."
-                            : view.markUncertain ? "Some read receipts could not be confirmed."
-                            : "Notifications could not be refreshed."}</p>
-                        <Button variant="outline" size="sm" onClick={() => {
-                            if (view.unavailable || view.uncertain) void view.retryPreference()
-                            else void view.refetch()
-                        }}>Retry</Button>
-                    </div>
-                )}
+                <NotificationRecovery view={view} />
 
                 <div className="px-4 py-2 border-b flex items-center justify-between gap-3 bg-background/95">
                     <div className="flex items-center gap-3">

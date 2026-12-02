@@ -87,7 +87,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
             const unknown = results.some((result) => result.unknown)
             const failed = results.some((result) => !result.success)
             if (current() && failed) {
-                toast.error(unknown ? "Some notifications may have been marked as read. Refresh to check."
+                toast.error(unknown ? "Some notifications may have been marked as read. The dashboard will check again."
                     : "Could not mark all selected notifications as read.")
             }
             if (results.some((result) => result.success) || unknown) store.markSettled(session, unknown)

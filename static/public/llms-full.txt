@@ -1108,7 +1108,9 @@ current preference. If the check fails, reopen Notifications and select **Retry*
 Notification actions and preference checks each have a ten-second client budget.
 An unconfirmed write may still take effect after that budget expires. The
 dashboard rechecks an unconfirmed preference once after ten seconds, even
-when the drawer is closed. If a mark-read response is lost, the dashboard
+when the drawer is closed. If the preference still cannot be confirmed, open
+Notifications and select **Retry** to check for a late change. If a mark-read
+response is lost, the dashboard
 warns that some read receipts could not be confirmed and checks the list again.
 
 ## Delivery model

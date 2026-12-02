@@ -90,9 +90,11 @@ function createStore(client: QueryClient) {
         const signal = recovery.signal
         void client.cancelQueries({ queryKey: queryKeys.user, exact: true })
         publish({ phase: "checking" }, snapshot.phase === "idle")
-        pending = notificationAction(signal, (signal) =>
-            fetchApiJson<User>(apiEndpoints.users, "failed to verify notification preference", { signal }),
-        ).then((user) => {
+        pending = notificationAction(signal, async (signal, checkBudget) => {
+            const user = await fetchApiJson<User>(apiEndpoints.users, "failed to verify notification preference", { signal })
+            checkBudget()
+            return user
+        }).then((user) => {
             if (signal.aborted) return
             observe(user, true)
             client.setQueryData(queryKeys.user, user)

@@ -327,3 +327,21 @@ it.each([1, 101])("repairs a dispatched timeout when marking %i notifications re
     vi.useRealTimers()
   }
 })
+
+it("rejects a reconciliation response received after the deadline before the abort timer fires", async () => {
+  const { result, client } = mount()
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledOnce())
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0)
+  mocks.fetchApiJson.mockImplementationOnce(async (_url, _message, options) => {
+    clock.mockReturnValue(10_001)
+    expect(options.signal.aborted).toBe(false)
+    return { ...mocks.user!, notification_preference: "NONE" }
+  })
+  try {
+    await act(async () => { await result.current.retryPreference() })
+    expect(result.current.unavailable).toBe(true)
+    expect(client.getQueryData(queryKeys.user)).toBeUndefined()
+  } finally {
+    clock.mockRestore()
+  }
+})

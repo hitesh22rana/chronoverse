@@ -119,7 +119,7 @@ it("configures optional foreground polling and exposes refetch", async () => {
     .getQueryCache()
     .findAll({ queryKey: queryKeys.notifications })[0]!.options;
   expect(options).toMatchObject({
-    refetchInterval: queryRefetchIntervals.notifications,
+    refetchInterval: expect.any(Function),
     refetchIntervalInBackground: false,
   });
   await act(async () => {
@@ -510,4 +510,30 @@ it("reports a dispatched rejection after another mark-read resets the list", asy
   await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
   await act(async () => writes[1].reject(Object.assign(new Error("rejected"), { status: 400 })))
   await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("Could not mark all selected notifications as read."))
+})
+
+it("keeps the failed next cursor retryable across a polling interval", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const firstPage = { notifications: [notification("one")], cursor: "next" }
+  mocks.fetchApiJson.mockResolvedValueOnce(firstPage)
+    .mockRejectedValueOnce(new Error("page failed"))
+    .mockImplementation(async (url: string) => url.includes("cursor=next")
+      ? { notifications: [notification("two")] }
+      : firstPage)
+  const { result } = mount({ poll: true })
+  try {
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true))
+    await act(async () => { await result.current.fetchNextPage() })
+    await waitFor(() => expect(result.current.isFetchNextPageError).toBe(true))
+    await act(async () => { await vi.advanceTimersByTimeAsync(queryRefetchIntervals.notifications) })
+    expect(result.current.isFetchNextPageError).toBe(true)
+    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+    await act(async () => { await result.current.fetchNextPage() })
+    await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["one", "two"]))
+    expect(mocks.fetchApiJson.mock.calls[2]?.[0]).toContain("cursor=next")
+    await act(async () => { await vi.advanceTimersByTimeAsync(queryRefetchIntervals.notifications) })
+    expect(mocks.fetchApiJson.mock.calls.length).toBeGreaterThan(3)
+  } finally {
+    vi.useRealTimers()
+  }
 })

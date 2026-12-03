@@ -1,6 +1,6 @@
 "use client"
 
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useMutation, useQueryClient, type QueryState } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import { isUnknownWrite, notificationAction, notificationStore, useNotificationView } from "./notification-reconciliation"
@@ -23,6 +23,11 @@ type UseNotificationsOptions = {
 
 function requireCurrentView(current: () => boolean) {
     if (!current()) throw new DOMException("Notification view retired", "AbortError")
+}
+
+// Automatic refresh would clear the forward error without reading the missing page.
+function canRefreshNotifications({ state }: { state: QueryState }) {
+    return state.status !== "error" || state.fetchMeta?.fetchMore?.direction !== "forward"
 }
 
 export function useNotifications({ poll = false }: UseNotificationsOptions = {}) {
@@ -53,7 +58,9 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
         },
         initialPageParam: null,
         getNextPageParam: (lastPage) => lastPage?.cursor || null,
-        refetchInterval: poll ? queryRefetchIntervals.notifications : false,
+        refetchInterval: poll ? (query) => canRefreshNotifications(query) && queryRefetchIntervals.notifications : false,
+        refetchOnMount: canRefreshNotifications,
+        refetchOnReconnect: canRefreshNotifications,
         refetchIntervalInBackground: false,
         enabled,
     })

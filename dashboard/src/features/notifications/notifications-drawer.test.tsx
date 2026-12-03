@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   uncertain: false,
   markUncertain: false,
   error: null as Error | null,
+  isFetchNextPageError: false,
   retryPreference: vi.fn(),
   refetch: vi.fn(),
   isLoading: false,
@@ -87,7 +88,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(state, {
     notifications: [],
-    unavailable: false, uncertain: false, markUncertain: false, error: null,
+    unavailable: false, uncertain: false, markUncertain: false, error: null, isFetchNextPageError: false,
     isLoading: false,
     isFetchingNextPage: false,
     hasNextPage: false,
@@ -314,14 +315,16 @@ it.each([
   expect(state[action]).toHaveBeenCalledOnce()
 })
 
-it("keeps selected rows inspectable alongside a refresh error", () => {
+it.each([false, true])("keeps selected rows visible and retries the failed read (next page: %s)", (nextPage) => {
   state.notifications = [item("visible")]
   const view = mount()
   fireEvent.click(screen.getByRole("checkbox", { name: "Select visible" }))
-  state.error = new Error("poll failed")
+  state.error = new Error("read failed")
+  state.isFetchNextPageError = nextPage
   view.rerender(<NotificationsDrawer open onClose={close} />)
   expect(screen.getByRole("link", { name: /visible/ })).toBeTruthy()
   expect(screen.getByText("1 selected")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
-  expect(state.refetch).toHaveBeenCalledOnce()
+  expect(nextPage ? state.fetchNextPage : state.refetch).toHaveBeenCalledOnce()
+  expect(nextPage ? state.refetch : state.fetchNextPage).not.toHaveBeenCalled()
 })

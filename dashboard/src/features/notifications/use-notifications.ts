@@ -110,6 +110,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
         refetch: () => isCurrent() ? query.refetch() : undefined,
         fetchNextPage: () => isCurrent() ? query.fetchNextPage() : undefined,
         isFetchingNextPage: query.isFetchingNextPage,
+        isFetchNextPageError: query.isFetchNextPageError,
         hasNextPage: enabled && query.hasNextPage,
         markAsRead: (ids: string[]) => {
             if (ids.length && isCurrent()) markAsReadMutation.mutate({ ids, current: isCurrent, session })

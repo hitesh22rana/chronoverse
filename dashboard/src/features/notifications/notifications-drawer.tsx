@@ -116,7 +116,8 @@ function NotificationRecovery({ view }: { view: ReturnType<typeof useNotificatio
         : uncertain ? "The preference update could not be confirmed."
         : markUncertain ? "Some read receipts could not be confirmed."
         : "Notifications could not be refreshed."
-    const retry = unavailable || uncertain ? retryPreference : refetch
+    const retry = unavailable || uncertain ? retryPreference
+        : view.isFetchNextPageError ? view.fetchNextPage : refetch
 
     return (
         <div role="status" className="px-4 py-2">

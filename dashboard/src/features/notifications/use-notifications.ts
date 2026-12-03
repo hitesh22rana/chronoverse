@@ -81,16 +81,16 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
                                 dispatched = true
                             },
                         })
-                        return { success: true, unknown: false }
+                        return { success: true, unknown: false, dispatched: true }
                     } catch (error) {
-                        return { success: false, unknown: dispatched && isUnknownWrite(error) }
+                        return { success: false, unknown: dispatched && isUnknownWrite(error), dispatched }
                     }
                 })),
             )
             if (session.aborted) return
             const unknown = results.some((result) => result.unknown)
             const failed = results.some((result) => !result.success)
-            if (current() && failed) {
+            if (failed && (current() || results.some((result) => !result.success && result.dispatched))) {
                 toast.error(unknown ? "Some notifications may have been marked as read. The dashboard will check again."
                     : "Could not mark all selected notifications as read.")
             }
@@ -108,7 +108,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
         retryPreference: store.retry,
         markUncertain: view.markUncertain,
         refetch: () => isCurrent() ? query.refetch() : undefined,
-        fetchNextPage: () => isCurrent() ? query.fetchNextPage({ cancelRefetch: false }) : undefined,
+        fetchNextPage: () => isCurrent() ? query.fetchNextPage() : undefined,
         isFetchingNextPage: query.isFetchingNextPage,
         hasNextPage: enabled && query.hasNextPage,
         markAsRead: (ids: string[]) => {

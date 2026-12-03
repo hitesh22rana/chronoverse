@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { queryKeys } from "@/lib/api/query-keys"
 
+import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { useNotifications } from "@/features/notifications/use-notifications"
 import { ProfileDrawer } from "./profile-drawer"
 import type { User } from "./types"
@@ -212,11 +213,14 @@ it("signs out once, disables the pending button and clears private cached data",
 
 it("reports sign-out failures and still redirects to login", async () => {
     mocks.fetchApi.mockRejectedValueOnce(new Error("logout rejected"))
-    const { user } = mount()
+    const { user, queryClient } = mount()
+    await screen.findByText(account.email)
+    const session = notificationStore(queryClient).snapshot().session
     await user.click(await screen.findByRole("button", { name: "Sign Out" }))
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("logout rejected"))
     expect(mocks.replace).toHaveBeenCalledWith("/login")
     expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(session.aborted).toBe(true)
 })
 
 it("discards an open preference confirmation when the account changes", async () => {
@@ -229,4 +233,13 @@ it("discards an open preference confirmation when the account changes", async ()
     expect(await screen.findByText("replacement@example.com")).toBeTruthy()
     expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull()
     expect(writesTo("/users")).toHaveLength(0)
+})
+
+it("renders the replacement account before TanStack publishes its User response", async () => {
+    const { queryClient } = mount()
+    await screen.findByText(account.email)
+    act(() => notificationStore(queryClient).observe({ ...account, email: "replacement@example.com" }))
+    expect(queryClient.getQueryData(queryKeys.user)).toEqual(account)
+    expect(await screen.findByText("replacement@example.com")).toBeTruthy()
+    expect(screen.queryByText(account.email)).toBeNull()
 })

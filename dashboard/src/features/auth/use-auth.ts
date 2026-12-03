@@ -80,13 +80,11 @@ export function useAuth() {
         method: "POST",
       })
     },
-    onSuccess: () => {
-      clearSessionState()
-      router.replace("/login")
-      router.refresh()
-    },
     onError: (error: Error) => {
       toast.error(error.message)
+    },
+    onSettled: () => {
+      clearSessionState()
       router.replace("/login")
       router.refresh()
     },

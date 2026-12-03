@@ -304,7 +304,7 @@ function NotificationView({ open, onClose, view }: NotificationsDrawerProps & { 
                                 <Skeleton className="h-3 w-1/2" />
                             </div>
                         ))
-                    ) : view.unavailable || view.error ? null : notifications.length === 0 ? (
+                    ) : view.unavailable || (view.error && notifications.length === 0) ? null : notifications.length === 0 ? (
                         <div className="flex flex-col items-center justify-center p-8 text-center gap-2 text-muted-foreground">
                             <Bell className="h-8 w-8" />
                             <p className="font-medium">You&apos;re all caught up!</p>

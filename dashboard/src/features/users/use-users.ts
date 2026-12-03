@@ -51,7 +51,7 @@ export function useUsers() {
     }
 
     return {
-        user: getUserQuery.data as User,
+        user: view.user,
         session: view.session,
         isLoading: getUserQuery.isLoading,
         error: getUserQuery.error,

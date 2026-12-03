@@ -313,3 +313,15 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
   expect(state[action]).toHaveBeenCalledOnce()
 })
+
+it("keeps selected rows inspectable alongside a refresh error", () => {
+  state.notifications = [item("visible")]
+  const view = mount()
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select visible" }))
+  state.error = new Error("poll failed")
+  view.rerender(<NotificationsDrawer open onClose={close} />)
+  expect(screen.getByRole("link", { name: /visible/ })).toBeTruthy()
+  expect(screen.getByText("1 selected")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state.refetch).toHaveBeenCalledOnce()
+})

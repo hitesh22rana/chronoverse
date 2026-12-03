@@ -81,7 +81,7 @@ it("keeps the account and route on login rejection without exposing credentials"
 })
 
 it.each([true, false])("logout redirects and refreshes even when the request succeeds=%s", async (success) => {
-    fetchMock.mockImplementation(async () => new Response(success ? null : "session expired", { status: success ? 204 : 401 }))
+    fetchMock.mockImplementation(async () => new Response(success ? null : "session expired", { status: success ? 204 : 500 }))
     const { result, client } = mount()
     act(() => result.current.logout())
     await waitFor(() => expect(router.refresh).toHaveBeenCalledTimes(1))
@@ -89,8 +89,7 @@ it.each([true, false])("logout redirects and refreshes even when the request suc
     expect(router.push).not.toHaveBeenCalled()
     expect(request()).toMatchObject({ url: apiEndpoints.auth.logout, method: "POST", credentials: "include" })
     expect(request().body).toBeUndefined()
-    if (success) expect(client.getQueryCache().getAll()).toEqual([])
-    else expect(client.getQueryData(queryKeys.user)).toEqual(user)
+    expect(client.getQueryCache().getAll()).toEqual([])
     if (success) expect(toastMock.error).not.toHaveBeenCalled()
     else expect(toastMock.error).toHaveBeenCalledExactlyOnceWith("failed to logout: session expired")
 })

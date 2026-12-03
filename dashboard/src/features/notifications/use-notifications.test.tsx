@@ -473,3 +473,41 @@ it("keeps a preference write exclusive and leaves a retired reconciliation silen
   expect(result.current.markUncertain).toBe(false)
   expect(client.getQueryData(queryKeys.user)).toBeUndefined()
 })
+
+it("loads the next cursor even while the current page is refreshing", async () => {
+  const poll = Promise.withResolvers<unknown>()
+  mocks.fetchApiJson.mockResolvedValueOnce({ notifications: [notification("one")], cursor: "next" })
+    .mockReturnValueOnce(poll.promise)
+    .mockResolvedValueOnce({ notifications: [notification("two")] })
+  const { result } = mount()
+  await waitFor(() => expect(result.current.hasNextPage).toBe(true))
+  act(() => { void result.current.refetch() })
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+  await act(async () => {
+    const nextPage = result.current.fetchNextPage()
+    poll.resolve({ notifications: [notification("one")], cursor: "next" })
+    await nextPage
+  })
+  expect(mocks.fetchApiJson.mock.calls[2]?.[0]).toContain("cursor=next")
+  await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["one", "two"]))
+})
+
+it("reports a dispatched rejection after another mark-read resets the list", async () => {
+  mocks.fetchApiJson.mockResolvedValue({ notifications: [notification("unread")] })
+  const writes = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  for (const write of writes) mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+    options.beforeDispatch()
+    await write.promise
+  })
+  const { result } = mount()
+  await waitFor(() => expect(result.current.notifications).toHaveLength(1))
+  act(() => {
+    result.current.markAsRead(["first"])
+    result.current.markAsRead(["second"])
+  })
+  await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(2))
+  await act(async () => writes[0].resolve())
+  await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+  await act(async () => writes[1].reject(Object.assign(new Error("rejected"), { status: 400 })))
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("Could not mark all selected notifications as read."))
+})

@@ -243,3 +243,23 @@ it("renders the replacement account before TanStack publishes its User response"
     expect(await screen.findByText("replacement@example.com")).toBeTruthy()
     expect(screen.queryByText(account.email)).toBeNull()
 })
+
+it.each([false, true])("closes confirmation once User verifies a lost write (late: %s)", async (late) => {
+    const { user, queryClient } = mount()
+    const dialog = await changePreference(user)
+    mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+        options.beforeDispatch()
+        if (!late) mocks.preference = "ALERTS"
+        throw new Error("response lost")
+    })
+    await user.click(within(dialog).getByRole("button", { name: "Confirm" }))
+    if (late) {
+        await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("response lost"))
+        expect(screen.getByRole("dialog", { name: "Confirm Changes" })).toBeTruthy()
+        mocks.preference = "ALERTS"
+        await act(async () => { await queryClient.refetchQueries({ queryKey: queryKeys.user }) })
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull())
+    expect(screen.getByRole("combobox").textContent).toBe("Important only")
+    if (!late) expect(mocks.toast.error).not.toHaveBeenCalled()
+})

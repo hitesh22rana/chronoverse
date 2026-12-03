@@ -59,6 +59,18 @@ function createRecovery(start: () => void, accept: (_user: User) => void, fail: 
     }
 }
 
+function finishPreference(
+    failure: { error: unknown } | undefined,
+    snapshot: { user?: User; phase: string },
+    requested: string,
+    session: AbortSignal,
+) {
+    if (failure && (session.aborted || snapshot.phase !== "idle" || snapshot.user?.notification_preference !== requested)) {
+        throw failure.error
+    }
+    return true
+}
+
 function createStore(client: QueryClient) {
     let lifetime = new AbortController()
     let snapshot = { revision: 0, phase: "idle" as "idle" | "checking" | "unavailable", uncertain: false, writing: false, markUncertain: false, session: lifetime.signal, user: undefined as User | undefined }
@@ -130,7 +142,6 @@ function createStore(client: QueryClient) {
         observe,
         retry: () => {
             if (snapshot.writing) return
-            clearTimeout(timer)
             return recovery.read()
         },
         async preference(session: AbortSignal, requested: string, write: (_signal: AbortSignal, _beforeDispatch: () => void) => Promise<unknown>) {
@@ -141,6 +152,7 @@ function createStore(client: QueryClient) {
             publish({ writing: true, phase: "checking", uncertain: false }, true)
             void client.cancelQueries({ queryKey: queryKeys.user, exact: true })
             let dispatched = false
+            let failure: { error: unknown } | undefined
             try {
                 await notificationAction(session, (signal, checkBudget) => write(signal, () => {
                     checkBudget()
@@ -150,8 +162,10 @@ function createStore(client: QueryClient) {
                 if (!session.aborted && dispatched && isUnknownWrite(error)) {
                     target = requested
                     publish({ uncertain: true })
+                    failure = { error }
+                } else {
+                    throw error
                 }
-                throw error
             } finally {
                 if (!session.aborted) {
                     await recovery.read()
@@ -161,7 +175,7 @@ function createStore(client: QueryClient) {
                     }
                 }
             }
-            return true
+            return finishPreference(failure, snapshot, requested, session)
         },
         markSettled(session: AbortSignal, unknown: boolean) {
             if (session.aborted) return

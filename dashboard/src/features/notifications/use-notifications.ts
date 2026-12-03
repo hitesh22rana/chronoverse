@@ -118,6 +118,7 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
         revision: view.revision,
         isLoading: view.phase === "checking" || query.isLoading,
         error: query.error,
+        canRead: enabled,
         unavailable: view.phase === "unavailable",
         uncertain: view.uncertain,
         retryPreference: store.retry,

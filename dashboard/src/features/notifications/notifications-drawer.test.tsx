@@ -8,6 +8,7 @@ import { NotificationsDrawer } from "./notifications-drawer";
 
 const state = vi.hoisted(() => ({
   notifications: [] as Notification[],
+  canRead: true,
   unavailable: false,
   uncertain: false,
   markUncertain: false,
@@ -88,7 +89,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(state, {
     notifications: [],
-    unavailable: false, uncertain: false, markUncertain: false, error: null, isFetchNextPageError: false,
+    canRead: true, unavailable: false, uncertain: false, markUncertain: false, error: null, isFetchNextPageError: false,
     isLoading: false,
     isFetchingNextPage: false,
     hasNextPage: false,
@@ -311,7 +312,7 @@ it.each([
   Object.assign(state, flags)
   mount()
   expect(screen.getByRole("status").textContent).toContain(message)
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  fireEvent.click(screen.getByRole("button", { name: action === "retryPreference" ? "Retry preference" : "Retry" }))
   expect(state[action]).toHaveBeenCalledOnce()
 })
 
@@ -327,4 +328,21 @@ it.each([false, true])("keeps selected rows visible and retries the failed read 
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
   expect(nextPage ? state.fetchNextPage : state.refetch).toHaveBeenCalledOnce()
   expect(nextPage ? state.refetch : state.fetchNextPage).not.toHaveBeenCalled()
+})
+
+it("offers separate preference and cursor recovery when both need attention", () => {
+  Object.assign(state, { uncertain: true, error: new Error("page failed"), isFetchNextPageError: true })
+  mount()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state.fetchNextPage).toHaveBeenCalledOnce()
+  expect(state.retryPreference).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "Retry preference" }))
+  expect(state.retryPreference).toHaveBeenCalledOnce()
+})
+
+it("keeps the receipt warning without offering a disabled list retry", () => {
+  Object.assign(state, { markUncertain: true, canRead: false })
+  mount()
+  expect(screen.getByRole("status").textContent).toContain("Some read receipts could not be confirmed.")
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
 })

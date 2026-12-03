@@ -200,14 +200,15 @@ it("does not dispatch mark-read while notifications are unavailable", async () =
   expect(mocks.fetchApi).not.toHaveBeenCalled()
 })
 
-it("rechecks an ambiguous preference write even when notifications are disabled", async () => {
+it.each([false, true])("rechecks an ambiguous preference write with notifications disabled (early retry: %s)", async (earlyRetry) => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const { useUsers } = await vi.importActual<typeof import("@/features/users/use-users")>("@/features/users/use-users")
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   const user = { ...mocks.user!, notification_preference: "NONE" }
   mocks.fetchApiJson.mockResolvedValueOnce(user).mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValueOnce({ ...user, notification_preference: "ALL" })
+  if (earlyRetry) mocks.fetchApiJson.mockResolvedValueOnce(user)
+  mocks.fetchApiJson.mockResolvedValueOnce({ ...user, notification_preference: "ALL" })
   mocks.fetchApi.mockImplementationOnce(async (_, __, options) => {
     options.beforeDispatch()
     throw new Error("lost response")
@@ -218,10 +219,12 @@ it("rechecks an ambiguous preference write even when notifications are disabled"
   try {
     await waitFor(() => expect(result.current.user?.notification_preference).toBe("NONE"))
     act(() => result.current.updateUser({ notification_preference: "ALL" }))
-    await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.current.isUpdating).toBe(false))
+    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+    if (earlyRetry) await act(async () => notificationStore(client).retry())
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
     await waitFor(() => expect(result.current.user?.notification_preference).toBe("ALL"))
-    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(3)
+    expect(mocks.fetchApiJson).toHaveBeenCalledTimes(earlyRetry ? 4 : 3)
     expect(notificationStore(client).snapshot().uncertain).toBe(false)
   } finally {
     vi.useRealTimers()

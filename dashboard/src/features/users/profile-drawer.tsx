@@ -62,7 +62,9 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
     const { logout, isLogoutLoading } = useAuth()
 
     const [draft, setDraft] = useState<{ preference: string; session: AbortSignal }>()
-    const currentDraft = draft?.session === session ? draft : undefined
+    if (draft && (draft.session !== session || draft.preference === user?.notification_preference)) {
+        setDraft(undefined)
+    }
 
     const initials = user?.email
         ? user.email
@@ -162,7 +164,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                 </SheetContent>
             </Sheet>
 
-            {currentDraft && (
+            {draft && (
                 <Dialog open onOpenChange={() => setDraft(undefined)}>
                     <DialogContent className="sm:max-w-sm">
                         <DialogHeader>
@@ -185,7 +187,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                             </Button>
                             <Button
                                 type="button"
-                                onClick={() => updateUser({ notification_preference: currentDraft.preference }, () => setDraft(undefined))}
+                                onClick={() => updateUser({ notification_preference: draft.preference }, () => setDraft(undefined))}
                                 disabled={isUpdating}
                                 className="cursor-pointer w-full"
                             >

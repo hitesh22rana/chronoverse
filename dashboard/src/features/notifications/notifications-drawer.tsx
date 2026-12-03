@@ -110,19 +110,36 @@ export function NotificationsDrawer({ open, onClose }: NotificationsDrawerProps)
 
 function NotificationRecovery({ view }: { view: ReturnType<typeof useNotifications> }) {
     const { unavailable, uncertain, markUncertain, error, retryPreference, refetch } = view
-    if (!unavailable && !uncertain && !markUncertain && !error) return null
 
-    const message = unavailable ? "Notification preferences could not be checked."
-        : uncertain ? "The preference update could not be confirmed."
-        : markUncertain ? "Some read receipts could not be confirmed."
-        : "Notifications could not be refreshed."
-    const retry = unavailable || uncertain ? retryPreference
-        : view.isFetchNextPageError ? view.fetchNextPage : refetch
+    return (
+        <>
+            {(unavailable || uncertain) && (
+                <RecoveryNotice
+                    message={unavailable ? "Notification preferences could not be checked." : "The preference update could not be confirmed."}
+                    label="Retry preference"
+                    retry={retryPreference}
+                />
+            )}
+            {(markUncertain || error) && (
+                <RecoveryNotice
+                    message={markUncertain ? "Some read receipts could not be confirmed." : "Notifications could not be refreshed."}
+                    label="Retry"
+                    retry={listRecoveryAction(view.isFetchNextPageError ? view.fetchNextPage : refetch, view.canRead)}
+                />
+            )}
+        </>
+    )
+}
 
+function listRecoveryAction(retry: () => unknown, canRead: boolean) {
+    return canRead ? retry : undefined
+}
+
+function RecoveryNotice({ message, label, retry }: { message: string; label: string; retry?: () => unknown }) {
     return (
         <div role="status" className="px-4 py-2">
             <p>{message}</p>
-            <Button variant="outline" size="sm" onClick={() => { void retry() }}>Retry</Button>
+            {retry && <Button variant="outline" size="sm" onClick={() => { void retry() }}>{label}</Button>}
         </div>
     )
 }

@@ -19,6 +19,7 @@ import { canReceiveNotifications } from "@/features/users/user-preferences"
 
 type UseNotificationsOptions = {
     poll?: boolean
+    preservePageError?: boolean
 }
 
 function requireCurrentView(current: () => boolean) {
@@ -30,7 +31,16 @@ function canRefreshNotifications({ state }: { state: QueryState }) {
     return state.status !== "error" || state.fetchMeta?.fetchMore?.direction !== "forward"
 }
 
-export function useNotifications({ poll = false }: UseNotificationsOptions = {}) {
+function notificationRefreshPolicy(poll: boolean, preservePageError: boolean) {
+    const canRefresh = preservePageError ? canRefreshNotifications : () => true
+    return {
+        refetchInterval: poll ? (query: { state: QueryState }) => canRefresh(query) && queryRefetchIntervals.notifications : false as const,
+        refetchOnMount: canRefresh,
+        refetchOnReconnect: canRefresh,
+    }
+}
+
+export function useNotifications({ poll = false, preservePageError = false }: UseNotificationsOptions = {}) {
     // Keep the authoritative User query observed while notifications are open or polling.
     useUsers()
     const queryClient = useQueryClient()
@@ -58,9 +68,7 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
         },
         initialPageParam: null,
         getNextPageParam: (lastPage) => lastPage?.cursor || null,
-        refetchInterval: poll ? (query) => canRefreshNotifications(query) && queryRefetchIntervals.notifications : false,
-        refetchOnMount: canRefreshNotifications,
-        refetchOnReconnect: canRefreshNotifications,
+        ...notificationRefreshPolicy(poll, preservePageError),
         refetchIntervalInBackground: false,
         enabled,
     })

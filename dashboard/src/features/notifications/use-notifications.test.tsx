@@ -32,7 +32,7 @@ const notification = (id: string) => ({
   created_at: "2026-01-01",
   updated_at: "2026-01-01",
 });
-function mount(options?: { poll?: boolean }) {
+function mount(options?: { poll?: boolean; preservePageError?: boolean }) {
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },
@@ -45,7 +45,7 @@ function mount(options?: { poll?: boolean }) {
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   return {
-    ...renderHook(() => useNotifications(options), { wrapper }),
+    ...renderHook((options) => useNotifications(options), { wrapper, initialProps: options }),
     client,
   };
 }
@@ -512,7 +512,7 @@ it("reports a dispatched rejection after another mark-read resets the list", asy
   await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("Could not mark all selected notifications as read."))
 })
 
-it("keeps the failed next cursor retryable across a polling interval", async () => {
+it.each(["retry", "close"] as const)("preserves a failed cursor while open, then resumes polling on %s", async (action) => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const firstPage = { notifications: [notification("one")], cursor: "next" }
   mocks.fetchApiJson.mockResolvedValueOnce(firstPage)
@@ -520,7 +520,7 @@ it("keeps the failed next cursor retryable across a polling interval", async () 
     .mockImplementation(async (url: string) => url.includes("cursor=next")
       ? { notifications: [notification("two")] }
       : firstPage)
-  const { result } = mount({ poll: true })
+  const { result, rerender } = mount({ poll: true, preservePageError: true })
   try {
     await waitFor(() => expect(result.current.hasNextPage).toBe(true))
     await act(async () => { await result.current.fetchNextPage() })
@@ -528,6 +528,13 @@ it("keeps the failed next cursor retryable across a polling interval", async () 
     await act(async () => { await vi.advanceTimersByTimeAsync(queryRefetchIntervals.notifications) })
     expect(result.current.isFetchNextPageError).toBe(true)
     expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+    if (action === "close") {
+      mocks.fetchApiJson.mockResolvedValueOnce({ notifications: [notification("new")] })
+      rerender({ poll: true, preservePageError: false })
+      await act(async () => { await vi.advanceTimersByTimeAsync(queryRefetchIntervals.notifications) })
+      await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["new"]))
+      return
+    }
     await act(async () => { await result.current.fetchNextPage() })
     await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["one", "two"]))
     expect(mocks.fetchApiJson.mock.calls[2]?.[0]).toContain("cursor=next")

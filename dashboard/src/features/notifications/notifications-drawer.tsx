@@ -104,7 +104,7 @@ type FlatRow =
     | { type: "item"; n: Notification }
 
 export function NotificationsDrawer({ open, onClose }: NotificationsDrawerProps) {
-    const view = useNotifications()
+    const view = useNotifications({ preservePageError: open })
     return <NotificationView key={view.revision} open={open} onClose={onClose} view={view} />
 }
 

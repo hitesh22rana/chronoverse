@@ -9,12 +9,13 @@ import { ThemeToggle } from "@/components/theme-toggle"
 
 import { useNotifications } from "@/features/notifications/use-notifications"
 interface HeaderProps {
+    notificationsOpen?: boolean
     onNotificationsClick: () => void
     onProfileClick: () => void
 }
 
-export function Header({ onNotificationsClick, onProfileClick }: HeaderProps) {
-    const { notifications } = useNotifications({ poll: true })
+export function Header({ notificationsOpen = false, onNotificationsClick, onProfileClick }: HeaderProps) {
+    const { notifications } = useNotifications({ poll: true, preservePageError: notificationsOpen })
     const count = notifications.length || 0
 
     return (

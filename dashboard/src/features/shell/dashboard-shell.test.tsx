@@ -45,7 +45,7 @@ it.each([
     render(<Header onNotificationsClick={vi.fn()} onProfileClick={vi.fn()} />)
     const button = screen.getByRole("button", { name: /Notifications/ })
     expect(button.textContent).toBe(expected)
-    expect(state.useNotifications).toHaveBeenCalledWith({ poll: true })
+    expect(state.useNotifications).toHaveBeenCalledWith({ poll: true, preservePageError: false })
     expect(screen.getByRole("link", { name: "Chronoverse" }).getAttribute("href")).toBe("/")
 })
 

@@ -264,12 +264,17 @@ it.each([false, true])("closes confirmation once User verifies a lost write (lat
     if (!late) expect(mocks.toast.error).not.toHaveBeenCalled()
 })
 
-it("offers preference recovery in Profile after a successful write and failed verification", async () => {
+it.each([true, false])("offers Profile recovery after failed verification (write acknowledged: %s)", async (acknowledged) => {
     const { user } = mount()
     const dialog = await changePreference(user)
+    if (!acknowledged) mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+        options.beforeDispatch()
+        throw new Error("response lost")
+    })
     mocks.fetchApiJson.mockRejectedValueOnce(new Error("verification unavailable"))
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }))
     expect(await screen.findByText("Notification preferences could not be checked.")).toBeTruthy()
+    expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull()
     expect(screen.queryByRole("combobox")).toBeNull()
     const retry = Promise.withResolvers<User>()
     mocks.fetchApiJson.mockReturnValueOnce(retry.promise)

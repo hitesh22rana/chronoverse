@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { webcrypto } from "node:crypto"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
@@ -205,4 +206,16 @@ it.each([
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledExactlyOnceWith(message))
     expect(fetchMock).not.toHaveBeenCalled()
     expect(router.push).not.toHaveBeenCalled()
+})
+
+it.each([400, 403])("keeps local account recovery when logout is rejected with %i", async (status) => {
+    fetchMock.mockResolvedValueOnce(new Response("csrf rejected", { status }))
+    const { result, client } = mount()
+    const session = notificationStore(client).snapshot().session
+    act(() => result.current.logout())
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("failed to logout: csrf rejected"))
+    expect(session.aborted).toBe(false)
+    expect(client.getQueryData(queryKeys.user)).toEqual(user)
+    expect(router.replace).not.toHaveBeenCalled()
+    expect(router.refresh).not.toHaveBeenCalled()
 })

@@ -592,3 +592,36 @@ it.each([false, true])("keeps older preference recovery after verifying the newe
     vi.useRealTimers()
   }
 })
+
+it("keeps the older write unresolved when a newer write saves the same value", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const { client } = mount()
+  const store = notificationStore(client)
+  const session = store.snapshot().session
+  const original = mocks.user!
+  let saved: User["notification_preference"] = "ALL"
+  mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/users")
+    ? { ...original, notification_preference: saved }
+    : { notifications: [] })
+  try {
+    await act(async () => {
+      await expect(store.preference(session, "NONE", async (_signal, dispatch) => {
+        dispatch()
+        throw new Error("response lost")
+      })).rejects.toThrow("response lost")
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await act(async () => {
+      await store.preference(session, "NONE", async () => { saved = "NONE" })
+      await store.preference(session, "ALERTS", async () => { saved = "ALERTS" })
+    })
+    expect(store.snapshot().uncertain).toBe(true)
+    saved = "NONE"
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(store.snapshot().user?.notification_preference).toBe("NONE")
+    expect(store.snapshot().uncertain).toBe(true)
+  } finally {
+    act(() => store.reset())
+    vi.useRealTimers()
+  }
+})

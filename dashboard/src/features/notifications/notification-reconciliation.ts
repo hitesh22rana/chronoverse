@@ -71,10 +71,20 @@ function finishPreference(
     return true
 }
 
+function recordPreferenceWrite(unresolved: Map<string, boolean>, requested: string, unknown: boolean) {
+    const olderWrite = unresolved.has(requested)
+    // A matching read cannot distinguish the older write from this one.
+    if (unknown || olderWrite) unresolved.set(requested, olderWrite)
+}
+
+function resolveObservedPreference(unresolved: Map<string, boolean>, observed: string) {
+    if (!unresolved.get(observed)) unresolved.delete(observed)
+}
+
 function createStore(client: QueryClient) {
     let lifetime = new AbortController()
     let snapshot = { revision: 0, phase: "idle" as "idle" | "checking" | "unavailable", uncertain: false, writing: false, markUncertain: false, session: lifetime.signal, user: undefined as User | undefined }
-    const unresolvedPreferences = new Set<string>()
+    const unresolvedPreferences = new Map<string, boolean>()
     let timer: ReturnType<typeof setTimeout> | undefined
     let markTimer: ReturnType<typeof setTimeout> | undefined
     const listeners = new Set<() => void>()
@@ -100,7 +110,7 @@ function createStore(client: QueryClient) {
             clearTimeout(markTimer)
             unresolvedPreferences.clear()
         }
-        unresolvedPreferences.delete(user.notification_preference)
+        resolveObservedPreference(unresolvedPreferences, user.notification_preference)
         const uncertain = unresolvedPreferences.size > 0
         if (!uncertain) {
             clearTimeout(timer)
@@ -160,9 +170,10 @@ function createStore(client: QueryClient) {
                     checkBudget()
                     dispatched = true
                 }))
+                if (!session.aborted) recordPreferenceWrite(unresolvedPreferences, requested, false)
             } catch (error) {
                 if (!session.aborted && dispatched && isUnknownWrite(error)) {
-                    unresolvedPreferences.add(requested)
+                    recordPreferenceWrite(unresolvedPreferences, requested, true)
                     publish({ uncertain: true })
                     failure = { error }
                 } else {

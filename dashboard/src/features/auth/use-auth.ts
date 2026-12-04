@@ -27,6 +27,11 @@ type SignupCredentials = {
 
 type SignupCommand = SignupCredentials & { idempotencyKey: string }
 
+function logoutRejectedBeforeHandler(error: Error | null) {
+  const status = (error as (Error & { status?: number }) | null)?.status
+  return status === 400 || status === 403
+}
+
 export function useAuth() {
   const router = useRouter()
   const queryClient = useQueryClient()
@@ -83,7 +88,8 @@ export function useAuth() {
     onError: (error: Error) => {
       toast.error(error.message)
     },
-    onSettled: () => {
+    onSettled: (_data, error) => {
+      if (logoutRejectedBeforeHandler(error)) return
       clearSessionState()
       router.replace("/login")
       router.refresh()

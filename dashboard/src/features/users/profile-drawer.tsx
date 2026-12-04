@@ -62,7 +62,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
     const { logout, isLogoutLoading } = useAuth()
 
     const [draft, setDraft] = useState<{ preference: string; session: AbortSignal }>()
-    if (draft && (draft.session !== session || draft.preference === user?.notification_preference)) {
+    if (draft && (draft.session !== session || draft.preference === user?.notification_preference || preferencePhase === "unavailable")) {
         setDraft(undefined)
     }
 

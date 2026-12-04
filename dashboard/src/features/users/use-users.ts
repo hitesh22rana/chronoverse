@@ -53,6 +53,8 @@ export function useUsers() {
     return {
         user: view.user,
         session: view.session,
+        preferenceUnavailable: view.phase === "unavailable",
+        retryPreference: store.retry,
         isLoading: getUserQuery.isLoading,
         error: getUserQuery.error,
         refetch: getUserQuery.refetch,

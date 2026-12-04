@@ -81,11 +81,11 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
             current: () => boolean
             session: AbortSignal
         }) => {
-            requireCurrentView(current)
             const results = await notificationAction(session, (signal, checkBudget) =>
                 Promise.all(batchNotificationIds(ids).map(async (batch) => {
                     let dispatched = false
                     try {
+                        requireCurrentView(current)
                         await fetchApi(apiEndpoints.notifications, "failed to mark notifications as read", {
                             method: "PUT",
                             body: JSON.stringify({ ids: batch }),
@@ -96,16 +96,16 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
                                 dispatched = true
                             },
                         })
-                        return { success: true, unknown: false, dispatched: true }
+                        return { success: true, unknown: false }
                     } catch (error) {
-                        return { success: false, unknown: dispatched && isUnknownWrite(error), dispatched }
+                        return { success: false, unknown: dispatched && isUnknownWrite(error) }
                     }
                 })),
             )
             if (session.aborted) return
             const unknown = results.some((result) => result.unknown)
             const failed = results.some((result) => !result.success)
-            if (failed && (current() || results.some((result) => !result.success && result.dispatched))) {
+            if (failed) {
                 toast.error(unknown ? "Some notifications may have been marked as read. The dashboard will check again."
                     : "Could not mark all selected notifications as read.")
             }

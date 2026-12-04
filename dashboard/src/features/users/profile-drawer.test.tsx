@@ -263,3 +263,14 @@ it.each([false, true])("closes confirmation once User verifies a lost write (lat
     expect(screen.getByRole("combobox").textContent).toBe("Important only")
     if (!late) expect(mocks.toast.error).not.toHaveBeenCalled()
 })
+
+it("offers preference recovery in Profile after a successful write and failed verification", async () => {
+    const { user } = mount()
+    const dialog = await changePreference(user)
+    mocks.fetchApiJson.mockRejectedValueOnce(new Error("verification unavailable"))
+    await user.click(within(dialog).getByRole("button", { name: "Confirm" }))
+    expect(await screen.findByText("Notification preferences could not be checked.")).toBeTruthy()
+    expect(screen.queryByRole("combobox")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Retry preference" }))
+    expect((await screen.findByRole("combobox")).textContent).toBe("Important only")
+})

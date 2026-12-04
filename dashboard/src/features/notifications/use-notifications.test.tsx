@@ -495,12 +495,13 @@ it("loads the next cursor even while the current page is refreshing", async () =
   await waitFor(() => expect(result.current.notifications.map((row) => row.id)).toEqual(["one", "two"]))
 })
 
-it("reports a dispatched rejection after another mark-read resets the list", async () => {
+it.each([true, false])("reports a rejected or skipped mark-read after a list reset (dispatched: %s)", async (dispatched) => {
   mocks.fetchApiJson.mockResolvedValue({ notifications: [notification("unread")] })
   const writes = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
   for (const write of writes) mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
-    options.beforeDispatch()
+    if (dispatched || write === writes[0]) options.beforeDispatch()
     await write.promise
+    if (!dispatched && write === writes[1]) options.beforeDispatch()
   })
   const { result } = mount()
   await waitFor(() => expect(result.current.notifications).toHaveLength(1))
@@ -511,7 +512,10 @@ it("reports a dispatched rejection after another mark-read resets the list", asy
   await waitFor(() => expect(mocks.fetchApi).toHaveBeenCalledTimes(2))
   await act(async () => writes[0].resolve())
   await waitFor(() => expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2))
-  await act(async () => writes[1].reject(Object.assign(new Error("rejected"), { status: 400 })))
+  await act(async () => {
+    if (dispatched) writes[1].reject(Object.assign(new Error("rejected"), { status: 400 }))
+    else writes[1].resolve()
+  })
   await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("Could not mark all selected notifications as read."))
 })
 
@@ -544,6 +548,38 @@ it.each(["retry", "close"] as const)("preserves a failed cursor while open, then
     await act(async () => { await vi.advanceTimersByTimeAsync(queryRefetchIntervals.notifications) })
     expect(mocks.fetchApiJson.mock.calls.length).toBeGreaterThan(3)
   } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("checks for an older uncertain preference write after a newer write is verified", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const { result, client } = mount()
+  const store = notificationStore(client)
+  const session = store.snapshot().session
+  const original = mocks.user!
+  try {
+    await waitFor(() => expect(result.current.error).toBeNull())
+    mocks.fetchApiJson.mockResolvedValueOnce(original)
+    await act(async () => {
+      await expect(store.preference(session, "NONE", async (_signal, dispatch) => {
+        dispatch()
+        throw new Error("response lost")
+      })).rejects.toThrow("response lost")
+    })
+    mocks.fetchApiJson.mockResolvedValueOnce({ ...original, notification_preference: "ALERTS" })
+    await act(async () => {
+      await expect(store.preference(session, "ALERTS", async () => {})).resolves.toBe(true)
+    })
+    expect(store.snapshot().user?.notification_preference).toBe("ALERTS")
+    mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/users")
+      ? { ...original, notification_preference: "NONE" }
+      : { notifications: [] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(store.snapshot().user?.notification_preference).toBe("NONE")
+    expect(store.snapshot().uncertain).toBe(false)
+  } finally {
+    act(() => store.reset())
     vi.useRealTimers()
   }
 })

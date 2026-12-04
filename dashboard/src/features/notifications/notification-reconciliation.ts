@@ -104,6 +104,7 @@ function createStore(client: QueryClient) {
         if (resolved) {
             target = undefined
             clearTimeout(timer)
+            timer = undefined
         }
         const reopen = reconciled || replaced || snapshot.phase === "unavailable"
         publish({
@@ -130,6 +131,7 @@ function createStore(client: QueryClient) {
 
     function stopRecovery() {
         clearTimeout(timer)
+        timer = undefined
         recovery.cancel()
     }
 
@@ -147,9 +149,9 @@ function createStore(client: QueryClient) {
         async preference(session: AbortSignal, requested: string, write: (_signal: AbortSignal, _beforeDispatch: () => void) => Promise<unknown>) {
             session.throwIfAborted()
             if (snapshot.writing) return false
+            const carryFollowUp = timer !== undefined
             stopRecovery()
-            target = undefined
-            publish({ writing: true, phase: "checking", uncertain: false }, true)
+            publish({ writing: true, phase: "checking" }, true)
             void client.cancelQueries({ queryKey: queryKeys.user, exact: true })
             let dispatched = false
             let failure: { error: unknown } | undefined
@@ -171,7 +173,12 @@ function createStore(client: QueryClient) {
                     await recovery.read()
                     if (!session.aborted) {
                         publish({ writing: false })
-                        if (snapshot.uncertain) timer = setTimeout(() => { void recovery.read() }, budget)
+                        if (carryFollowUp || snapshot.uncertain) {
+                            timer = setTimeout(() => {
+                                timer = undefined
+                                void recovery.read()
+                            }, budget)
+                        }
                     }
                 }
             }

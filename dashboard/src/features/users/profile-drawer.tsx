@@ -58,7 +58,7 @@ interface ProfileDrawerProps {
 }
 
 export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
-    const { user, session, updateUser, isUpdating } = useUsers()
+    const { user, session, updateUser, isUpdating, preferenceUnavailable, retryPreference } = useUsers()
     const { logout, isLogoutLoading } = useAuth()
 
     const [draft, setDraft] = useState<{ preference: string; session: AbortSignal }>()
@@ -131,7 +131,12 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                             <CardContent className="px-4 -my-2">
                                 <div className="grid gap-4">
                                     <Label htmlFor="notification-preference">Notification Preference</Label>
-                                    <Select
+                                    {preferenceUnavailable ? (
+                                        <div role="status">
+                                            <p>Notification preferences could not be checked.</p>
+                                            <Button variant="outline" size="sm" onClick={() => { void retryPreference() }}>Retry preference</Button>
+                                        </div>
+                                    ) : <Select
                                         value={user.notification_preference}
                                         onValueChange={(preference) => setDraft({ preference, session })}
                                     >
@@ -143,7 +148,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                                             <SelectItem value="ALERTS">Important only</SelectItem>
                                             <SelectItem value="NONE">No notifications</SelectItem>
                                         </SelectContent>
-                                    </Select>
+                                    </Select>}
                                     <span className="md:text-sm text-xs text-muted-foreground ml-auto"> Last updated {formatDistanceToNow(new Date(user.updated_at), { addSuffix: true })}</span>
                                 </div>
                             </CardContent>

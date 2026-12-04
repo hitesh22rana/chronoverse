@@ -58,7 +58,7 @@ interface ProfileDrawerProps {
 }
 
 export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
-    const { user, session, updateUser, isUpdating, preferenceUnavailable, retryPreference } = useUsers()
+    const { user, session, updateUser, isUpdating, preferencePhase, retryPreference } = useUsers()
     const { logout, isLogoutLoading } = useAuth()
 
     const [draft, setDraft] = useState<{ preference: string; session: AbortSignal }>()
@@ -131,7 +131,9 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                             <CardContent className="px-4 -my-2">
                                 <div className="grid gap-4">
                                     <Label htmlFor="notification-preference">Notification Preference</Label>
-                                    {preferenceUnavailable ? (
+                                    {preferencePhase === "checking" ? (
+                                        <p role="status">Checking notification preferences…</p>
+                                    ) : preferencePhase === "unavailable" ? (
                                         <div role="status">
                                             <p>Notification preferences could not be checked.</p>
                                             <Button variant="outline" size="sm" onClick={() => { void retryPreference() }}>Retry preference</Button>

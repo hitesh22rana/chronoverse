@@ -74,7 +74,7 @@ function finishPreference(
 function createStore(client: QueryClient) {
     let lifetime = new AbortController()
     let snapshot = { revision: 0, phase: "idle" as "idle" | "checking" | "unavailable", uncertain: false, writing: false, markUncertain: false, session: lifetime.signal, user: undefined as User | undefined }
-    let target: string | undefined
+    const unresolvedPreferences = new Set<string>()
     let timer: ReturnType<typeof setTimeout> | undefined
     let markTimer: ReturnType<typeof setTimeout> | undefined
     const listeners = new Set<() => void>()
@@ -98,11 +98,11 @@ function createStore(client: QueryClient) {
             lifetime = new AbortController()
             stopRecovery()
             clearTimeout(markTimer)
-            target = undefined
+            unresolvedPreferences.clear()
         }
-        const resolved = target === user.notification_preference
-        if (resolved) {
-            target = undefined
+        unresolvedPreferences.delete(user.notification_preference)
+        const uncertain = unresolvedPreferences.size > 0
+        if (!uncertain) {
             clearTimeout(timer)
             timer = undefined
         }
@@ -112,7 +112,7 @@ function createStore(client: QueryClient) {
             session: lifetime.signal,
             phase: reopen ? "idle" : snapshot.phase,
             writing: !replaced && snapshot.writing,
-            uncertain: !replaced && !resolved && snapshot.uncertain,
+            uncertain,
             markUncertain: !replaced && snapshot.markUncertain,
         }, reopen || previous?.notification_preference !== user.notification_preference)
     }
@@ -162,7 +162,7 @@ function createStore(client: QueryClient) {
                 }))
             } catch (error) {
                 if (!session.aborted && dispatched && isUnknownWrite(error)) {
-                    target = requested
+                    unresolvedPreferences.add(requested)
                     publish({ uncertain: true })
                     failure = { error }
                 } else {
@@ -197,7 +197,7 @@ function createStore(client: QueryClient) {
             lifetime = new AbortController()
             stopRecovery()
             clearTimeout(markTimer)
-            target = undefined
+            unresolvedPreferences.clear()
             publish({ phase: "idle", uncertain: false, writing: false, markUncertain: false, session: lifetime.signal, user: undefined }, true)
         },
     }

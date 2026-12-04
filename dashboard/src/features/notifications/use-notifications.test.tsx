@@ -552,7 +552,7 @@ it.each(["retry", "close"] as const)("preserves a failed cursor while open, then
   }
 })
 
-it("checks for an older uncertain preference write after a newer write is verified", async () => {
+it.each([false, true])("keeps older preference recovery after verifying the newer write (lost response: %s)", async (lostResponse) => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const { result, client } = mount()
   const store = notificationStore(client)
@@ -567,11 +567,20 @@ it("checks for an older uncertain preference write after a newer write is verifi
         throw new Error("response lost")
       })).rejects.toThrow("response lost")
     })
+    if (lostResponse) {
+      mocks.fetchApiJson.mockResolvedValueOnce(original)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(store.snapshot().uncertain).toBe(true)
+    }
     mocks.fetchApiJson.mockResolvedValueOnce({ ...original, notification_preference: "ALERTS" })
     await act(async () => {
-      await expect(store.preference(session, "ALERTS", async () => {})).resolves.toBe(true)
+      await expect(store.preference(session, "ALERTS", async (_signal, dispatch) => {
+        dispatch()
+        if (lostResponse) throw new Error("second response lost")
+      })).resolves.toBe(true)
     })
     expect(store.snapshot().user?.notification_preference).toBe("ALERTS")
+    expect(store.snapshot().uncertain).toBe(true)
     mocks.fetchApiJson.mockImplementation(async (url: string) => url.endsWith("/users")
       ? { ...original, notification_preference: "NONE" }
       : { notifications: [] })

@@ -17,6 +17,7 @@ export default mergeConfig(config, defineConfig({
             "src/features/notifications/use-notifications.test.tsx",
             "src/features/notifications/notifications-drawer.test.tsx",
             "src/features/users/profile-drawer.test.tsx",
+            "src/features/auth/use-auth.test.tsx",
         ],
     },
     plugins: [{

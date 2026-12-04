@@ -29,7 +29,8 @@ type SignupCommand = SignupCredentials & { idempotencyKey: string }
 
 function logoutRejectedBeforeHandler(error: Error | null) {
   const status = (error as (Error & { status?: number }) | null)?.status
-  return status === 400 || status === 403
+  // CSRF middleware and ingress can reject before logout expires the cookies.
+  return status === 400 || status === 403 || status === 429
 }
 
 export function useAuth() {

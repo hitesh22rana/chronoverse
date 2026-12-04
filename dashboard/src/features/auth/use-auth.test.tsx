@@ -208,7 +208,7 @@ it.each([
     expect(router.push).not.toHaveBeenCalled()
 })
 
-it.each([400, 403])("keeps local account recovery when logout is rejected with %i", async (status) => {
+it.each([400, 403, 429])("keeps local account recovery when logout is rejected with %i", async (status) => {
     fetchMock.mockResolvedValueOnce(new Response("csrf rejected", { status }))
     const { result, client } = mount()
     const session = notificationStore(client).snapshot().session

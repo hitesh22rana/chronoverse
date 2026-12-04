@@ -8,13 +8,21 @@ import { NotificationsDrawer } from "./notifications-drawer";
 
 const state = vi.hoisted(() => ({
   notifications: [] as Notification[],
+  canRead: true,
+  unavailable: false,
+  uncertain: false,
+  markUncertain: false,
+  error: null as Error | null,
+  isFetchNextPageError: false,
+  retryPreference: vi.fn(),
+  refetch: vi.fn(),
   isLoading: false,
   markAsRead: vi.fn(),
   fetchNextPage: vi.fn(),
   isFetchingNextPage: false,
   hasNextPage: false,
 }));
-vi.mock("./use-notifications", () => ({ useNotifications: () => state }));
+vi.mock("./use-notifications", () => ({ useNotifications: () => ({ ...state }) }));
 vi.mock("next/link", () => ({
   default: ({
     prefetch,
@@ -81,6 +89,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(state, {
     notifications: [],
+    canRead: true, unavailable: false, uncertain: false, markUncertain: false, error: null, isFetchNextPageError: false,
     isLoading: false,
     isFetchingNextPage: false,
     hasNextPage: false,
@@ -293,3 +302,47 @@ it("requests pages only when available and idle and shows a pending footer", () 
   fireEvent.click(screen.getByRole("button", { name: "Load next page" }));
   expect(state.fetchNextPage).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  [{ unavailable: true }, "Notification preferences could not be checked.", "retryPreference"],
+  [{ uncertain: true }, "The preference update could not be confirmed.", "retryPreference"],
+  [{ markUncertain: true }, "Some read receipts could not be confirmed.", "refetch"],
+  [{ error: new Error("offline") }, "Notifications could not be refreshed.", "refetch"],
+] as const)("offers recovery for %j", (flags, message, action) => {
+  Object.assign(state, flags)
+  mount()
+  expect(screen.getByRole("status").textContent).toContain(message)
+  fireEvent.click(screen.getByRole("button", { name: action === "retryPreference" ? "Retry preference" : "Retry" }))
+  expect(state[action]).toHaveBeenCalledOnce()
+})
+
+it.each([false, true])("keeps selected rows visible and retries the failed read (next page: %s)", (nextPage) => {
+  state.notifications = [item("visible")]
+  const view = mount()
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select visible" }))
+  state.error = new Error("read failed")
+  state.isFetchNextPageError = nextPage
+  view.rerender(<NotificationsDrawer open onClose={close} />)
+  expect(screen.getByRole("link", { name: /visible/ })).toBeTruthy()
+  expect(screen.getByText("1 selected")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(nextPage ? state.fetchNextPage : state.refetch).toHaveBeenCalledOnce()
+  expect(nextPage ? state.refetch : state.fetchNextPage).not.toHaveBeenCalled()
+})
+
+it("offers separate preference and cursor recovery when both need attention", () => {
+  Object.assign(state, { uncertain: true, error: new Error("page failed"), isFetchNextPageError: true })
+  mount()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state.fetchNextPage).toHaveBeenCalledOnce()
+  expect(state.retryPreference).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "Retry preference" }))
+  expect(state.retryPreference).toHaveBeenCalledOnce()
+})
+
+it("keeps the receipt warning without offering a disabled list retry", () => {
+  Object.assign(state, { markUncertain: true, canRead: false })
+  mount()
+  expect(screen.getByRole("status").textContent).toContain("Some read receipts could not be confirmed.")
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+})

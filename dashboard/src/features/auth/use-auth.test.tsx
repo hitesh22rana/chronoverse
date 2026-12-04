@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { webcrypto } from "node:crypto"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
@@ -81,7 +82,7 @@ it("keeps the account and route on login rejection without exposing credentials"
 })
 
 it.each([true, false])("logout redirects and refreshes even when the request succeeds=%s", async (success) => {
-    fetchMock.mockImplementation(async () => new Response(success ? null : "session expired", { status: success ? 204 : 401 }))
+    fetchMock.mockImplementation(async () => new Response(success ? null : "session expired", { status: success ? 204 : 500 }))
     const { result, client } = mount()
     act(() => result.current.logout())
     await waitFor(() => expect(router.refresh).toHaveBeenCalledTimes(1))
@@ -89,8 +90,7 @@ it.each([true, false])("logout redirects and refreshes even when the request suc
     expect(router.push).not.toHaveBeenCalled()
     expect(request()).toMatchObject({ url: apiEndpoints.auth.logout, method: "POST", credentials: "include" })
     expect(request().body).toBeUndefined()
-    if (success) expect(client.getQueryCache().getAll()).toEqual([])
-    else expect(client.getQueryData(queryKeys.user)).toEqual(user)
+    expect(client.getQueryCache().getAll()).toEqual([])
     if (success) expect(toastMock.error).not.toHaveBeenCalled()
     else expect(toastMock.error).toHaveBeenCalledExactlyOnceWith("failed to logout: session expired")
 })
@@ -206,4 +206,16 @@ it.each([
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledExactlyOnceWith(message))
     expect(fetchMock).not.toHaveBeenCalled()
     expect(router.push).not.toHaveBeenCalled()
+})
+
+it.each([400, 403, 429])("keeps local account recovery when logout is rejected with %i", async (status) => {
+    fetchMock.mockResolvedValueOnce(new Response("csrf rejected", { status }))
+    const { result, client } = mount()
+    const session = notificationStore(client).snapshot().session
+    act(() => result.current.logout())
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("failed to logout: csrf rejected"))
+    expect(session.aborted).toBe(false)
+    expect(client.getQueryData(queryKeys.user)).toEqual(user)
+    expect(router.replace).not.toHaveBeenCalled()
+    expect(router.refresh).not.toHaveBeenCalled()
 })

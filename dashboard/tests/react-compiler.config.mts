@@ -14,13 +14,17 @@ export default mergeConfig(config, defineConfig({
             "src/features/workflows/use-workflow-details.test.tsx",
             "src/features/workflows/use-workflows.test.tsx",
             "src/features/jobs/use-workflow-jobs.test.tsx",
+            "src/features/notifications/use-notifications.test.tsx",
+            "src/features/notifications/notifications-drawer.test.tsx",
+            "src/features/users/profile-drawer.test.tsx",
+            "src/features/auth/use-auth.test.tsx",
         ],
     },
     plugins: [{
         name: "dashboard-react-compiler",
         enforce: "pre",
         transform(code, id) {
-            if (!/\/src\/features\/(?:analytics|auth|jobs|logs|workflows)\/.*\.tsx?$/.test(id) || /\.test\.tsx?$/.test(id)) return
+            if (!/\/src\/features\/(?:analytics|auth|jobs|logs|notifications|users|workflows)\/.*\.tsx?$/.test(id) || /\.test\.tsx?$/.test(id)) return
             return transformSync(code, {
                 filename: id,
                 babelrc: false,

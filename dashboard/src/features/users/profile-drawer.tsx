@@ -51,7 +51,6 @@ import { Button } from "@/components/ui/button"
 
 import { useUsers } from "@/features/users/use-users"
 import { useAuth } from "@/features/auth/use-auth"
-import { useNotifications } from "@/features/notifications/use-notifications"
 
 interface ProfileDrawerProps {
     open: boolean;
@@ -59,12 +58,13 @@ interface ProfileDrawerProps {
 }
 
 export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
-    const { user, updateUser, isUpdating } = useUsers()
+    const { user, session, updateUser, isUpdating, preferencePhase, retryPreference } = useUsers()
     const { logout, isLogoutLoading } = useAuth()
-    const { refetch: refetchNotifications } = useNotifications()
 
-    const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
-    const [newPreference, setNewPreference] = useState("")
+    const [draft, setDraft] = useState<{ preference: string; session: AbortSignal }>()
+    if (draft && (draft.session !== session || draft.preference === user?.notification_preference || preferencePhase === "unavailable")) {
+        setDraft(undefined)
+    }
 
     const initials = user?.email
         ? user.email
@@ -75,24 +75,6 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
             .toUpperCase()
             .slice(0, 2)
         : "U"
-
-    const handlePreferenceChange = (value: string) => {
-        if (value === user?.notification_preference) return
-
-        setNewPreference(value)
-        setConfirmDialogOpen(true)
-    }
-
-    const handleConfirmUpdate = () => {
-        updateUser({
-            notification_preference: newPreference
-        }, {
-            onSuccess: () => {
-                setConfirmDialogOpen(false)
-                refetchNotifications()
-            }
-        })
-    }
 
     const handleSignOut = () => {
         logout()
@@ -149,9 +131,16 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                             <CardContent className="px-4 -my-2">
                                 <div className="grid gap-4">
                                     <Label htmlFor="notification-preference">Notification Preference</Label>
-                                    <Select
-                                        defaultValue={user.notification_preference}
-                                        onValueChange={handlePreferenceChange}
+                                    {preferencePhase === "checking" ? (
+                                        <p role="status">Checking notification preferences…</p>
+                                    ) : preferencePhase === "unavailable" ? (
+                                        <div role="status">
+                                            <p>Notification preferences could not be checked.</p>
+                                            <Button variant="outline" size="sm" onClick={() => { void retryPreference() }}>Retry preference</Button>
+                                        </div>
+                                    ) : <Select
+                                        value={user.notification_preference}
+                                        onValueChange={(preference) => setDraft({ preference, session })}
                                     >
                                         <SelectTrigger id="notification-preference">
                                             <SelectValue placeholder="Select preference" />
@@ -161,7 +150,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                                             <SelectItem value="ALERTS">Important only</SelectItem>
                                             <SelectItem value="NONE">No notifications</SelectItem>
                                         </SelectContent>
-                                    </Select>
+                                    </Select>}
                                     <span className="md:text-sm text-xs text-muted-foreground ml-auto"> Last updated {formatDistanceToNow(new Date(user.updated_at), { addSuffix: true })}</span>
                                 </div>
                             </CardContent>
@@ -182,37 +171,39 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                 </SheetContent>
             </Sheet>
 
-            <Dialog open={confirmDialogOpen} onOpenChange={setConfirmDialogOpen}>
-                <DialogContent className="sm:max-w-sm">
-                    <DialogHeader>
-                        <DialogTitle>Confirm Changes</DialogTitle>
-                        <DialogDescription>
-                            Your notification preferences will be updated after confirmation.
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => {
-                                setConfirmDialogOpen(false)
-                            }}
-                            disabled={isUpdating}
-                            className="cursor-pointer w-full"
-                        >
-                            Cancel
-                        </Button>
-                        <Button
-                            type="button"
-                            onClick={handleConfirmUpdate}
-                            disabled={!newPreference || isUpdating}
-                            className="cursor-pointer w-full"
-                        >
-                            {isUpdating ? "Updating..." : "Confirm"}
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+            {draft && (
+                <Dialog open onOpenChange={() => setDraft(undefined)}>
+                    <DialogContent className="sm:max-w-sm">
+                        <DialogHeader>
+                            <DialogTitle>Confirm Changes</DialogTitle>
+                            <DialogDescription>
+                                Your notification preferences will be updated after confirmation.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <DialogFooter className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                    setDraft(undefined)
+                                }}
+                                disabled={isUpdating}
+                                className="cursor-pointer w-full"
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                type="button"
+                                onClick={() => updateUser({ notification_preference: draft.preference }, () => setDraft(undefined))}
+                                disabled={isUpdating}
+                                className="cursor-pointer w-full"
+                            >
+                                {isUpdating ? "Updating..." : "Confirm"}
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+            )}
         </Fragment>
     )
 }

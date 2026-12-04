@@ -20,17 +20,6 @@ export const batchNotificationIds = (
 export const flattenNotifications = (pages?: NotificationsResponse[]): Notification[] =>
     pages?.flatMap((page) => page.notifications ?? []) ?? []
 
-export const removeNotificationsFromPages = (
-    pages: NotificationsResponse[],
-    ids: Iterable<string>,
-): NotificationsResponse[] => {
-    const removedIds = new Set(ids)
-    return pages.map((page) => ({
-        ...page,
-        notifications: page.notifications.filter((notification) => !removedIds.has(notification.id)),
-    }))
-}
-
 // Parser-decided same-origin paths; return normalized, never raw:
 // prefixes miss //host, backslash-as-slash, and stripped tab/CR/LF, and
 // "http://localhost//evil" parses same-origin with an escaping path.

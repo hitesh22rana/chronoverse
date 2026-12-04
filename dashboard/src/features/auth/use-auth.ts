@@ -7,6 +7,7 @@ import { toast } from "sonner"
 
 import { createIdempotencyKey, fetchApi } from "@/lib/api/client"
 import { apiEndpoints } from "@/lib/api/endpoints"
+import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { resetWorkflowSession } from "@/features/workflows/workflow-freshness"
 import {
   fingerprintSignupCredentials,
@@ -26,12 +27,19 @@ type SignupCredentials = {
 
 type SignupCommand = SignupCredentials & { idempotencyKey: string }
 
+function logoutRejectedBeforeHandler(error: Error | null) {
+  const status = (error as (Error & { status?: number }) | null)?.status
+  // CSRF middleware and ingress can reject before logout expires the cookies.
+  return status === 400 || status === 403 || status === 429
+}
+
 export function useAuth() {
   const router = useRouter()
   const queryClient = useQueryClient()
   const signupAttemptRef = useRef<SignupAttempt | null>(null)
 
   function clearSessionState() {
+    notificationStore(queryClient).reset()
     resetWorkflowSession(queryClient)
     queryClient.clear()
   }
@@ -78,13 +86,12 @@ export function useAuth() {
         method: "POST",
       })
     },
-    onSuccess: () => {
-      clearSessionState()
-      router.replace("/login")
-      router.refresh()
-    },
     onError: (error: Error) => {
       toast.error(error.message)
+    },
+    onSettled: (_data, error) => {
+      if (logoutRejectedBeforeHandler(error)) return
+      clearSessionState()
       router.replace("/login")
       router.refresh()
     },

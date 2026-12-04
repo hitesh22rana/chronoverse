@@ -1,8 +1,9 @@
 "use client"
 
-import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from "@tanstack/react-query"
+import { useInfiniteQuery, useMutation, useQueryClient, type QueryState } from "@tanstack/react-query"
 import { toast } from "sonner"
 
+import { isUnknownWrite, notificationAction, notificationStore, useNotificationView } from "./notification-reconciliation"
 import { useUsers } from "@/features/users/use-users"
 
 import { fetchApi, fetchApiJson } from "@/lib/api/client"
@@ -13,21 +14,47 @@ import type { NotificationsResponse } from "@/features/notifications/types"
 import {
     batchNotificationIds,
     flattenNotifications,
-    removeNotificationsFromPages,
 } from "@/features/notifications/notification-data"
 import { canReceiveNotifications } from "@/features/users/user-preferences"
 
 type UseNotificationsOptions = {
     poll?: boolean
+    preservePageError?: boolean
 }
 
-export function useNotifications({ poll = false }: UseNotificationsOptions = {}) {
-    const { user } = useUsers()
+function requireCurrentView(current: () => boolean) {
+    if (!current()) throw new DOMException("Notification view retired", "AbortError")
+}
+
+// Automatic refresh would clear the forward error without reading the missing page.
+function canRefreshNotifications({ state }: { state: QueryState }) {
+    return state.status !== "error" || state.fetchMeta?.fetchMore?.direction !== "forward"
+}
+
+function notificationRefreshPolicy(poll: boolean, preservePageError: boolean) {
+    const canRefresh = preservePageError ? canRefreshNotifications : () => true
+    return {
+        refetchInterval: poll ? (query: { state: QueryState }) => canRefresh(query) && queryRefetchIntervals.notifications : false as const,
+        refetchOnMount: canRefresh,
+        refetchOnReconnect: canRefresh,
+    }
+}
+
+export function useNotifications({ poll = false, preservePageError = false }: UseNotificationsOptions = {}) {
+    // Keep the authoritative User query observed while notifications are open or polling.
+    useUsers()
     const queryClient = useQueryClient()
 
+    const store = notificationStore(queryClient)
+    const view = useNotificationView(queryClient)
+    const { session, user } = view
+    const enabled = view.phase === "idle" && canReceiveNotifications(user)
+    const isCurrent = () => !session.aborted && store.snapshot().revision === view.revision && enabled
+
     const query = useInfiniteQuery<NotificationsResponse, Error>({
-        queryKey: queryKeys.notifications,
-        queryFn: async ({ pageParam }) => {
+        queryKey: [...queryKeys.notifications, user?.email, user?.notification_preference, view.revision],
+        queryFn: async ({ pageParam, signal }) => {
+            requireCurrentView(isCurrent)
             const params = new URLSearchParams()
             if (pageParam) {
                 params.set("cursor", String(pageParam))
@@ -36,58 +63,73 @@ export function useNotifications({ poll = false }: UseNotificationsOptions = {})
             return fetchApiJson<NotificationsResponse>(
                 withQuery(apiEndpoints.notifications, params),
                 "failed to fetch notifications",
+                { signal },
             )
         },
         initialPageParam: null,
         getNextPageParam: (lastPage) => lastPage?.cursor || null,
-        refetchInterval: poll ? queryRefetchIntervals.notifications : false,
+        ...notificationRefreshPolicy(poll, preservePageError),
         refetchIntervalInBackground: false,
-        enabled: canReceiveNotifications(user),
+        enabled,
     })
 
-    if (query.error instanceof Error) {
-        toast.error(query.error.message)
-    }
-
-    const notifications = flattenNotifications(query.data?.pages)
-
+    // oxlint-disable-next-line react-doctor/query-mutation-missing-invalidation -- Settlement retires the old cursor chain through the coordinator.
     const markAsReadMutation = useMutation({
-        mutationFn: async (ids: string[]) => {
-            await Promise.all(batchNotificationIds(ids).map(async (batch) => {
-                await fetchApi(apiEndpoints.notifications, "failed to mark notifications as read", {
-                    method: "PUT",
-                    body: JSON.stringify({ ids: batch }),
-                })
-            }))
-
-            return ids
-        },
-        onSuccess: (ids) => {
-            queryClient.setQueryData(
-                queryKeys.notifications,
-                (oldData: InfiniteData<NotificationsResponse> | undefined) => {
-                    if (!oldData) return oldData
-
-                    return {
-                        ...oldData,
-                        pages: removeNotificationsFromPages(oldData.pages, ids),
+        networkMode: "always",
+        mutationFn: async ({ ids, current, session }: {
+            ids: string[]
+            current: () => boolean
+            session: AbortSignal
+        }) => {
+            const results = await notificationAction(session, (signal, checkBudget) =>
+                Promise.all(batchNotificationIds(ids).map(async (batch) => {
+                    let dispatched = false
+                    try {
+                        requireCurrentView(current)
+                        await fetchApi(apiEndpoints.notifications, "failed to mark notifications as read", {
+                            method: "PUT",
+                            body: JSON.stringify({ ids: batch }),
+                            signal,
+                            beforeDispatch: () => {
+                                requireCurrentView(current)
+                                checkBudget()
+                                dispatched = true
+                            },
+                        })
+                        return { success: true, unknown: false }
+                    } catch (error) {
+                        return { success: false, unknown: dispatched && isUnknownWrite(error) }
                     }
-                },
+                })),
             )
-        },
-        onError: (error) => {
-            toast.error(error.message)
+            if (session.aborted) return
+            const unknown = results.some((result) => result.unknown)
+            const failed = results.some((result) => !result.success)
+            if (failed) {
+                toast.error(unknown ? "Some notifications may have been marked as read. The dashboard will check again."
+                    : "Could not mark all selected notifications as read.")
+            }
+            if (results.some((result) => result.success) || unknown) store.markSettled(session, unknown)
         },
     })
 
     return {
-        notifications,
-        isLoading: query.isLoading,
+        notifications: enabled ? flattenNotifications(query.data?.pages) : [],
+        revision: view.revision,
+        isLoading: view.phase === "checking" || query.isLoading,
         error: query.error,
-        refetch: query.refetch,
-        fetchNextPage: query.fetchNextPage,
+        canRead: enabled,
+        unavailable: view.phase === "unavailable",
+        uncertain: view.uncertain,
+        retryPreference: store.retry,
+        markUncertain: view.markUncertain,
+        refetch: () => isCurrent() ? query.refetch() : undefined,
+        fetchNextPage: () => isCurrent() ? query.fetchNextPage() : undefined,
         isFetchingNextPage: query.isFetchingNextPage,
-        hasNextPage: query.hasNextPage,
-        markAsRead: markAsReadMutation.mutate,
+        isFetchNextPageError: query.isFetchNextPageError,
+        hasNextPage: enabled && query.hasNextPage,
+        markAsRead: (ids: string[]) => {
+            if (ids.length && isCurrent()) markAsReadMutation.mutate({ ids, current: isCurrent, session })
+        },
     }
 }

@@ -29,8 +29,11 @@ async function resolveCsrfToken(signal: RequestInit["signal"]): Promise<string> 
     return ""
 }
 
-async function fetchWithCredentials(url: string, options: RequestInit = {}) {
-    const { signal } = options
+type ApiRequestOptions = RequestInit & { beforeDispatch?: () => void }
+
+async function fetchWithCredentials(url: string, options: ApiRequestOptions = {}) {
+    const { beforeDispatch, ...request } = options
+    const { signal } = request
     signal?.throwIfAborted()
     const headers = new Headers(options.headers)
     if (!headers.has("Content-Type")) {
@@ -45,8 +48,9 @@ async function fetchWithCredentials(url: string, options: RequestInit = {}) {
         }
     }
 
+    beforeDispatch?.()
     return fetch(url, {
-        ...options,
+        ...request,
         ...(method === "GET" || method === "HEAD" ? { cache: "no-store" } : {}),
         credentials: "include",
         headers,
@@ -56,7 +60,7 @@ async function fetchWithCredentials(url: string, options: RequestInit = {}) {
 export async function fetchApi(
     url: string,
     errorMessage = "API request failed",
-    options: RequestInit = {},
+    options: ApiRequestOptions = {},
 ) {
     const response = await fetchWithCredentials(url, options)
     if (!response.ok) {
@@ -75,7 +79,7 @@ export async function fetchApi(
 export async function fetchApiJson<T>(
     url: string,
     errorMessage = "API request failed",
-    options: RequestInit = {},
+    options: ApiRequestOptions = {},
 ) {
     const response = await fetchApi(url, errorMessage, options)
     return response.json() as Promise<T>

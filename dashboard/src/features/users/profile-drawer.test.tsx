@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { queryKeys } from "@/lib/api/query-keys"
 
+import { notificationStore } from "@/features/notifications/notification-reconciliation"
+import { useNotifications } from "@/features/notifications/use-notifications"
 import { ProfileDrawer } from "./profile-drawer"
 import type { User } from "./types"
 
@@ -66,13 +68,18 @@ afterEach(() => {
     })
 })
 
+function NotificationObserver() {
+    useNotifications()
+    return null
+}
+
 function mount(open = true) {
     // gcTime 0 would collect unobserved entries before assertions run.
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 }, mutations: { retry: false } } })
     clients.push(queryClient)
     const onClose = vi.fn()
     const user = userEvent.setup()
-    const view = render(<QueryClientProvider client={queryClient}><ProfileDrawer open={open} onClose={onClose} /></QueryClientProvider>)
+    const view = render(<QueryClientProvider client={queryClient}><NotificationObserver /><ProfileDrawer open={open} onClose={onClose} /></QueryClientProvider>)
     return { ...view, user, onClose, queryClient }
 }
 
@@ -121,10 +128,11 @@ it("closes the drawer without signing out", async () => {
     expect(mocks.fetchApi).not.toHaveBeenCalled()
 })
 
-it("cancels a preference change without writing it", async () => {
+it.each(["Cancel", "Escape"])("cancels a preference change without writing it via %s", async (dismiss) => {
     const { user } = mount()
     const dialog = await changePreference(user)
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    if (dismiss === "Escape") await user.keyboard("{Escape}")
+    else await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull())
     expect(mocks.fetchApi).not.toHaveBeenCalled()
 })
@@ -151,18 +159,19 @@ it.each([
     await waitFor(() => expect(writesTo("/users")).toHaveLength(1))
     expect(writesTo("/users")[0].slice(1)).toEqual([
         "failed to update user",
-        { method: "PUT", body: JSON.stringify({ notification_preference: preference }) },
+        expect.objectContaining({ method: "PUT", body: JSON.stringify({ notification_preference: preference }) }),
     ])
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull())
     expect(mocks.toast.success).toHaveBeenCalledWith("user updated successfully")
     // Confirmed changes refresh the account and notification list.
     await waitFor(() => {
         expect(readsOf("/users")).toBeGreaterThan(userReads)
-        expect(readsOf("/notifications")).toBeGreaterThan(notificationReads)
+        if (optedOut) expect(readsOf("/notifications")).toBe(notificationReads)
+        else expect(readsOf("/notifications")).toBeGreaterThan(notificationReads)
     })
     // The updated account disables notifications after opting out.
     await waitFor(() => expect(queryClient.getQueryData<User>(queryKeys.user)?.notification_preference).toBe(preference))
-    const notifications = queryClient.getQueryCache().find({ queryKey: queryKeys.notifications })
+    const notifications = queryClient.getQueryCache().findAll({ queryKey: queryKeys.notifications }).at(-1)
     expect(notifications?.isDisabled()).toBe(optedOut)
 })
 
@@ -204,9 +213,73 @@ it("signs out once, disables the pending button and clears private cached data",
 
 it("reports sign-out failures and still redirects to login", async () => {
     mocks.fetchApi.mockRejectedValueOnce(new Error("logout rejected"))
-    const { user } = mount()
+    const { user, queryClient } = mount()
+    await screen.findByText(account.email)
+    const session = notificationStore(queryClient).snapshot().session
     await user.click(await screen.findByRole("button", { name: "Sign Out" }))
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("logout rejected"))
     expect(mocks.replace).toHaveBeenCalledWith("/login")
     expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(session.aborted).toBe(true)
+})
+
+it("discards an open preference confirmation when the account changes", async () => {
+    const { user, queryClient } = mount()
+    await changePreference(user)
+    mocks.fetchApiJson.mockImplementation(async (url: string) => isRoute("/users", url)
+        ? { ...account, email: "replacement@example.com" }
+        : { notifications: [] })
+    await act(async () => { await queryClient.refetchQueries({ queryKey: queryKeys.user }) })
+    expect(await screen.findByText("replacement@example.com")).toBeTruthy()
+    expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull()
+    expect(writesTo("/users")).toHaveLength(0)
+})
+
+it("renders the replacement account before TanStack publishes its User response", async () => {
+    const { queryClient } = mount()
+    await screen.findByText(account.email)
+    act(() => notificationStore(queryClient).observe({ ...account, email: "replacement@example.com" }))
+    expect(queryClient.getQueryData(queryKeys.user)).toEqual(account)
+    expect(await screen.findByText("replacement@example.com")).toBeTruthy()
+    expect(screen.queryByText(account.email)).toBeNull()
+})
+
+it.each([false, true])("closes confirmation once User verifies a lost write (late: %s)", async (late) => {
+    const { user, queryClient } = mount()
+    const dialog = await changePreference(user)
+    mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+        options.beforeDispatch()
+        if (!late) mocks.preference = "ALERTS"
+        throw new Error("response lost")
+    })
+    await user.click(within(dialog).getByRole("button", { name: "Confirm" }))
+    if (late) {
+        await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("response lost"))
+        expect(screen.getByRole("dialog", { name: "Confirm Changes" })).toBeTruthy()
+        mocks.preference = "ALERTS"
+        await act(async () => { await queryClient.refetchQueries({ queryKey: queryKeys.user }) })
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull())
+    expect(screen.getByRole("combobox").textContent).toBe("Important only")
+    if (!late) expect(mocks.toast.error).not.toHaveBeenCalled()
+})
+
+it.each([true, false])("offers Profile recovery after failed verification (write acknowledged: %s)", async (acknowledged) => {
+    const { user } = mount()
+    const dialog = await changePreference(user)
+    if (!acknowledged) mocks.fetchApi.mockImplementationOnce(async (_url, _message, options) => {
+        options.beforeDispatch()
+        throw new Error("response lost")
+    })
+    mocks.fetchApiJson.mockRejectedValueOnce(new Error("verification unavailable"))
+    await user.click(within(dialog).getByRole("button", { name: "Confirm" }))
+    expect(await screen.findByText("Notification preferences could not be checked.")).toBeTruthy()
+    expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull()
+    expect(screen.queryByRole("combobox")).toBeNull()
+    const retry = Promise.withResolvers<User>()
+    mocks.fetchApiJson.mockReturnValueOnce(retry.promise)
+    await user.click(screen.getByRole("button", { name: "Retry preference" }))
+    expect(screen.queryByRole("combobox")).toBeNull()
+    await act(async () => retry.resolve({ ...account, notification_preference: "ALERTS" }))
+    expect((await screen.findByRole("combobox")).textContent).toBe("Important only")
 })

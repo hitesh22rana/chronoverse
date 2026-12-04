@@ -104,6 +104,47 @@ type FlatRow =
     | { type: "item"; n: Notification }
 
 export function NotificationsDrawer({ open, onClose }: NotificationsDrawerProps) {
+    const view = useNotifications({ preservePageError: open })
+    return <NotificationView key={view.revision} open={open} onClose={onClose} view={view} />
+}
+
+function NotificationRecovery({ view }: { view: ReturnType<typeof useNotifications> }) {
+    const { unavailable, uncertain, markUncertain, error, retryPreference, refetch } = view
+
+    return (
+        <>
+            {(unavailable || uncertain) && (
+                <RecoveryNotice
+                    message={unavailable ? "Notification preferences could not be checked." : "The preference update could not be confirmed."}
+                    label="Retry preference"
+                    retry={retryPreference}
+                />
+            )}
+            {(markUncertain || error) && (
+                <RecoveryNotice
+                    message={markUncertain ? "Some read receipts could not be confirmed." : "Notifications could not be refreshed."}
+                    label="Retry"
+                    retry={listRecoveryAction(view.isFetchNextPageError ? view.fetchNextPage : refetch, view.canRead)}
+                />
+            )}
+        </>
+    )
+}
+
+function listRecoveryAction(retry: () => unknown, canRead: boolean) {
+    return canRead ? retry : undefined
+}
+
+function RecoveryNotice({ message, label, retry }: { message: string; label: string; retry?: () => unknown }) {
+    return (
+        <div role="status" className="px-4 py-2">
+            <p>{message}</p>
+            {retry && <Button variant="outline" size="sm" onClick={() => { void retry() }}>{label}</Button>}
+        </div>
+    )
+}
+
+function NotificationView({ open, onClose, view }: NotificationsDrawerProps & { view: ReturnType<typeof useNotifications> }) {
     const {
         notifications,
         isLoading,
@@ -111,7 +152,7 @@ export function NotificationsDrawer({ open, onClose }: NotificationsDrawerProps)
         fetchNextPage,
         isFetchingNextPage,
         hasNextPage,
-    } = useNotifications()
+    } = view
 
     const flat = groupNotificationRows(notifications)
 
@@ -250,6 +291,8 @@ export function NotificationsDrawer({ open, onClose }: NotificationsDrawerProps)
                     </div>
                 </SheetHeader>
 
+                <NotificationRecovery view={view} />
+
                 <div className="px-4 py-2 border-b flex items-center justify-between gap-3 bg-background/95">
                     <div className="flex items-center gap-3">
                         <Checkbox
@@ -279,7 +322,7 @@ export function NotificationsDrawer({ open, onClose }: NotificationsDrawerProps)
                                 <Skeleton className="h-3 w-1/2" />
                             </div>
                         ))
-                    ) : notifications.length === 0 ? (
+                    ) : view.unavailable || (view.error && notifications.length === 0) ? null : notifications.length === 0 ? (
                         <div className="flex flex-col items-center justify-center p-8 text-center gap-2 text-muted-foreground">
                             <Bell className="h-8 w-8" />
                             <p className="font-medium">You&apos;re all caught up!</p>

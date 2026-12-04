@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest"
 import {
     batchNotificationIds,
     flattenNotifications,
-    removeNotificationsFromPages,
 } from "./notification-data"
 import type { Notification, NotificationsResponse } from "./types"
 
@@ -47,13 +46,5 @@ describe("notification data", () => {
         // without the property the response type declares.
         const omitted = { cursor: "next" } as unknown as NotificationsResponse
         expect(flattenNotifications([omitted])).toEqual([])
-    })
-
-    it("removes read notifications while preserving page metadata", () => {
-        const updatedPages = removeNotificationsFromPages(pages, ["two", "three"])
-
-        expect(updatedPages[0]?.cursor).toBe("next")
-        expect(flattenNotifications(updatedPages).map(({ id }) => id)).toEqual(["one"])
-        expect(pages[0]?.notifications).toHaveLength(2)
     })
 })

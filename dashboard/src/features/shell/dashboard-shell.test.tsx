@@ -6,6 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { Header } from "./header"
 import DashboardLayout from "@/app/(dashboard)/layout"
 
+vi.mock("@/features/auth/account-boundary", () => ({
+    AccountBoundary: ({ children }: { children: React.ReactNode }) => children,
+}))
+
 const state = vi.hoisted(() => ({
     notifications: [] as { id: string }[],
     setTheme: vi.fn(),

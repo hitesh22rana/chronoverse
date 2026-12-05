@@ -625,3 +625,64 @@ it("keeps the older write unresolved when a newer write saves the same value", a
     vi.useRealTimers()
   }
 })
+
+it.each(["valid", "expired", "retired"])("shares bulk CSRF while checking the action is %s before dispatch", async (outcome) => {
+  vi.resetModules()
+  const { useNotifications } = await import("./use-notifications")
+  const { notificationStore } = await import("./notification-reconciliation")
+  const coordinator = await import("@/features/auth/account-coordination")
+  const { fetchApi } = await vi.importActual<typeof import("@/lib/api/client")>("@/lib/api/client")
+  let elapsed = 0
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed)
+  let tail = Promise.resolve<unknown>(undefined)
+  vi.stubGlobal("isSecureContext", true)
+  vi.stubGlobal("navigator", {
+    locks: { request: (_name: string, _options: unknown, run: () => unknown) => {
+      const next = tail.then(() => {
+        if (outcome === "expired" && coordinator.accountView().account) elapsed += 9_000
+        return run()
+      })
+      tail = next.catch(() => undefined)
+      return next
+    } },
+  })
+  const writes: string[][] = []
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, request) => {
+    if (String(url).endsWith("/auth/csrf")) {
+      elapsed += 1_700
+      if (outcome === "retired") coordinator.leaveAccountView()
+      return Response.json({ csrfToken: "fixture-csrf" })
+    }
+    if (request?.method === "PUT") {
+      expect(new Headers(request.headers).get("X-CSRF-Token")).toBe("fixture-csrf")
+      writes.push(JSON.parse(String(request.body)).ids)
+      return new Response(null, { status: 204 })
+    }
+    return Response.json(mocks.user)
+  })
+  vi.stubGlobal("fetch", fetch)
+  mocks.fetchApi.mockImplementation(fetchApi)
+  const client = new QueryClient()
+  clients.push(client)
+
+  try {
+    await coordinator.bootstrapAccount()
+    notificationStore(client).observe(mocks.user!)
+    const ids = Array.from({ length: 600 }, (_, index) => String(index))
+    const { result } = renderHook(useNotifications, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    act(() => result.current.markAsRead(ids))
+    await waitFor(() => expect(client.getMutationCache().getAll()[0]?.state.status).toBe("success"))
+    expect(writes.flat()).toEqual(outcome === "valid" ? ids : [])
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/auth/csrf"))).toHaveLength(1)
+    if (outcome === "expired") expect(mocks.error).toHaveBeenCalledWith("Could not mark all selected notifications as read.")
+    else expect(mocks.error).not.toHaveBeenCalled()
+  } finally {
+    coordinator.leaveAccountView()
+    localStorage.clear()
+    sessionStorage.clear()
+    clock.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})

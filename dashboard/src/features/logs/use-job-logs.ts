@@ -1,6 +1,12 @@
 "use client"
 
 import {
+    accountIsCurrent,
+    accountView,
+    requireAccount,
+    saveForAccount,
+} from "@/features/auth/account-coordination"
+import {
     useCallback,
     useEffect,
     useEffectEvent,
@@ -335,6 +341,7 @@ function useLogDownload(
             searchParams: string
         }) => {
             scope.requireCurrent()
+            const account = accountView().account
             const url = apiEndpoints.workflows.jobs.rawLogs(scope.id, jobId)
             const response = await fetchApi(withQuery(url, searchParams), "failed to download logs", {
                 signal: scope.signal(),
@@ -346,7 +353,10 @@ function useLogDownload(
                 filters: { q: searchQuery, stream: streamFilter || "all" },
             }, logDownloadLimitBytes)
             scope.requireCurrent()
-            saveLogDownload(blob, getDownloadFilename(filename, format))
+            await saveForAccount(account, () => {
+                scope.requireCurrent()
+                saveLogDownload(blob, getDownloadFilename(filename, format))
+            })
         },
         onSuccess: (_, { scope }) => {
             if (scope.isCurrent()) toast.success("Logs downloaded successfully")
@@ -414,12 +424,14 @@ function useLogFilters() {
 
 function subscribeToJobLogs(sseURL: string, append: (_log: JobLog) => void) {
     let closed = false
+    const account = accountView().account
+    requireAccount(account)
     const eventSource = new EventSource(sseURL, {
         withCredentials: true,
     })
 
     const handleLog = (event: MessageEvent<string>) => {
-        if (closed) return
+        if (closed || !accountIsCurrent(account)) return
         try {
             const logData = normalizeJobLog(JSON.parse(event.data) as JobLogWire)
 
@@ -430,7 +442,7 @@ function subscribeToJobLogs(sseURL: string, append: (_log: JobLog) => void) {
     }
 
     const handleError = () => {
-        if (!closed) toast.error("Log streaming error occurred")
+        if (!closed && accountIsCurrent(account)) toast.error("Log streaming error occurred")
     }
 
     eventSource.addEventListener("log", handleLog)
@@ -438,19 +450,22 @@ function subscribeToJobLogs(sseURL: string, append: (_log: JobLog) => void) {
 
     eventSource.onerror = () => {
         // Silent on normal disconnects.
-        if (!closed && eventSource.readyState !== EventSource.CLOSED) {
+        if (!closed && accountIsCurrent(account) && eventSource.readyState !== EventSource.CLOSED) {
             toast.error("Lost connection to log stream")
         }
     }
 
-    return () => {
+    function close() {
         if (closed) return
         closed = true
+        account?.signal.removeEventListener("abort", close)
         eventSource.onerror = null
         eventSource.removeEventListener("log", handleLog)
         eventSource.removeEventListener("error", handleError)
         eventSource.close()
     }
+    account?.signal.addEventListener("abort", close, { once: true })
+    return close
 }
 
 function fetchLogPage(url: string, pageParam: unknown, signal: AbortSignal, search = "") {

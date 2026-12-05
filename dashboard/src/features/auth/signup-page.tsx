@@ -48,7 +48,7 @@ export default function SignupPage() {
         </CardHeader>
         <CardContent>
           <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <form method="post" onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
               <AuthInput name="email" label="Email" placeholder="Enter your email address" />
 
               <AuthInput name="password" label="Password" type="password" placeholder="Create a password" />

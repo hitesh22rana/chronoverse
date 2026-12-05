@@ -1,20 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
+import * as coordinator from "./account-coordination"
 import LoginPage from "./login-page"
 import SignupPage from "./signup-page"
 
-const mocks = vi.hoisted(() => ({ login: vi.fn(), signup: vi.fn(), isLoginLoading: false, isSignupLoading: false }))
+const mocks = vi.hoisted(() => ({ toastError: vi.fn(), login: vi.fn(), signup: vi.fn(), isLoginLoading: false, isSignupLoading: false }))
 vi.mock("./use-auth", () => ({ useAuth: () => mocks }))
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }))
 
 beforeEach(() => {
     vi.clearAllMocks()
     mocks.isLoginLoading = false
     mocks.isSignupLoading = false
 })
-afterEach(cleanup)
+afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+})
 
 it("validates required login fields and submits only email and password", async () => {
     const user = userEvent.setup()
@@ -68,4 +73,55 @@ it("shows the pending label and disables the button while creating an account", 
     render(<SignupPage />)
     const button = screen.getByRole("button", { name: "Creating account..." }) as HTMLButtonElement
     expect(button.disabled).toBe(true)
+})
+
+
+it.each([
+    ["continue", true, false],
+    ["locked", false, false],
+    ["locked", true, true],
+] as const)("offers sign-out retry only for an eligible locked account (%s, eligible=%s)", async (state, eligible, visible) => {
+    vi.spyOn(coordinator, "accountView").mockReturnValue({ state, retryLogout: eligible })
+    vi.spyOn(coordinator, "captureAccountIntent").mockReturnValue("account")
+    const current = vi.spyOn(coordinator, "accountIntentIsCurrent").mockImplementation((token) => token === "retry")
+    const retry = vi.spyOn(coordinator, "retryAccountLogout").mockImplementation(async (started) => {
+        started?.("retry")
+        throw new Error("Session store unavailable")
+    })
+    const user = userEvent.setup()
+    render(<LoginPage reconnect />)
+
+    expect(screen.getByText("Sign in again to verify your dashboard account.")).toBeTruthy()
+    if (visible) {
+        await user.click(screen.getByRole("button", { name: "Retry sign-out" }))
+        expect(retry).toHaveBeenCalledTimes(1)
+        expect(current).toHaveBeenCalledWith("retry")
+        expect(mocks.toastError).toHaveBeenCalledWith("Could not confirm server sign-out. Reconnect to continue.")
+    } else {
+        expect(screen.queryByRole("button", { name: "Retry sign-out" })).toBeNull()
+        expect(retry).not.toHaveBeenCalled()
+    }
+})
+
+it.each(["unmount", "replace", "abort"])("silences retry errors after %s", async (reason) => {
+    vi.spyOn(coordinator, "accountView").mockReturnValue({ state: "locked", retryLogout: true })
+    vi.spyOn(coordinator, "captureAccountIntent").mockReturnValue("original")
+    const current = vi.spyOn(coordinator, "accountIntentIsCurrent").mockReturnValue(true)
+    const response = Promise.withResolvers<void>()
+    vi.spyOn(coordinator, "retryAccountLogout").mockReturnValue(response.promise)
+    const page = render(<LoginPage reconnect />)
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry sign-out" }))
+    if (reason === "unmount") page.unmount()
+    else if (reason === "replace") current.mockReturnValue(false)
+    await act(async () => response.reject(reason === "abort" ? new DOMException("Retired retry", "AbortError") : new Error("Retired retry")))
+    expect(mocks.toastError).not.toHaveBeenCalled()
+})
+
+it("drops a retry click after browser storage becomes unreadable", async () => {
+    vi.spyOn(coordinator, "accountView").mockReturnValue({ state: "locked", retryLogout: true })
+    vi.spyOn(coordinator, "captureAccountIntent").mockImplementation(() => { throw new Error("Storage blocked") })
+    const retry = vi.spyOn(coordinator, "retryAccountLogout")
+    render(<LoginPage reconnect />)
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry sign-out" }))
+    expect(retry).not.toHaveBeenCalled()
 })

@@ -19,9 +19,17 @@ import { Form } from "@/components/ui/form"
 
 import { useAuth } from "@/features/auth/use-auth"
 import { loginSchema, type LoginValues } from "@/features/auth/auth-schemas"
-import { Fragment } from "react"
+import { Fragment, useLayoutEffect, useRef, useSyncExternalStore } from "react"
+import { toast } from "sonner"
+import { accountIntentIsCurrent, captureAccountIntent, accountView, initialAccountView, retryAccountLogout, subscribeAccount } from "./account-coordination"
 
-export default function LoginPage() {
+export default function LoginPage({ reconnect = false }: { reconnect?: boolean }) {
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const account = useSyncExternalStore(subscribeAccount, accountView, initialAccountView)
   const { login, isLoginLoading: isLoading } = useAuth()
 
   const form = useForm<LoginValues>({
@@ -43,11 +51,21 @@ export default function LoginPage() {
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-1 text-center">
           <CardTitle className="text-3xl font-bold">Welcome back</CardTitle>
-          <CardDescription>Enter your credentials to sign in to your account</CardDescription>
+          <CardDescription>{reconnect ? "Sign in again to verify your dashboard account." : "Enter your credentials to sign in to your account"}</CardDescription>
         </CardHeader>
         <CardContent>
+          {reconnect && account.state === "locked" && account.retryLogout && (
+            <Button type="button" variant="outline" className="mb-4" onClick={() => {
+              let token: string | undefined
+              try { token = captureAccountIntent() } catch { return }
+              void retryAccountLogout((startedToken) => { token = startedToken }).catch((error: unknown) => {
+                if (error instanceof DOMException && error.name === "AbortError") return
+                if (mounted.current && accountIntentIsCurrent(token)) toast.error("Could not confirm server sign-out. Reconnect to continue.")
+              })
+            }}>Retry sign-out</Button>
+          )}
           <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <form method="post" onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
               <AuthInput name="email" label="Email" placeholder="Enter your email address" />
 
               <AuthInput name="password" label="Password" type="password" placeholder="••••••••" />

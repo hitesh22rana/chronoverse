@@ -14,7 +14,7 @@ Invalid credentials return the same `401 Unauthorized` response whether or not t
 
 ## Validate
 
-`POST /auth/validate` verifies the current session and CSRF state. It is useful for dashboard session bootstrap.
+`POST /auth/validate` verifies the current session and CSRF state. The dashboard initializes protected views with a fresh, session-authenticated `GET /users`.
 
 ## Logout
 
@@ -28,3 +28,21 @@ The HTTP gateway signs authorization metadata for downstream gRPC services using
 
 `SERVER_HOST_URL`, `SERVER_ALLOWED_ORIGINS`, `SERVER_SAME_SITE_MODE`, session expiry, CSRF expiry, and the CSRF HMAC secret must match the public deployment origin.
 
+
+## Dashboard account changes
+
+Use HTTPS in deployment or localhost for development. Keep browser site
+storage and Web Locks enabled so tabs on the dashboard origin can coordinate
+session-cookie changes. After an account change in another tab, select
+**Continue** to verify the current account before reopening protected views.
+This confirmation survives reload. Workflow lists start at the first page
+when you adopt a replacement account.
+
+A definitive sign-in or registration rejection leaves the previous session
+cookie in place. Other tabs that paused can select **Continue** to verify
+that session again. Use **Reconnect** to recover an invalid dashboard
+coordination record by signing in.
+
+If sign-out cannot be confirmed, the dashboard closes protected views.
+Use **Reconnect** to sign in again. Reconnecting does not confirm that the
+server revoked an earlier session.

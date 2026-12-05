@@ -426,22 +426,26 @@ function logoutWasRejected(error: unknown) {
     return status === 400 || status === 403 || status === 429
 }
 
-export async function retryAccountLogout() {
+export async function retryAccountLogout(started?: (_token: string) => void) {
     const intent = logoutRetry
     if (!intent) throw retired()
     await locked(async () => {
         const original = recordUnderLock()
         if (logoutRetry !== intent || original?.token !== intent.token || original.phase === "signed-out" || logoutMarker() !== intent.token) throw retired()
-        const pending = { token: intent.token, phase: "pending" } as const
+        // A queued sign-in captured the old token before this cookie writer acquired the lock.
+        const pending = newRecord("pending")
+        logoutRetry = undefined
+        setLogoutMarker(pending.token)
         writeRecord(pending)
+        started?.(pending.token)
         close("checking")
         try {
             await request(apiEndpoints.auth.logout, { method: "POST", headers: { "X-CSRF-Token": intent.csrf } }, pending)
             finishLogout(pending)
         } catch (error) {
-            if (!accountIntentIsCurrent(intent.token)) throw error
-            if (!logoutWasRejected(error)) logoutRetry = undefined
-            writeRecord({ token: intent.token, phase: "locked" })
+            if (!accountIntentIsCurrent(pending.token)) throw error
+            if (logoutWasRejected(error)) logoutRetry = { token: pending.token, csrf: intent.csrf }
+            writeRecord({ token: pending.token, phase: "locked" })
             close("locked")
             throw error
         }

@@ -583,17 +583,24 @@ it("publishes the removal of sign-out retry even when the tab stays locked", asy
 })
 
 it.each([403, 429, 500])("reports retry eligibility after retry returns %i", async (status) => {
-    vi.stubGlobal("fetch", vi.fn<typeof fetch>()
+    const requests = vi.fn<typeof fetch>()
         .mockResolvedValueOnce(Response.json({ email: "first@example.test" }))
         .mockResolvedValueOnce(Response.json({ csrfToken: "fresh" }))
         .mockResolvedValueOnce(new Response(null, { status: 403 }))
-        .mockResolvedValueOnce(new Response(null, { status })))
+        .mockResolvedValueOnce(new Response(null, { status }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    vi.stubGlobal("fetch", requests)
     const coordinator = await import("./account-coordination")
     await expect(coordinator.retryAccountLogout()).rejects.toMatchObject({ name: "AbortError" })
     await coordinator.bootstrapAccount()
     await expect(coordinator.accountCommand("logout", coordinator.captureAccountIntent(), {}, () => true)).rejects.toMatchObject({ status: 403 })
     await expect(coordinator.retryAccountLogout()).rejects.toMatchObject({ status })
     expect(Boolean(coordinator.accountView().retryLogout)).toBe(status !== 500)
+    if (status !== 500) {
+        await coordinator.retryAccountLogout()
+        expect(coordinator.accountView()).toEqual({ state: "signed-out" })
+        expect(new Headers(requests.mock.calls.at(-1)?.[1]?.headers).get("X-CSRF-Token")).toBe("fresh")
+    }
 })
 
 it("requires Web Locks before verifying an account", async () => {
@@ -806,4 +813,39 @@ it("leaves a first-time visitor signed out after rejected sign-in", async () => 
     await coordinator.bootstrapAccount()
     expect(coordinator.accountView().state).toBe("signed-out")
     expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it.each(["login", "signup"] as const)("retires a queued %s when a sign-out retry wins the lock", async (kind) => {
+    let lockTail = Promise.resolve<unknown>(undefined)
+    const locks = {
+        request: (_name: string, _options: unknown, run: () => unknown) => {
+            const request = lockTail.then(run)
+            lockTail = request.catch(() => undefined)
+            return request
+        },
+    }
+    vi.stubGlobal("navigator", { locks })
+    const requests = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ email: "first@example.test" }))
+        .mockResolvedValueOnce(Response.json({ csrfToken: "original" }))
+        .mockResolvedValueOnce(new Response(null, { status: 403 }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(Response.json({ email: "replacement@example.test" }))
+    vi.stubGlobal("fetch", requests)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    await expect(coordinator.accountCommand("logout", coordinator.captureAccountIntent(), {}, () => true)).rejects.toMatchObject({ status: 403 })
+
+    const release = Promise.withResolvers<void>()
+    void locks.request(accountKey, {}, () => release.promise)
+    const retry = coordinator.retryAccountLogout()
+    const signIn = coordinator.accountCommand(kind, coordinator.captureAccountIntent(), { email: "replacement@example.test" }, () => true)
+    release.resolve()
+    const [logout, replacement] = await Promise.allSettled([retry, signIn])
+
+    expect(logout.status).toBe("fulfilled")
+    expect(replacement).toMatchObject({ status: "rejected", reason: { name: "AbortError" } })
+    expect(requests).toHaveBeenCalledTimes(4)
+    expect(coordinator.accountView()).toEqual({ state: "signed-out" })
 })

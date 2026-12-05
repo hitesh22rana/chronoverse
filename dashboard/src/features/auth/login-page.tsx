@@ -58,7 +58,7 @@ export default function LoginPage({ reconnect = false }: { reconnect?: boolean }
             <Button type="button" variant="outline" className="mb-4" onClick={() => {
               let token: string | undefined
               try { token = captureAccountIntent() } catch { return }
-              void retryAccountLogout().catch((error: unknown) => {
+              void retryAccountLogout((startedToken) => { token = startedToken }).catch((error: unknown) => {
                 if (error instanceof DOMException && error.name === "AbortError") return
                 if (mounted.current && accountIntentIsCurrent(token)) toast.error("Could not confirm server sign-out. Reconnect to continue.")
               })

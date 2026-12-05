@@ -83,7 +83,11 @@ it.each([
 ] as const)("offers sign-out retry only for an eligible locked account (%s, eligible=%s)", async (state, eligible, visible) => {
     vi.spyOn(coordinator, "accountView").mockReturnValue({ state, retryLogout: eligible })
     vi.spyOn(coordinator, "captureAccountIntent").mockReturnValue("account")
-    const retry = vi.spyOn(coordinator, "retryAccountLogout").mockRejectedValue(new Error("Session store unavailable"))
+    const current = vi.spyOn(coordinator, "accountIntentIsCurrent").mockImplementation((token) => token === "retry")
+    const retry = vi.spyOn(coordinator, "retryAccountLogout").mockImplementation(async (started) => {
+        started?.("retry")
+        throw new Error("Session store unavailable")
+    })
     const user = userEvent.setup()
     render(<LoginPage reconnect />)
 
@@ -91,6 +95,7 @@ it.each([
     if (visible) {
         await user.click(screen.getByRole("button", { name: "Retry sign-out" }))
         expect(retry).toHaveBeenCalledTimes(1)
+        expect(current).toHaveBeenCalledWith("retry")
         expect(mocks.toastError).toHaveBeenCalledWith("Could not confirm server sign-out. Reconnect to continue.")
     } else {
         expect(screen.queryByRole("button", { name: "Retry sign-out" })).toBeNull()

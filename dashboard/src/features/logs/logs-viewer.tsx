@@ -987,6 +987,7 @@ function useStableLogSelection(
     liveLogs: LiveJobLog[],
     readCount: SelectedLogRows["readCount"],
 ) {
+    const account = accountView().account
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [fragmentChange, setFragmentChange] = useState<LogFragmentChange | null>(null)
     const current = selected?.dataset === dataset ? selected : null
@@ -1049,10 +1050,10 @@ function useStableLogSelection(
     }, [current, selectionAnchorRef])
 
     useLayoutEffect(() => {
-        if (!fragmentChange) return
+        if (!fragmentChange || !accountIsCurrent(account)) return
         if (!fragmentChange.nextRange) selectionAnchorRef.current = null
         updateSelectionFragment(fragmentChange)
-    }, [selectionAnchorRef, fragmentChange])
+    }, [account, selectionAnchorRef, fragmentChange])
 
     return {
         lineSelection: visibleLogSelection(resolvedRange, current?.eventIds),

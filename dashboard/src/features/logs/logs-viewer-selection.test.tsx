@@ -2154,3 +2154,68 @@ it.each([
         delete document.documentElement.dataset.accountSuspended
     }
 })
+
+it.each([false, true])("rewrites the refreshed permalink only for the current account (peer sign-out: %s)", async (peerSignsOut) => {
+    vi.resetModules()
+    const { LogsViewer } = await import("./logs-viewer")
+    const { AccountBoundary } = await import("@/features/auth/account-boundary")
+    const { accountView, enableAccountCoordination } = await import("@/features/auth/account-coordination")
+    const { useQueryClient } = await import("@tanstack/react-query")
+    vi.stubGlobal("isSecureContext", true)
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks")
+    Object.defineProperty(navigator, "locks", {
+        configurable: true, value: { request: async (_key: string, _opts: unknown, run: () => unknown) => run() },
+    })
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ email: "first@example.test", notification_preference: "NONE" })))
+    localStorage.setItem("chronoverse.account", JSON.stringify({ token: "selection-source", phase: "bootstrap-eligible" }))
+    let client: QueryClient
+    function Protected() {
+        client = useQueryClient()
+        return <LogsViewer workflowId="w1" jobId="j1" jobStatus="COMPLETED" completedAt="2026-01-01T00:00:30Z" />
+    }
+    const stop = enableAccountCoordination()
+    const page = render(<AccountBoundary><Protected /></AccountBoundary>)
+    try {
+        await loadedLines(20)
+        await clickLine(3)
+        expect(fragment()).toBe("#L3")
+        expect(isSelected(3)).toBe(true)
+        expect(row(3).textContent).toContain("retained 38")
+        const refreshedPage = { ...newerPage, logs: newerPage.logs.map((entry) => entry.event_id === "e:38" ? { ...entry, event_id: "replacement-log", message: "refreshed 38" } : entry) }
+        const refreshResponse = Promise.withResolvers<typeof refreshedPage>()
+        mocks.fetchApiJson.mockReturnValueOnce(refreshResponse.promise)
+        const refresh = screen.getByRole("button", { name: "Refresh logs" })
+        fireEvent.click(refresh)
+        const retainedDataUpdated = Promise.withResolvers<void>()
+        const logsKey = queryKeys.job.logs("w1", "j1", "COMPLETED")
+        const unsubscribe = client!.getQueryCache().subscribe((event) => {
+            if (event.type !== "updated" || event.action.type !== "success" || JSON.stringify(event.query.queryKey) !== JSON.stringify(logsKey)) return
+            // The old response made it into its own cache while its token was
+            // current. Model a peer holding the lock and publishing pending before
+            // the render notification runs, with the storage event still queued.
+            if (peerSignsOut) localStorage.setItem("chronoverse.account", JSON.stringify({ token: "peer-logout", phase: "pending" }))
+            retainedDataUpdated.resolve()
+        })
+        try {
+            await act(async () => {
+                refreshResponse.resolve(refreshedPage)
+                await retainedDataUpdated.promise
+            })
+            await waitFor(() => expect((peerSignsOut && !accountView().account) || screen.queryByText("refreshed 38")).toBeTruthy())
+            if (peerSignsOut) {
+                localStorage.setItem("chronoverse.account", JSON.stringify({ token: "peer-logout", phase: "signed-out" }))
+                await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: "chronoverse.account" })))
+                await screen.findByText("You are signed out of this dashboard.")
+            }
+            expect(fragment()).toBe(peerSignsOut ? "#L3" : "")
+        } finally { unsubscribe() }
+    } finally {
+        await act(async () => page.unmount())
+        stop()
+        if (locks) Object.defineProperty(navigator, "locks", locks)
+        else Reflect.deleteProperty(navigator, "locks")
+        localStorage.clear()
+        sessionStorage.clear()
+        delete document.documentElement.dataset.accountSuspended
+    }
+})

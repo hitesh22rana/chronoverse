@@ -13,6 +13,7 @@ const key = "chronoverse.account"
 const logoutKey = "chronoverse.logout"
 const seenKey = "chronoverse.account.seen"
 const continueKey = "chronoverse.account.continue"
+const workflowCursorResetKey = "chronoverse.account.workflow-cursor-reset"
 const budget = 10_000
 const initial: View = { state: "checking" }
 let view = initial
@@ -293,9 +294,14 @@ export function clearWorkflowCursor() {
     history.replaceState(null, "", url)
 }
 
+export function finishWorkflowCursorReset(token: string) {
+    if (sessionStorage.getItem(workflowCursorResetKey) === token) sessionStorage.removeItem(workflowCursorResetKey)
+}
+
 function openAccount(user: User, token: string, resetCursor = false) {
     rejectedSession = undefined
-    const workflowCursorReset = resetCursor && location.pathname === "/"
+    if (resetCursor) sessionStorage.setItem(workflowCursorResetKey, token)
+    const workflowCursorReset = sessionStorage.getItem(workflowCursorResetKey) === token
     if (workflowCursorReset) clearWorkflowCursor()
     clearLogoutMarker()
     sessionStorage.removeItem(continueKey)

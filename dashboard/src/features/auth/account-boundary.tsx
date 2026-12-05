@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { queryKeys } from "@/lib/api/query-keys"
 import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { resetWorkflowSession } from "@/features/workflows/workflow-freshness"
-import { accountIsCurrent, accountView, bootstrapAccount, clearWorkflowCursor, initialAccountView, leaveAccountView, subscribeAccount } from "./account-coordination"
+import { accountIsCurrent, accountView, bootstrapAccount, clearWorkflowCursor, finishWorkflowCursorReset, initialAccountView, leaveAccountView, subscribeAccount } from "./account-coordination"
 
 export function AccountBoundary({ children }: { children: ReactNode }) {
     const view = useSyncExternalStore(subscribeAccount, accountView, initialAccountView)
@@ -59,14 +59,17 @@ function AccountQueries({ account, children }: { account: NonNullable<ReturnType
     const [awaitingCursorReset, setAwaitingCursorReset] = useState(account.workflowCursorReset)
     const hasWorkflowCursor = path === "/" && cursor !== null
     // Next can still expose the previous cursor after the address has been replaced.
-    if (awaitingCursorReset && !hasWorkflowCursor) setAwaitingCursorReset(false)
+    if (awaitingCursorReset && path === "/" && !hasWorkflowCursor) setAwaitingCursorReset(false)
     useLayoutEffect(() => {
-        if (!awaitingCursorReset) return
+        if (!awaitingCursorReset) {
+            if (account.workflowCursorReset) finishWorkflowCursorReset(account.token)
+            return
+        }
         // Back can replace the pending Next update before the workflow list mounts.
         window.addEventListener("popstate", clearWorkflowCursor)
         clearWorkflowCursor()
         return () => window.removeEventListener("popstate", clearWorkflowCursor)
-    }, [awaitingCursorReset])
+    }, [account.token, account.workflowCursorReset, awaitingCursorReset, path])
 
     const [client] = useState(() => {
         const client = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } })

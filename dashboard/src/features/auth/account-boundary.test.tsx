@@ -9,9 +9,9 @@ import { queryKeys } from "@/lib/api/query-keys"
 import { AccountBoundary } from "./account-boundary"
 import { bootstrapAccount } from "./account-coordination"
 
-const navigation = vi.hoisted(() => ({ search: "" }))
+const navigation = vi.hoisted(() => ({ path: "/", search: "" }))
 vi.mock("next/navigation", () => ({
-    usePathname: () => "/",
+    usePathname: () => navigation.path,
     useSearchParams: () => new URLSearchParams(navigation.search),
 }))
 
@@ -118,7 +118,11 @@ it.each([
     }
 })
 
-it.each(["?cursor=browser-back&query=keep", "?query=keep"])("waits for a cursor-free Next snapshot with browser URL %s", async (search) => {
+it.each([
+    ["/", "?cursor=browser-back&query=keep"],
+    ["/", "?query=keep"],
+    ["/workflows/fixture", "?cursor=jobs-page"],
+])("resets the first workflow list cursor after adoption at %s%s", async (path, search) => {
     vi.resetModules()
     localStorage.clear()
     sessionStorage.clear()
@@ -126,17 +130,31 @@ it.each(["?cursor=browser-back&query=keep", "?query=keep"])("waits for a cursor-
     localStorage.setItem("chronoverse.account", JSON.stringify({ token: "replacement", phase: "bootstrap-eligible" }))
     vi.stubGlobal("isSecureContext", true)
     vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ email: "replacement@example.test" })))
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ email: "replacement@example.test" })))
     const { AccountBoundary } = await import("./account-boundary")
+    navigation.path = path
     navigation.search = "?cursor=old&query=keep"
-    history.replaceState(null, "", "/" + search)
+    history.replaceState(null, "", path + search)
     const dashboard = <AccountBoundary><span>Protected dashboard</span></AccountBoundary>
-    const page = render(dashboard)
+    let page = render(dashboard)
+    let Boundary = AccountBoundary
     try {
         const button = await screen.findByRole("button", { name: "Continue" })
         await act(async () => button.click())
-        expect(location.search).toBe("?query=keep")
-        expect(screen.queryByText("Protected dashboard")).toBeNull()
+        if (path === "/") {
+            expect(location.search).toBe("?query=keep")
+            expect(screen.queryByText("Protected dashboard")).toBeNull()
+        } else {
+            expect(location.search).toBe(search)
+            expect(screen.getByText("Protected dashboard")).toBeTruthy()
+
+            // A document reload on the detail route must keep the first-list reset armed.
+            await act(async () => page.unmount())
+            vi.resetModules()
+            Boundary = (await import("./account-boundary")).AccountBoundary
+            page = render(<Boundary><span>Protected dashboard</span></Boundary>)
+            await screen.findByText("Protected dashboard")
+        }
 
         await act(async () => {
             history.replaceState(null, "", "/workflows/fixture?cursor=jobs-page")
@@ -149,13 +167,20 @@ it.each(["?cursor=browser-back&query=keep", "?query=keep"])("waits for a cursor-
             window.dispatchEvent(new PopStateEvent("popstate"))
         })
         expect(location.search).toBe("?query=keep")
+        navigation.path = "/"
+        navigation.search = "?cursor=another-old-page&query=keep"
+        page.rerender(<Boundary><span>Protected dashboard</span></Boundary>)
+        expect(screen.queryByText("Protected dashboard")).toBeNull()
 
         navigation.search = "?query=keep"
-        page.rerender(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+        page.rerender(<Boundary><span>Protected dashboard</span></Boundary>)
         expect(screen.getByText("Protected dashboard")).toBeTruthy()
 
+        navigation.path = "/workflows/fixture"
+        page.rerender(<Boundary><span>Protected dashboard</span></Boundary>)
+        navigation.path = "/"
         navigation.search = "?cursor=old&query=keep"
-        page.rerender(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+        page.rerender(<Boundary><span>Protected dashboard</span></Boundary>)
         expect(screen.getByText("Protected dashboard")).toBeTruthy()
         await act(async () => {
             history.replaceState(null, "", "/" + navigation.search)
@@ -164,6 +189,7 @@ it.each(["?cursor=browser-back&query=keep", "?query=keep"])("waits for a cursor-
         expect(location.search).toBe(navigation.search)
     } finally {
         await act(async () => page.unmount())
+        navigation.path = "/"
         navigation.search = ""
         history.replaceState(null, "", "/")
         vi.unstubAllGlobals()

@@ -40,6 +40,7 @@ import {
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
+import { accountIsCurrent, accountView } from "@/features/auth/account-coordination"
 import { logsFromPages, mergeLiveLogs } from "@/features/logs/log-data"
 import { useJobLogs } from "@/features/logs/use-job-logs"
 import { LogRow } from "@/features/logs/log-row"
@@ -174,6 +175,7 @@ function useLogViewerActions(model: any) {
 }
 
 function useLogLineSelectionActions(model: any) {
+    const account = accountView().account
     const {
         lineSelection,
         setLineSelection,
@@ -214,25 +216,27 @@ function useLogLineSelectionActions(model: any) {
     }
 
     const copyLogLines = async (selection: LogLineSelection) => {
+        if (!accountIsCurrent(account)) return
         try {
             const text = getSelectedLogText(logs.map((log: JobLog) => log.message), selection)
             await navigator.clipboard.writeText(text)
-            toast.success(selection.start === selection.end ? "Log line copied" : "Log lines copied")
+            if (accountIsCurrent(account)) toast.success(selection.start === selection.end ? "Log line copied" : "Log lines copied")
         } catch {
-            toast.error("Failed to copy log lines")
+            if (accountIsCurrent(account)) toast.error("Failed to copy log lines")
         }
     }
 
     const copyPermalink = async (selection: LogLineSelection) => {
+        if (!accountIsCurrent(account)) return
         try {
             updateLineSelection(selection)
 
             const url = new URL(window.location.href)
             url.hash = formatLogLineSelection(selection)
             await navigator.clipboard.writeText(url.toString())
-            toast.success("Log permalink copied")
+            if (accountIsCurrent(account)) toast.success("Log permalink copied")
         } catch {
-            toast.error("Failed to copy log permalink")
+            if (accountIsCurrent(account)) toast.error("Failed to copy log permalink")
         }
     }
 
@@ -983,6 +987,7 @@ function useStableLogSelection(
     liveLogs: LiveJobLog[],
     readCount: SelectedLogRows["readCount"],
 ) {
+    const account = accountView().account
     const [selected, setSelected] = useState<SelectedLogRows | null>(null)
     const [fragmentChange, setFragmentChange] = useState<LogFragmentChange | null>(null)
     const current = selected?.dataset === dataset ? selected : null
@@ -1045,10 +1050,10 @@ function useStableLogSelection(
     }, [current, selectionAnchorRef])
 
     useLayoutEffect(() => {
-        if (!fragmentChange) return
+        if (!fragmentChange || !accountIsCurrent(account)) return
         if (!fragmentChange.nextRange) selectionAnchorRef.current = null
         updateSelectionFragment(fragmentChange)
-    }, [selectionAnchorRef, fragmentChange])
+    }, [account, selectionAnchorRef, fragmentChange])
 
     return {
         lineSelection: visibleLogSelection(resolvedRange, current?.eventIds),

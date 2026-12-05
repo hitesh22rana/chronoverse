@@ -1,6 +1,7 @@
 "use client"
 
 import { useInfiniteQuery, useMutation, useQueryClient, type QueryState } from "@tanstack/react-query"
+import { accountCsrf, accountIsCurrent, accountView } from "@/features/auth/account-coordination"
 import { toast } from "sonner"
 
 import { isUnknownWrite, notificationAction, notificationStore, useNotificationView } from "./notification-reconciliation"
@@ -48,8 +49,9 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
     const store = notificationStore(queryClient)
     const view = useNotificationView(queryClient)
     const { session, user } = view
+    const account = accountView().account
     const enabled = view.phase === "idle" && canReceiveNotifications(user)
-    const isCurrent = () => !session.aborted && store.snapshot().revision === view.revision && enabled
+    const isCurrent = () => !session.aborted && accountIsCurrent(account) && store.snapshot().revision === view.revision && enabled
 
     const query = useInfiniteQuery<NotificationsResponse, Error>({
         queryKey: [...queryKeys.notifications, user?.email, user?.notification_preference, view.revision],
@@ -76,19 +78,24 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
     // oxlint-disable-next-line react-doctor/query-mutation-missing-invalidation -- Settlement retires the old cursor chain through the coordinator.
     const markAsReadMutation = useMutation({
         networkMode: "always",
-        mutationFn: async ({ ids, current, session }: {
+        mutationFn: async ({ ids, current, session, account }: {
             ids: string[]
             current: () => boolean
             session: AbortSignal
+            account: ReturnType<typeof accountView>["account"]
         }) => {
-            const results = await notificationAction(session, (signal, checkBudget) =>
-                Promise.all(batchNotificationIds(ids).map(async (batch) => {
+            const results = await notificationAction(session, (signal, checkBudget) => {
+                let csrf: Promise<string> | undefined
+                return Promise.all(batchNotificationIds(ids).map(async (batch) => {
                     let dispatched = false
                     try {
                         requireCurrentView(current)
+                        if (account && !csrf) csrf = accountCsrf(account, signal)
+                        const headers = csrf ? { "X-CSRF-Token": await csrf } : undefined
                         await fetchApi(apiEndpoints.notifications, "failed to mark notifications as read", {
                             method: "PUT",
                             body: JSON.stringify({ ids: batch }),
+                            headers,
                             signal,
                             beforeDispatch: () => {
                                 requireCurrentView(current)
@@ -100,9 +107,9 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
                     } catch (error) {
                         return { success: false, unknown: dispatched && isUnknownWrite(error) }
                     }
-                })),
-            )
-            if (session.aborted) return
+                }))
+            })
+            if (session.aborted || !accountIsCurrent(account)) return
             const unknown = results.some((result) => result.unknown)
             const failed = results.some((result) => !result.success)
             if (failed) {
@@ -129,7 +136,7 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
         isFetchNextPageError: query.isFetchNextPageError,
         hasNextPage: enabled && query.hasNextPage,
         markAsRead: (ids: string[]) => {
-            if (ids.length && isCurrent()) markAsReadMutation.mutate({ ids, current: isCurrent, session })
+            if (ids.length && isCurrent()) markAsReadMutation.mutate({ ids, current: isCurrent, session, account })
         },
     }
 }

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { CreateWorkflowPayload, Workflow } from "./types"
 import { useAuth } from "@/features/auth/use-auth"
 import { useUserAnalytics } from "@/features/analytics/use-user-analytics"
+import * as coordinator from "@/features/auth/account-coordination"
 import { queryKeys } from "@/lib/api/query-keys"
 import { useWorkflowDetails } from "./use-workflow-details"
 import { useWorkflowScope } from "./workflow-freshness"
@@ -583,4 +584,44 @@ it("does not evict a new session's workflow when old deletion cleanup finishes",
     await act(async () => { await result.current.details.refetch() })
     await act(async () => { cleanup.resolve() })
     expect(queryClient.getQueryData(queryKeys.workflow.detail("w1"))).toEqual(workflow())
+})
+
+it("loads the cursor Next publishes before the browser URL updates", async () => {
+    const enabled = vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
+    history.replaceState(null, "", "/?query=keep")
+    try {
+        renderUseWorkflows("cursor=page-two&query=keep")
+        await waitFor(() => expect(lastListRequest()).toBe("/workflows?cursor=page-two&query=keep"))
+    } finally {
+        history.replaceState(null, "", "/")
+        enabled.mockRestore()
+    }
+})
+
+it("drops a queued search from the account that supplied the draft", async () => {
+    const original = {
+        token: "first",
+        user: { email: "first@example.test", notification_preference: "NONE" as const, created_at: "", updated_at: "" },
+        signal: new AbortController().signal,
+        workflowCursorReset: false,
+    }
+    const replacement = { ...original, token: "replacement" }
+    let current = original
+    const view = vi.spyOn(coordinator, "accountView").mockReturnValue({
+        state: "continue",
+        account: original,
+    })
+    const isCurrent = vi.spyOn(coordinator, "accountIsCurrent").mockImplementation((account) => account?.token === current.token)
+    try {
+        const { result } = renderUseWorkflows()
+        await waitFor(() => expect(result.current.workflows).toHaveLength(1))
+        const publishDraft = result.current.updateSearchQuery
+        current = replacement
+        view.mockReturnValue({ state: "continue", account: replacement })
+        act(() => publishDraft("retired-draft"))
+        expect(mocks.push).not.toHaveBeenCalled()
+    } finally {
+        view.mockRestore()
+        isCurrent.mockRestore()
+    }
 })

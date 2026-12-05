@@ -139,3 +139,10 @@
     --chart-5: oklch(0.645 0.246 16.439);
   }
 }
+
+/* The protected view also renders sheets and dialogs through body portals. */
+html[data-account-suspended] body:has([data-account-protected]),
+html[data-account-suspended]::view-transition {
+  opacity: 0;
+  pointer-events: none;
+}

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
@@ -8,6 +8,8 @@ import { queryKeys } from "@/lib/api/query-keys"
 
 import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { useNotifications } from "@/features/notifications/use-notifications"
+import * as coordinator from "@/features/auth/account-coordination"
+import { useUsers } from "./use-users"
 import { ProfileDrawer } from "./profile-drawer"
 import type { User } from "./types"
 
@@ -60,6 +62,7 @@ beforeEach(() => {
 afterEach(() => {
     cleanup()
     vi.useRealTimers()
+    vi.restoreAllMocks()
     clients.splice(0).forEach((client) => client.clear())
     pointerMembers.forEach((name, index) => {
         const original = originals[index]
@@ -282,4 +285,23 @@ it.each([true, false])("offers Profile recovery after failed verification (write
     expect(screen.queryByRole("combobox")).toBeNull()
     await act(async () => retry.resolve({ ...account, notification_preference: "ALERTS" }))
     expect((await screen.findByRole("combobox")).textContent).toBe("Important only")
+})
+
+
+it("skips a queued preference write if the account changes before dispatch", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => useUsers(), { wrapper })
+    await waitFor(() => expect(result.current.user?.email).toBe(account.email))
+    vi.spyOn(coordinator, "accountIsCurrent").mockReturnValueOnce(true).mockReturnValue(false)
+    const onSuccess = vi.fn()
+
+    await act(async () => result.current.updateUser({ notification_preference: "ALERTS" }, onSuccess))
+
+    expect(client.getMutationCache().getAll().at(-1)?.state).toMatchObject({ status: "success", data: false })
+    expect(writesTo("/users")).toHaveLength(0)
+    expect(onSuccess).not.toHaveBeenCalled()
 })

@@ -1,7 +1,7 @@
 "use client"
 
 import { useInfiniteQuery, useMutation, useQueryClient, type QueryState } from "@tanstack/react-query"
-import { accountIsCurrent, accountView } from "@/features/auth/account-coordination"
+import { accountCsrf, accountIsCurrent, accountView } from "@/features/auth/account-coordination"
 import { toast } from "sonner"
 
 import { isUnknownWrite, notificationAction, notificationStore, useNotificationView } from "./notification-reconciliation"
@@ -84,14 +84,18 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
             session: AbortSignal
             account: ReturnType<typeof accountView>["account"]
         }) => {
-            const results = await notificationAction(session, (signal, checkBudget) =>
-                Promise.all(batchNotificationIds(ids).map(async (batch) => {
+            const results = await notificationAction(session, (signal, checkBudget) => {
+                let csrf: Promise<string> | undefined
+                return Promise.all(batchNotificationIds(ids).map(async (batch) => {
                     let dispatched = false
                     try {
                         requireCurrentView(current)
+                        if (account && !csrf) csrf = accountCsrf(account, signal)
+                        const headers = csrf ? { "X-CSRF-Token": await csrf } : undefined
                         await fetchApi(apiEndpoints.notifications, "failed to mark notifications as read", {
                             method: "PUT",
                             body: JSON.stringify({ ids: batch }),
+                            headers,
                             signal,
                             beforeDispatch: () => {
                                 requireCurrentView(current)
@@ -103,8 +107,8 @@ export function useNotifications({ poll = false, preservePageError = false }: Us
                     } catch (error) {
                         return { success: false, unknown: dispatched && isUnknownWrite(error) }
                     }
-                })),
-            )
+                }))
+            })
             if (session.aborted || !accountIsCurrent(account)) return
             const unknown = results.some((result) => result.unknown)
             const failed = results.some((result) => !result.success)

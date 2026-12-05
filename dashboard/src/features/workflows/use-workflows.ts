@@ -10,6 +10,7 @@ import { queryRefetchIntervals, queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
 import type { CreateWorkflowPayload, WorkflowsResponse } from "@/features/workflows/types"
 
+import { accountCoordinationEnabled } from "@/features/auth/account-coordination"
 import { normalizeIntervalFilter } from "@/features/workflows/interval-filter"
 
 import { refreshQueries, useWorkflowRetirement } from "./workflow-freshness"
@@ -28,7 +29,9 @@ type WorkflowFilters = {
 }
 
 function readWorkflowFilters(path: string, searchParams: SearchParams) {
-    const params = path === "/" ? searchParams : new URLSearchParams()
+    // Account adoption can replace the browser URL before Next publishes its new search params.
+    const current = accountCoordinationEnabled() ? new URLSearchParams(location.search) : searchParams
+    const params = path === "/" ? current : new URLSearchParams()
     return {
         currentCursor: params.get("cursor") || "",
         searchQuery: params.get("query") || "",

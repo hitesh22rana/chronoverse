@@ -19,11 +19,16 @@ import { Form } from "@/components/ui/form"
 
 import { useAuth } from "@/features/auth/use-auth"
 import { loginSchema, type LoginValues } from "@/features/auth/auth-schemas"
-import { Fragment, useSyncExternalStore } from "react"
+import { Fragment, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { toast } from "sonner"
-import { accountView, initialAccountView, retryAccountLogout, subscribeAccount } from "./account-coordination"
+import { accountIntentIsCurrent, captureAccountIntent, accountView, initialAccountView, retryAccountLogout, subscribeAccount } from "./account-coordination"
 
 export default function LoginPage({ reconnect = false }: { reconnect?: boolean }) {
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const account = useSyncExternalStore(subscribeAccount, accountView, initialAccountView)
   const { login, isLoginLoading: isLoading } = useAuth()
 
@@ -51,7 +56,12 @@ export default function LoginPage({ reconnect = false }: { reconnect?: boolean }
         <CardContent>
           {reconnect && account.state === "locked" && account.retryLogout && (
             <Button type="button" variant="outline" className="mb-4" onClick={() => {
-              void retryAccountLogout().catch(() => toast.error("Could not confirm server sign-out. Reconnect to continue."))
+              let token: string | undefined
+              try { token = captureAccountIntent() } catch { return }
+              void retryAccountLogout().catch((error: unknown) => {
+                if (error instanceof DOMException && error.name === "AbortError") return
+                if (mounted.current && accountIntentIsCurrent(token)) toast.error("Could not confirm server sign-out. Reconnect to continue.")
+              })
             }}>Retry sign-out</Button>
           )}
           <Form {...form}>

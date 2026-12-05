@@ -1235,6 +1235,13 @@ Use HTTPS in deployment or localhost for development. Keep browser site
 storage and Web Locks enabled so tabs on the dashboard origin can coordinate
 session-cookie changes. After an account change in another tab, select
 **Continue** to verify the current account before reopening protected views.
+This confirmation survives reload. Workflow lists start at the first page
+when you adopt a replacement account.
+
+A definitive sign-in or registration rejection leaves the previous session
+cookie in place. Other tabs that paused can select **Continue** to verify
+that session again. Use **Reconnect** to recover an invalid dashboard
+coordination record by signing in.
 
 If sign-out cannot be confirmed, the dashboard closes protected views.
 Use **Reconnect** to sign in again. Reconnecting does not confirm that the

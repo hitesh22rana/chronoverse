@@ -617,6 +617,10 @@ it("requires fresh confirmation after resuming a hidden tab with a pending peer 
     const storage = () => window.dispatchEvent(new StorageEvent("storage", { key: accountKey }))
     try {
         storage()
+        localStorage.setItem(accountKey, JSON.stringify({ token: "existing", phase: "bootstrap-eligible" }))
+        storage()
+        expect(coordinator.accountView().state).toBe("checking")
+        expect(requests).not.toHaveBeenCalled()
         hidden.mockReturnValue(true)
         await coordinator.bootstrapAccount()
         hidden.mockReturnValue(false)
@@ -715,4 +719,91 @@ it("does not send queued logout after the same token becomes locked", async () =
     await expect(logout).rejects.toMatchObject({ name: "AbortError" })
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(coordinator.accountView().state).toBe("locked")
+})
+
+it("preserves Continue across reload when a cold tab misses the pending phase", async () => {
+    localStorage.setItem(accountKey, JSON.stringify({ token: "before", phase: "bootstrap-eligible" }))
+    const fetch = vi.fn(async () => Response.json({ email: "replacement@example.test" }))
+    vi.stubGlobal("fetch", fetch)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => {
+        localStorage.setItem(accountKey, JSON.stringify({ token: "after", phase: "bootstrap-eligible" }))
+        return run()
+    } } })
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    vi.resetModules()
+    const reloaded = await import("./account-coordination")
+    await reloaded.bootstrapAccount()
+    expect(reloaded.accountView()).toMatchObject({ state: "continue", promptToken: "after" })
+    expect(fetch).not.toHaveBeenCalled()
+
+    history.replaceState(null, "", "/?cursor=old&query=keep")
+    try {
+        const read = vi.fn(async () => Response.json({ email: "replacement@example.test" }))
+        vi.stubGlobal("fetch", read)
+        await reloaded.bootstrapAccount(true, "after")
+        expect(reloaded.accountView().account?.user.email).toBe("replacement@example.test")
+        expect(location.search).toBe("?query=keep")
+    } finally {
+        history.replaceState(null, "", "/")
+    }
+})
+
+it("keeps Sign in after resume and persists Continue for a subsequent replacement", async () => {
+    localStorage.setItem(accountKey, JSON.stringify({ token: "expired", phase: "bootstrap-eligible" }))
+    const fetch = vi.fn(async () => new Response(null, { status: 401 }))
+    vi.stubGlobal("fetch", fetch)
+    const coordinator = await import("./account-coordination")
+    const dispose = coordinator.enableAccountCoordination()
+    try {
+        await coordinator.bootstrapAccount()
+        window.dispatchEvent(new Event("pageshow"))
+        expect(coordinator.accountView()).toEqual({ state: "signed-out" })
+        localStorage.setItem(accountKey, JSON.stringify({ token: "replacement", phase: "bootstrap-eligible" }))
+        window.dispatchEvent(new Event("pageshow"))
+        expect(coordinator.accountView()).toMatchObject({ state: "continue", promptToken: "replacement" })
+        vi.resetModules()
+        const reloaded = await import("./account-coordination")
+        await reloaded.bootstrapAccount()
+        expect(reloaded.accountView()).toMatchObject({ state: "continue", promptToken: "replacement" })
+        expect(fetch).toHaveBeenCalledTimes(1)
+    } finally { dispose() }
+})
+
+it("restores the prior cookie scope after a definite sign-in rejection", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(Response.json({ email: "first@example.test" }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    vi.stubGlobal("fetch", fetch)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    const original = coordinator.captureAccountIntent()
+    await expect(coordinator.accountCommand("login", original, {}, () => true)).rejects.toMatchObject({ status: 401 })
+    expect(JSON.parse(localStorage.getItem(accountKey)!)).toEqual({ token: original, phase: "bootstrap-eligible" })
+    expect(coordinator.accountView()).toMatchObject({ state: "continue", promptToken: original })
+    expect(coordinator.accountView().account).toBeUndefined()
+})
+
+it("allows deliberate sign-in to recover malformed coordination storage", async () => {
+    localStorage.setItem(accountKey, "{")
+    const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(Response.json({ email: "first@example.test" }))
+    vi.stubGlobal("fetch", fetch)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    expect(coordinator.accountView().state).toBe("unavailable")
+    expect(fetch).not.toHaveBeenCalled()
+    await coordinator.accountCommand("login", coordinator.captureAccountIntent(), { email: "first@example.test" }, () => true)
+    expect(coordinator.accountView().account?.user.email).toBe("first@example.test")
+})
+
+it("leaves a first-time visitor signed out after rejected sign-in", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(null, { status: 401 }))
+    vi.stubGlobal("fetch", fetch)
+    const coordinator = await import("./account-coordination")
+    await expect(coordinator.accountCommand("login", undefined, {}, () => true)).rejects.toMatchObject({ status: 401 })
+    await coordinator.bootstrapAccount()
+    expect(coordinator.accountView().state).toBe("signed-out")
+    expect(fetch).toHaveBeenCalledTimes(1)
 })

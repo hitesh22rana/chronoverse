@@ -45,7 +45,7 @@ export function useUsers() {
         onSuccess: (applied, { session, account }) => {
             if (applied && !session.aborted && accountIsCurrent(account)) toast.success("user updated successfully")
         },
-        onError: (error, { session }) => {
+        onError: (error, { session, account }) => {
             if (!session.aborted && accountIsCurrent(account)) toast.error(error.message)
         },
     })

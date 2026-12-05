@@ -15,6 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { CreateWorkflowPayload, Workflow } from "./types"
 import { useAuth } from "@/features/auth/use-auth"
 import { useUserAnalytics } from "@/features/analytics/use-user-analytics"
+import * as coordinator from "@/features/auth/account-coordination"
 import { queryKeys } from "@/lib/api/query-keys"
 import { useWorkflowDetails } from "./use-workflow-details"
 import { useWorkflowScope } from "./workflow-freshness"
@@ -583,4 +584,16 @@ it("does not evict a new session's workflow when old deletion cleanup finishes",
     await act(async () => { await result.current.details.refetch() })
     await act(async () => { cleanup.resolve() })
     expect(queryClient.getQueryData(queryKeys.workflow.detail("w1"))).toEqual(workflow())
+})
+
+it("uses the cleared browser cursor while Next still exposes the retired cursor", async () => {
+    const enabled = vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
+    history.replaceState(null, "", "/?query=keep")
+    try {
+        renderUseWorkflows("cursor=retired&query=keep")
+        await waitFor(() => expect(lastListRequest()).toBe("/workflows?query=keep"))
+    } finally {
+        history.replaceState(null, "", "/")
+        enabled.mockRestore()
+    }
 })

@@ -68,6 +68,7 @@ it.each([
     [401, "You are signed out", "Sign in", "/login"],
     [503, "The account could not be verified", "Reconnect", "/login?reconnect=1"],
     [null, "Reconnect to verify your account", "Reconnect", "/login?reconnect=1"],
+    ["peer", "Continue to load the current account", "Reconnect", "/login?reconnect=1"],
 ] as const)("shows the account recovery route for verification outcome %s", async (status, message, label, href) => {
     vi.resetModules()
     localStorage.clear()
@@ -75,8 +76,12 @@ it.each([
     vi.stubGlobal("isSecureContext", true)
     vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
     if (status === null) localStorage.setItem("chronoverse.account", JSON.stringify({ token: "locked", phase: "locked" }))
+    if (status === "peer") {
+        sessionStorage.setItem("chronoverse.account.seen", "previous")
+        localStorage.setItem("chronoverse.account", JSON.stringify({ token: "replacement", phase: "bootstrap-eligible" }))
+    }
     const fetch = vi.fn<typeof globalThis.fetch>()
-        .mockResolvedValueOnce(new Response(null, { status: status ?? 500 }))
+        .mockResolvedValueOnce(new Response(null, { status: typeof status === "number" ? status : 500 }))
         .mockResolvedValueOnce(Response.json({ email: "verified@example.test" }))
     vi.stubGlobal("fetch", fetch)
     const { AccountBoundary } = await import("./account-boundary")
@@ -95,6 +100,9 @@ it.each([
             await act(async () => action.click())
             expect(screen.queryByRole("button", { name: "Protected action" })).toBeNull()
             expect(click).toHaveBeenCalledOnce()
+        } else if (status === "peer") {
+            expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy()
+            expect(fetch).not.toHaveBeenCalled()
         } else {
             expect(screen.queryByRole("button", { name: "Continue" })).toBeNull()
         }

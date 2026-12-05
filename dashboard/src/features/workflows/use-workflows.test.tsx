@@ -597,3 +597,31 @@ it("loads the cursor Next publishes before the browser URL updates", async () =>
         enabled.mockRestore()
     }
 })
+
+it("drops a queued search from the account that supplied the draft", async () => {
+    const original = {
+        token: "first",
+        user: { email: "first@example.test", notification_preference: "NONE" as const, created_at: "", updated_at: "" },
+        signal: new AbortController().signal,
+        workflowCursorReset: false,
+    }
+    const replacement = { ...original, token: "replacement" }
+    let current = original
+    const view = vi.spyOn(coordinator, "accountView").mockReturnValue({
+        state: "continue",
+        account: original,
+    })
+    const isCurrent = vi.spyOn(coordinator, "accountIsCurrent").mockImplementation((account) => account?.token === current.token)
+    try {
+        const { result } = renderUseWorkflows()
+        await waitFor(() => expect(result.current.workflows).toHaveLength(1))
+        const publishDraft = result.current.updateSearchQuery
+        current = replacement
+        view.mockReturnValue({ state: "continue", account: replacement })
+        act(() => publishDraft("retired-draft"))
+        expect(mocks.push).not.toHaveBeenCalled()
+    } finally {
+        view.mockRestore()
+        isCurrent.mockRestore()
+    }
+})

@@ -178,6 +178,7 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
     }
 
     const updateSearchQuery = (newSearchQuery: string) => {
+        if (!isSessionCurrent()) return
         const params = new URLSearchParams(searchParams.toString())
         params.delete("cursor") // Reset pagination when searching
 

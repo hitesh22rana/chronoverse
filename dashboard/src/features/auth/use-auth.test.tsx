@@ -354,3 +354,41 @@ it("does not redirect or report the old logout after moving to the signup form",
         history.replaceState(null, "", previous)
     }
 })
+
+it.each([false, true])("registers from malformed storage only if it is unchanged (replaced=%s)", async (replaced) => {
+    vi.resetModules()
+    const coordinator = await import("./account-coordination")
+    const { useAuth } = await import("./use-auth")
+    const digest = Promise.withResolvers<ArrayBuffer>()
+    vi.stubGlobal("crypto", { ...webcrypto, subtle: { digest: () => digest.promise }, randomUUID: () => webcrypto.randomUUID() })
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
+    const dispose = coordinator.enableAccountCoordination()
+    localStorage.setItem("chronoverse.account", "{")
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(Response.json({ ...user, email: credentials.email }))
+    const client = new QueryClient()
+    clients.push(client)
+    const { result } = renderHook(useAuth, {
+        wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+
+    try {
+        act(() => result.current.signup(credentials))
+        if (replaced) localStorage.setItem("chronoverse.account", "[")
+        await act(async () => digest.resolve(new Uint8Array([1, 2, 3]).buffer))
+        if (replaced) {
+            expect(fetchMock).not.toHaveBeenCalled()
+            expect(localStorage.getItem("chronoverse.account")).toBe("[")
+        } else {
+            await waitFor(() => expect(router.push).toHaveBeenCalledWith("/"))
+            expect(request()).toMatchObject({ url: apiEndpoints.auth.signup, method: "POST" })
+            expect(coordinator.accountView().account?.user.email).toBe(credentials.email)
+        }
+        expect(toastMock.error).not.toHaveBeenCalled()
+    } finally {
+        dispose()
+        localStorage.clear()
+        sessionStorage.clear()
+    }
+})

@@ -586,12 +586,12 @@ it("does not evict a new session's workflow when old deletion cleanup finishes",
     expect(queryClient.getQueryData(queryKeys.workflow.detail("w1"))).toEqual(workflow())
 })
 
-it("uses the cleared browser cursor while Next still exposes the retired cursor", async () => {
+it("loads the cursor Next publishes before the browser URL updates", async () => {
     const enabled = vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
     history.replaceState(null, "", "/?query=keep")
     try {
-        renderUseWorkflows("cursor=retired&query=keep")
-        await waitFor(() => expect(lastListRequest()).toBe("/workflows?query=keep"))
+        renderUseWorkflows("cursor=page-two&query=keep")
+        await waitFor(() => expect(lastListRequest()).toBe("/workflows?cursor=page-two&query=keep"))
     } finally {
         history.replaceState(null, "", "/")
         enabled.mockRestore()

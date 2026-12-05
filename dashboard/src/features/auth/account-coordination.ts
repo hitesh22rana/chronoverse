@@ -6,7 +6,7 @@ import type { User } from "@/features/users/types"
 type Phase = "bootstrap-eligible" | "pending" | "signed-out" | "locked"
 // A writer marker outlives the tab that dispatched a cookie-changing request.
 type AccountRecord = { token: string; phase: Phase; writer?: true }
-type Account = { token: string; user: User; signal: AbortSignal }
+type Account = { token: string; user: User; signal: AbortSignal; workflowCursorReset: boolean }
 type View = { account?: Account; promptToken?: string; retryLogout?: boolean; state: "checking" | "continue" | "signed-out" | "locked" | "unavailable" }
 
 const key = "chronoverse.account"
@@ -286,21 +286,23 @@ async function readVerifiedUser(signal?: AbortSignal) {
     return user
 }
 
+export function clearWorkflowCursor() {
+    if (location.pathname !== "/") return
+    const url = new URL(location.href)
+    url.searchParams.delete("cursor")
+    history.replaceState(null, "", url)
+}
+
 function openAccount(user: User, token: string, resetCursor = false) {
     rejectedSession = undefined
-    if (resetCursor && location.pathname === "/") {
-        const url = new URL(location.href)
-        if (url.searchParams.has("cursor")) {
-            url.searchParams.delete("cursor")
-            history.replaceState(null, "", url)
-        }
-    }
+    const workflowCursorReset = resetCursor && location.pathname === "/"
+    if (workflowCursorReset) clearWorkflowCursor()
     clearLogoutMarker()
     sessionStorage.removeItem(continueKey)
     remember(token)
     controller = new AbortController()
     if (!document.hidden) delete document.documentElement.dataset.accountSuspended
-    publish({ state: "continue", account: { token, user, signal: controller.signal } })
+    publish({ state: "continue", account: { token, user, signal: controller.signal, workflowCursorReset } })
 }
 
 export function leaveAccountView() {
@@ -309,7 +311,7 @@ export function leaveAccountView() {
 
 export function accountIntentIsCurrent(expected: string | undefined) {
     if (!enabled) return true
-    try { return readRecord()?.token === expected } catch { return false }
+    try { return captureAccountIntent() === expected } catch { return false }
 }
 
 export function captureAccountIntent() {

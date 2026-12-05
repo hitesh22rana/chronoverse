@@ -1,15 +1,16 @@
 "use client"
 
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import Link from "next/link"
+import { usePathname, useSearchParams } from "next/navigation"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { queryKeys } from "@/lib/api/query-keys"
 import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { resetWorkflowSession } from "@/features/workflows/workflow-freshness"
-import { accountIsCurrent, accountView, bootstrapAccount, initialAccountView, leaveAccountView, subscribeAccount } from "./account-coordination"
+import { accountIsCurrent, accountView, bootstrapAccount, clearWorkflowCursor, initialAccountView, leaveAccountView, subscribeAccount } from "./account-coordination"
 
 export function AccountBoundary({ children }: { children: ReactNode }) {
     const view = useSyncExternalStore(subscribeAccount, accountView, initialAccountView)
@@ -53,6 +54,20 @@ function accountMessage(state: ReturnType<typeof accountView>["state"]) {
 }
 
 function AccountQueries({ account, children }: { account: NonNullable<ReturnType<typeof accountView>["account"]>; children: ReactNode }) {
+    const path = usePathname()
+    const cursor = useSearchParams().get("cursor")
+    const [awaitingCursorReset, setAwaitingCursorReset] = useState(account.workflowCursorReset)
+    const hasWorkflowCursor = path === "/" && cursor !== null
+    // Next can still expose the previous cursor after the address has been replaced.
+    if (awaitingCursorReset && !hasWorkflowCursor) setAwaitingCursorReset(false)
+    useLayoutEffect(() => {
+        if (!awaitingCursorReset) return
+        // Back can replace the pending Next update before the workflow list mounts.
+        window.addEventListener("popstate", clearWorkflowCursor)
+        clearWorkflowCursor()
+        return () => window.removeEventListener("popstate", clearWorkflowCursor)
+    }, [awaitingCursorReset])
+
     const [client] = useState(() => {
         const client = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } })
         client.setQueryData(queryKeys.user, account.user)
@@ -82,6 +97,7 @@ function AccountQueries({ account, children }: { account: NonNullable<ReturnType
         event.preventDefault()
         event.stopPropagation()
     }
+    if (awaitingCursorReset && hasWorkflowCursor) return <p role="status">Checking your account…</p>
     return (
         <QueryClientProvider client={client}>
             <div data-account-protected onClickCapture={guard} onSubmitCapture={guard} onKeyDownCapture={guard}>{children}</div>

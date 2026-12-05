@@ -9,6 +9,12 @@ import { queryKeys } from "@/lib/api/query-keys"
 import { AccountBoundary } from "./account-boundary"
 import { bootstrapAccount } from "./account-coordination"
 
+const navigation = vi.hoisted(() => ({ search: "" }))
+vi.mock("next/navigation", () => ({
+    usePathname: () => "/",
+    useSearchParams: () => new URLSearchParams(navigation.search),
+}))
+
 it("cancels the detached account's User recovery on route exit", async () => {
     localStorage.clear()
     sessionStorage.clear()
@@ -108,6 +114,58 @@ it.each([
         }
     } finally {
         await act(async () => page.unmount())
+        vi.unstubAllGlobals()
+    }
+})
+
+it.each(["?cursor=browser-back&query=keep", "?query=keep"])("waits for a cursor-free Next snapshot with browser URL %s", async (search) => {
+    vi.resetModules()
+    localStorage.clear()
+    sessionStorage.clear()
+    sessionStorage.setItem("chronoverse.account.seen", "previous")
+    localStorage.setItem("chronoverse.account", JSON.stringify({ token: "replacement", phase: "bootstrap-eligible" }))
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ email: "replacement@example.test" })))
+    const { AccountBoundary } = await import("./account-boundary")
+    navigation.search = "?cursor=old&query=keep"
+    history.replaceState(null, "", "/" + search)
+    const dashboard = <AccountBoundary><span>Protected dashboard</span></AccountBoundary>
+    const page = render(dashboard)
+    try {
+        const button = await screen.findByRole("button", { name: "Continue" })
+        await act(async () => button.click())
+        expect(location.search).toBe("?query=keep")
+        expect(screen.queryByText("Protected dashboard")).toBeNull()
+
+        await act(async () => {
+            history.replaceState(null, "", "/workflows/fixture?cursor=jobs-page")
+            window.dispatchEvent(new PopStateEvent("popstate"))
+        })
+        expect(location.search).toBe("?cursor=jobs-page")
+
+        await act(async () => {
+            history.replaceState(null, "", "/?cursor=another-old-page&query=keep")
+            window.dispatchEvent(new PopStateEvent("popstate"))
+        })
+        expect(location.search).toBe("?query=keep")
+
+        navigation.search = "?query=keep"
+        page.rerender(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+        expect(screen.getByText("Protected dashboard")).toBeTruthy()
+
+        navigation.search = "?cursor=old&query=keep"
+        page.rerender(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+        expect(screen.getByText("Protected dashboard")).toBeTruthy()
+        await act(async () => {
+            history.replaceState(null, "", "/" + navigation.search)
+            window.dispatchEvent(new PopStateEvent("popstate"))
+        })
+        expect(location.search).toBe(navigation.search)
+    } finally {
+        await act(async () => page.unmount())
+        navigation.search = ""
+        history.replaceState(null, "", "/")
         vi.unstubAllGlobals()
     }
 })

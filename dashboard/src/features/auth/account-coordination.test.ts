@@ -849,3 +849,40 @@ it.each(["login", "signup"] as const)("retires a queued %s when a sign-out retry
     expect(requests).toHaveBeenCalledTimes(4)
     expect(coordinator.accountView()).toEqual({ state: "signed-out" })
 })
+
+it.each([
+    [429, true, true, 204],
+    [429, true, true, 403],
+    [429, true, true, 429],
+    [429, false, false, 204],
+    [401, true, false, 204],
+    [500, true, false, 204],
+])("handles sign-out retry after refresh returns %i (cached=%s, eligible=%s, retry status=%i)", async (status, cached, canRetry, retryStatus) => {
+    const requests = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ email: "first@example.test" }))
+    if (cached) requests.mockResolvedValueOnce(Response.json({ csrfToken: "original" }))
+    requests.mockResolvedValueOnce(new Response(null, { status }))
+        .mockResolvedValueOnce(new Response(null, { status: retryStatus }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    vi.stubGlobal("fetch", requests)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    if (cached) await coordinator.accountCsrf(coordinator.accountView().account!)
+    await expect(coordinator.accountCommand("logout", coordinator.captureAccountIntent(), {}, () => true)).rejects.toMatchObject({ status })
+    expect(requests.mock.calls.some(([url]) => String(url).endsWith("/auth/logout"))).toBe(false)
+    expect(coordinator.accountView().state).toBe("locked")
+    expect(Boolean(coordinator.accountView().retryLogout)).toBe(canRetry)
+    if (canRetry) {
+        if (retryStatus === 204) await coordinator.retryAccountLogout()
+        else await expect(coordinator.retryAccountLogout()).rejects.toMatchObject({ status: retryStatus })
+        const [url, request] = requests.mock.calls.at(-1)!
+        expect(String(url)).toMatch(/\/auth\/logout$/)
+        expect(new Headers(request?.headers).get("X-CSRF-Token")).toBe("original")
+        if (retryStatus === 403) {
+            expect(coordinator.accountView()).toEqual({ state: "locked" })
+            await expect(coordinator.retryAccountLogout()).rejects.toMatchObject({ name: "AbortError" })
+        } else {
+            if (retryStatus === 429) await coordinator.retryAccountLogout()
+            expect(coordinator.accountView()).toEqual({ state: "signed-out" })
+        }
+    }
+})

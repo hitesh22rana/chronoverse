@@ -20,7 +20,7 @@ let view = initial
 let enabled = false
 let controller: AbortController | undefined
 let csrf = ""
-let logoutRetry: { token: string; csrf: string } | undefined
+let logoutRetry: { token: string; csrf: string; unrefreshed?: boolean } | undefined
 let seen: string | undefined
 let localSignOut: string | undefined
 let rejectedSession: string | undefined
@@ -356,6 +356,7 @@ export async function accountCommand(
         if (captureAccountIntent() !== expected || !current()) throw retired()
         const original = expected?.startsWith("invalid:") ? undefined : recordUnderLock()
         if (logout && original?.phase !== "bootstrap-eligible") throw retired()
+        const originalLogoutCsrf = logoutRetry?.csrf
         logoutRetry = undefined
         const pending = newRecord("pending")
         writeRecord(pending)
@@ -395,8 +396,10 @@ export async function accountCommand(
                 } else close(restored.phase)
                 throw error
             }
-            if (logout && logoutCsrf && logoutWasRejected(error)) {
-                logoutRetry = { token: pending.token, csrf: logoutCsrf }
+            // An ingress rejection before CSRF refresh leaves the original cookie pair in place.
+            const retryCsrf = logoutCsrf || ((error as { status?: number } | undefined)?.status === 429 ? originalLogoutCsrf : undefined)
+            if (logout && retryCsrf && logoutWasRejected(error)) {
+                logoutRetry = { token: pending.token, csrf: retryCsrf, unrefreshed: !logoutCsrf }
                 setLogoutMarker(pending.token)
             }
             writeRecord({ token: pending.token, phase: "locked" })
@@ -444,7 +447,10 @@ export async function retryAccountLogout(started?: (_token: string) => void) {
             finishLogout(pending)
         } catch (error) {
             if (!accountIntentIsCurrent(pending.token)) throw error
-            if (logoutWasRejected(error)) logoutRetry = { token: pending.token, csrf: intent.csrf }
+            // An unrefreshed token can be expired; only a fresh rate limit permits reusing it.
+            if (logoutWasRejected(error) && (!intent.unrefreshed || (error as { status?: number }).status === 429)) {
+                logoutRetry = { ...intent, token: pending.token }
+            }
             writeRecord({ token: pending.token, phase: "locked" })
             close("locked")
             throw error

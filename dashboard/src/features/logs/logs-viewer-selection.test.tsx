@@ -17,6 +17,7 @@ import { useEffect, useState } from "react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { MockInstance } from "vitest"
 
+import * as coordinator from "@/features/auth/account-coordination"
 import { apiEndpoints } from "@/lib/api/endpoints"
 import { queryKeys } from "@/lib/api/query-keys"
 import { LogsViewer } from "./logs-viewer"
@@ -28,7 +29,7 @@ const mocks = vi.hoisted(() => ({
     replace: vi.fn(),
     fetchApi: vi.fn(),
     fetchApiJson: vi.fn(),
-    toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+    toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
     notify: null as null | (() => void),
     virtuosoProps: null as null | Record<string, (..._args: unknown[]) => unknown>,
     scrollToIndex: vi.fn(),
@@ -2086,4 +2087,70 @@ it.each([
     }
     expect(fragment()).toBe("")
     expect(isSelected(6)).toBe(false)
+})
+
+it.each([/Copy line/, /Copy permalink/])("does not start %s from a menu left open at account retirement", async (menuItem) => {
+    const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, "writeText")
+    renderViewer()
+    await loadedLines(20)
+    await user.click(row(3).querySelector('button[aria-label="Line options"]') as HTMLButtonElement)
+    const action = await screen.findByRole("menuitem", { name: menuItem })
+    vi.spyOn(coordinator, "accountIsCurrent").mockReturnValue(false)
+    await user.click(action)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(fragment()).toBe("")
+})
+
+it.each([
+    [/Copy line/, "resolve"],
+    [/Copy line/, "reject"],
+    [/Copy permalink/, "resolve"],
+    [/Copy permalink/, "reject"],
+] as const)("keeps %s %s feedback silent after peer signs out", async (menuItem, outcome) => {
+    vi.resetModules()
+    const { LogsViewer } = await import("./logs-viewer")
+    const { AccountBoundary } = await import("@/features/auth/account-boundary")
+    const { enableAccountCoordination } = await import("@/features/auth/account-coordination")
+    vi.stubGlobal("isSecureContext", true)
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks")
+    Object.defineProperty(navigator, "locks", {
+        configurable: true, value: { request: async (_key: string, _opts: unknown, run: () => unknown) => run() },
+    })
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ email: "first@example.test", notification_preference: "NONE" })))
+    mocks.toast.dismiss.mockClear()
+    const user = userEvent.setup()
+    const write = Promise.withResolvers<void>()
+    const clipboard = vi.fn(() => write.promise)
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: clipboard } })
+    localStorage.setItem("chronoverse.account", JSON.stringify({ token: "clipboard-source", phase: "bootstrap-eligible" }))
+    const stop = enableAccountCoordination()
+    const page = render(<AccountBoundary><LogsViewer workflowId="w1" jobId="j1" jobStatus="COMPLETED" completedAt="2026-01-01T00:00:30Z" /></AccountBoundary>)
+    try {
+        await loadedLines(20)
+        await clickLine(3)
+        await user.click(row(3).querySelector('button[aria-label="Line options"]') as HTMLButtonElement)
+        await user.click(await screen.findByRole("menuitem", { name: menuItem }))
+        expect(clipboard).toHaveBeenCalledOnce()
+
+        localStorage.setItem("chronoverse.account", JSON.stringify({ token: "peer-logout", phase: "signed-out" }))
+        await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: "chronoverse.account" })))
+        expect(screen.getByText("You are signed out of this dashboard.")).toBeTruthy()
+        expect(mocks.toast.dismiss).toHaveBeenCalledOnce()
+
+        await act(async () => {
+            if (outcome === "resolve") write.resolve()
+            else write.reject(new Error("Clipboard unavailable"))
+        })
+        expect(mocks.toast.success).not.toHaveBeenCalled()
+        expect(mocks.toast.error).not.toHaveBeenCalled()
+    } finally {
+        await act(async () => page.unmount())
+        stop()
+        if (locks) Object.defineProperty(navigator, "locks", locks)
+        else Reflect.deleteProperty(navigator, "locks")
+        localStorage.clear()
+        sessionStorage.clear()
+        delete document.documentElement.dataset.accountSuspended
+    }
 })

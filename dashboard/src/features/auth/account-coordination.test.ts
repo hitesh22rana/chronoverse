@@ -581,3 +581,138 @@ it("publishes the removal of sign-out retry even when the tab stays locked", asy
         deactivate()
     }
 })
+
+it.each([403, 429, 500])("reports retry eligibility after retry returns %i", async (status) => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ email: "first@example.test" }))
+        .mockResolvedValueOnce(Response.json({ csrfToken: "fresh" }))
+        .mockResolvedValueOnce(new Response(null, { status: 403 }))
+        .mockResolvedValueOnce(new Response(null, { status })))
+    const coordinator = await import("./account-coordination")
+    await expect(coordinator.retryAccountLogout()).rejects.toMatchObject({ name: "AbortError" })
+    await coordinator.bootstrapAccount()
+    await expect(coordinator.accountCommand("logout", coordinator.captureAccountIntent(), {}, () => true)).rejects.toMatchObject({ status: 403 })
+    await expect(coordinator.retryAccountLogout()).rejects.toMatchObject({ status })
+    expect(Boolean(coordinator.accountView().retryLogout)).toBe(status !== 500)
+})
+
+it("requires Web Locks before verifying an account", async () => {
+    vi.stubGlobal("navigator", {})
+    const fetch = vi.fn()
+    vi.stubGlobal("fetch", fetch)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(coordinator.accountView().state).toBe("unavailable")
+})
+
+it("requires fresh confirmation after resuming a hidden tab with a pending peer change", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false)
+    const requests = vi.fn(async () => Response.json({ email: "first@example.test" }))
+    vi.stubGlobal("fetch", requests)
+    delete document.documentElement.dataset.accountSuspended
+    const coordinator = await import("./account-coordination")
+    const dispose = coordinator.enableAccountCoordination()
+    const visibility = () => document.dispatchEvent(new Event("visibilitychange"))
+    const storage = () => window.dispatchEvent(new StorageEvent("storage", { key: accountKey }))
+    try {
+        storage()
+        hidden.mockReturnValue(true)
+        await coordinator.bootstrapAccount()
+        hidden.mockReturnValue(false)
+        visibility()
+        expect(document.documentElement.dataset.accountSuspended).toBeUndefined()
+        hidden.mockReturnValue(true)
+        visibility()
+        expect(document.documentElement.dataset.accountSuspended).toBe("true")
+        hidden.mockReturnValue(false)
+        visibility()
+        expect(document.documentElement.dataset.accountSuspended).toBeUndefined()
+        hidden.mockReturnValue(true)
+        visibility()
+        localStorage.setItem(accountKey, JSON.stringify({ token: "replacement", phase: "pending" }))
+        hidden.mockReturnValue(false)
+        visibility()
+        expect(document.documentElement.dataset.accountSuspended).toBe("true")
+        expect(coordinator.accountView().account).toBeUndefined()
+        expect(coordinator.accountView().state).toBe("checking")
+        localStorage.setItem(accountKey, JSON.stringify({ token: "replacement", phase: "signed-out" }))
+        storage()
+        expect(coordinator.accountView().state).toBe("signed-out")
+        localStorage.setItem(accountKey, JSON.stringify({ token: "replacement", phase: "bootstrap-eligible" }))
+        visibility()
+        expect(coordinator.accountView()).toMatchObject({ state: "continue", promptToken: "replacement" })
+        expect(requests).toHaveBeenCalledTimes(1)
+    } finally {
+        dispose()
+        hidden.mockRestore()
+        delete document.documentElement.dataset.accountSuspended
+    }
+})
+
+it("does not adopt an invalid User response or one for a retired token", async () => {
+    const response = Promise.withResolvers<Response>()
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ email: 123 }))
+        .mockReturnValueOnce(response.promise))
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    expect(coordinator.accountView().state).toBe("unavailable")
+    const pending = coordinator.bootstrapAccount()
+    localStorage.removeItem(accountKey)
+    response.resolve(Response.json({ email: "stale@example.test" }))
+    await pending
+    expect(coordinator.accountView().account).toBeUndefined()
+})
+
+it("rejects logout submitted for a different token", async () => {
+    const fetch = vi.fn(async () => Response.json({ email: "first@example.test" }))
+    vi.stubGlobal("fetch", fetch)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    await expect(coordinator.accountCommand("logout", "stale", {}, () => true)).rejects.toMatchObject({ name: "AbortError" })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(coordinator.accountView().account?.user.email).toBe("first@example.test")
+})
+
+it.each(["lock", "response"])("rejects a late %s even before the timeout callback runs", async (stage) => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0)
+    const fetch = vi.fn(async () => {
+        now.mockReturnValue(10_001)
+        return Response.json({ email: "first@example.test" })
+    })
+    vi.stubGlobal("fetch", fetch)
+    if (stage === "lock") {
+        vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => {
+            now.mockReturnValue(10_001)
+            return run()
+        } } })
+    }
+    try {
+        const coordinator = await import("./account-coordination")
+        await coordinator.bootstrapAccount()
+        expect(coordinator.accountView().state).toBe("unavailable")
+        expect(fetch).toHaveBeenCalledTimes(stage === "lock" ? 0 : 1)
+    } finally {
+        now.mockRestore()
+    }
+})
+
+it("does not send queued logout after the same token becomes locked", async () => {
+    const fetch = vi.fn(async () => Response.json({ email: "first@example.test" }))
+    vi.stubGlobal("fetch", fetch)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    const expected = coordinator.captureAccountIntent()
+    const grant = Promise.withResolvers<void>()
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => {
+        await grant.promise
+        return run()
+    } } })
+    const logout = coordinator.accountCommand("logout", expected, {}, () => true)
+    localStorage.setItem(accountKey, JSON.stringify({ token: expected, phase: "locked" }))
+    grant.resolve()
+    await expect(logout).rejects.toMatchObject({ name: "AbortError" })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(coordinator.accountView().state).toBe("locked")
+})

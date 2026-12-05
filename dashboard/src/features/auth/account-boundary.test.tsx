@@ -63,3 +63,43 @@ it("cancels the detached account's User recovery on route exit", async () => {
         vi.unstubAllGlobals()
     }
 })
+
+it.each([
+    [401, "You are signed out", "Sign in", "/login"],
+    [503, "The account could not be verified", "Reconnect", "/login?reconnect=1"],
+    [null, "Reconnect to verify your account", "Reconnect", "/login?reconnect=1"],
+] as const)("shows the account recovery route for verification outcome %s", async (status, message, label, href) => {
+    vi.resetModules()
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
+    if (status === null) localStorage.setItem("chronoverse.account", JSON.stringify({ token: "locked", phase: "locked" }))
+    const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: status ?? 500 }))
+        .mockResolvedValueOnce(Response.json({ email: "verified@example.test" }))
+    vi.stubGlobal("fetch", fetch)
+    const { AccountBoundary } = await import("./account-boundary")
+    const click = vi.fn()
+    const page = render(<AccountBoundary><button onClick={click}>Protected action</button></AccountBoundary>)
+    try {
+        await screen.findByText(new RegExp(message))
+        expect(screen.getByRole("link", { name: label }).getAttribute("href")).toBe(href)
+        expect(screen.queryByRole("button", { name: "Protected action" })).toBeNull()
+        if (status === 503) {
+            await act(async () => screen.getByRole("button", { name: "Continue" }).click())
+            const action = await screen.findByRole("button", { name: "Protected action" })
+            await act(async () => action.click())
+            expect(click).toHaveBeenCalledOnce()
+            localStorage.removeItem("chronoverse.account")
+            await act(async () => action.click())
+            expect(screen.queryByRole("button", { name: "Protected action" })).toBeNull()
+            expect(click).toHaveBeenCalledOnce()
+        } else {
+            expect(screen.queryByRole("button", { name: "Continue" })).toBeNull()
+        }
+    } finally {
+        await act(async () => page.unmount())
+        vi.unstubAllGlobals()
+    }
+})

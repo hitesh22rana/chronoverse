@@ -63,7 +63,7 @@ function remember(token: string) {
     seen = token
 }
 
-function newRecord(phase: Phase): Record {
+function newRecord<P extends Phase>(phase: P): { token: string; phase: P } {
     return { token: crypto.randomUUID(), phase }
 }
 
@@ -170,7 +170,7 @@ async function locked<T>(run: () => Promise<T> | T, signal?: AbortSignal) {
     }
 }
 
-function recordUnderLock() {
+function recordUnderLock(): (Record & { phase: Exclude<Phase, "pending"> }) | undefined {
     const record = readRecord()
     if (record?.writer || record?.phase === "pending") {
         const lockedRecord = { token: record.token, phase: "locked" } as const
@@ -178,7 +178,7 @@ function recordUnderLock() {
         close("locked")
         return lockedRecord
     }
-    return record
+    return record && { ...record, phase: record.phase }
 }
 
 function requireWriter(writer: Record, inFlight: boolean) {
@@ -232,7 +232,7 @@ function bootstrapCandidate(expected: string | undefined, explicit: boolean, com
         record = newRecord("bootstrap-eligible")
         writeRecord(record)
     }
-    if (record.phase !== "bootstrap-eligible") { close(record.phase === "pending" ? "checking" : record.phase); return }
+    if (record.phase !== "bootstrap-eligible") { close(record.phase); return }
     if (commandToken && record.token !== commandToken) { synchronize(); return }
     const logout = logoutMarker()
     if (logout === record.token) { close("locked"); return }

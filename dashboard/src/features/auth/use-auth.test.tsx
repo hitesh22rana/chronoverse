@@ -10,6 +10,7 @@ import { apiEndpoints } from "@/lib/api/endpoints"
 import { queryKeys } from "@/lib/api/query-keys"
 import type { User } from "@/features/users/types"
 import { useAuth } from "./use-auth"
+import * as coordinator from "./account-coordination"
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }))
 const toastMock = vi.hoisted(() => ({ error: vi.fn() }))
@@ -42,6 +43,7 @@ afterEach(() => {
     clients.splice(0).forEach((client) => client.clear())
     document.cookie = "csrf=; max-age=0"
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
 })
 
 function mount() {
@@ -132,7 +134,7 @@ it.each([new Error("digest unavailable"), "digest unavailable"])("does not submi
     expect(JSON.stringify(toastMock.error.mock.calls)).not.toContain(credentials.password)
 })
 
-it("an older signup success preserves a newer failed attempt for retry", async () => {
+it("an older signup success neither navigates nor consumes a newer failed attempt", async () => {
     let finishFirst!: (_response: Response) => void
     fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { finishFirst = resolve }))
     fetchMock.mockResolvedValueOnce(new Response("retry later", { status: 503 }))
@@ -145,9 +147,9 @@ it("an older signup success preserves a newer failed attempt for retry", async (
     const newerKey = request(1).headers.get("Idempotency-Key")
     expect(newerKey).not.toBe(request().headers.get("Idempotency-Key"))
     await act(async () => finishFirst(new Response(null, { status: 204 })))
-    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+    expect(router.push).not.toHaveBeenCalled()
     act(() => result.current.signup(newerCredentials))
-    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
     expect(request(2).headers.get("Idempotency-Key")).toBe(newerKey)
 })
 
@@ -218,4 +220,137 @@ it.each([400, 403, 429])("keeps local account recovery when logout is rejected w
     expect(client.getQueryData(queryKeys.user)).toEqual(user)
     expect(router.replace).not.toHaveBeenCalled()
     expect(router.refresh).not.toHaveBeenCalled()
+})
+
+
+it.each(["login", "signup", "logout"] as const)("routes %s through the cookie coordinator and checks the resulting token", async (kind) => {
+    vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
+    vi.spyOn(coordinator, "captureAccountIntent").mockReturnValue("submitted")
+    const eligible = vi.spyOn(coordinator, "accountIntentIsCurrent").mockReturnValue(true)
+    const command = vi.spyOn(coordinator, "accountCommand").mockImplementation(async (_kind, _expected, _init, current, started) => {
+        expect(current()).toBe(true)
+        started?.("replacement")
+        if (kind === "logout") throw new Error("Revocation could not be confirmed.")
+    })
+    const { result } = mount()
+
+    act(() => {
+        if (kind === "logout") result.current.logout()
+        else result.current[kind](credentials)
+    })
+    if (kind === "logout") {
+        await waitFor(() => expect(router.replace).toHaveBeenCalledExactlyOnceWith("/login?reconnect=1"))
+        expect(toastMock.error).toHaveBeenCalledWith("Revocation could not be confirmed.")
+    } else {
+        await waitFor(() => expect(router.push).toHaveBeenCalledExactlyOnceWith("/"))
+        expect(command.mock.calls[0][2].body).toBe(JSON.stringify(credentials))
+    }
+    expect(command.mock.calls[0].slice(0, 2)).toEqual([kind, "submitted"])
+    expect(eligible).toHaveBeenLastCalledWith("replacement")
+    expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it.each([new Error("Storage blocked"), "blocked"])("reports a coordination prerequisite failure without sending credentials", (reason) => {
+    vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
+    vi.spyOn(coordinator, "captureAccountIntent").mockImplementation(() => { throw reason })
+    const { result } = mount()
+
+    act(() => result.current.login(credentials))
+
+    expect(toastMock.error).toHaveBeenCalledWith(reason instanceof Error ? reason.message : "Dashboard account coordination is unavailable.")
+    expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it("ignores a saved logout callback after account replacement", () => {
+    const current = vi.spyOn(coordinator, "accountIsCurrent").mockReturnValue(false)
+    const preparation = vi.spyOn(coordinator, "captureAccountIntent")
+    const { result } = mount()
+
+    act(() => result.current.logout())
+
+    expect(current).toHaveBeenCalled()
+    expect(preparation).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it.each([
+    ["login", true], ["login", false], ["signup", false], ["logout", false],
+] as const)("ignores a retired %s settlement (success=%s)", async (kind, success) => {
+    vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
+    vi.spyOn(coordinator, "captureAccountIntent").mockReturnValue("origin")
+    const eligible = vi.spyOn(coordinator, "accountIntentIsCurrent").mockReturnValue(true)
+    const response = Promise.withResolvers<void>()
+    const command = vi.spyOn(coordinator, "accountCommand").mockReturnValue(response.promise)
+    const { result, client } = mount()
+
+    act(() => {
+        if (kind === "logout") result.current.logout()
+        else result.current[kind](credentials)
+    })
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(1))
+    eligible.mockReturnValue(false)
+    await act(async () => {
+        if (success) response.resolve()
+        else response.reject(new Error("Retired command"))
+    })
+
+    expect(router.push).not.toHaveBeenCalled()
+    expect(router.replace).not.toHaveBeenCalled()
+    expect(toastMock.error).not.toHaveBeenCalled()
+    expect(client.getQueryData(queryKeys.user)).toEqual(user)
+})
+
+it.each(["signup", "logout"] as const)("does not dispatch %s when coordination prerequisites fail", (kind) => {
+    vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
+    vi.spyOn(coordinator, "captureAccountIntent").mockImplementation(() => { throw new Error("Storage blocked") })
+    const { result } = mount()
+
+    act(() => {
+        if (kind === "logout") result.current.logout()
+        else result.current.signup(credentials)
+    })
+
+    expect(toastMock.error).toHaveBeenCalledExactlyOnceWith("Storage blocked")
+    expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it.each([true, false])("does not submit a signup or show a digest error after leaving its form (digest succeeds=%s)", async (success) => {
+    const digest = Promise.withResolvers<ArrayBuffer>()
+    vi.stubGlobal("crypto", { ...webcrypto, subtle: { digest: () => digest.promise } })
+    const { result, unmount } = mount()
+    act(() => result.current.signup(credentials))
+    unmount()
+
+    await act(async () => {
+        if (success) digest.resolve(new Uint8Array([1, 2, 3]).buffer)
+        else digest.reject(new Error("Digest failed"))
+    })
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(toastMock.error).not.toHaveBeenCalled()
+})
+
+it("does not redirect or report the old logout after moving to the signup form", async () => {
+    vi.spyOn(coordinator, "accountCoordinationEnabled").mockReturnValue(true)
+    vi.spyOn(coordinator, "captureAccountIntent").mockReturnValue("origin")
+    vi.spyOn(coordinator, "accountIntentIsCurrent").mockReturnValue(true)
+    const pending = Promise.withResolvers<void>()
+    const command = vi.spyOn(coordinator, "accountCommand").mockReturnValue(pending.promise)
+    const { result } = mount()
+    const previous = location.pathname
+
+    try {
+        history.replaceState(null, "", "/")
+        act(() => result.current.logout())
+        await waitFor(() => expect(command).toHaveBeenCalledTimes(1))
+        history.replaceState(null, "", "/signup")
+        await act(async () => pending.reject(new Error("Server revocation failed.")))
+        await waitFor(() => expect(result.current.isLogoutLoading).toBe(false))
+
+        expect(router.replace).not.toHaveBeenCalled()
+        expect(router.refresh).not.toHaveBeenCalled()
+        expect(toastMock.error).not.toHaveBeenCalled()
+    } finally {
+        history.replaceState(null, "", previous)
+    }
 })

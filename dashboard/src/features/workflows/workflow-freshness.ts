@@ -3,6 +3,7 @@
 import { useCallback, useSyncExternalStore } from "react"
 import { useQueryClient, type QueryClient, type QueryFilters } from "@tanstack/react-query"
 
+import { accountIsCurrent, accountView } from "@/features/auth/account-coordination"
 import { queryKeys } from "@/lib/api/query-keys"
 
 function createWorkflowState() {
@@ -84,8 +85,9 @@ export function useWorkflowRetirement() {
         states.set(client, state)
     }
     const snapshot = useSyncExternalStore(state.subscribe, state.snapshot, state.snapshot)
+    const account = accountView().account
     const generation = snapshot.generation
-    const isSessionCurrent = useCallback(() => generation === state.snapshot().generation, [state, generation])
+    const isSessionCurrent = useCallback(() => generation === state.snapshot().generation && accountIsCurrent(account), [state, generation, account])
     return { ...snapshot, state, isSessionCurrent }
 }
 

@@ -6,6 +6,7 @@ import {
   ViewTransition
 } from "react"
 
+import { AccountBoundary } from "@/features/auth/account-boundary"
 import { Header } from "@/features/shell/header"
 import { NotificationsDrawer } from "@/features/notifications/notifications-drawer"
 import { ProfileDrawer } from "@/features/users/profile-drawer"
@@ -18,9 +19,9 @@ export default function DashboardLayout({
   return (
     <Suspense>
       <ViewTransition>
-        <Layout>
-          {children}
-        </Layout>
+        <AccountBoundary>
+          <Layout>{children}</Layout>
+        </AccountBoundary>
       </ViewTransition>
     </Suspense>
   )

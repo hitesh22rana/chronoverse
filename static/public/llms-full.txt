@@ -1214,7 +1214,7 @@ Invalid credentials return the same `401 Unauthorized` response whether or not t
 
 ## Validate
 
-`POST /auth/validate` verifies the current session and CSRF state. It is useful for dashboard session bootstrap.
+`POST /auth/validate` verifies the current session and CSRF state. The dashboard initializes protected views with a fresh, session-authenticated `GET /users`.
 
 ## Logout
 
@@ -1227,6 +1227,18 @@ The HTTP gateway signs authorization metadata for downstream gRPC services using
 ## Cookie deployment settings
 
 `SERVER_HOST_URL`, `SERVER_ALLOWED_ORIGINS`, `SERVER_SAME_SITE_MODE`, session expiry, CSRF expiry, and the CSRF HMAC secret must match the public deployment origin.
+
+
+## Dashboard account changes
+
+Use HTTPS in deployment or localhost for development. Keep browser site
+storage and Web Locks enabled so tabs on the dashboard origin can coordinate
+session-cookie changes. After an account change in another tab, select
+**Continue** to verify the current account before reopening protected views.
+
+If sign-out cannot be confirmed, the dashboard closes protected views.
+Use **Reconnect** to sign in again. Reconnecting does not confirm that the
+server revoked an earlier session.
 </doc>
 
 <doc title="CSRF and idempotency" path="./docs/api/request-safety/">
@@ -1842,9 +1854,10 @@ balancer and set `SERVER_HOST_URL` to the public HTTPS origin, even when the
 proxy forwards HTTP internally. Set `SERVER_ALLOWED_ORIGINS` to the dashboard's
 browser origin. The application derives `Secure` session/CSRF cookies and HSTS
 from that URL's scheme, not forwarded headers; HTTPS termination alone does not
-enable them. HTTP remains supported, but session cookies sent over plain HTTP
-can be captured and replayed by an on-path observer. Transport security is the
-operator's responsibility.
+enable them. The dashboard requires HTTPS, or HTTP on localhost for
+development, and uses Web Locks and site storage to coordinate account changes
+across tabs. The HTTP API can still serve clients over plain HTTP, where any
+session cookies travel without transport encryption.
 
 <SourceLink path="docs/operations.md#public-https-and-session-cookies">HTTPS configuration and Compose override example</SourceLink>
 

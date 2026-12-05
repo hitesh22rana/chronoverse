@@ -1,0 +1,438 @@
+"use client"
+
+import { apiEndpoints } from "@/lib/api/endpoints"
+import type { User } from "@/features/users/types"
+
+type Phase = "bootstrap-eligible" | "pending" | "signed-out" | "locked"
+type Record = { token: string; phase: Phase; writer?: true }
+type Account = { token: string; user: User; signal: AbortSignal }
+type View = { account?: Account; promptToken?: string; retryLogout?: boolean; state: "checking" | "continue" | "signed-out" | "locked" | "unavailable" }
+
+const key = "chronoverse.account"
+const logoutKey = "chronoverse.logout"
+const seenKey = "chronoverse.account.seen"
+const continueKey = "chronoverse.account.continue"
+const budget = 10_000
+const initial: View = { state: "checking" }
+let view = initial
+let enabled = false
+let controller: AbortController | undefined
+let csrf = ""
+let logoutRetry: { token: string; csrf: string } | undefined
+let seen: string | undefined
+let localSignOut: string | undefined
+const listeners = new Set<() => void>()
+
+const expired = () => new DOMException("Account operation timed out. Try again.", "TimeoutError")
+const retired = () => new DOMException("The dashboard account changed.", "AbortError")
+
+function readRecord(): Record | undefined {
+    const value = localStorage.getItem(key)
+    if (!value) return
+    const record = JSON.parse(value) as Record
+    if (typeof record?.token !== "string" ||
+        !["bootstrap-eligible", "pending", "signed-out", "locked"].includes(record.phase)) {
+        throw new Error("Dashboard account storage is invalid.")
+    }
+    return record
+}
+
+function publish(next: View) {
+    view = next
+    listeners.forEach((listener) => listener())
+}
+
+function close(state: View["state"], promptToken?: string) {
+    if (view.account) document.documentElement.dataset.accountSuspended = "true"
+    controller?.abort(retired())
+    controller = undefined
+    csrf = ""
+    const retryLogout = state === "locked" && logoutRetry ? true : undefined
+    if (view.account || view.state !== state || view.promptToken !== promptToken || view.retryLogout !== retryLogout) {
+        publish({ state, promptToken, retryLogout })
+    }
+}
+
+function writeRecord(record: Record) {
+    localStorage.setItem(key, JSON.stringify(record))
+    remember(record.token)
+}
+
+function remember(token: string) {
+    sessionStorage.setItem(seenKey, token)
+    seen = token
+}
+
+function newRecord(phase: Phase): Record {
+    return { token: crypto.randomUUID(), phase }
+}
+
+function prerequisites() {
+    if (!window.isSecureContext || !navigator.locks) throw new Error("Use HTTPS or localhost with Web Locks and site storage enabled.")
+    sessionStorage.getItem(logoutKey)
+    localStorage.getItem(key)
+}
+
+function logoutMarker() {
+    return localSignOut ?? sessionStorage.getItem(logoutKey)
+}
+
+function setLogoutMarker(token: string) {
+    localSignOut = token
+    sessionStorage.setItem(logoutKey, token)
+}
+
+function clearLogoutMarker() {
+    sessionStorage.removeItem(logoutKey)
+    localSignOut = undefined
+}
+
+function synchronize() {
+    try {
+        prerequisites()
+        seen ??= sessionStorage.getItem(seenKey) ?? undefined
+        const record = readRecord()
+        if (logoutRetry?.token !== record?.token) logoutRetry = undefined
+        if (!record) {
+            if (seen) close("locked")
+            return
+        }
+        if (record.phase === "pending") sessionStorage.setItem(continueKey, record.token)
+        if (logoutMarker() === record.token) { close("locked"); return }
+        if (view.account?.token === record.token && record.phase === "bootstrap-eligible") return
+        close(record.phase === "bootstrap-eligible" ? "continue" :
+            record.phase === "pending" ? "checking" : record.phase,
+            record.phase === "bootstrap-eligible" ? record.token : undefined)
+    } catch {
+        close("unavailable")
+    }
+}
+
+export function enableAccountCoordination() {
+    enabled = true
+    const suspend = () => {
+        document.documentElement.dataset.accountSuspended = "true"
+    }
+    const resume = () => {
+        synchronize()
+        if (view.account) delete document.documentElement.dataset.accountSuspended
+    }
+    const visibility = () => { if (document.hidden) suspend(); else resume() }
+    const storage = (event: StorageEvent) => { if (event.key === key || event.key === null) synchronize() }
+    window.addEventListener("storage", storage)
+    window.addEventListener("pagehide", suspend)
+    window.addEventListener("pageshow", resume)
+    document.addEventListener("visibilitychange", visibility)
+    return () => {
+        window.removeEventListener("storage", storage)
+        window.removeEventListener("pagehide", suspend)
+        window.removeEventListener("pageshow", resume)
+        document.removeEventListener("visibilitychange", visibility)
+    }
+}
+
+export const accountView = () => view
+export const initialAccountView = () => initial
+export const accountCoordinationEnabled = () => enabled
+export function subscribeAccount(listener: () => void) {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+}
+
+export function accountIsCurrent(account: Account | undefined) {
+    if (!enabled) return true
+    synchronize()
+    return Boolean(account && view.account === account && !account.signal.aborted)
+}
+
+export function requireAccount(account: Account | undefined) {
+    if (!accountIsCurrent(account)) throw retired()
+}
+
+async function locked<T>(run: () => Promise<T> | T, signal?: AbortSignal) {
+    prerequisites()
+    const timeout = new AbortController()
+    const deadline = performance.now() + budget
+    const timer = setTimeout(() => timeout.abort(expired()), budget)
+    const cancel = () => timeout.abort(signal?.reason)
+    signal?.addEventListener("abort", cancel, { once: true })
+    try {
+        signal?.throwIfAborted()
+        return await navigator.locks.request(key, { signal: timeout.signal }, () => {
+            if (performance.now() >= deadline) timeout.abort(expired())
+            timeout.signal.throwIfAborted()
+            clearTimeout(timer)
+            return run()
+        })
+    } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", cancel)
+    }
+}
+
+function recordUnderLock() {
+    const record = readRecord()
+    if (record?.writer || record?.phase === "pending") {
+        const lockedRecord = { token: record.token, phase: "locked" } as const
+        writeRecord(lockedRecord)
+        close("locked")
+        return lockedRecord
+    }
+    return record
+}
+
+function requireWriter(writer: Record, inFlight: boolean) {
+    const record = readRecord()
+    if (record?.token === writer.token && record.phase === writer.phase && Boolean(record.writer) === inFlight) return
+    synchronize()
+    throw retired()
+}
+
+async function request(url: string, init: RequestInit, writer?: Record, validate?: (_text: string) => void) {
+    const controller = new AbortController()
+    const signal = writer ? undefined : init.signal
+    const abort = () => controller.abort(signal?.reason)
+    const deadline = performance.now() + budget
+    const timer = setTimeout(() => controller.abort(expired()), budget)
+    signal?.addEventListener("abort", abort, { once: true })
+    try {
+        signal?.throwIfAborted()
+        if (writer) {
+            requireWriter(writer, false)
+            writeRecord({ ...writer, writer: true })
+        }
+        const response = await fetch(url, { ...init, credentials: "include", cache: "no-store", signal: controller.signal })
+        const text = await response.text()
+        if (performance.now() >= deadline) throw expired()
+        controller.signal.throwIfAborted()
+        if (response.ok) validate?.(text)
+        if (writer) {
+            requireWriter(writer, true)
+            writeRecord(writer)
+        }
+        if (!response.ok) throw Object.assign(new Error(text.trim() || "Account request failed."), { status: response.status })
+        return text
+    } catch (error) {
+        const record = writer && readRecord()
+        if (record && record.token === writer.token && record.writer) {
+            writeRecord({ token: writer.token, phase: "locked" })
+            close("locked")
+        }
+        throw error
+    } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", abort)
+    }
+}
+
+function bootstrapCandidate(expected: string | undefined, explicit: boolean, commandToken: string | undefined) {
+    let record = recordUnderLock()
+    if (!record) {
+        if (expected || commandToken) { close("locked"); return }
+        record = newRecord("bootstrap-eligible")
+        writeRecord(record)
+    }
+    if (record.phase !== "bootstrap-eligible") { close(record.phase === "pending" ? "checking" : record.phase); return }
+    if (commandToken && record.token !== commandToken) { synchronize(); return }
+    const logout = logoutMarker()
+    if (logout === record.token) { close("locked"); return }
+    if (!explicit && (logout || sessionStorage.getItem(continueKey) || (expected && expected !== record.token))) {
+        close("continue", record.token)
+        return
+    }
+    if (view.account?.token !== record.token) return record
+}
+
+export async function bootstrapAccount(explicit = false, commandToken?: string, signal?: AbortSignal) {
+    enabled = true
+    let verificationToken: string | undefined
+    try {
+        prerequisites()
+        const observed = readRecord()
+        if (observed?.phase === "pending") sessionStorage.setItem(continueKey, observed.token)
+        const expected = seen ?? sessionStorage.getItem(seenKey) ?? observed?.token
+        await locked(async () => {
+            const record = bootstrapCandidate(expected, explicit, commandToken)
+            if (!record) return
+            verificationToken = record.token
+            close("checking")
+            const user = await readVerifiedUser(signal)
+            signal?.throwIfAborted()
+            if (readRecord()?.token !== record.token) throw retired()
+            openAccount(user, record.token)
+        }, signal)
+    } catch (error) {
+        if (signal?.aborted) return
+        if ((error as { status?: number } | undefined)?.status === 401) close("signed-out")
+        else close("unavailable", verificationToken)
+    }
+}
+
+async function readVerifiedUser(signal?: AbortSignal) {
+    const user = JSON.parse(await request(apiEndpoints.users, { method: "GET", signal })) as User
+    if (!user || typeof user.email !== "string") throw new Error("Invalid account response")
+    return user
+}
+
+function openAccount(user: User, token: string) {
+    clearLogoutMarker()
+    sessionStorage.removeItem(continueKey)
+    remember(token)
+    controller = new AbortController()
+    if (!document.hidden) delete document.documentElement.dataset.accountSuspended
+    publish({ state: "continue", account: { token, user, signal: controller.signal } })
+}
+
+export function leaveAccountView() {
+    if (view.account) close("checking")
+}
+
+export function accountIntentIsCurrent(expected: string | undefined) {
+    if (!enabled) return true
+    try { return readRecord()?.token === expected } catch { return false }
+}
+
+export function captureAccountIntent() {
+    prerequisites()
+    return readRecord()?.token
+}
+
+function prepareLocalLogout(expected: string | undefined) {
+    const account = view.account
+    requireAccount(account)
+    if (!account || account.token !== expected) throw retired()
+    logoutRetry = csrf ? { token: account.token, csrf } : undefined
+    close("locked")
+    setLogoutMarker(account.token)
+}
+
+function finishLogout(pending: Record) {
+    requireWriter(pending, false)
+    writeRecord({ token: pending.token, phase: "signed-out" })
+    clearLogoutMarker()
+    logoutRetry = undefined
+    close("signed-out")
+}
+
+export async function accountCommand(
+    kind: "login" | "signup" | "logout",
+    expected: string | undefined,
+    init: RequestInit & { email?: string },
+    current: () => boolean,
+    started?: (_token: string) => void,
+) {
+    const logout = kind === "logout"
+    if (logout) prepareLocalLogout(expected)
+    await locked(async () => {
+        const original = recordUnderLock()
+        if (original?.token !== expected || !current()) throw retired()
+        if (logout && original?.phase !== "bootstrap-eligible") throw retired()
+        logoutRetry = undefined
+        const pending = newRecord("pending")
+        writeRecord(pending)
+        started?.(pending.token)
+        close("checking")
+        let logoutCsrf = ""
+        try {
+            const { email, ...requestOptions } = init
+            const headers = new Headers(init.headers)
+            headers.set("Content-Type", "application/json")
+            if (logout) {
+                logoutCsrf = await requestCsrf(pending)
+                headers.set("X-CSRF-Token", logoutCsrf)
+            }
+            await request(apiEndpoints.auth[kind], { ...requestOptions, method: "POST", headers }, pending)
+            if (logout) {
+                finishLogout(pending)
+                return
+            }
+            const user = await verifySignedInUser(email)
+            requireWriter(pending, false)
+            const local = current()
+            if (!local) sessionStorage.setItem(continueKey, pending.token)
+            writeRecord({ token: pending.token, phase: "bootstrap-eligible" })
+            if (local) openAccount(user, pending.token)
+            else close("continue", pending.token)
+        } catch (error) {
+            if (!accountIntentIsCurrent(pending.token)) throw error
+            if (logout && logoutCsrf && logoutWasRejected(error)) {
+                logoutRetry = { token: pending.token, csrf: logoutCsrf }
+                setLogoutMarker(pending.token)
+            }
+            writeRecord({ token: pending.token, phase: "locked" })
+            close("locked")
+            throw error
+        }
+    })
+}
+
+async function verifySignedInUser(email: string | undefined) {
+    try {
+        const user = await readVerifiedUser()
+        if (user.email === email?.trim().toLowerCase()) return user
+    } catch {
+        // The browser may have rejected the session cookie or failed to verify it.
+    }
+    throw new Error("Sign-in completed, but the session could not be verified. Reconnect to try again.")
+}
+
+function logoutWasRejected(error: unknown) {
+    const status = (error as { status?: number } | undefined)?.status
+    return status === 400 || status === 403 || status === 429
+}
+
+export async function retryAccountLogout() {
+    const intent = logoutRetry
+    if (!intent) throw retired()
+    await locked(async () => {
+        const original = recordUnderLock()
+        if (logoutRetry !== intent || original?.token !== intent.token || original.phase === "signed-out" || logoutMarker() !== intent.token) throw retired()
+        const pending = { token: intent.token, phase: "pending" } as const
+        writeRecord(pending)
+        close("checking")
+        try {
+            await request(apiEndpoints.auth.logout, { method: "POST", headers: { "X-CSRF-Token": intent.csrf } }, pending)
+            finishLogout(pending)
+        } catch (error) {
+            if (!accountIntentIsCurrent(intent.token)) throw error
+            if (!logoutWasRejected(error)) logoutRetry = undefined
+            writeRecord({ token: intent.token, phase: "locked" })
+            close("locked")
+            throw error
+        }
+    })
+}
+
+async function requestCsrf(record: Record) {
+    let token = ""
+    await request(apiEndpoints.auth.csrf, { method: "GET" }, record, (text) => {
+        const response: unknown = JSON.parse(text)
+        if (!response || typeof response !== "object" || !("csrfToken" in response) ||
+            typeof response.csrfToken !== "string" || !response.csrfToken) {
+            throw new Error("CSRF token could not be verified.")
+        }
+        token = response.csrfToken
+    })
+    return token
+}
+
+export async function accountCsrf(account: Account, signal?: AbortSignal | null) {
+    requireAccount(account)
+    return locked(async () => {
+        const record = recordUnderLock()
+        requireAccount(account)
+        csrf = await requestCsrf(record!)
+        requireAccount(account)
+        return csrf
+    }, signal ?? account.signal)
+}
+
+
+export async function saveForAccount(account: Account | undefined, save: () => void) {
+    if (!enabled) return save()
+    return locked(() => {
+        recordUnderLock()
+        requireAccount(account)
+        save()
+    }, account?.signal)
+}

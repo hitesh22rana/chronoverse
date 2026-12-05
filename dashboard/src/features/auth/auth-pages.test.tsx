@@ -3,18 +3,23 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
+import * as coordinator from "./account-coordination"
 import LoginPage from "./login-page"
 import SignupPage from "./signup-page"
 
-const mocks = vi.hoisted(() => ({ login: vi.fn(), signup: vi.fn(), isLoginLoading: false, isSignupLoading: false }))
+const mocks = vi.hoisted(() => ({ toastError: vi.fn(), login: vi.fn(), signup: vi.fn(), isLoginLoading: false, isSignupLoading: false }))
 vi.mock("./use-auth", () => ({ useAuth: () => mocks }))
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }))
 
 beforeEach(() => {
     vi.clearAllMocks()
     mocks.isLoginLoading = false
     mocks.isSignupLoading = false
 })
-afterEach(cleanup)
+afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+})
 
 it("validates required login fields and submits only email and password", async () => {
     const user = userEvent.setup()
@@ -68,4 +73,26 @@ it("shows the pending label and disables the button while creating an account", 
     render(<SignupPage />)
     const button = screen.getByRole("button", { name: "Creating account..." }) as HTMLButtonElement
     expect(button.disabled).toBe(true)
+})
+
+
+it.each([
+    ["continue", true, false],
+    ["locked", false, false],
+    ["locked", true, true],
+] as const)("offers sign-out retry only for an eligible locked account (%s, eligible=%s)", async (state, eligible, visible) => {
+    vi.spyOn(coordinator, "accountView").mockReturnValue({ state, retryLogout: eligible })
+    const retry = vi.spyOn(coordinator, "retryAccountLogout").mockRejectedValue(new Error("Session store unavailable"))
+    const user = userEvent.setup()
+    render(<LoginPage reconnect />)
+
+    expect(screen.getByText("Sign in again to verify your dashboard account.")).toBeTruthy()
+    if (visible) {
+        await user.click(screen.getByRole("button", { name: "Retry sign-out" }))
+        expect(retry).toHaveBeenCalledTimes(1)
+        expect(mocks.toastError).toHaveBeenCalledWith("Could not confirm server sign-out. Reconnect to continue.")
+    } else {
+        expect(screen.queryByRole("button", { name: "Retry sign-out" })).toBeNull()
+        expect(retry).not.toHaveBeenCalled()
+    }
 })

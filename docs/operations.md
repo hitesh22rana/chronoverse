@@ -115,10 +115,11 @@ HSTS header from the scheme in `SERVER_HOST_URL`, not from forwarded headers.
 An HTTPS terminator alone therefore does not enable these settings. Browsers
 send `Secure` cookies over HTTPS; setting an HTTPS public URL while accessing
 the application over ordinary HTTP prevents those cookies from being sent.
-If you intentionally use HTTP, configure an HTTP public URL and matching
-allowed origin. Cookies then lack transport encryption, so an on-path observer
-can capture and replay sessions. Transport security is the operator's
-responsibility; Chronoverse does not enforce HTTPS.
+The dashboard requires HTTPS, or HTTP on localhost for development, so
+browser Web Locks and site storage can coordinate account changes across tabs.
+The gateway can still serve HTTP API clients. If you intentionally expose the
+API over HTTP, configure an HTTP public URL and a matching allowed origin.
+Session cookies then travel without transport encryption.
 
 ### Kubernetes
 

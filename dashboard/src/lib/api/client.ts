@@ -1,4 +1,5 @@
 import { apiEndpoints } from "./endpoints"
+import { accountCsrf, accountView, requireAccount } from "@/features/auth/account-coordination"
 
 function getCookie(name: string) {
     return document.cookie
@@ -32,6 +33,8 @@ async function resolveCsrfToken(signal: RequestInit["signal"]): Promise<string> 
 type ApiRequestOptions = RequestInit & { beforeDispatch?: () => void }
 
 async function fetchWithCredentials(url: string, options: ApiRequestOptions = {}) {
+    const account = accountView().account
+    requireAccount(account)
     const { beforeDispatch, ...request } = options
     const { signal } = request
     signal?.throwIfAborted()
@@ -41,18 +44,20 @@ async function fetchWithCredentials(url: string, options: ApiRequestOptions = {}
     }
     const method = (options.method ?? "GET").toUpperCase()
     if (!headers.has("X-CSRF-Token") && method !== "GET" && method !== "HEAD" && typeof document !== "undefined") {
-        const csrf = await resolveCsrfToken(signal)
+        const csrf = account ? await accountCsrf(account, signal) : await resolveCsrfToken(signal)
         signal?.throwIfAborted()
         if (csrf) {
             headers.set("X-CSRF-Token", csrf)
         }
     }
 
+    requireAccount(account)
     beforeDispatch?.()
     return fetch(url, {
         ...request,
         ...(method === "GET" || method === "HEAD" ? { cache: "no-store" } : {}),
         credentials: "include",
+        ...(account && !signal ? { signal: account.signal } : {}),
         headers,
     })
 }
@@ -62,7 +67,9 @@ export async function fetchApi(
     errorMessage = "API request failed",
     options: ApiRequestOptions = {},
 ) {
+    const account = accountView().account
     const response = await fetchWithCredentials(url, options)
+    requireAccount(account)
     if (!response.ok) {
         let detail = ""
         try {
@@ -70,6 +77,7 @@ export async function fetchApi(
         } catch {
             // Unreadable body; fall back to the generic message.
         }
+        requireAccount(account)
         throw Object.assign(new Error(detail ? `${errorMessage}: ${detail}` : errorMessage), { status: response.status })
     }
 
@@ -81,8 +89,11 @@ export async function fetchApiJson<T>(
     errorMessage = "API request failed",
     options: ApiRequestOptions = {},
 ) {
+    const account = accountView().account
     const response = await fetchApi(url, errorMessage, options)
-    return response.json() as Promise<T>
+    const result = await response.json() as T
+    requireAccount(account)
+    return result
 }
 
 export function createIdempotencyKey() {

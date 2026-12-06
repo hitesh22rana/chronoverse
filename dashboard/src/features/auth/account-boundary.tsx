@@ -53,7 +53,7 @@ function AccountLoading() {
         >
             <div
                 aria-hidden="true"
-                className="pointer-events-none absolute left-1/2 top-1/2 size-[30rem] -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary/[0.04] blur-3xl"
+                className="pointer-events-none absolute left-1/2 top-1/2 size-120 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary/4 blur-3xl"
             />
             <span className="relative bg-clip-text text-3xl font-bold tracking-tight text-transparent bg-linear-to-b from-neutral-900 to-neutral-700 dark:from-neutral-600 dark:to-white">
                 Chronoverse
@@ -113,7 +113,7 @@ function AccountStateScreen({ view, onContinue, onRetry }: {
     return (
         <main className="relative flex min-h-svh items-center justify-center overflow-hidden bg-background px-4 py-12">
             <div aria-hidden="true" className="pointer-events-none absolute inset-0">
-                <div className={cn("absolute left-1/2 top-1/3 size-[34rem] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-60 blur-3xl", presentation.glowClass)} />
+                <div className={cn("absolute left-1/2 top-1/3 size-136 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-60 blur-3xl", presentation.glowClass)} />
             </div>
             <div className="relative w-full max-w-md motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95 motion-safe:duration-300">
                 <div className="mb-8 flex justify-center">

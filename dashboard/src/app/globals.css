@@ -140,19 +140,25 @@
   }
 }
 
-/* Briefly fade palette changes so on-screen content stays visible while the
-   theme crossfades. Added and removed by ThemeToggle around a switch. */
-html.theme-transition,
-html.theme-transition *,
-html.theme-transition *::before,
-html.theme-transition *::after {
-  transition:
-    background-color 300ms ease,
-    border-color 300ms ease,
-    color 300ms ease,
-    fill 300ms ease,
-    stroke 300ms ease,
-    box-shadow 300ms ease !important;
+/* Theme changes reveal the incoming snapshot through a circle grown from the
+   toggle, leaving the outgoing page visible around it. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: theme-circle-reveal 520ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@keyframes theme-circle-reveal {
+  from {
+    clip-path: circle(0px at var(--theme-reveal-x) var(--theme-reveal-y));
+  }
+  to {
+    clip-path: circle(var(--theme-reveal-radius) at var(--theme-reveal-x) var(--theme-reveal-y));
+  }
 }
 
 /* The protected view also renders sheets and dialogs through body portals. */

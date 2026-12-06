@@ -8,23 +8,29 @@ import gsap from "gsap"
 import { Button } from "@/components/ui/button"
 import { prefersReducedMotion } from "@/lib/motion"
 
-/** Matches the color transition in globals.css. */
-const themeTransitionDuration = 300
+type ViewTransitionHandle = {
+    finished: Promise<void>
+    skipTransition: () => void
+}
+
+type ViewTransitionDocument = Document & {
+    startViewTransition?: (_update: () => void) => ViewTransitionHandle
+}
 
 export function ThemeToggle() {
     const { resolvedTheme, setTheme } = useTheme()
-    // Tracks the last requested theme so two clicks inside one transition
+    // Tracks the last requested theme so two clicks during one reveal
     // alternate instead of computing from a stale resolvedTheme.
     const themeTargetRef = useRef<"light" | "dark" | null>(null)
-    const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const revealRef = useRef<ViewTransitionHandle | null>(null)
 
     useEffect(() => {
         themeTargetRef.current = resolvedTheme === "dark" ? "dark" : "light"
     }, [resolvedTheme])
 
     useEffect(() => () => {
-        if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current)
-        document.documentElement.classList.remove("theme-transition")
+        try { revealRef.current?.skipTransition() } catch { /* already finished */ }
+        revealRef.current = null
     }, [])
 
     // The resolved theme already honours a saved preference and falls back to
@@ -36,21 +42,44 @@ export function ThemeToggle() {
         const next = current === "dark" ? "light" : "dark"
         themeTargetRef.current = next
 
-        if (prefersReducedMotion()) {
+        const startViewTransition = (document as ViewTransitionDocument).startViewTransition
+        if (prefersReducedMotion() || typeof startViewTransition !== "function") {
             setTheme(next)
             return
         }
 
-        // Fade the palette instead of covering the page: on-screen content stays
-        // visible while the colors crossfade to the new theme.
+        const rect = event.currentTarget.getBoundingClientRect()
+        const originX = rect.left + rect.width / 2
+        const originY = rect.top + rect.height / 2
+        const radius =
+            Math.hypot(
+                Math.max(originX, window.innerWidth - originX),
+                Math.max(originY, window.innerHeight - originY),
+            ) + 24
+
         const root = document.documentElement
-        root.classList.add("theme-transition")
-        setTheme(next)
-        if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current)
-        transitionTimerRef.current = setTimeout(() => {
-            root.classList.remove("theme-transition")
-            transitionTimerRef.current = null
-        }, themeTransitionDuration + 50)
+        root.style.setProperty("--theme-reveal-x", `${originX}px`)
+        root.style.setProperty("--theme-reveal-y", `${originY}px`)
+        root.style.setProperty("--theme-reveal-radius", `${radius}px`)
+
+        // A second click mid-reveal skips the running snapshot instead of
+        // stacking transitions.
+        try { revealRef.current?.skipTransition() } catch { /* already finished */ }
+        revealRef.current = null
+
+        // Apply the class inside the callback so the incoming snapshot already
+        // shows the new theme; the old page stays visible around the circle.
+        const transition = startViewTransition.call(document, () => {
+            root.classList.toggle("dark", next === "dark")
+            root.style.colorScheme = next
+            setTheme(next)
+        })
+        revealRef.current = transition
+        // Skipping (or unmounting mid-reveal) rejects `finished`; consume that
+        // rejection while still clearing the handle when it settles.
+        void transition.finished.catch(() => undefined).finally(() => {
+            if (revealRef.current === transition) revealRef.current = null
+        })
 
         gsap.fromTo(
             event.currentTarget,

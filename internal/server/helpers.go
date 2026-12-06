@@ -168,25 +168,31 @@ func handleError(w http.ResponseWriter, err error, message ...string) {
 // handleError keeps upstream detail out of the response while recording the
 // mapped server failure with its trace context for diagnosis.
 func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error, message ...string) {
-	if s.logger != nil {
-		if httpStatus, ok := grpcToHTTPStatus[status.Code(err)]; ok && httpStatus >= http.StatusInternalServerError {
-			fields := []zap.Field{zap.Error(err), zap.Int("status", httpStatus)}
-			if len(message) > 0 {
-				fields = append(fields, zap.String("message", strings.Join(message, " ")))
-			}
-			if r != nil {
-				if spanCtx := trace.SpanContextFromContext(r.Context()); spanCtx.IsValid() {
-					fields = append(fields,
-						zap.String("trace_id", spanCtx.TraceID().String()),
-						zap.String("span_id", spanCtx.SpanID().String()),
-					)
-				}
-				fields = append(fields, loggerpkg.TraceContext(r.Context()))
-			}
-			s.logger.Error("request failed", fields...)
-		}
+	httpStatus, mapped := grpcToHTTPStatus[status.Code(err)]
+	if mapped && httpStatus >= http.StatusInternalServerError && s.logger != nil {
+		s.logger.Error("request failed", errorLogFields(r, httpStatus, err, message)...)
 	}
 	handleError(w, err, message...)
+}
+
+// errorLogFields collects the diagnostic fields for a mapped server error,
+// adding trace context when the request carries a valid span.
+func errorLogFields(r *http.Request, httpStatus int, err error, message []string) []zap.Field {
+	fields := []zap.Field{zap.Error(err), zap.Int("status", httpStatus)}
+	if len(message) > 0 {
+		fields = append(fields, zap.String("message", strings.Join(message, " ")))
+	}
+	if r == nil {
+		return fields
+	}
+
+	if spanCtx := trace.SpanContextFromContext(r.Context()); spanCtx.IsValid() {
+		fields = append(fields,
+			zap.String("trace_id", spanCtx.TraceID().String()),
+			zap.String("span_id", spanCtx.SpanID().String()),
+		)
+	}
+	return append(fields, loggerpkg.TraceContext(r.Context()))
 }
 
 // gzipResponseWriter combines gzip compression with status code capture.

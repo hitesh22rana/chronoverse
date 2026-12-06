@@ -17,7 +17,7 @@ func (s *Server) handleGetUserAnalytics(w http.ResponseWriter, r *http.Request) 
 		UserId: userID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to get user analytics")
+		s.handleError(w, r, err, "failed to get user analytics")
 		return
 	}
 
@@ -44,7 +44,7 @@ func (s *Server) handleGetWorkflowAnalytics(w http.ResponseWriter, r *http.Reque
 		WorkflowId: workflowID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to get workflow analytics")
+		s.handleError(w, r, err, "failed to get workflow analytics")
 		return
 	}
 

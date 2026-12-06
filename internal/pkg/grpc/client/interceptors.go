@@ -28,7 +28,7 @@ func circuitBreakerUnaryInterceptor(cb *breaker.Breaker) grpc.UnaryClientInterce
 			if rpcErr != nil {
 				return rpcErr
 			}
-			return cbErr
+			return breakerOpenError()
 		}
 
 		return rpcErr
@@ -52,7 +52,7 @@ func circuitBreakerStreamInterceptor(cb *breaker.Breaker) grpc.StreamClientInter
 			if streamErr != nil {
 				return stream, streamErr
 			}
-			return stream, cbErr
+			return stream, breakerOpenError()
 		}
 
 		// Uncounted RPC error; return as-is.
@@ -60,15 +60,23 @@ func circuitBreakerStreamInterceptor(cb *breaker.Breaker) grpc.StreamClientInter
 	}
 }
 
+// breakerOpenError reports an open circuit as a retryable unavailability so
+// callers (and their HTTP mappings) do not treat it as an internal failure.
+func breakerOpenError() error {
+	return status.Error(codes.Unavailable, "upstream circuit breaker is open")
+}
+
 // isCircuitBreakerError reports whether err should count against the circuit.
-// Deadline/cancellation, network-timeout, and the gRPC codes in the switch
-// below count; application-level errors do not.
+// Deadline and network-timeout failures along with the gRPC codes in the switch
+// below count; application-level errors do not. Canceled requests are excluded:
+// a caller aborting a request (for example, a browser reload) says nothing
+// about upstream health and must not open the shared breaker.
 func isCircuitBreakerError(err error) bool {
 	if err == nil {
 		return false
 	}
 
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 
@@ -76,7 +84,6 @@ func isCircuitBreakerError(err error) bool {
 	if st, ok := status.FromError(err); ok {
 		switch st.Code() {
 		case codes.DeadlineExceeded,
-			codes.Canceled,
 			codes.ResourceExhausted,
 			codes.Aborted,
 			codes.Unimplemented,

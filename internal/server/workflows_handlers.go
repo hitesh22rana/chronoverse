@@ -54,7 +54,7 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.workflowsClient.CreateWorkflow(r.Context(), protoReq)
 	if err != nil {
-		handleError(w, err, "failed to create workflow")
+		s.handleError(w, r, err, "failed to create workflow")
 		return
 	}
 
@@ -105,7 +105,7 @@ func (s *Server) handleUpdateWorkflow(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey:                   idempotencyKey,
 	})
 	if err != nil {
-		handleError(w, err, "failed to update workflow")
+		s.handleError(w, r, err, "failed to update workflow")
 		return
 	}
 
@@ -129,7 +129,7 @@ func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
 		UserId: userID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to get workflow")
+		s.handleError(w, r, err, "failed to get workflow")
 		return
 	}
 
@@ -156,7 +156,7 @@ func (s *Server) handleTerminateWorkflow(w http.ResponseWriter, r *http.Request)
 		UserId: userID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to terminate workflow")
+		s.handleError(w, r, err, "failed to terminate workflow")
 		return
 	}
 
@@ -180,7 +180,7 @@ func (s *Server) handleDeleteWorkflow(w http.ResponseWriter, r *http.Request) {
 		UserId: userID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to delete workflow")
+		s.handleError(w, r, err, "failed to delete workflow")
 		return
 	}
 
@@ -206,7 +206,7 @@ func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 		Filters: filters,
 	})
 	if err != nil {
-		handleError(w, err, "failed to list workflows")
+		s.handleError(w, r, err, "failed to list workflows")
 		return
 	}
 

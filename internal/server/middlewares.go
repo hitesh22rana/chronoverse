@@ -181,7 +181,7 @@ func (s *Server) withVerifyCSRFMiddleware(next http.HandlerFunc) http.HandlerFun
 		sessionToken := sessionCookie.Value
 
 		if err := verifyCSRFToken(csrfToken, sessionToken, s.validationCfg.CSRFHMACSecret, s.validationCfg.CSRFExpiry); err != nil {
-			handleError(w, err, "failed to verify csrf token")
+			s.handleError(w, r, err, "failed to verify csrf token")
 			return
 		}
 

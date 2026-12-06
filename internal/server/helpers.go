@@ -8,12 +8,15 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
+	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 )
 
@@ -160,6 +163,30 @@ func handleError(w http.ResponseWriter, err error, message ...string) {
 		return
 	}
 	http.Error(w, msg, httpStatus)
+}
+
+// handleError keeps upstream detail out of the response while recording the
+// mapped server failure with its trace context for diagnosis.
+func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error, message ...string) {
+	if s.logger != nil {
+		if httpStatus, ok := grpcToHTTPStatus[status.Code(err)]; ok && httpStatus >= http.StatusInternalServerError {
+			fields := []zap.Field{zap.Error(err), zap.Int("status", httpStatus)}
+			if len(message) > 0 {
+				fields = append(fields, zap.String("message", strings.Join(message, " ")))
+			}
+			if r != nil {
+				if spanCtx := trace.SpanContextFromContext(r.Context()); spanCtx.IsValid() {
+					fields = append(fields,
+						zap.String("trace_id", spanCtx.TraceID().String()),
+						zap.String("span_id", spanCtx.SpanID().String()),
+					)
+				}
+				fields = append(fields, loggerpkg.TraceContext(r.Context()))
+			}
+			s.logger.Error("request failed", fields...)
+		}
+	}
+	handleError(w, err, message...)
 }
 
 // gzipResponseWriter combines gzip compression with status code capture.

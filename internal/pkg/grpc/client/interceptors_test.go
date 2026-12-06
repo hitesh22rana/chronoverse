@@ -33,8 +33,8 @@ func TestIsCircuitBreakerError(t *testing.T) {
 	tests = append(tests,
 		testCase{"success", nil, false},
 		testCase{"ordinary", errors.New("ordinary failure"), false},
-		testCase{"canceled", context.Canceled, true},
-		testCase{"wrapped canceled", fmt.Errorf("call: %w", context.Canceled), true},
+		testCase{"canceled", context.Canceled, false},
+		testCase{"wrapped canceled", fmt.Errorf("call: %w", context.Canceled), false},
 		testCase{"deadline", context.DeadlineExceeded, true},
 		testCase{"wrapped deadline", fmt.Errorf("call: %w", context.DeadlineExceeded), true},
 		testCase{"network timeout", timeoutError{true}, true},
@@ -43,7 +43,7 @@ func TestIsCircuitBreakerError(t *testing.T) {
 		testCase{"wrapped network non-timeout", &net.OpError{Op: "dial", Net: "tcp", Err: timeoutError{false}}, false},
 	)
 	counted := map[codes.Code]bool{
-		codes.Canceled: true, codes.DeadlineExceeded: true, codes.ResourceExhausted: true,
+		codes.DeadlineExceeded: true, codes.ResourceExhausted: true,
 		codes.Aborted: true, codes.Unimplemented: true, codes.Internal: true,
 		codes.Unavailable: true, codes.DataLoss: true,
 	}
@@ -78,7 +78,7 @@ func TestCircuitBreakerInterceptors(t *testing.T) {
 				{"application error", status.Error(codes.InvalidArgument, "invalid request"), false},
 				{"ordinary error", errors.New("application failure"), false},
 				{"server error", status.Error(codes.Unavailable, "server unavailable"), true},
-				{"cancellation", context.Canceled, true},
+				{"cancellation", context.Canceled, false},
 				{"deadline", context.DeadlineExceeded, true},
 				{"network timeout", fmt.Errorf("dial: %w", timeoutError{true}), true},
 			} {
@@ -100,7 +100,7 @@ func TestCircuitBreakerInterceptors(t *testing.T) {
 					}
 					stream, err = invoke()
 					if tt.counted {
-						if !sameError(err, breaker.ErrBreakerOpen) || stream != nil || calls != 1 {
+						if status.Code(err) != codes.Unavailable || stream != nil || calls != 1 {
 							t.Fatalf("open breaker: stream=%v error=%v calls=%d", stream, err, calls)
 						}
 					} else {

@@ -44,24 +44,24 @@ func (s *Server) handleRegisterUser(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, status.Convert(err).Message(), http.StatusBadRequest)
 			return
 		}
-		handleError(w, err, "failed to register user")
+		s.handleError(w, r, err, "failed to register user")
 		return
 	}
 
 	authToken, err := auth.ExtractAuthorizationTokenFromHeaders(header)
 	if err != nil {
-		handleError(w, err, "failed to get authorization token from headers")
+		s.handleError(w, r, err, "failed to get authorization token from headers")
 		return
 	}
 
 	session, err := s.crypto.Encrypt(authToken)
 	if err != nil {
-		handleError(w, err, "failed to encrypt session")
+		s.handleError(w, r, err, "failed to encrypt session")
 		return
 	}
 
 	if err = s.rdb.Set(r.Context(), session, res.GetUserId(), s.validationCfg.SessionExpiry); err != nil {
-		handleError(w, err, "failed to set session")
+		s.handleError(w, r, err, "failed to set session")
 		return
 	}
 
@@ -91,24 +91,24 @@ func (s *Server) handleLoginUser(w http.ResponseWriter, r *http.Request) {
 		Password: req.Password,
 	}, grpc.Header(&header))
 	if err != nil {
-		handleError(w, err, "failed to login user")
+		s.handleError(w, r, err, "failed to login user")
 		return
 	}
 
 	authToken, err := auth.ExtractAuthorizationTokenFromHeaders(header)
 	if err != nil {
-		handleError(w, err, "failed to get authorization token from headers")
+		s.handleError(w, r, err, "failed to get authorization token from headers")
 		return
 	}
 
 	session, err := s.crypto.Encrypt(authToken)
 	if err != nil {
-		handleError(w, err, "failed to encrypt session")
+		s.handleError(w, r, err, "failed to encrypt session")
 		return
 	}
 
 	if err = s.rdb.Set(r.Context(), session, res.GetUserId(), s.validationCfg.SessionExpiry); err != nil {
-		handleError(w, err, "failed to set session")
+		s.handleError(w, r, err, "failed to set session")
 		return
 	}
 
@@ -187,7 +187,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 		Id: userID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to get user")
+		s.handleError(w, r, err, "failed to get user")
 		return
 	}
 
@@ -217,7 +217,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		Id:                     userID,
 		NotificationPreference: req.NotificationPreference,
 	}); err != nil {
-		handleError(w, err, "failed to update user")
+		s.handleError(w, r, err, "failed to update user")
 		return
 	}
 

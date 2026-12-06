@@ -21,7 +21,7 @@ func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 		Cursor: cursor,
 	})
 	if err != nil {
-		handleError(w, err, "failed to list notifications")
+		s.handleError(w, r, err, "failed to list notifications")
 		return
 	}
 
@@ -53,7 +53,7 @@ func (s *Server) handleMarkNotificationsRead(w http.ResponseWriter, r *http.Requ
 		Ids:    req.IDs,
 	})
 	if err != nil {
-		handleError(w, err, "failed to mark notifications as read")
+		s.handleError(w, r, err, "failed to mark notifications as read")
 		return
 	}
 

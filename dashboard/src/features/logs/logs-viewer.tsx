@@ -515,7 +515,7 @@ function LogsViewerView({ model }: { model: any }) {
     } = model
 
     return (
-        <Card className="flex flex-col flex-1 w-full min-h-dvh h-full">
+        <Card className="flex flex-col flex-1 w-full min-h-dvh h-full motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
             <CardHeader className="sticky top-0 z-30 bg-card/95 backdrop-blur supports-backdrop-filter:bg-card/60 border-b space-y-4 p-6 rounded-t-2xl">
                 <div className="flex items-center justify-between gap-2">
                     <CardTitle>Logs</CardTitle>

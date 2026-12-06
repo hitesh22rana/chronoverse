@@ -12,10 +12,11 @@ vi.mock("@/features/auth/account-boundary", () => ({
 
 const state = vi.hoisted(() => ({
     notifications: [] as { id: string }[],
+    resolvedTheme: "light" as "light" | "dark",
     setTheme: vi.fn(),
     useNotifications: vi.fn(),
 }))
-vi.mock("next-themes", () => ({ useTheme: () => ({ setTheme: state.setTheme }) }))
+vi.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: state.resolvedTheme, setTheme: state.setTheme }) }))
 vi.mock("react", async (importOriginal) => ({
     ...await importOriginal<typeof import("react")>(),
     // Next supplies this experimental boundary; npm React does not.
@@ -36,7 +37,7 @@ vi.mock("@/features/users/use-users", () => ({ useUsers: () => ({
 }) }))
 vi.mock("@/features/auth/use-auth", () => ({ useAuth: () => ({ logout: vi.fn(), isLogoutLoading: false }) }))
 
-beforeEach(() => { vi.clearAllMocks(); state.notifications = [] })
+beforeEach(() => { vi.clearAllMocks(); state.notifications = []; state.resolvedTheme = "light" })
 afterEach(cleanup)
 
 it.each([
@@ -53,12 +54,17 @@ it.each([
     expect(screen.getByRole("link", { name: "Chronoverse" }).getAttribute("href")).toBe("/")
 })
 
-it.each(["Light", "Dark", "System"])("selects the %s theme from the real dropdown", async (choice) => {
+it.each([
+    ["light", "dark"],
+    ["dark", "light"],
+] as const)("toggles straight from the resolved %s theme to %s", async (resolved, next) => {
+    state.resolvedTheme = resolved
     const user = userEvent.setup()
     render(<Header onNotificationsClick={vi.fn()} onProfileClick={vi.fn()} />)
-    await user.click(screen.getByRole("button", { name: "Toggle theme" }))
-    await user.click(await screen.findByRole("menuitem", { name: choice }))
-    expect(state.setTheme).toHaveBeenCalledExactlyOnceWith(choice.toLowerCase())
+
+    expect(screen.queryByRole("menu")).toBeNull()
+    await user.click(screen.getByRole("button", { name: `Switch to ${next} theme` }))
+    expect(state.setTheme).toHaveBeenCalledExactlyOnceWith(next)
 })
 
 it("opens, closes, and reopens the real drawers while preserving page content", async () => {

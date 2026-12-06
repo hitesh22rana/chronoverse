@@ -140,6 +140,21 @@
   }
 }
 
+/* Briefly fade palette changes so on-screen content stays visible while the
+   theme crossfades. Added and removed by ThemeToggle around a switch. */
+html.theme-transition,
+html.theme-transition *,
+html.theme-transition *::before,
+html.theme-transition *::after {
+  transition:
+    background-color 300ms ease,
+    border-color 300ms ease,
+    color 300ms ease,
+    fill 300ms ease,
+    stroke 300ms ease,
+    box-shadow 300ms ease !important;
+}
+
 /* The protected view also renders sheets and dialogs through body portals. */
 html[data-account-suspended] body:has([data-account-protected]),
 html[data-account-suspended]::view-transition {

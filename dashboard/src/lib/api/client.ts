@@ -1,5 +1,5 @@
 import { apiEndpoints } from "./endpoints"
-import { accountCsrf, accountView, requireAccount } from "@/features/auth/account-coordination"
+import { accountCsrf, accountView, expireAccount, requireAccount } from "@/features/auth/account-coordination"
 
 function getCookie(name: string) {
     return document.cookie
@@ -69,6 +69,7 @@ export async function fetchApi(
 ) {
     const account = accountView().account
     const response = await fetchWithCredentials(url, options)
+    if (response.status === 401) expireAccount(account)
     requireAccount(account)
     if (!response.ok) {
         let detail = ""

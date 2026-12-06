@@ -70,6 +70,25 @@ it("cancels the detached account's User recovery on route exit", async () => {
     }
 })
 
+it("offers no recovery action while the account is still being verified", async () => {
+    vi.resetModules()
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", {
+        locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() },
+    })
+    const pending = Promise.withResolvers<Response>()
+    vi.stubGlobal("fetch", vi.fn(() => pending.promise))
+    const { AccountBoundary } = await import("./account-boundary")
+    const page = render(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+    try {
+        await screen.findByText(/Checking your account/)
+        expect(screen.queryByRole("link", { name: "Reconnect" })).toBeNull()
+        expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull()
+    } finally {
+        await act(async () => page.unmount())
+    }
+})
+
 it.each([
     [401, "You are signed out", "Sign in", "/login"],
     [503, "The account could not be verified", "Reconnect", "/login?reconnect=1"],

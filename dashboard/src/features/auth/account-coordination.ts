@@ -315,6 +315,14 @@ export function leaveAccountView() {
     if (view.account) close("checking")
 }
 
+// A protected request rejected the session. Retire the open account so polling
+// stops and the next render shows the signed-out recovery route.
+export function expireAccount(account: Account | undefined) {
+    if (!enabled || !account || view.account !== account) return
+    rejectedSession = account.token
+    close("signed-out")
+}
+
 export function accountIntentIsCurrent(expected: string | undefined) {
     if (!enabled) return true
     try { return captureAccountIntent() === expected } catch { return false }

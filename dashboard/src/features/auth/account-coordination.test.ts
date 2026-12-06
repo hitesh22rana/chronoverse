@@ -371,6 +371,22 @@ it("closes an unauthenticated bootstrap without offering Continue", async () => 
     expect(coordinator.accountView()).toEqual({ state: "signed-out" })
 })
 
+it("retires an open account whose session a protected request rejected", async () => {
+    const requests = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ email: "first@example.test" }))
+    vi.stubGlobal("fetch", requests)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    const account = coordinator.accountView().account!
+
+    coordinator.expireAccount(account)
+
+    expect(coordinator.accountView()).toEqual({ state: "signed-out" })
+    expect(account.signal.aborted).toBe(true)
+    expect(coordinator.accountIsCurrent(account)).toBe(false)
+    expect(coordinator.accountView()).toEqual({ state: "signed-out" })
+    expect(requests).toHaveBeenCalledTimes(1)
+})
+
 it("cancels the protected bootstrap request when its route exits", async () => {
     const requests = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
         const signal = init?.signal

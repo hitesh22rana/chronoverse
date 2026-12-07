@@ -21,7 +21,7 @@ export function ThemeToggle() {
     const { resolvedTheme, setTheme } = useTheme()
     // Tracks the last requested theme so two clicks during one reveal
     // alternate instead of computing from a stale resolvedTheme.
-    const themeTargetRef = useRef<"light" | "dark" | null>(null)
+    const themeTargetRef = useRef<"light" | "dark">(resolvedTheme === "dark" ? "dark" : "light")
     const revealRef = useRef<ViewTransitionHandle | null>(null)
 
     useEffect(() => {
@@ -38,8 +38,7 @@ export function ThemeToggle() {
     const nextTheme = resolvedTheme === "dark" ? "light" : "dark"
 
     const toggleTheme = (event: React.MouseEvent<HTMLButtonElement>) => {
-        const current = themeTargetRef.current ?? (resolvedTheme === "dark" ? "dark" : "light")
-        const next = current === "dark" ? "light" : "dark"
+        const next = themeTargetRef.current === "dark" ? "light" : "dark"
         themeTargetRef.current = next
 
         const startViewTransition = (document as ViewTransitionDocument).startViewTransition

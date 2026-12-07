@@ -293,7 +293,7 @@ jobs:
         run: |
           python -m pip install --upgrade --disable-pip-version-check pip certifi
           python -m pip install --disable-pip-version-check \
-            "crapper @ git+https://github.com/unclebob/crapper@9f1bead298b5a9d576bdd6319289fcf426e5b18a" "coverage==7.17.0"
+            "crapper @ git+https://github.com/unclebob/crapper@9f1bead298b5a9d576bdd6319289fcf426e5b18a" "coverage==7.17.0" "tree-sitter-language-pack==1.29.0"
           python -c "import crapper; print(crapper.__version__)"
 
       - name: Test the coverage script

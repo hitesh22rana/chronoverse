@@ -131,7 +131,7 @@ const statePresentation = {
     },
 } as const
 
-function AccountStateScreen({ view, headingRef, onContinue, onRetry }: {
+export function AccountStateScreen({ view, headingRef, onContinue, onRetry }: {
     view: ReturnType<typeof accountView>
     headingRef: RefObject<HTMLHeadingElement | null>
     onContinue: (_token: string) => void

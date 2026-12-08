@@ -56,6 +56,24 @@ describe("fetchApi", () => {
         }
     })
 
+    it("keeps the account when the csrf refresh fails for another reason", async () => {
+        const account = { token: "account-token" }
+        vi.stubGlobal("document", { cookie: "" })
+        coordination.accountView.mockReturnValue({ account } as never)
+        coordination.accountCsrf.mockRejectedValueOnce(Object.assign(new Error("unavailable"), { status: 503 }))
+        const request = vi.fn()
+        vi.stubGlobal("fetch", request)
+        try {
+            await expect(fetchApi("/notifications", "mark-read failed", { method: "PUT" })).rejects.toMatchObject({ status: 503 })
+            expect(coordination.expireAccount).not.toHaveBeenCalled()
+            expect(request).not.toHaveBeenCalled()
+        } finally {
+            coordination.accountView.mockReturnValue({})
+            coordination.expireAccount.mockClear()
+            vi.unstubAllGlobals()
+        }
+    })
+
     it("fetches the token over CORS when the cookie is unreadable", async () => {
         vi.stubEnv("NEXT_PUBLIC_API_URL", "https://api.example.com/edge")
         vi.resetModules()

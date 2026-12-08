@@ -383,7 +383,6 @@ it("retires an open account whose session a protected request rejected", async (
     expect(coordinator.accountView()).toEqual({ state: "signed-out" })
     expect(account.signal.aborted).toBe(true)
     expect(coordinator.accountIsCurrent(account)).toBe(false)
-    expect(coordinator.accountView()).toEqual({ state: "signed-out" })
     expect(requests).toHaveBeenCalledTimes(1)
 })
 
@@ -900,5 +899,58 @@ it.each([
             if (retryStatus === 429) await coordinator.retryAccountLogout()
             expect(coordinator.accountView()).toEqual({ state: "signed-out" })
         }
+    }
+})
+
+it("exposes the checking view as the initial snapshot", async () => {
+    const coordinator = await import("./account-coordination")
+    expect(coordinator.initialAccountView()).toEqual({ state: "checking" })
+})
+
+it("gives up when the account lock never releases", async () => {
+    vi.useFakeTimers()
+    try {
+        vi.stubGlobal("navigator", {
+            locks: {
+                request: (_name: string, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+                    options.signal.addEventListener("abort", () => reject(options.signal.reason))
+                }),
+            },
+        })
+        const coordinator = await import("./account-coordination")
+        const pending = coordinator.bootstrapAccount()
+        await vi.advanceTimersByTimeAsync(10_000)
+        await pending
+        expect(coordinator.accountView()).toMatchObject({ state: "unavailable" })
+    } finally {
+        vi.useRealTimers()
+    }
+})
+
+it("gives up on verification when the session request never settles", async () => {
+    vi.useFakeTimers()
+    try {
+        vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+        })))
+        const coordinator = await import("./account-coordination")
+        const pending = coordinator.bootstrapAccount()
+        await vi.advanceTimersByTimeAsync(10_000)
+        await pending
+        expect(coordinator.accountView()).toMatchObject({ state: "unavailable" })
+    } finally {
+        vi.useRealTimers()
+    }
+})
+
+it("treats an unreadable intent as stale instead of throwing", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ email: "first@example.test" })))
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    const secure = vi.spyOn(window, "isSecureContext", "get").mockReturnValue(false)
+    try {
+        expect(coordinator.accountIntentIsCurrent("token")).toBe(false)
+    } finally {
+        secure.mockRestore()
     }
 })

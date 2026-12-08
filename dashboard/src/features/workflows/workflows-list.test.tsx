@@ -277,6 +277,22 @@ it("lists what the unfiltered request returned", async () => {
     expect(nextPageButton()).toHaveProperty("disabled", true)
 })
 
+it("skips the card entrance when the reader prefers reduced motion", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("prefers-reduced-motion"),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+    }))
+    renderList()
+
+    expect(await screen.findByText("Nightly container")).toBeTruthy()
+})
+
 it("badges a terminated workflow and marks whether each card retains logs", async () => {
     mocks.list = {
         workflows: [

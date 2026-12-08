@@ -54,7 +54,8 @@ export function AccountBoundary({ children }: { children: ReactNode }) {
                 <AccountLoading />
             ) : (
                 <AccountStateScreen
-                    view={view}
+                    state={view.state}
+                    promptToken={view.promptToken}
                     headingRef={headingRef}
                     onContinue={(token) => {
                         restoreFocus.current = true
@@ -131,18 +132,19 @@ const statePresentation = {
     },
 } as const
 
-export function AccountStateScreen({ view, headingRef, onContinue, onRetry }: {
-    view: ReturnType<typeof accountView>
+type RecoveryState = Exclude<ReturnType<typeof accountView>["state"], "checking">
+
+function AccountStateScreen({ state, promptToken, headingRef, onContinue, onRetry }: {
+    state: RecoveryState
+    promptToken?: string
     headingRef: RefObject<HTMLHeadingElement | null>
     onContinue: (_token: string) => void
     onRetry: () => void
 }) {
-    if (view.state === "checking") return null
-    const presentation = statePresentation[view.state]
+    const presentation = statePresentation[state]
     const Icon = presentation.icon
-    const reconnect = view.state !== "signed-out"
-    const primary = view.state === "continue" || view.state === "unavailable"
-    const promptToken = view.promptToken
+    const reconnect = state !== "signed-out"
+    const primary = state === "continue" || state === "unavailable"
     return (
         <main className="relative flex min-h-svh items-center justify-center overflow-hidden bg-background px-4 py-12">
             <div aria-hidden="true" className="pointer-events-none absolute inset-0">
@@ -171,24 +173,24 @@ export function AccountStateScreen({ view, headingRef, onContinue, onRetry }: {
                                     </Link>
                                 </Button>
                             )}
-                            {view.state === "signed-out" && (
+                            {state === "signed-out" && (
                                 <Button asChild>
                                     <Link href="/login">Sign in<ArrowRight aria-hidden="true" /></Link>
                                 </Button>
                             )}
-                            {view.state === "unavailable" && (
+                            {state === "unavailable" && (
                                 <Button onClick={onRetry}>
                                     <RefreshCw aria-hidden="true" />
                                     Try again
                                 </Button>
                             )}
-                            {view.state === "continue" && promptToken && (
+                            {state === "continue" && promptToken && (
                                 <Button onClick={() => onContinue(promptToken)}>
                                     Continue
                                     <ArrowRight aria-hidden="true" />
                                 </Button>
                             )}
-                            {view.state !== "continue" && promptToken && (
+                            {state !== "continue" && promptToken && (
                                 <Button variant="outline" onClick={() => onContinue(promptToken)}>Continue</Button>
                             )}
                         </div>

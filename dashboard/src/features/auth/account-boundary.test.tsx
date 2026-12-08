@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest"
 
 import { notificationStore } from "@/features/notifications/notification-reconciliation"
 import { queryKeys } from "@/lib/api/query-keys"
-import { AccountBoundary, AccountStateScreen } from "./account-boundary"
+import { AccountBoundary } from "./account-boundary"
 import { bootstrapAccount } from "./account-coordination"
 
 const navigation = vi.hoisted(() => ({ path: "/", search: "" }))
@@ -68,18 +68,6 @@ it("cancels the detached account's User recovery on route exit", async () => {
         page.unmount()
         vi.unstubAllGlobals()
     }
-})
-
-it("renders no recovery screen while the account is checking", () => {
-    const { container } = render(
-        <AccountStateScreen
-            view={{ state: "checking" }}
-            headingRef={{ current: null }}
-            onContinue={vi.fn()}
-            onRetry={vi.fn()}
-        />,
-    )
-    expect(container.firstChild).toBeNull()
 })
 
 it("offers no recovery action while the account is still being verified", async () => {

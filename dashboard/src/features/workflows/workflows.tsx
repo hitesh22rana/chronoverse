@@ -552,7 +552,7 @@ function WorkflowGrid({ workflows }: { workflows: Workflow[] }) {
                 clearProps: "transform,opacity",
             },
         )
-    }, { dependencies: [workflowKey], scope: gridRef })
+    }, { dependencies: [workflowKey], scope: gridRef, revertOnUpdate: true })
 
     return (
         <div ref={gridRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

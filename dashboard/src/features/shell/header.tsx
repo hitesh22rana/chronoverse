@@ -35,7 +35,7 @@ export function Header({ notificationsOpen = false, onNotificationsClick, onProf
             { scale: 0.4, autoAlpha: 0 },
             { scale: 1, autoAlpha: 1, duration: 0.4, ease: "back.out(2)", clearProps: "transform,opacity,visibility" },
         )
-    }, { dependencies: [count], scope: headerRef })
+    }, { dependencies: [count], scope: headerRef, revertOnUpdate: true })
 
     return (
         <header ref={headerRef} className="flex h-16 items-center gap-4 border-b md:px-6 px-4">

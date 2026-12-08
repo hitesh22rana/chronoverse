@@ -2,6 +2,14 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createIdempotencyKey, fetchApi, fetchApiJson } from "./client"
 
+const coordination = vi.hoisted(() => ({
+    accountView: vi.fn(() => ({}) as { account?: Record<string, unknown> }),
+    accountCsrf: vi.fn(),
+    expireAccount: vi.fn(),
+    requireAccount: vi.fn(),
+}))
+vi.mock("@/features/auth/account-coordination", () => coordination)
+
 describe("createIdempotencyKey", () => {
     it("creates cryptographically secure UUID command identities", () => {
         expect(createIdempotencyKey()).toMatch(
@@ -25,6 +33,25 @@ describe("fetchApi", () => {
             await fetchApi("http://x/", "boom", { method: "POST" })
             expect(seen.get("X-CSRF-Token")).toBe("tok123")
         } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it("expires the account when the protected csrf refresh is rejected", async () => {
+        const account = { token: "account-token" }
+        vi.stubGlobal("document", { cookie: "" })
+        coordination.accountView.mockReturnValue({ account } as never)
+        coordination.accountCsrf.mockRejectedValueOnce(Object.assign(new Error("unauthorized"), { status: 401 }))
+        const request = vi.fn()
+        vi.stubGlobal("fetch", request)
+        try {
+            await expect(fetchApi("/notifications", "mark-read failed", { method: "PUT" })).rejects.toMatchObject({ status: 401 })
+            expect(coordination.accountCsrf).toHaveBeenCalledOnce()
+            expect(coordination.expireAccount).toHaveBeenCalledExactlyOnceWith(account)
+            expect(request).not.toHaveBeenCalled()
+        } finally {
+            coordination.accountView.mockReturnValue({})
+            coordination.expireAccount.mockClear()
             vi.unstubAllGlobals()
         }
     })

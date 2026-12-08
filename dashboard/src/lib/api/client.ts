@@ -44,7 +44,15 @@ async function fetchWithCredentials(url: string, options: ApiRequestOptions = {}
     }
     const method = (options.method ?? "GET").toUpperCase()
     if (!headers.has("X-CSRF-Token") && method !== "GET" && method !== "HEAD" && typeof document !== "undefined") {
-        const csrf = account ? await accountCsrf(account, signal) : await resolveCsrfToken(signal)
+        let csrf: string
+        try {
+            csrf = account ? await accountCsrf(account, signal) : await resolveCsrfToken(signal)
+        } catch (error) {
+            // The CSRF endpoint is protected too, so a rejection there must
+            // retire the account like any other protected 401.
+            if (account && (error as { status?: number }).status === 401) expireAccount(account)
+            throw error
+        }
         signal?.throwIfAborted()
         if (csrf) {
             headers.set("X-CSRF-Token", csrf)

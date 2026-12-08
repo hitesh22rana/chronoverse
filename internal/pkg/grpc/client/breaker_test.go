@@ -1,4 +1,4 @@
-package client
+package client //nolint:testpackage // Tests the private breaker policy directly.
 
 import (
 	"errors"

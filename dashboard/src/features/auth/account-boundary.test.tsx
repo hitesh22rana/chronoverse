@@ -137,6 +137,36 @@ it.each([
     }
 })
 
+it("announces verification outside the busy region and restores focus on failure", async () => {
+    vi.resetModules()
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
+    const pending = Promise.withResolvers<Response>()
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: 500 }))
+        .mockImplementationOnce(() => pending.promise))
+    const { AccountBoundary } = await import("./account-boundary")
+    const page = render(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+    try {
+        const heading = await screen.findByRole("heading", { name: "Couldn't verify your account" })
+        expect(document.activeElement).not.toBe(heading)
+
+        await act(async () => screen.getByRole("button", { name: "Try again" }).click())
+        expect(screen.getByRole("status").textContent).toBe("Verifying your account")
+
+        await act(async () => {
+            pending.resolve(new Response(null, { status: 500 }))
+        })
+        const restored = await screen.findByRole("heading", { name: "Couldn't verify your account" })
+        expect(document.activeElement).toBe(restored)
+    } finally {
+        await act(async () => page.unmount())
+        vi.unstubAllGlobals()
+    }
+})
+
 it.each([
     ["/", "?cursor=browser-back&query=keep"],
     ["/", "?query=keep"],

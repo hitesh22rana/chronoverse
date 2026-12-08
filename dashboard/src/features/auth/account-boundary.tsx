@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
@@ -18,6 +18,8 @@ import { accountIsCurrent, accountView, bootstrapAccount, clearWorkflowCursor, f
 export function AccountBoundary({ children }: { children: ReactNode }) {
     const view = useSyncExternalStore(subscribeAccount, accountView, initialAccountView)
     const lifetime = useRef<AbortController | null>(null)
+    const restoreFocus = useRef(false)
+    const headingRef = useRef<HTMLHeadingElement>(null)
     useEffect(() => {
         const controller = new AbortController()
         lifetime.current = controller
@@ -29,16 +31,41 @@ export function AccountBoundary({ children }: { children: ReactNode }) {
         }
     }, [])
 
-    if (view.account) {
-        return <AccountQueries key={view.account.token} account={view.account}>{children}</AccountQueries>
-    }
-    if (view.state === "checking") return <AccountLoading />
+    // A user-triggered verification replaces the focused button with the loader;
+    // once it settles, move focus to the recovery heading so keyboard and
+    // screen-reader users land on the outcome instead of the document body.
+    useEffect(() => {
+        if (view.account) {
+            restoreFocus.current = false
+            return
+        }
+        if (view.state === "checking" || !restoreFocus.current) return
+        restoreFocus.current = false
+        headingRef.current?.focus()
+    }, [view.account, view.state])
+
     return (
-        <AccountStateScreen
-            view={view}
-            onContinue={(token) => { void bootstrapAccount(true, token, lifetime.current?.signal) }}
-            onRetry={() => { void bootstrapAccount(false, undefined, lifetime.current?.signal) }}
-        />
+        <>
+            <p role="status" className="sr-only">{view.state === "checking" ? "Verifying your account" : ""}</p>
+            {view.account ? (
+                <AccountQueries key={view.account.token} account={view.account}>{children}</AccountQueries>
+            ) : view.state === "checking" ? (
+                <AccountLoading />
+            ) : (
+                <AccountStateScreen
+                    view={view}
+                    headingRef={headingRef}
+                    onContinue={(token) => {
+                        restoreFocus.current = true
+                        void bootstrapAccount(true, token, lifetime.current?.signal)
+                    }}
+                    onRetry={() => {
+                        restoreFocus.current = true
+                        void bootstrapAccount(false, undefined, lifetime.current?.signal)
+                    }}
+                />
+            )}
+        </>
     )
 }
 
@@ -63,7 +90,7 @@ function AccountLoading() {
                 <span className="absolute inset-0 rounded-full border-2 border-transparent border-t-primary motion-safe:animate-spin" />
                 <span className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse" />
             </div>
-            <p role="status" className="text-sm text-muted-foreground">Checking your account…</p>
+            <p aria-hidden="true" className="text-sm text-muted-foreground">Checking your account…</p>
         </main>
     )
 }
@@ -99,8 +126,9 @@ const statePresentation = {
     },
 } as const
 
-function AccountStateScreen({ view, onContinue, onRetry }: {
+function AccountStateScreen({ view, headingRef, onContinue, onRetry }: {
     view: ReturnType<typeof accountView>
+    headingRef: RefObject<HTMLHeadingElement | null>
     onContinue: (_token: string) => void
     onRetry: () => void
 }) {
@@ -126,7 +154,7 @@ function AccountStateScreen({ view, onContinue, onRetry }: {
                             <Icon aria-hidden="true" className="size-6" />
                         </div>
                         <div className="space-y-2">
-                            <h1 className="text-xl font-semibold tracking-tight">{presentation.title}</h1>
+                            <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold tracking-tight">{presentation.title}</h1>
                             <p role="status" className="text-sm leading-relaxed text-muted-foreground">{presentation.description}</p>
                         </div>
                         <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-center">

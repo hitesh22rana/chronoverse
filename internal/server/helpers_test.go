@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestSetCookieDeletesExpiredCookie(t *testing.T) {
@@ -52,6 +55,22 @@ func TestDecodeJSONRequestRequiresJSONContentType(t *testing.T) {
 	}
 	if err := decodeJSONRequest(newRequest("application/json; charset=utf-8", `{"email":"a@b.c"}`), &req); err != nil {
 		t.Fatalf("json content-type was rejected: %v", err)
+	}
+}
+
+func TestErrorLogFieldsWithoutRequest(t *testing.T) {
+	fields := errorLogFields(nil, http.StatusServiceUnavailable, status.Error(codes.Unavailable, "down"), []string{"session store unavailable"})
+
+	if len(fields) != 3 {
+		t.Fatalf("expected error, status, and message fields, got %d", len(fields))
+	}
+}
+
+func TestErrorLogFieldsWithoutMessageOrRequest(t *testing.T) {
+	fields := errorLogFields(nil, http.StatusBadGateway, status.Error(codes.Unavailable, "down"), nil)
+
+	if len(fields) != 2 {
+		t.Fatalf("expected error and status fields only, got %d", len(fields))
 	}
 }
 

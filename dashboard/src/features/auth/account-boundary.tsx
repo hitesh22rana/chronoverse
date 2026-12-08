@@ -7,6 +7,7 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { ArrowRight, LockKeyhole, RefreshCw, UserCheck, UserX, WifiOff } from "lucide-react"
 import { toast } from "sonner"
 
+import { DotThink } from "@/components/dot-think"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { queryKeys } from "@/lib/api/query-keys"
@@ -85,11 +86,15 @@ function AccountLoading() {
             <span className="relative bg-clip-text text-3xl font-bold tracking-tight text-transparent bg-linear-to-b from-neutral-900 to-neutral-700 dark:from-neutral-600 dark:to-white">
                 Chronoverse
             </span>
-            <div aria-hidden="true" className="relative flex size-11 items-center justify-center">
-                <span className="absolute inset-0 rounded-full border border-border" />
-                <span className="absolute inset-0 rounded-full border-2 border-transparent border-t-primary motion-safe:animate-spin" />
-                <span className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse" />
-            </div>
+            <DotThink
+                aria-hidden="true"
+                className="relative"
+                size={120}
+                density={11}
+                dotSize={3}
+                duration={3.4}
+                color="#71717a"
+            />
             <p aria-hidden="true" className="text-sm text-muted-foreground">Checking your account…</p>
         </main>
     )

@@ -164,10 +164,22 @@ it("keeps the latest target when an older callback and resolvedTheme settle", as
     // Nor may a resolvedTheme update overwrite the pending light target.
     state.resolvedTheme = "dark"
     rerender(<ThemeToggle />)
-    await user.click(screen.getByRole("button", { name: "Switch to light theme" }))
+    await user.click(screen.getByRole("button", { name: "Switch to dark theme" }))
 
     created[2].update()
     expect(state.setTheme).toHaveBeenLastCalledWith("dark")
+})
+
+it("labels the next click while a reveal is pending", async () => {
+    installViewTransition()
+    const user = userEvent.setup()
+    render(<ThemeToggle />)
+
+    await user.click(screen.getByRole("button", { name: "Switch to dark theme" }))
+
+    // The next click would ask for light again, even though dark has not
+    // committed yet.
+    expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeTruthy()
 })
 
 it("skips a finished transition even if the handle throws", async () => {

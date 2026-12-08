@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Moon, Sun } from "lucide-react"
 import { useTheme } from "next-themes"
 import gsap from "gsap"
@@ -29,7 +29,8 @@ export function ThemeToggle() {
     const { resolvedTheme, setTheme } = useTheme()
     // Tracks the last requested theme so two clicks during one reveal
     // alternate instead of computing from a stale resolvedTheme.
-    const themeTargetRef = useRef<"light" | "dark">(resolvedTheme === "dark" ? "dark" : "light")
+    const [themeTarget, setThemeTarget] = useState<"light" | "dark">(resolvedTheme === "dark" ? "dark" : "light")
+    const themeTargetRef = useRef(themeTarget)
     // A request stays pending until its own callback commits. Neither an older
     // skipped callback nor a resolvedTheme update in that window may overwrite
     // the latest requested target.
@@ -39,7 +40,9 @@ export function ThemeToggle() {
 
     useEffect(() => {
         if (pendingTargetRef.current !== null) return
-        themeTargetRef.current = resolvedTheme === "dark" ? "dark" : "light"
+        const target = resolvedTheme === "dark" ? "dark" : "light"
+        themeTargetRef.current = target
+        setThemeTarget(target)
     }, [resolvedTheme])
 
     useEffect(() => () => {
@@ -50,12 +53,14 @@ export function ThemeToggle() {
 
     // The resolved theme already honours a saved preference and falls back to
     // the default (system) theme, so a single click always flips what is shown.
-    const nextTheme = resolvedTheme === "dark" ? "light" : "dark"
+    // Label the next click, not the settled theme: during a reveal those differ.
+    const nextTheme = themeTarget === "dark" ? "light" : "dark"
 
     const toggleTheme = (event: React.MouseEvent<HTMLButtonElement>) => {
         const request = ++requestRef.current
         const next = themeTargetRef.current === "dark" ? "light" : "dark"
         themeTargetRef.current = next
+        setThemeTarget(next)
 
         const startViewTransition = (document as ViewTransitionDocument).startViewTransition
         if (prefersReducedMotion() || typeof startViewTransition !== "function") {

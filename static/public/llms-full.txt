@@ -1902,7 +1902,7 @@ The development profile publishes databases and gRPC services for debugging. Tha
 <doc title="OpenAPI specification" path="./docs/openapi.yaml">
 # OpenAPI specification
 
-This canonical OpenAPI 3.1 document defines all 23 generated HTTP operations, including authentication requirements, parameters, request bodies, responses, and shared schemas.
+This canonical OpenAPI 3.1 document defines all 24 generated HTTP operations, including authentication requirements, parameters, request bodies, responses, and shared schemas.
 
 ```yaml
 openapi: 3.1.0
@@ -1983,6 +1983,33 @@ paths:
       security: [{cookieSession: [], csrfToken: []}]
       responses:
         '200': {description: Session and CSRF state are valid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/SessionStoreUnavailable'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /auth/csrf:
+    get:
+      operationId: getCsrfToken
+      summary: Get a CSRF token
+      tags: [Authentication]
+      security: [{cookieSession: []}]
+      description: |
+        Returns the session's CSRF token, refreshing the token cookie when the presented one is invalid.
+        Requests to operations that declare the `csrfToken` scheme must send that cookie and the same
+        token in the `X-CSRF-Token` header; a missing cookie is rejected with `400`.
+      responses:
+        '200':
+          description: CSRF token for the session
+          headers:
+            Set-Cookie:
+              description: Refreshed CSRF token cookie when the presented token is missing or invalid.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  csrfToken: {type: string}
+                required: [csrfToken]
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/SessionStoreUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
@@ -2370,7 +2397,7 @@ components:
       type: apiKey
       in: cookie
       name: csrf
-      description: CSRF cookie issued with the session and required for state-changing requests.
+      description: CSRF cookie issued with the session. Operations that declare this scheme must send the same value in the `X-CSRF-Token` header; a missing cookie is rejected with `400`.
   parameters:
     WorkflowId: {name: workflow_id, in: path, required: true, schema: {type: string, format: uuid}}
     JobId: {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}

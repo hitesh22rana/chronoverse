@@ -99,6 +99,9 @@ func (b *circuitBreaker) record(err error) {
 		}
 	case circuitHalfOpen:
 		b.open()
+	case circuitOpen:
+		// Another caller opened the circuit while this work was in flight, so
+		// this result is stale and must not change the state.
 	}
 }
 

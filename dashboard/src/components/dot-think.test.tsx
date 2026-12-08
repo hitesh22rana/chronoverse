@@ -257,6 +257,37 @@ describe("DotThink", () => {
     frameAt(32)
     expect(scene.draw).toHaveBeenCalledTimes(2)
   })
+
+  it("accepts targets and a shape that appear after mount", () => {
+    const seen: { v: Record<string, number>; layers: unknown[] }[] = []
+    const lateShape = {}
+    const scene = {
+      draw: vi.fn((_ctx: CanvasRenderingContext2D, frame: { v: Record<string, number>; layers: { shape: unknown }[] }) => {
+        seen.push({ v: { ...frame.v }, layers: frame.layers.map((layer) => layer.shape) })
+      }),
+    }
+    const settings = { size: 80, paused: false }
+    const { rerender } = render(
+      <LoaderCanvas settings={settings} targets={() => ({})} scene={() => scene} label="Late orb" />,
+    )
+    beVisible()
+    frameAt(16)
+
+    rerender(
+      <LoaderCanvas
+        settings={settings}
+        targets={() => ({ spin: 1 })}
+        shape={{ key: () => "late", build: () => lateShape }}
+        scene={() => scene}
+        label="Late orb"
+      />,
+    )
+    frameAt(32)
+
+    expect(seen.at(-1)?.v.spin).toBe(1)
+    expect(seen.at(-1)?.layers).toEqual([lateShape])
+    expect(scene.draw).toHaveBeenCalledTimes(2)
+  })
 })
 
 const settings: GlobeSettings = {

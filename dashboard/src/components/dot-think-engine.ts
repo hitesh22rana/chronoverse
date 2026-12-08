@@ -184,17 +184,23 @@ function syncFrame<S extends { size: number; paused: boolean }, K extends string
   const { latest, glides, shapes, reduceMotion } = engine;
   const { settings: s, shape: shapeOf } = latest.current;
   for (const [k, value] of Object.entries(targetsNow(latest.current))) {
-    glides[k].target = value;
+    let g = glides[k];
+    if (!g) {
+      g = glides[k] = glide(value);
+      engine.glideKeys.push(k);
+      engine.glideList.push(g);
+    }
+    g.target = value;
   }
   if (shapeOf) {
     const key = shapeOf.key(s);
-    if (key !== shapes[shapes.length - 1].key) {
+    const prev = shapes[shapes.length - 1];
+    if (!prev || key !== prev.key) {
       for (const shape of shapes) shape.fade.target = 0;
       const fade = glide(0);
       fade.target = 1;
-      const prev = shapes[shapes.length - 1];
       const next = { key, shape: shapeOf.build(s), fade };
-      shapeOf.morph?.(prev.shape, next.shape, prev.fade.value);
+      if (prev) shapeOf.morph?.(prev.shape, next.shape, prev.fade.value);
       shapes.push(next);
     }
   }
@@ -614,15 +620,12 @@ export function easeInOutCubic(t: number) {
 
 /**
  * Every way a dot sphere can move. Each motion turns its props into glide targets and runs a scene
- * over the shared globe geometry, so single loaders and the switchable DotGlobe draw the same thing.
+ * over the shared globe geometry.
  */
 
 type GlobeFrame<K extends string> = Frame<unknown, K | GlobeKey, GlobeShape>;
 
-/**
- * The orb's radius, the same for every motion. Where lift is in play (DotProcess, or DotGlobe whatever
- * animation it runs), it leaves room for a ring at the peak of its push, so switching animation never resizes the orb.
- */
+/** The orb's radius, leaving room for a scene's `lift` so a push never resizes the orb. */
 export function radiusOf({ v, size }: GlobeFrame<never>) {
   const lift = Math.max(0, (v as Partial<Record<"lift", number>>).lift ?? 0);
   return (size / 2 - Math.max(0, v.dotSize)) / (1 + lift);
@@ -632,9 +635,9 @@ export function radiusOf({ v, size }: GlobeFrame<never>) {
 const SPIN_EASE_GAP = 0.2;
 
 /**
- * Seconds (roughly) each target glides for when its prop changes, shared by DotGlobe and every single
- * sphere; unlisted keys (size, dot size, tilt, lift, depth, width, timing) take `SETTLE`. Color and opacity
- * fade faster, since nothing moves. Direction flips and animation switches blend one motion into the next.
+ * Seconds (roughly) each target glides for when its prop changes; unlisted keys (size, dot size,
+ * tilt, timing) take `SETTLE`. Color and opacity fade faster, since nothing moves. Direction flips
+ * blend one motion into the next.
  */
 export const globeSettle = {
   red: FADE_SETTLE,
@@ -643,26 +646,10 @@ export const globeSettle = {
   alpha: FADE_SETTLE,
   backOpacity: FADE_SETTLE,
   dir: BLEND_SETTLE,
-  from: BLEND_SETTLE,
-  mix_think: BLEND_SETTLE,
-  mix_ponder: BLEND_SETTLE,
-  mix_process: BLEND_SETTLE,
-  mix_work: BLEND_SETTLE,
-  mix_reason: BLEND_SETTLE,
-  mix_read: BLEND_SETTLE,
-  mix_transfer: BLEND_SETTLE,
-  mix_search: BLEND_SETTLE,
-  mix_compact: BLEND_SETTLE,
-  mix_parallel: BLEND_SETTLE,
-  down: BLEND_SETTLE,
 };
 
-/**
- * Which way a motion runs: left / right around the vertical axis (spin, cascade, sweep), or up / down (rise).
- * One type so DotGlobe can share a single `direction` prop; each motion reads the values it knows and
- * treats the rest as its default.
- */
-type GlobeDirection = "left" | "right" | "up" | "down";
+/** Which way the orb spins around its vertical axis. */
+type GlobeDirection = "left" | "right";
 
 /** A loop of one move (`at` runs 0 to 1), then a rest (`rested` seconds), over and over. */
 type MoveLoop = { at: number; rested: number };

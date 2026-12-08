@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eapache/go-resiliency/breaker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -84,7 +83,7 @@ func TestCircuitBreakerInterceptors(t *testing.T) {
 			} {
 				t.Run(tt.name, func(t *testing.T) {
 					t.Parallel()
-					cb := breaker.New(1, 1, time.Hour)
+					cb := newCircuitBreaker(1, 1, time.Hour)
 					returnedStream := &interceptorTestStream{}
 					calls := 0
 					invoke := interceptorInvocation(t, kind, cb, returnedStream, tt.err, &calls)
@@ -124,7 +123,7 @@ func sameError(got, want error) bool {
 func interceptorInvocation(
 	t *testing.T,
 	kind string,
-	cb *breaker.Breaker,
+	cb *circuitBreaker,
 	stream grpc.ClientStream,
 	rpcErr error,
 	calls *int,
@@ -159,6 +158,52 @@ func interceptorInvocation(
 	interceptor := circuitBreakerStreamInterceptor(cb)
 	return func() (grpc.ClientStream, error) {
 		return interceptor(ctx, desc, conn, "/service/method", streamer, options...)
+	}
+}
+
+func TestCircuitBreakerKeepsCanceledProbesNeutral(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"unary", "stream"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			cb := newCircuitBreaker(1, 2, time.Millisecond)
+			stream := &interceptorTestStream{}
+			calls := 0
+
+			fail := interceptorInvocation(t, kind, cb, stream, status.Error(codes.Unavailable, "down"), &calls)
+			if _, err := fail(); status.Code(err) != codes.Unavailable {
+				t.Fatalf("trip error = %v, want unavailable", err)
+			}
+			if got := cb.GetState(); got != circuitOpen {
+				t.Fatalf("state = %v, want open", got)
+			}
+
+			// Let the open timeout elapse and record one real half-open success.
+			time.Sleep(5 * time.Millisecond)
+			succeed := interceptorInvocation(t, kind, cb, stream, nil, &calls)
+			if _, err := succeed(); err != nil {
+				t.Fatalf("probe error = %v", err)
+			}
+
+			// Cancellations are not health evidence and must not satisfy the
+			// remaining success needed to close the circuit.
+			canceled := interceptorInvocation(t, kind, cb, stream, context.Canceled, &calls)
+			for range 2 {
+				if _, err := canceled(); !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled error = %v", err)
+				}
+			}
+			if got := cb.GetState(); got != circuitHalfOpen {
+				t.Fatalf("state after canceled probes = %v, want half-open", got)
+			}
+
+			if _, err := succeed(); err != nil {
+				t.Fatalf("second probe error = %v", err)
+			}
+			if got := cb.GetState(); got != circuitClosed {
+				t.Fatalf("state after two successes = %v, want closed", got)
+			}
+		})
 	}
 }
 

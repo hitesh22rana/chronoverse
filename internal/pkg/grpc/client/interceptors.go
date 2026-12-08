@@ -5,23 +5,19 @@ import (
 	"errors"
 	"net"
 
-	"github.com/eapache/go-resiliency/breaker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func circuitBreakerUnaryInterceptor(cb *breaker.Breaker) grpc.UnaryClientInterceptor {
+func circuitBreakerUnaryInterceptor(cb *circuitBreaker) grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		var rpcErr error
 
 		cbErr := cb.Run(func() error {
 			rpcErr = invoker(ctx, method, req, reply, cc, opts...)
-			if isCircuitBreakerError(rpcErr) {
-				return rpcErr
-			}
-			return nil
-		})
+			return rpcErr
+		}, circuitNeutral)
 
 		// If breaker returned an error, prefer the RPC error if it exists.
 		if cbErr != nil {
@@ -35,17 +31,14 @@ func circuitBreakerUnaryInterceptor(cb *breaker.Breaker) grpc.UnaryClientInterce
 	}
 }
 
-func circuitBreakerStreamInterceptor(cb *breaker.Breaker) grpc.StreamClientInterceptor {
+func circuitBreakerStreamInterceptor(cb *circuitBreaker) grpc.StreamClientInterceptor {
 	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
 		var stream grpc.ClientStream
 		var streamErr error
 		cbErr := cb.Run(func() error {
 			stream, streamErr = streamer(ctx, desc, cc, method, opts...)
-			if isCircuitBreakerError(streamErr) {
-				return streamErr
-			}
-			return nil
-		})
+			return streamErr
+		}, circuitNeutral)
 
 		if cbErr != nil {
 			// Prefer the RPC error when counted; otherwise the breaker is open.
@@ -64,6 +57,13 @@ func circuitBreakerStreamInterceptor(cb *breaker.Breaker) grpc.StreamClientInter
 // callers (and their HTTP mappings) do not treat it as an internal failure.
 func breakerOpenError() error {
 	return status.Error(codes.Unavailable, "upstream circuit breaker is open")
+}
+
+// circuitNeutral reports results that say nothing about upstream health:
+// cancellations and application-level errors. They must neither open the
+// circuit nor satisfy a half-open probe.
+func circuitNeutral(err error) bool {
+	return !isCircuitBreakerError(err)
 }
 
 // isCircuitBreakerError reports whether err should count against the circuit.

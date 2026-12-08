@@ -18,6 +18,27 @@ func TestCircuitBreakerExpiresStaleErrors(t *testing.T) {
 	}
 }
 
+func TestCircuitBreakerReopensWhenProbeFails(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(1, 1, time.Millisecond)
+	probe := func() error { return errors.New("upstream failure") }
+
+	if err := cb.Run(probe, func(error) bool { return false }); err == nil {
+		t.Fatal("first run error = nil, want failure")
+	}
+	if got := cb.GetState(); got != circuitOpen {
+		t.Fatalf("state = %v, want open", got)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	if err := cb.Run(probe, func(error) bool { return false }); err == nil {
+		t.Fatal("probe error = nil, want failure")
+	}
+	if got := cb.GetState(); got != circuitOpen {
+		t.Fatalf("state after failed probe = %v, want open", got)
+	}
+}
+
 func TestCircuitBreakerIgnoresResultsAfterAnotherCallerOpens(t *testing.T) {
 	t.Parallel()
 	cb := newCircuitBreaker(1, 1, time.Hour)

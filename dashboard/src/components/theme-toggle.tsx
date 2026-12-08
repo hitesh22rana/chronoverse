@@ -17,20 +17,35 @@ type ViewTransitionDocument = Document & {
     startViewTransition?: (_update: () => void) => ViewTransitionHandle
 }
 
+function clearRevealOrigin() {
+    const root = document.documentElement
+    delete root.dataset.themeTransition
+    root.style.removeProperty("--theme-reveal-x")
+    root.style.removeProperty("--theme-reveal-y")
+    root.style.removeProperty("--theme-reveal-radius")
+}
+
 export function ThemeToggle() {
     const { resolvedTheme, setTheme } = useTheme()
     // Tracks the last requested theme so two clicks during one reveal
     // alternate instead of computing from a stale resolvedTheme.
     const themeTargetRef = useRef<"light" | "dark">(resolvedTheme === "dark" ? "dark" : "light")
+    // A request stays pending until its own callback commits. Neither an older
+    // skipped callback nor a resolvedTheme update in that window may overwrite
+    // the latest requested target.
+    const pendingTargetRef = useRef<"light" | "dark" | null>(null)
+    const requestRef = useRef(0)
     const revealRef = useRef<ViewTransitionHandle | null>(null)
 
     useEffect(() => {
+        if (pendingTargetRef.current !== null) return
         themeTargetRef.current = resolvedTheme === "dark" ? "dark" : "light"
     }, [resolvedTheme])
 
     useEffect(() => () => {
         try { revealRef.current?.skipTransition() } catch { /* already finished */ }
         revealRef.current = null
+        clearRevealOrigin()
     }, [])
 
     // The resolved theme already honours a saved preference and falls back to
@@ -38,11 +53,13 @@ export function ThemeToggle() {
     const nextTheme = resolvedTheme === "dark" ? "light" : "dark"
 
     const toggleTheme = (event: React.MouseEvent<HTMLButtonElement>) => {
+        const request = ++requestRef.current
         const next = themeTargetRef.current === "dark" ? "light" : "dark"
         themeTargetRef.current = next
 
         const startViewTransition = (document as ViewTransitionDocument).startViewTransition
         if (prefersReducedMotion() || typeof startViewTransition !== "function") {
+            pendingTargetRef.current = null
             setTheme(next)
             return
         }
@@ -56,7 +73,9 @@ export function ThemeToggle() {
                 Math.max(originY, window.innerHeight - originY),
             ) + 24
 
+        pendingTargetRef.current = next
         const root = document.documentElement
+        root.dataset.themeTransition = "true"
         root.style.setProperty("--theme-reveal-x", `${originX}px`)
         root.style.setProperty("--theme-reveal-y", `${originY}px`)
         root.style.setProperty("--theme-reveal-radius", `${radius}px`)
@@ -69,8 +88,12 @@ export function ThemeToggle() {
         // Apply the class inside the callback so the incoming snapshot already
         // shows the new theme; the old page stays visible around the circle.
         const transition = startViewTransition.call(document, () => {
+            // Skipping a transition does not cancel its callback, so ignore a
+            // request that a newer click has already superseded.
+            if (requestRef.current !== request) return
             root.classList.toggle("dark", next === "dark")
             root.style.colorScheme = next
+            pendingTargetRef.current = null
             setTheme(next)
         })
         revealRef.current = transition
@@ -78,6 +101,7 @@ export function ThemeToggle() {
         // rejection while still clearing the handle when it settles.
         void transition.finished.catch(() => undefined).finally(() => {
             if (revealRef.current === transition) revealRef.current = null
+            if (requestRef.current === request) clearRevealOrigin()
         })
 
         gsap.fromTo(

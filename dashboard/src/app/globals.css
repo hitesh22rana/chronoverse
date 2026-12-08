@@ -140,15 +140,15 @@
   }
 }
 
-/* Theme changes reveal the incoming snapshot through a circle grown from the
-   toggle, leaving the outgoing page visible around it. */
-::view-transition-old(root),
-::view-transition-new(root) {
+/* Only the toggle marks its transition with data-theme-transition; other root
+   transitions keep the default crossfade instead of replaying this circle. */
+:root[data-theme-transition]::view-transition-old(root),
+:root[data-theme-transition]::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
 }
 
-::view-transition-new(root) {
+:root[data-theme-transition]::view-transition-new(root) {
   animation: theme-circle-reveal 520ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 

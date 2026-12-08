@@ -63,6 +63,7 @@ beforeEach(() => {
     state.reducedMotion = false
     document.documentElement.classList.remove("dark")
     document.documentElement.removeAttribute("style")
+    document.documentElement.removeAttribute("data-theme-transition")
 })
 
 afterEach(() => {
@@ -113,6 +114,7 @@ it("grows the new theme from the toggle inside a view transition", async () => {
     // snapshot already renders the new theme.
     expect(state.setTheme).not.toHaveBeenCalled()
     expect(document.documentElement.classList.contains("dark")).toBe(false)
+    expect(document.documentElement.dataset.themeTransition).toBe("true")
 
     created[0].update()
 
@@ -122,6 +124,7 @@ it("grows the new theme from the toggle inside a view transition", async () => {
     expect(document.documentElement.style.getPropertyValue("--theme-reveal-radius")).toMatch(/px$/)
 
     created[0].resolve()
+    await vi.waitFor(() => expect(document.documentElement.dataset.themeTransition).toBeUndefined())
 })
 
 it("alternates themes when clicked twice during one reveal", async () => {
@@ -142,6 +145,29 @@ it("alternates themes when clicked twice during one reveal", async () => {
     expect(document.documentElement.classList.contains("dark")).toBe(false)
     expect(state.setTheme).toHaveBeenLastCalledWith("light")
     expect(startViewTransition).toHaveBeenCalledTimes(2)
+})
+
+it("keeps the latest target when an older callback and resolvedTheme settle", async () => {
+    const { created } = installViewTransition()
+    const user = userEvent.setup()
+    const { rerender } = render(<ThemeToggle />)
+    const toggle = screen.getByRole("button", { name: "Switch to dark theme" })
+
+    await user.click(toggle) // request dark
+    await user.click(toggle) // request light
+
+    // A skipped transition still runs its callback; it must not commit.
+    created[0].update()
+    expect(state.setTheme).not.toHaveBeenCalled()
+    expect(document.documentElement.classList.contains("dark")).toBe(false)
+
+    // Nor may a resolvedTheme update overwrite the pending light target.
+    state.resolvedTheme = "dark"
+    rerender(<ThemeToggle />)
+    await user.click(screen.getByRole("button", { name: "Switch to light theme" }))
+
+    created[2].update()
+    expect(state.setTheme).toHaveBeenLastCalledWith("dark")
 })
 
 it("skips a finished transition even if the handle throws", async () => {

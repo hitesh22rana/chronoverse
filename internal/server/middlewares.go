@@ -225,7 +225,13 @@ func (s *Server) withVerifySessionMiddleware(next http.HandlerFunc) http.Handler
 
 		var userID string
 		if _, err = s.rdb.Get(r.Context(), session, &userID); err != nil {
-			http.Error(w, "invalid auth token", http.StatusUnauthorized)
+			// A missing key is a real rejection; a store outage is retryable and
+			// must not retire a valid session.
+			if status.Code(err) == codes.NotFound {
+				http.Error(w, "invalid auth token", http.StatusUnauthorized)
+				return
+			}
+			s.handleError(w, r, status.Errorf(codes.Unavailable, "failed to verify session: %v", err), "session store unavailable")
 			return
 		}
 

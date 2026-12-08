@@ -13,6 +13,7 @@ import (
 
 	"github.com/testcontainers/testcontainers-go/modules/redis"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -466,5 +467,42 @@ func TestIntegrationVerifySessionMiddlewareRejectsRevokedToken(t *testing.T) {
 	}
 	if nextCalled {
 		t.Fatal("next handler ran for a revoked token")
+	}
+}
+
+// TestIntegrationVerifySessionMiddlewareReportsStoreOutage proves a session
+// store failure stays retryable instead of retiring the account as a 401.
+func TestIntegrationVerifySessionMiddlewareReportsStoreOutage(t *testing.T) {
+	ctx := t.Context()
+	store := newSessionRedisStore(ctx, t)
+	session, err := newTestCrypto(t).Encrypt("valid.jwt.token")
+	if err != nil {
+		t.Fatalf("encrypt session: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	s := &Server{auth: newAcceptingAuth(t), crypto: newTestCrypto(t), rdb: store, logger: zap.NewNop()}
+	nextCalled := false
+	handler := s.withVerifySessionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		nextCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/notifications", http.NoBody)
+	req.AddCookie(secureTestCookie(sessionCookieName, session))
+
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d (body %q)", res.Code, http.StatusServiceUnavailable, res.Body.String())
+	}
+	if got := res.Body.String(); got != "session store unavailable\n" {
+		t.Fatalf("body = %q, want %q", got, "session store unavailable\n")
+	}
+	if nextCalled {
+		t.Fatal("next handler ran for an unavailable session store")
 	}
 }

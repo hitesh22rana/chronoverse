@@ -484,7 +484,14 @@ export async function accountCsrf(account: Account, signal?: AbortSignal | null)
     return locked(async () => {
         const record = recordUnderLock()
         requireAccount(account)
-        csrf = await requestCsrf(record!)
+        try {
+            csrf = await requestCsrf(record!)
+        } catch (error) {
+            // A rejected session must retire the account for direct callers too,
+            // not only requests that pass through the API client.
+            if ((error as { status?: number }).status === 401) expireAccount(account)
+            throw error
+        }
         requireAccount(account)
         return csrf
     }, signal ?? account.signal)

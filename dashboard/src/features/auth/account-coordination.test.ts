@@ -130,6 +130,21 @@ it("keeps the account open after a rate-limited CSRF refresh", async () => {
     await expect(coordinator.accountCsrf(account)).resolves.toBe("fresh")
 })
 
+it("retires the account when a protected CSRF refresh is rejected", async () => {
+    const requests = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ email: "first@example.test" }))
+        .mockResolvedValueOnce(new Response("expired", { status: 401 }))
+    vi.stubGlobal("fetch", requests)
+    const coordinator = await import("./account-coordination")
+    await coordinator.bootstrapAccount()
+    const account = coordinator.accountView().account!
+
+    await expect(coordinator.accountCsrf(account)).rejects.toMatchObject({ status: 401 })
+    expect(coordinator.accountView()).toEqual({ state: "signed-out" })
+    expect(account.signal.aborted).toBe(true)
+    expect(JSON.parse(localStorage.getItem(accountKey)!)).toMatchObject({ token: account.token, phase: "bootstrap-eligible" })
+})
+
 it("retires a restored document if the tab locally signed out under the same token", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ email: "first@example.test" })))
     const coordinator = await import("./account-coordination")

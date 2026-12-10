@@ -37,7 +37,7 @@ describe("fetchApi", () => {
         }
     })
 
-    it("expires the account when the protected csrf refresh is rejected", async () => {
+    it("does not dispatch when the protected csrf refresh is rejected", async () => {
         const account = { token: "account-token" }
         vi.stubGlobal("document", { cookie: "" })
         coordination.accountView.mockReturnValue({ account } as never)
@@ -47,7 +47,6 @@ describe("fetchApi", () => {
         try {
             await expect(fetchApi("/notifications", "mark-read failed", { method: "PUT" })).rejects.toMatchObject({ status: 401 })
             expect(coordination.accountCsrf).toHaveBeenCalledOnce()
-            expect(coordination.expireAccount).toHaveBeenCalledExactlyOnceWith(account)
             expect(request).not.toHaveBeenCalled()
         } finally {
             coordination.accountView.mockReturnValue({})

@@ -137,6 +137,64 @@ it.each([
     }
 })
 
+it("retries the confirmed account after a failed verification", async () => {
+    vi.resetModules()
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
+    localStorage.setItem("chronoverse.account", JSON.stringify({ token: "peer", phase: "bootstrap-eligible" }))
+    sessionStorage.setItem("chronoverse.account.continue", "peer")
+    const requests = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+        .mockResolvedValueOnce(Response.json({ email: "peer@example.test" }))
+    vi.stubGlobal("fetch", requests)
+    const { AccountBoundary } = await import("./account-boundary")
+    const page = render(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+    try {
+        const continueButton = await screen.findByRole("button", { name: "Continue" })
+        expect(requests).not.toHaveBeenCalled()
+        await act(async () => continueButton.click())
+        await screen.findByText("Couldn't verify your account")
+        expect(requests).toHaveBeenCalledOnce()
+
+        await act(async () => screen.getByRole("button", { name: "Try again" }).click())
+        await screen.findByText("Protected dashboard")
+        expect(requests).toHaveBeenCalledTimes(2)
+    } finally {
+        await act(async () => page.unmount())
+        vi.unstubAllGlobals()
+    }
+})
+
+it("offers reconnection while another tab is still changing the account", async () => {
+    vi.resetModules()
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
+    localStorage.setItem("chronoverse.account", JSON.stringify({ token: "current", phase: "bootstrap-eligible" }))
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ email: "first@example.test" })))
+    const coordinator = await import("./account-coordination")
+    const dispose = coordinator.enableAccountCoordination()
+    const { AccountBoundary } = await import("./account-boundary")
+    const page = render(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
+    try {
+        await screen.findByText("Protected dashboard")
+        localStorage.setItem("chronoverse.account", JSON.stringify({ token: "replacement", phase: "pending" }))
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent("storage", { key: "chronoverse.account" }))
+        })
+
+        expect(screen.queryByText("Protected dashboard")).toBeNull()
+        expect(screen.getByRole("link", { name: "Reconnect" }).getAttribute("href")).toBe("/login?reconnect=1")
+    } finally {
+        dispose()
+        await act(async () => page.unmount())
+        vi.unstubAllGlobals()
+    }
+})
+
 it("announces verification outside the busy region and restores focus on failure", async () => {
     vi.resetModules()
     localStorage.clear()

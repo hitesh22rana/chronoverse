@@ -47,11 +47,11 @@ export function AccountBoundary({ children }: { children: ReactNode }) {
 
     return (
         <>
-            <p role="status" className="sr-only">{view.state === "checking" ? "Verifying your account" : ""}</p>
+            <p role="status" className="sr-only">{view.state === "checking" ? (view.promptToken ? "Another tab is changing the account" : "Verifying your account") : ""}</p>
             {view.account ? (
                 <AccountQueries key={view.account.token} account={view.account}>{children}</AccountQueries>
             ) : view.state === "checking" ? (
-                <AccountLoading />
+                <AccountLoading promptToken={view.promptToken} />
             ) : (
                 <AccountStateScreen
                     state={view.state}
@@ -63,7 +63,9 @@ export function AccountBoundary({ children }: { children: ReactNode }) {
                     }}
                     onRetry={() => {
                         restoreFocus.current = true
-                        void bootstrapAccount(false, undefined, lifetime.current?.signal)
+                        // The recovery screen still holds the token the user already
+                        // confirmed; retry that account instead of prompting again.
+                        void bootstrapAccount(Boolean(view.promptToken), view.promptToken, lifetime.current?.signal)
                     }}
                 />
             )}
@@ -74,11 +76,11 @@ export function AccountBoundary({ children }: { children: ReactNode }) {
 // Account verification happens before any route content can mount, so a
 // route-shaped skeleton would show the wrong page. A small brand loader fills
 // that gap; once the account is verified the route renders its own skeleton.
-function AccountLoading() {
+function AccountLoading({ promptToken }: { promptToken?: string }) {
     return (
         <main
             className="relative flex min-h-svh flex-col items-center justify-center gap-7 overflow-hidden bg-background px-4 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200"
-            aria-busy="true"
+            aria-busy={promptToken ? undefined : true}
         >
             <div
                 aria-hidden="true"
@@ -97,6 +99,14 @@ function AccountLoading() {
                 color="#71717a"
             />
             <p aria-hidden="true" className="text-sm text-muted-foreground">Checking your account…</p>
+            {promptToken && (
+                <Button asChild variant="outline">
+                    <Link href="/login?reconnect=1">
+                        Reconnect
+                        <ArrowRight aria-hidden="true" />
+                    </Link>
+                </Button>
+            )}
         </main>
     )
 }

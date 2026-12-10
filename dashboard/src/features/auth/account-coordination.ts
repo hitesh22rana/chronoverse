@@ -111,7 +111,11 @@ function synchronize() {
             if (view.account?.token === record.token) return
             if (view.state === "checking" && (seen ?? record.token) === record.token && !sessionStorage.getItem(continueKey)) return
             promptContinue(record.token)
-        } else close(record.phase === "pending" ? "checking" : record.phase)
+        } else if (record.phase === "pending") {
+            // The writer may never settle this record; expose the token so the
+            // loader can offer a way out instead of spinning forever.
+            close("checking", record.token)
+        } else close(record.phase)
     } catch {
         close("unavailable")
     }

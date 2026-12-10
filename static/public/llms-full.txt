@@ -2421,7 +2421,7 @@ components:
     Conflict: {description: Idempotency key was already used with a different logical request}
     Unauthorized: {description: Missing or invalid session}
     ServiceUnavailable:
-      description: A required service is unavailable, either the session store or an upstream service behind an open circuit breaker. Retrying after it recovers is safe.
+      description: A required service is unavailable, either the session store or an upstream service behind an open circuit breaker. Retrying the same request after it recovers is safe; operations that require an `Idempotency-Key` must reuse it.
     NotFound: {description: Resource not found}
     PreconditionFailed: {description: Current workflow or job state does not allow the operation}
     TooManyRequests:

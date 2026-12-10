@@ -30,10 +30,10 @@ func packStateGen(state circuitState, generation uint64) uint64 {
 // upstream health, so they neither count toward opening the circuit nor
 // satisfy a half-open probe.
 type circuitBreaker struct {
-	stateGen  atomic.Uint64
-	openUntil atomic.Int64
-	epoch     time.Time
-	timeout   time.Duration
+	stateGen atomic.Uint64
+	openedAt atomic.Int64
+	epoch    time.Time
+	timeout  time.Duration
 
 	mu               sync.Mutex
 	errorThreshold   int
@@ -75,19 +75,23 @@ func (b *circuitBreaker) Run(work func() error, neutral func(error) bool) error 
 func (b *circuitBreaker) allow() uint64 {
 	sg := b.stateGen.Load()
 	if sg&stateMask == uint64(circuitOpen) {
-		return b.tryEnterOpen()
+		return b.tryEnterOpen(sg)
 	}
 	return sg
 }
 
-func (b *circuitBreaker) tryEnterOpen() uint64 {
-	if int64(time.Since(b.epoch)) < b.openUntil.Load() {
+func (b *circuitBreaker) tryEnterOpen(sg uint64) uint64 {
+	opened := b.openedAt.Load()
+	// Confirm stateGen still matches sg after loading openedAt so a caller cannot
+	// reject using a newer generation's timestamp before that generation's Open
+	// state is published. Comparing elapsed time avoids timeout addition overflow.
+	if b.stateGen.Load() == sg && int64(time.Since(b.epoch))-opened < int64(b.timeout) {
 		return breakerRejected
 	}
 
 	b.mu.Lock()
 	if b.state == circuitOpen {
-		if int64(time.Since(b.epoch)) < b.openUntil.Load() {
+		if int64(time.Since(b.epoch))-b.lastErrorNano < int64(b.timeout) {
 			b.mu.Unlock()
 			return breakerRejected
 		}
@@ -97,9 +101,9 @@ func (b *circuitBreaker) tryEnterOpen() uint64 {
 		b.successes = 0
 		b.stateGen.Store(packStateGen(circuitHalfOpen, b.generation))
 	}
-	sg := packStateGen(b.state, b.generation)
+	curSG := packStateGen(b.state, b.generation)
 	b.mu.Unlock()
-	return sg
+	return curSG
 }
 
 func (b *circuitBreaker) finish(sg uint64, err error, neutral func(error) bool) {
@@ -179,6 +183,6 @@ func (b *circuitBreaker) openAt(now int64) {
 	b.errors = 0
 	b.successes = 0
 	b.lastErrorNano = now
-	b.openUntil.Store(now + int64(b.timeout))
+	b.openedAt.Store(now)
 	b.stateGen.Store(packStateGen(circuitOpen, b.generation))
 }

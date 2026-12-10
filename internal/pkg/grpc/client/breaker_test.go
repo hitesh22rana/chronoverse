@@ -2,6 +2,7 @@ package client //nolint:testpackage // Tests the private breaker policy directly
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -144,5 +145,57 @@ func TestCircuitBreakerConcurrentTransitions(t *testing.T) {
 	}
 	if got := cb.GetState(); got != circuitClosed {
 		t.Fatalf("state after recovery = %v, want closed", got)
+	}
+}
+
+func TestCircuitBreakerMaxTimeoutDoesNotOverflow(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(1, 1, time.Duration(math.MaxInt64))
+	time.Sleep(time.Millisecond)
+
+	if err := cb.Run(func() error { return errors.New("trip") }, func(error) bool { return false }); err == nil {
+		t.Fatal("trip error = nil, want failure")
+	}
+	if got := cb.GetState(); got != circuitOpen {
+		t.Fatalf("state = %v, want open", got)
+	}
+
+	called := false
+	err := cb.Run(func() error {
+		called = true
+		return nil
+	}, func(error) bool { return false })
+	if called {
+		t.Fatal("work ran while circuit should remain open for max timeout")
+	}
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("error = %v, want Unavailable", err)
+	}
+	if got := cb.GetState(); got != circuitOpen {
+		t.Fatalf("state = %v, want open", got)
+	}
+}
+
+func TestCircuitBreakerDoesNotRejectWithNewerGenerationDeadline(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(1, 1, 20*time.Millisecond)
+	if err := cb.Run(func() error { return errors.New("trip") }, func(error) bool { return false }); err == nil {
+		t.Fatal("trip error = nil, want failure")
+	}
+	staleOpenSG := cb.stateGen.Load()
+
+	// Advance past the initial open timeout and enter half-open.
+	time.Sleep(25 * time.Millisecond)
+	if got := cb.allow(); got == breakerRejected || circuitState(got&stateMask) != circuitHalfOpen {
+		t.Fatalf("allow() = %v (state=%v), want half-open", got, circuitState(got&stateMask))
+	}
+
+	// Simulate another caller inside openAt publishing a fresh openedAt timestamp
+	// before publishing the new open stateGen. A stale caller with staleOpenSG
+	// must not reject with the unpublished generation's deadline while stateGen
+	// is still half-open.
+	cb.openedAt.Store(int64(time.Since(cb.epoch)))
+	if got := cb.tryEnterOpen(staleOpenSG); got == breakerRejected {
+		t.Fatal("tryEnterOpen rejected with stale open stateGen using newer openedAt")
 	}
 }

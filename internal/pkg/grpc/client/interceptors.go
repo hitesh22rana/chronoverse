@@ -12,51 +12,36 @@ import (
 
 func circuitBreakerUnaryInterceptor(cb *circuitBreaker) grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-		var rpcErr error
-
-		cbErr := cb.Run(func() error {
-			rpcErr = invoker(ctx, method, req, reply, cc, opts...)
-			return rpcErr
-		}, circuitNeutral)
-
-		// If breaker returned an error, prefer the RPC error if it exists.
-		if cbErr != nil {
-			if rpcErr != nil {
-				return rpcErr
-			}
+		sg := cb.allow()
+		if sg == breakerRejected {
 			return breakerOpenError()
 		}
 
-		return rpcErr
+		err := invoker(ctx, method, req, reply, cc, opts...)
+		cb.finish(sg, err, circuitNeutral)
+		return err
 	}
 }
 
 func circuitBreakerStreamInterceptor(cb *circuitBreaker) grpc.StreamClientInterceptor {
 	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
-		var stream grpc.ClientStream
-		var streamErr error
-		cbErr := cb.Run(func() error {
-			stream, streamErr = streamer(ctx, desc, cc, method, opts...)
-			return streamErr
-		}, circuitNeutral)
-
-		if cbErr != nil {
-			// Prefer the RPC error when counted; otherwise the breaker is open.
-			if streamErr != nil {
-				return stream, streamErr
-			}
-			return stream, breakerOpenError()
+		sg := cb.allow()
+		if sg == breakerRejected {
+			return nil, breakerOpenError()
 		}
 
-		// Uncounted RPC error; return as-is.
-		return stream, streamErr
+		stream, err := streamer(ctx, desc, cc, method, opts...)
+		cb.finish(sg, err, circuitNeutral)
+		return stream, err
 	}
 }
+
+var errBreakerOpen = status.Error(codes.Unavailable, "upstream circuit breaker is open")
 
 // breakerOpenError reports an open circuit as a retryable unavailability so
 // callers (and their HTTP mappings) do not treat it as an internal failure.
 func breakerOpenError() error {
-	return status.Error(codes.Unavailable, "upstream circuit breaker is open")
+	return errBreakerOpen
 }
 
 // circuitNeutral reports results that say nothing about upstream health:

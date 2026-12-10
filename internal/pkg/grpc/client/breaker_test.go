@@ -2,8 +2,12 @@ package client //nolint:testpackage // Tests the private breaker policy directly
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestCircuitBreakerExpiresStaleErrors(t *testing.T) {
@@ -91,5 +95,54 @@ func TestCircuitBreakerIgnoresResultsAfterAnotherCallerOpens(t *testing.T) {
 	cb.record(0, errors.New("late"))
 	if got := cb.GetState(); got != circuitOpen {
 		t.Fatalf("state = %v, want open", got)
+	}
+}
+
+func TestCircuitBreakerConcurrentTransitions(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(3, 2, time.Millisecond)
+	errFail := errors.New("upstream failure")
+	errNeutral := errors.New("neutral failure")
+	neutral := func(err error) bool { return errors.Is(err, errNeutral) }
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 200 {
+				var wantErr error
+				switch (id + i) % 10 {
+				case 0:
+					wantErr = errFail
+				case 1:
+					wantErr = errNeutral
+				}
+				err := cb.Run(func() error {
+					return wantErr
+				}, neutral)
+				if err != nil && !errors.Is(err, wantErr) && status.Code(err) != codes.Unavailable {
+					t.Errorf("unexpected Run error: %v", err)
+				}
+
+				switch state := cb.GetState(); state {
+				case circuitClosed, circuitOpen, circuitHalfOpen:
+				default:
+					t.Errorf("unexpected circuit state: %v", state)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// After the open timeout elapses, consecutive healthy calls recover to closed.
+	time.Sleep(5 * time.Millisecond)
+	for range 2 {
+		if err := cb.Run(func() error { return nil }, neutral); err != nil {
+			t.Fatalf("recovery run error = %v", err)
+		}
+	}
+	if got := cb.GetState(); got != circuitClosed {
+		t.Fatalf("state after recovery = %v, want closed", got)
 	}
 }

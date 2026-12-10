@@ -23,6 +23,7 @@ type circuitBreaker struct {
 	successThreshold int
 	timeout          time.Duration
 	state            circuitState
+	generation       uint64
 	errors           int
 	successes        int
 	lastError        time.Time
@@ -57,20 +58,33 @@ func (b *circuitBreaker) Run(work func() error, neutral func(error) bool) error 
 		b.errors = 0
 		b.successes = 0
 	}
+	state := b.state
+	generation := b.generation
 	b.mu.Unlock()
 
 	err := work()
 	if err != nil && neutral(err) {
 		return err
 	}
+	// A success admitted while closed cannot change the breaker, so the common
+	// path can skip the lock.
+	if err == nil && state == circuitClosed {
+		return err
+	}
 
-	b.record(err)
+	b.record(generation, err)
 	return err
 }
 
-func (b *circuitBreaker) record(err error) {
+func (b *circuitBreaker) record(generation uint64, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	// A result from before the circuit tripped says nothing about the new
+	// generation, even when it arrives during a half-open probe.
+	if generation != b.generation {
+		return
+	}
 
 	if err == nil {
 		if b.state == circuitHalfOpen {
@@ -107,6 +121,7 @@ func (b *circuitBreaker) record(err error) {
 
 func (b *circuitBreaker) open() {
 	b.state = circuitOpen
+	b.generation++
 	b.errors = 0
 	b.successes = 0
 	b.lastError = time.Now()

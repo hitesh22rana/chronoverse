@@ -110,6 +110,8 @@ function synchronize() {
         if (record.phase === "bootstrap-eligible") {
             if (view.account?.token === record.token) return
             if (view.state === "checking" && (seen ?? record.token) === record.token && !sessionStorage.getItem(continueKey)) return
+            // Keep the retry action for the account the user already confirmed.
+            if (view.state === "unavailable" && view.promptToken === record.token) return
             promptContinue(record.token)
         } else if (record.phase === "pending") {
             // The writer may never settle this record; expose the token so the
@@ -259,7 +261,9 @@ function bootstrapCandidate(expected: string | undefined, explicit: boolean, com
 
 export async function bootstrapAccount(explicit = false, commandToken?: string, signal?: AbortSignal) {
     enabled = true
-    let verificationToken: string | undefined
+    // A confirmed token survives a lock timeout before verification starts, so
+    // the error screen can retry it instead of asking the user to confirm again.
+    let verificationToken: string | undefined = commandToken
     try {
         prerequisites()
         const observed = readRecord()

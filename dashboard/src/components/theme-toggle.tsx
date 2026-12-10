@@ -64,6 +64,11 @@ export function ThemeToggle() {
 
         const startViewTransition = (document as ViewTransitionDocument).startViewTransition
         if (prefersReducedMotion() || typeof startViewTransition !== "function") {
+            // A reveal may already be running when motion is turned off; skip it
+            // and clear its marker so later transitions do not reuse the circle.
+            try { revealRef.current?.skipTransition() } catch { /* already finished */ }
+            revealRef.current = null
+            clearRevealOrigin()
             pendingTargetRef.current = null
             setTheme(next)
             return

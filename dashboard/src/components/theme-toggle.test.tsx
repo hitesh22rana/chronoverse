@@ -194,6 +194,25 @@ it("skips a finished transition even if the handle throws", async () => {
     expect(created).toHaveLength(2)
 })
 
+it("clears an active reveal when reduced motion turns on mid-transition", async () => {
+    const { created } = installViewTransition()
+    const user = userEvent.setup()
+    render(<ThemeToggle />)
+    const toggle = screen.getByRole("button", { name: "Switch to dark theme" })
+
+    await user.click(toggle)
+    expect(document.documentElement.dataset.themeTransition).toBe("true")
+
+    state.reducedMotion = true
+    await user.click(toggle)
+
+    expect(created).toHaveLength(1)
+    expect(created[0].skipped).toBe(true)
+    expect(state.setTheme).toHaveBeenLastCalledWith("light")
+    expect(document.documentElement.dataset.themeTransition).toBeUndefined()
+    expect(document.documentElement.style.getPropertyValue("--theme-reveal-radius")).toBe("")
+})
+
 it("stops an in-flight reveal on unmount", async () => {
     const { created } = installViewTransition({ skipThrows: true })
     const user = userEvent.setup()

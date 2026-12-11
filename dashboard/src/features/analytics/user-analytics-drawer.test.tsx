@@ -107,6 +107,8 @@ const pointerCaptureMembers = [
 const originalPointerCaptureDescriptors = pointerCaptureMembers.map((member) =>
     Object.getOwnPropertyDescriptor(Element.prototype, member)
 )
+const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")
+const originalClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")
 
 function installDomStubs() {
     if (!("ResizeObserver" in globalThis)) {
@@ -117,6 +119,19 @@ function installDomStubs() {
         }
         vi.stubGlobal("ResizeObserver", ResizeObserverStub)
     }
+    // Recharts 3.11 measures the content box from client sizes, not the rect.
+    Object.defineProperty(Element.prototype, "clientWidth", {
+        configurable: true,
+        get() {
+            return (this as Element).classList.contains("recharts-responsive-container") ? 800 : originalClientWidth?.get?.call(this) ?? 0
+        },
+    })
+    Object.defineProperty(Element.prototype, "clientHeight", {
+        configurable: true,
+        get() {
+            return (this as Element).classList.contains("recharts-responsive-container") ? 400 : originalClientHeight?.get?.call(this) ?? 0
+        },
+    })
     if (!Element.prototype.hasPointerCapture) {
         Element.prototype.hasPointerCapture = () => false
         Element.prototype.setPointerCapture = () => {}
@@ -143,6 +158,8 @@ function installDomStubs() {
 }
 
 function restoreDomStubs() {
+    if (originalClientWidth) Object.defineProperty(Element.prototype, "clientWidth", originalClientWidth)
+    if (originalClientHeight) Object.defineProperty(Element.prototype, "clientHeight", originalClientHeight)
     pointerCaptureMembers.forEach((member, index) => {
         const original = originalPointerCaptureDescriptors[index]
         if (original) {
@@ -199,8 +216,8 @@ it("reports the account totals once the drawer has them", async () => {
     expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m average runtime" })
     expect(metric("Generated logs")).toEqual({ value: "30", helper: "~3 logs per job" })
     expect(metric("Execution time")).toEqual({ value: "1h", helper: "Across 12 terminal jobs" })
-    // The single workflow kind in the payload is listed next to its job count.
-    expect(screen.getByText("Container")).toBeTruthy()
+    // The single workflow kind in the payload is labeled inside its slice.
+    expect(await screen.findByText("Container")).toBeTruthy()
 })
 
 it("shows a placeholder while the first analytics load is in flight", async () => {

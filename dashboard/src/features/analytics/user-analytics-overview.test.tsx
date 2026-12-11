@@ -4,7 +4,7 @@
  * recharts container is handed the box a browser would measure; nothing else
  * about the chart is stubbed.
  */
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { UserAnalyticsOverview } from "@/features/analytics/user-analytics-overview"
@@ -157,15 +157,74 @@ it("draws the workload mix with a total in the middle and a kind per slice", () 
     expect(total.getAttribute("y")).toBe(centreY)
     expect(caption.getAttribute("x")).toBe(centreX)
     expect(caption.getAttribute("y")).toBe(String(CHART_RECT.height / 2 + 22))
-    // The legend repeats every kind with its job count.
-    const kinds = Array.from(container.querySelectorAll(".truncate.text-sm")).map(
-        (row) => row.textContent,
+    // Each slice carries its kind and count inside the ring.
+    const sliceLabels = Array.from(container.querySelectorAll("[data-slice-label]")).map(
+        (node) => node.textContent,
     )
-    expect(kinds).toEqual(["Container", "Heartbeat"])
-    expect(Array.from(container.querySelectorAll(".font-mono:not([data-bar-value])")).map((row) => row.textContent)).toEqual([
-        "8",
-        "4",
+    expect(sliceLabels).toEqual(["Container", "Heartbeat"])
+})
+
+it("omits the inside label for a slice too small to fit it", () => {
+    const { container } = renderOverview({
+        ...analytics,
+        workflow_kinds: [
+            { ...analytics.workflow_kinds[0], total_jobs: 100 },
+            { ...analytics.workflow_kinds[1], total_jobs: 1 },
+        ],
+    })
+
+    const sliceLabels = Array.from(container.querySelectorAll("[data-slice-label]")).map(
+        (node) => node.textContent,
+    )
+    expect(sliceLabels).toEqual(["Container"])
+})
+
+it("animates the disc in on a visible document without a motion preference", async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true })
+    vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+    }))
+
+    const { container } = renderOverview(analytics)
+
+    expect(Array.from(container.querySelectorAll("[data-slice-label]")).map((node) => node.textContent)).toEqual([
+        "Container",
+        "Heartbeat",
     ])
+    await waitFor(
+        () => expect((container.querySelector("[data-bar-fill]") as HTMLElement).style.width).toBe("100%"),
+        { timeout: 3000 },
+    )
+    Reflect.deleteProperty(document, "visibilityState")
+})
+
+it("renders the disc without animating when reduced motion is preferred", () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true })
+    vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("(prefers-reduced-motion: reduce)"),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+    }))
+
+    const { container } = renderOverview(analytics)
+
+    expect(Array.from(container.querySelectorAll("[data-slice-label]")).map((node) => node.textContent)).toEqual([
+        "Container",
+        "Heartbeat",
+    ])
+    Reflect.deleteProperty(document, "visibilityState")
 })
 
 it("ranks the busiest workflows with names inside the bars", () => {

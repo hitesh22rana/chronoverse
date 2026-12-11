@@ -110,8 +110,14 @@ function synchronize() {
         if (record.phase === "bootstrap-eligible") {
             if (view.account?.token === record.token) return
             if (view.state === "checking" && (seen ?? record.token) === record.token && !sessionStorage.getItem(continueKey)) return
+            // Keep the retry action for the account the user already confirmed.
+            if (view.state === "unavailable" && view.promptToken === record.token) return
             promptContinue(record.token)
-        } else close(record.phase === "pending" ? "checking" : record.phase)
+        } else if (record.phase === "pending") {
+            // The writer may never settle this record; expose the token so the
+            // loader can offer a way out instead of spinning forever.
+            close("checking", record.token)
+        } else close(record.phase)
     } catch {
         close("unavailable")
     }
@@ -255,7 +261,9 @@ function bootstrapCandidate(expected: string | undefined, explicit: boolean, com
 
 export async function bootstrapAccount(explicit = false, commandToken?: string, signal?: AbortSignal) {
     enabled = true
-    let verificationToken: string | undefined
+    // A confirmed token survives a lock timeout before verification starts, so
+    // the error screen can retry it instead of asking the user to confirm again.
+    let verificationToken: string | undefined = commandToken
     try {
         prerequisites()
         const observed = readRecord()
@@ -313,6 +321,14 @@ function openAccount(user: User, token: string, resetCursor = false) {
 
 export function leaveAccountView() {
     if (view.account) close("checking")
+}
+
+// A protected request rejected the session. Retire the open account so polling
+// stops and the next render shows the signed-out recovery route.
+export function expireAccount(account: Account | undefined) {
+    if (!enabled || !account || view.account !== account) return
+    rejectedSession = account.token
+    close("signed-out")
 }
 
 export function accountIntentIsCurrent(expected: string | undefined) {
@@ -476,7 +492,14 @@ export async function accountCsrf(account: Account, signal?: AbortSignal | null)
     return locked(async () => {
         const record = recordUnderLock()
         requireAccount(account)
-        csrf = await requestCsrf(record!)
+        try {
+            csrf = await requestCsrf(record!)
+        } catch (error) {
+            // A rejected session must retire the account for direct callers too,
+            // not only requests that pass through the API client.
+            if ((error as { status?: number }).status === 401) expireAccount(account)
+            throw error
+        }
         requireAccount(account)
         return csrf
     }, signal ?? account.signal)

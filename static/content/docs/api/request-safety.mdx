@@ -8,7 +8,7 @@ Authenticated mutations require CSRF validation in addition to the session cooki
 
 ## Idempotency keys
 
-Registration, retry-prone workflow mutations, and manual scheduling commands require `Idempotency-Key`. The service stores the command result with the mutation so a retry returns the original outcome. The dashboard retains a registration key after a failed submission with unchanged credentials and rotates it only after success or when the credentials change.
+Registration, retry-prone workflow mutations, and manual scheduling commands require `Idempotency-Key`. The service stores the command result with the mutation so a retry returns the original outcome. Client keys are retained for 24 hours from completion; after that the same key may reserve a new occurrence instead of replaying. When a write's outcome is unknown — for example, a `503` after the upstream write committed but its response was lost — retry only within that window with the original key and no intervening write, or verify the current state first. The dashboard retains a registration key after a failed submission with unchanged credentials and rotates it only after success or when the credentials change.
 
 ## Key rules
 

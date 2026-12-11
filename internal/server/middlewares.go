@@ -181,7 +181,7 @@ func (s *Server) withVerifyCSRFMiddleware(next http.HandlerFunc) http.HandlerFun
 		sessionToken := sessionCookie.Value
 
 		if err := verifyCSRFToken(csrfToken, sessionToken, s.validationCfg.CSRFHMACSecret, s.validationCfg.CSRFExpiry); err != nil {
-			handleError(w, err, "failed to verify csrf token")
+			s.handleError(w, r, err, "failed to verify csrf token")
 			return
 		}
 
@@ -225,7 +225,19 @@ func (s *Server) withVerifySessionMiddleware(next http.HandlerFunc) http.Handler
 
 		var userID string
 		if _, err = s.rdb.Get(r.Context(), session, &userID); err != nil {
-			http.Error(w, "invalid auth token", http.StatusUnauthorized)
+			// A caller who went away mid-check is not a store outage: the store
+			// call fails with the request context error even when Redis is healthy.
+			if ctxErr := r.Context().Err(); ctxErr != nil {
+				s.handleError(w, r, status.FromContextError(ctxErr).Err(), "failed to verify session")
+				return
+			}
+			// A missing key is a real rejection; a store outage is retryable and
+			// must not retire a valid session.
+			if status.Code(err) == codes.NotFound {
+				http.Error(w, "invalid auth token", http.StatusUnauthorized)
+				return
+			}
+			s.handleError(w, r, status.Errorf(codes.Unavailable, "failed to verify session: %v", err), "session store unavailable")
 			return
 		}
 

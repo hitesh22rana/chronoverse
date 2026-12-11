@@ -140,6 +140,27 @@
   }
 }
 
+/* Only the toggle marks its transition with data-theme-transition; other root
+   transitions keep the default crossfade instead of replaying this circle. */
+:root[data-theme-transition]::view-transition-old(root),
+:root[data-theme-transition]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+:root[data-theme-transition]::view-transition-new(root) {
+  animation: theme-circle-reveal 520ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@keyframes theme-circle-reveal {
+  from {
+    clip-path: circle(0px at var(--theme-reveal-x) var(--theme-reveal-y));
+  }
+  to {
+    clip-path: circle(var(--theme-reveal-radius) at var(--theme-reveal-x) var(--theme-reveal-y));
+  }
+}
+
 /* The protected view also renders sheets and dialogs through body portals. */
 html[data-account-suspended] body:has([data-account-protected]),
 html[data-account-suspended]::view-transition {

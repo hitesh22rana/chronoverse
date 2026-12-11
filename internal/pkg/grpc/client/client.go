@@ -6,7 +6,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/eapache/go-resiliency/breaker"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/retry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -101,7 +100,7 @@ func NewClient(svcCfg *ServiceConfig, cbCfg *CircuitBreakerConfig, retryCfg *Ret
 		cbCfg = DefaultCircuitBreakerConfig()
 	}
 
-	cb := breaker.New(
+	cb := newCircuitBreaker(
 		cbCfg.ErrorThreshold,
 		cbCfg.SuccessThreshold,
 		cbCfg.Timeout,

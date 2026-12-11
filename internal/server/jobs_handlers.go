@@ -65,7 +65,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		handleError(w, err, "failed to list jobs")
+		s.handleError(w, r, err, "failed to list jobs")
 		return
 	}
 
@@ -102,7 +102,7 @@ func (s *Server) handleManualScheduleJob(w http.ResponseWriter, r *http.Request)
 		IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
-		handleError(w, err, "failed to schedule job")
+		s.handleError(w, r, err, "failed to schedule job")
 		return
 	}
 
@@ -136,7 +136,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		UserId:     userID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to get job")
+		s.handleError(w, r, err, "failed to get job")
 		return
 	}
 
@@ -177,7 +177,7 @@ func (s *Server) handleGetJobLogs(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		handleError(w, err, "failed to get job logs")
+		s.handleError(w, r, err, "failed to get job logs")
 		return
 	}
 
@@ -242,7 +242,7 @@ func (s *Server) handleSearchJobLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		handleError(w, err, "failed to get job logs")
+		s.handleError(w, r, err, "failed to get job logs")
 		return
 	}
 
@@ -268,8 +268,10 @@ func (s *Server) handleDownloadJobLogs(w http.ResponseWriter, r *http.Request) {
 
 	page, err := s.fetchJobLogsDownloadPage(r, &downloadReq, "")
 	if err != nil {
-		s.logStreamError(r.Context(), "failed to fetch first log download page", err)
-		handleError(w, err, "failed to fetch logs")
+		// Nothing has been written yet, so handleError supplies the error detail
+		// and status; the access log separately records the completed response.
+		// logStreamError stays for failures after the response has started.
+		s.handleError(w, r, err, "failed to fetch logs")
 		return
 	}
 
@@ -336,7 +338,7 @@ func (s *Server) ensureJobLogsDownloadReady(
 		UserId:     downloadReq.UserID,
 	})
 	if err != nil {
-		handleError(w, err, "failed to get job")
+		s.handleError(w, r, err, "failed to get job")
 		return false
 	}
 

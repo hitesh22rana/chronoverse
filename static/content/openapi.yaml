@@ -40,6 +40,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /auth/login:
     post:
       operationId: loginUser
@@ -57,6 +58,7 @@ paths:
         '401': {description: Invalid email or password}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /auth/logout:
     post:
       operationId: logoutUser
@@ -66,6 +68,7 @@ paths:
       responses:
         '204': {description: Session and CSRF cookies deleted}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /auth/validate:
     post:
@@ -76,6 +79,34 @@ paths:
       responses:
         '200': {description: Session and CSRF state are valid}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /auth/csrf:
+    get:
+      operationId: getCsrfToken
+      summary: Get a CSRF token
+      tags: [Authentication]
+      security: [{cookieSession: []}]
+      description: |
+        Returns the session's CSRF token, refreshing the token cookie when the presented one is invalid.
+        Requests to operations that declare the `csrfToken` scheme must send that cookie and the same
+        token in the `X-CSRF-Token` header; a missing cookie is rejected with `400`.
+      responses:
+        '200':
+          description: CSRF token for the session
+          headers:
+            Set-Cookie:
+              description: Refreshed CSRF token cookie when the presented token is missing or invalid.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  csrfToken: {type: string}
+                required: [csrfToken]
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /users:
     get:
@@ -90,6 +121,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/User'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     put:
       operationId: updateCurrentUser
@@ -110,6 +142,7 @@ paths:
       responses:
         '204': {description: User preferences updated}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /workflows:
@@ -137,6 +170,7 @@ paths:
                   workflows: {type: array, items: {$ref: '#/components/schemas/WorkflowListItem'}}
                   cursor: {type: string}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     post:
       operationId: createWorkflow
@@ -158,6 +192,7 @@ paths:
                 {$ref: '#/components/schemas/IdentifierResponse'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
@@ -173,6 +208,7 @@ paths:
           description: Workflow details
           content: {application/json: {schema: {$ref: '#/components/schemas/WorkflowDetail'}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     put:
@@ -187,6 +223,7 @@ paths:
       responses:
         '204': {description: Workflow updated}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
@@ -199,6 +236,7 @@ paths:
       responses:
         '204': {description: Workflow terminated}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     delete:
@@ -209,6 +247,7 @@ paths:
       responses:
         '204': {description: Terminated workflow deleted}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {description: 'Workflow not found, inaccessible, or concurrently reactivated during deletion'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
@@ -235,6 +274,7 @@ paths:
                   jobs: {type: array, items: {$ref: '#/components/schemas/JobListItem'}}
                   cursor: {type: string}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /workflows/{workflow_id}/jobs/schedule:
     post:
@@ -253,6 +293,7 @@ paths:
               schema:
                 {$ref: '#/components/schemas/IdentifierResponse'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
@@ -271,6 +312,7 @@ paths:
           description: Job details
           content: {application/json: {schema: {$ref: '#/components/schemas/JobDetail'}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /workflows/{workflow_id}/jobs/{job_id}/logs:
@@ -286,6 +328,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/LogPage'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '429': {$ref: '#/components/responses/RetainedLogResourceExhausted'}
   /workflows/{workflow_id}/jobs/{job_id}/logs/search:
@@ -304,6 +347,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/LogPage'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '429': {$ref: '#/components/responses/RetainedLogResourceExhausted'}
   /workflows/{workflow_id}/jobs/{job_id}/logs/raw:
@@ -372,6 +416,7 @@ paths:
           description: "Server-Sent Events stream. Errors after headers are written use event:error frames with a generic message."
           content: {text/event-stream: {schema: {type: string}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /notifications:
     get:
@@ -385,6 +430,7 @@ paths:
           description: Paginated notifications
           content: {application/json: {schema: {$ref: '#/components/schemas/NotificationPage'}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     put:
       operationId: markNotificationsRead
@@ -402,6 +448,7 @@ paths:
       responses:
         '204': {description: Notifications marked read}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {description: One or more notifications do not exist or do not belong to the authenticated user; no notifications are changed}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
@@ -416,6 +463,7 @@ paths:
           description: Aggregate totals for the authenticated user
           content: {application/json: {schema: {$ref: '#/components/schemas/UserAnalytics'}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '504': {$ref: '#/components/responses/AnalyticsTimeout'}
   /analytics/{workflow_id}:
@@ -430,6 +478,7 @@ paths:
           description: Aggregate totals for one workflow
           content: {application/json: {schema: {$ref: '#/components/schemas/WorkflowAnalytics'}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '504': {$ref: '#/components/responses/AnalyticsTimeout'}
 components:
@@ -443,7 +492,7 @@ components:
       type: apiKey
       in: cookie
       name: csrf
-      description: CSRF cookie issued with the session and required for state-changing requests.
+      description: CSRF cookie issued with the session. Operations that declare this scheme must send the same value in the `X-CSRF-Token` header; a missing cookie is rejected with `400`.
   parameters:
     WorkflowId: {name: workflow_id, in: path, required: true, schema: {type: string, format: uuid}}
     JobId: {name: job_id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -452,7 +501,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Valid UTF-8 containing 1-255 bytes after trimming only outer ASCII spaces (U+0020), with no Unicode control characters. Reuse a key only for retries of the exact same logical request.
+      description: Valid UTF-8 containing 1-255 bytes after trimming only outer ASCII spaces (U+0020), with no Unicode control characters. Reuse a key only for retries of the exact same logical request. Client keys are retained for 24 hours from completion; after that the same key may reserve a new occurrence instead of replaying.
       schema:
         type: string
         minLength: 1
@@ -464,6 +513,8 @@ components:
     BadRequest: {description: Invalid input or missing required idempotency key}
     Conflict: {description: Idempotency key was already used with a different logical request}
     Unauthorized: {description: Missing or invalid session}
+    ServiceUnavailable:
+      description: A required service is unavailable, either the session store or an upstream service. The failure may occur before the request is executed or after an upstream write committed but its response was lost, so a write's outcome can be unknown. For operations that require an `Idempotency-Key`, reuse the original key for the exact same logical request; that retry is replay-protected only within the key's retention window (24 hours from completion for client keys) and when no intervening write touched the same resource. Outside that window, or for operations without replay protection, verify the current state before retrying, since an intervening update may have changed the resource (for example, reactivating a workflow you meant to terminate) and an expired key may reserve a new occurrence instead of replaying.
     NotFound: {description: Resource not found}
     PreconditionFailed: {description: Current workflow or job state does not allow the operation}
     TooManyRequests:

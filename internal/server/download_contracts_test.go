@@ -94,9 +94,10 @@ func TestDownloadAuthorizesPageOneBeforeSuccess(t *testing.T) {
 	require.Equal(t, []string{""}, client.cursors)
 	logs := entries.All()
 	require.Len(t, logs, 1)
-	require.Equal(t, "failed to fetch first log download page", logs[0].Message)
+	require.Equal(t, "request failed", logs[0].Message)
 	require.Equal(t, span.TraceID().String(), logs[0].ContextMap()["trace_id"])
 	require.Contains(t, logs[0].ContextMap()["error"], "private backend failure")
+	require.Equal(t, int64(http.StatusServiceUnavailable), logs[0].ContextMap()["status"])
 }
 
 func TestDownloadLaterPageFailureHasNoCompletionAndKeepsTrace(t *testing.T) {

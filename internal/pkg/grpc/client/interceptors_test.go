@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eapache/go-resiliency/breaker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -33,8 +32,8 @@ func TestIsCircuitBreakerError(t *testing.T) {
 	tests = append(tests,
 		testCase{"success", nil, false},
 		testCase{"ordinary", errors.New("ordinary failure"), false},
-		testCase{"canceled", context.Canceled, true},
-		testCase{"wrapped canceled", fmt.Errorf("call: %w", context.Canceled), true},
+		testCase{"canceled", context.Canceled, false},
+		testCase{"wrapped canceled", fmt.Errorf("call: %w", context.Canceled), false},
 		testCase{"deadline", context.DeadlineExceeded, true},
 		testCase{"wrapped deadline", fmt.Errorf("call: %w", context.DeadlineExceeded), true},
 		testCase{"network timeout", timeoutError{true}, true},
@@ -43,7 +42,7 @@ func TestIsCircuitBreakerError(t *testing.T) {
 		testCase{"wrapped network non-timeout", &net.OpError{Op: "dial", Net: "tcp", Err: timeoutError{false}}, false},
 	)
 	counted := map[codes.Code]bool{
-		codes.Canceled: true, codes.DeadlineExceeded: true, codes.ResourceExhausted: true,
+		codes.DeadlineExceeded: true, codes.ResourceExhausted: true,
 		codes.Aborted: true, codes.Unimplemented: true, codes.Internal: true,
 		codes.Unavailable: true, codes.DataLoss: true,
 	}
@@ -78,13 +77,13 @@ func TestCircuitBreakerInterceptors(t *testing.T) {
 				{"application error", status.Error(codes.InvalidArgument, "invalid request"), false},
 				{"ordinary error", errors.New("application failure"), false},
 				{"server error", status.Error(codes.Unavailable, "server unavailable"), true},
-				{"cancellation", context.Canceled, true},
+				{"cancellation", context.Canceled, false},
 				{"deadline", context.DeadlineExceeded, true},
 				{"network timeout", fmt.Errorf("dial: %w", timeoutError{true}), true},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
 					t.Parallel()
-					cb := breaker.New(1, 1, time.Hour)
+					cb := newCircuitBreaker(1, 1, time.Hour)
 					returnedStream := &interceptorTestStream{}
 					calls := 0
 					invoke := interceptorInvocation(t, kind, cb, returnedStream, tt.err, &calls)
@@ -100,7 +99,7 @@ func TestCircuitBreakerInterceptors(t *testing.T) {
 					}
 					stream, err = invoke()
 					if tt.counted {
-						if !sameError(err, breaker.ErrBreakerOpen) || stream != nil || calls != 1 {
+						if status.Code(err) != codes.Unavailable || stream != nil || calls != 1 {
 							t.Fatalf("open breaker: stream=%v error=%v calls=%d", stream, err, calls)
 						}
 					} else {
@@ -124,7 +123,7 @@ func sameError(got, want error) bool {
 func interceptorInvocation(
 	t *testing.T,
 	kind string,
-	cb *breaker.Breaker,
+	cb *circuitBreaker,
 	stream grpc.ClientStream,
 	rpcErr error,
 	calls *int,
@@ -159,6 +158,52 @@ func interceptorInvocation(
 	interceptor := circuitBreakerStreamInterceptor(cb)
 	return func() (grpc.ClientStream, error) {
 		return interceptor(ctx, desc, conn, "/service/method", streamer, options...)
+	}
+}
+
+func TestCircuitBreakerKeepsCanceledProbesNeutral(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"unary", "stream"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			cb := newCircuitBreaker(1, 2, time.Millisecond)
+			stream := &interceptorTestStream{}
+			calls := 0
+
+			fail := interceptorInvocation(t, kind, cb, stream, status.Error(codes.Unavailable, "down"), &calls)
+			if _, err := fail(); status.Code(err) != codes.Unavailable {
+				t.Fatalf("trip error = %v, want unavailable", err)
+			}
+			if got := cb.GetState(); got != circuitOpen {
+				t.Fatalf("state = %v, want open", got)
+			}
+
+			// Let the open timeout elapse and record one real half-open success.
+			time.Sleep(5 * time.Millisecond)
+			succeed := interceptorInvocation(t, kind, cb, stream, nil, &calls)
+			if _, err := succeed(); err != nil {
+				t.Fatalf("probe error = %v", err)
+			}
+
+			// Cancellations are not health evidence and must not satisfy the
+			// remaining success needed to close the circuit.
+			canceled := interceptorInvocation(t, kind, cb, stream, context.Canceled, &calls)
+			for range 2 {
+				if _, err := canceled(); !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled error = %v", err)
+				}
+			}
+			if got := cb.GetState(); got != circuitHalfOpen {
+				t.Fatalf("state after canceled probes = %v, want half-open", got)
+			}
+
+			if _, err := succeed(); err != nil {
+				t.Fatalf("second probe error = %v", err)
+			}
+			if got := cb.GetState(); got != circuitClosed {
+				t.Fatalf("state after two successes = %v, want closed", got)
+			}
+		})
 	}
 }
 

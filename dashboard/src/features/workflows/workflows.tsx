@@ -2,6 +2,7 @@
 
 import {
     useEffect,
+    useRef,
     useState,
     useTransition,
 } from "react"
@@ -14,6 +15,9 @@ import {
     X,
     Loader2,
 } from "lucide-react"
+
+import gsap from "gsap"
+import { useGSAP } from "@gsap/react"
 
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -48,6 +52,9 @@ import { useWorkflows } from "@/features/workflows/use-workflows"
 import type { Workflow } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
+import { prefersReducedMotion } from "@/lib/motion"
+
+gsap.registerPlugin(useGSAP)
 
 /** Debounce search typing. */
 const searchDebounceDelay = 500
@@ -522,6 +529,40 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
     )
 }
 
+function WorkflowGrid({ workflows }: { workflows: Workflow[] }) {
+    const gridRef = useRef<HTMLDivElement>(null)
+    // Polling refetches keep the same ids; only a new page or filter should
+    // replay the entrance, not every background refresh.
+    const workflowKey = workflows.map((workflow) => workflow.id).join(",")
+
+    useGSAP(() => {
+        const cards = gridRef.current?.children
+        if (!cards?.length || prefersReducedMotion()) return
+
+        gsap.fromTo(
+            cards,
+            { y: 10, opacity: 0 },
+            {
+                y: 0,
+                opacity: 1,
+                duration: 0.5,
+                stagger: 0.05,
+                ease: "power2.out",
+                overwrite: true,
+                clearProps: "transform,opacity",
+            },
+        )
+    }, { dependencies: [workflowKey], scope: gridRef, revertOnUpdate: true })
+
+    return (
+        <div ref={gridRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {workflows.map((workflow: Workflow) => (
+                <WorkflowCard key={workflow.id} workflow={workflow} />
+            ))}
+        </div>
+    )
+}
+
 function renderWorkflowListResults(model: Parameters<typeof renderWorkflowsView>[0]) {
     const { activeFiltersCount, isLoading, workflows, searchQuery } = model
     return (
@@ -542,11 +583,7 @@ function renderWorkflowListResults(model: Parameters<typeof renderWorkflowsView>
                     }
                 />
             ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {workflows.map((workflow: Workflow) => (
-                        <WorkflowCard key={workflow.id} workflow={workflow} />
-                    ))}
-                </div>
+                <WorkflowGrid workflows={workflows} />
             )}
         </div>
     )

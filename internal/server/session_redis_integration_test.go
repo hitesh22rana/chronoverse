@@ -506,3 +506,34 @@ func TestIntegrationVerifySessionMiddlewareReportsStoreOutage(t *testing.T) {
 		t.Fatal("next handler ran for an unavailable session store")
 	}
 }
+
+// TestIntegrationVerifySessionMiddlewarePreservesCallerCancellation proves a
+// request canceled while the store call is in flight is not reported as a
+// session-store outage, even though the store itself is healthy.
+func TestIntegrationVerifySessionMiddlewarePreservesCallerCancellation(t *testing.T) {
+	ctx := t.Context()
+	store := newSessionRedisStore(ctx, t)
+
+	s := &Server{auth: newAcceptingAuth(t), crypto: newTestCrypto(t), rdb: store, logger: zap.NewNop()}
+	session := mintSession(ctx, t, store, s)
+	nextCalled := false
+	handler := s.withVerifySessionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		nextCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	reqCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/notifications", http.NoBody).WithContext(reqCtx)
+	req.AddCookie(secureTestCookie(sessionCookieName, session))
+
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusRequestTimeout {
+		t.Fatalf("status = %d, want %d (body %q)", res.Code, http.StatusRequestTimeout, res.Body.String())
+	}
+	if nextCalled {
+		t.Fatal("next handler ran for a canceled request")
+	}
+}

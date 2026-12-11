@@ -225,6 +225,12 @@ func (s *Server) withVerifySessionMiddleware(next http.HandlerFunc) http.Handler
 
 		var userID string
 		if _, err = s.rdb.Get(r.Context(), session, &userID); err != nil {
+			// A caller who went away mid-check is not a store outage: the store
+			// call fails with the request context error even when Redis is healthy.
+			if ctxErr := r.Context().Err(); ctxErr != nil {
+				s.handleError(w, r, status.FromContextError(ctxErr).Err(), "failed to verify session")
+				return
+			}
 			// A missing key is a real rejection; a store outage is retryable and
 			// must not retire a valid session.
 			if status.Code(err) == codes.NotFound {

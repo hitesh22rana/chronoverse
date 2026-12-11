@@ -268,7 +268,8 @@ func (s *Server) handleDownloadJobLogs(w http.ResponseWriter, r *http.Request) {
 
 	page, err := s.fetchJobLogsDownloadPage(r, &downloadReq, "")
 	if err != nil {
-		// Nothing has been written yet, so handleError is the only diagnostic;
+		// Nothing has been written yet, so handleError supplies the error detail
+		// and status; the access log separately records the completed response.
 		// logStreamError stays for failures after the response has started.
 		s.handleError(w, r, err, "failed to fetch logs")
 		return

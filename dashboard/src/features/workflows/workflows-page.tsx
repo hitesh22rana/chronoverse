@@ -46,7 +46,7 @@ export default function WorkflowsPage() {
                         className="w-full md:w-auto cursor-pointer"
                         onClick={() => setShowCreateDialog(true)}
                     >
-                        <PlusCircle className="mr-2 h-4 w-4" />
+                        <PlusCircle className="h-4 w-4" />
                         Create workflow
                     </Button>
                 </div>

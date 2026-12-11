@@ -1504,7 +1504,7 @@ Expected no-log cases:
 
 - `HEARTBEAT` workflows do not produce logs.
 - Workflows with `log_retention=false` do not persist searchable/downloadable
-  logs.
+  logs; no log events are generated or counted in analytics for them.
 - Retained log read/search endpoints return `412 Precondition Failed` when
   retention is disabled; live SSE streams report the same condition as
   `event: error`.

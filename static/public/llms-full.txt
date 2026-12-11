@@ -428,6 +428,8 @@ When retention is enabled, deterministic log events are published to Kafka. The 
 
 Retained read, search, and download routes return `412 Precondition Failed` when the workflow does not support retained logs. If SSE headers have already been written, stream-open failures use an `event: error` frame instead of changing the HTTP status.
 
+For a `CONTAINER` workflow with retention disabled, no log events are generated at all — nothing is published live or to Kafka, nothing is counted in analytics, and execution runs without a log stream while the container runtime discards output at the source, like `HEARTBEAT`. Job execution history and job/duration analytics are unaffected.
+
 ## Ordering
 
 Paginated retained results are returned in descending sequence order: newest entries first, with older entries on later cursor pages.
@@ -1122,11 +1124,11 @@ The current product exposes notifications in the dashboard. The notifications se
 <doc title="Analytics" path="./docs/features/analytics/">
 # Analytics
 
-Chronoverse maintains user and workflow aggregates from workflow, job, and generated log events.
+Chronoverse maintains user and workflow aggregates from workflow, job, and retained log events.
 
 ## User aggregates
 
-`GET /analytics` returns lifetime totals across the authenticated user's workflows, including workflow count, terminal job count, generated log count, and total execution duration. It also returns workload totals grouped by workflow kind and up to 10 workflows ranked by terminal job count. The Top 10 limit is enforced by the analytics service, so response size does not grow with every workflow owned by the user.
+`GET /analytics` returns lifetime totals across the authenticated user's workflows, including workflow count, terminal job count, retained log count, and total execution duration. It also returns workload totals grouped by workflow kind and up to 10 workflows ranked by terminal job count. The Top 10 limit is enforced by the analytics service, so response size does not grow with every workflow owned by the user.
 
 The dashboard loads this overview only when the Analytics drawer opens. The result remains fresh for five minutes and is not polled from the landing page. The overview presents the lifetime counters, workload mix, and most active workflows without querying raw job-log storage.
 
@@ -1134,9 +1136,9 @@ If no ranked workflows are available, the dashboard explains that activity will 
 
 ## Workflow aggregates
 
-`GET /analytics/{workflow_id}` returns job count, generated log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
+`GET /analytics/{workflow_id}` returns job count, retained log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
 
-Analytics are historical counters. Generated log events are counted whether or not their workflow retains log bodies. Disabling log retention prevents new entries from being stored in ClickHouse and indexed in Meilisearch; it does not stop the generated-log counter or erase previously aggregated history. The dashboard therefore labels the metric as generated logs and separately explains when new logs are not retained.
+Analytics are historical counters. Only retained log events are counted. Workflows with log retention disabled behave like `HEARTBEAT` workflows: no log events are generated, counted, or stored in ClickHouse and Meilisearch, while job counts and execution durations still accumulate. Previously aggregated history is not erased. The dashboard therefore labels the metric as generated logs and separately explains when logs are not generated.
 
 ## Request timeout
 
@@ -2599,7 +2601,7 @@ components:
       properties:
         total_workflows: {type: integer, minimum: 0}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Generated log events observed across the user's workflows regardless of retention}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded across the user's workflows; zero for retention-disabled workflows}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
         workflow_kinds: {type: array, items: {$ref: '#/components/schemas/WorkflowKindAnalytics'}}
         top_workflows: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/WorkflowAnalyticsSummary'}}
@@ -2610,7 +2612,7 @@ components:
         kind: {type: string}
         total_workflows: {type: integer, minimum: 0}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Generated log events observed for this workflow kind regardless of retention}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for this workflow kind; zero for retention-disabled workflows}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
     WorkflowAnalyticsSummary:
       type: object
@@ -2620,7 +2622,7 @@ components:
         workflow_name: {type: string, description: Current workflow name or Deleted workflow when only durable history remains}
         kind: {type: string}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Generated log events observed for the workflow regardless of retention}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; zero when retention is disabled}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
     WorkflowAnalytics:
       type: object
@@ -2629,7 +2631,7 @@ components:
         workflow_id: {type: string, format: uuid}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Generated log events observed for the workflow regardless of retention}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; zero when retention is disabled}
 ```
 </doc>
 

@@ -488,7 +488,8 @@ Returns workflow aggregate totals:
 - `total_jobs`
 - `total_joblogs`
 
-These counters are lifetime aggregates. `total_joblogs` counts generated log
-events independently of whether their workflow retains log bodies. Disabling
-log retention prevents new entries from being stored and searched; it does not
-stop the generated-log counter or erase previously aggregated history.
+These counters are lifetime aggregates. `total_joblogs` counts retained log
+events only. Workflows with log retention disabled behave like `HEARTBEAT`
+workflows: no log events are generated, counted, or stored, while job counts
+and execution durations still accumulate. Previously aggregated history is
+not erased.

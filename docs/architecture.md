@@ -166,6 +166,8 @@ workers are deployed together on the user's Kubernetes infrastructure.
 - `CONTAINER` workflows can retain stdout/stderr logs when `log_retention` is
   enabled.
 - `HEARTBEAT` workflows do not generate execution logs.
+- `CONTAINER` workflows with retention disabled likewise generate no log
+  events and record no log analytics; job execution analytics still apply.
 - Running jobs can stream live logs over Server-Sent Events.
 - Completed retained logs are read from ClickHouse and searched through
   Meilisearch.

@@ -24,10 +24,10 @@ func ClaimCommandID(processInstanceID, jobID string, dispatchAttempt int32) stri
 	return hex.EncodeToString(sum[:])
 }
 
-// JobCancelCommandID returns a permanent deterministic cancellation command ID.
-func JobCancelCommandID(jobID string) string {
+// JobCancelCommandID returns a deterministic cancellation command ID for a lifecycle action and generation.
+func JobCancelCommandID(jobID string, generation int64, reason string) string {
 	jobID = CanonicalUUIDText(jobID)
-	value := fmt.Sprintf("job.cancel\x00%s", jobID)
+	value := fmt.Sprintf("job.cancel\x00%s\x00%d\x00%s", jobID, generation, reason)
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }

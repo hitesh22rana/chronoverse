@@ -46,7 +46,7 @@ func (r *Repository) cancelJobs(
 		if workflow.GetTerminatedAt() != "" {
 			reason = terminalreason.WorkflowTerminated
 		}
-		cancelSnapshot, err := r.cancelJobRecord(parentCtx, job.GetId(), reason.String())
+		cancelSnapshot, err := r.cancelJobRecord(parentCtx, job.GetId(), reason.String(), workflow.GetGeneration())
 		if err != nil {
 			return nil, err
 		}
@@ -75,7 +75,7 @@ func (r *Repository) cancelJobs(
 }
 
 //nolint:nilnil // A stale/missing cancellation is an effect-idempotent no-op.
-func (r *Repository) cancelJobRecord(parentCtx context.Context, jobID, terminalReasonCode string) (*jobspb.CancelJobResponse, error) {
+func (r *Repository) cancelJobRecord(parentCtx context.Context, jobID, terminalReasonCode string, generation int64) (*jobspb.CancelJobResponse, error) {
 	ctx, err := r.withAuthorization(parentCtx)
 	if err != nil {
 		return nil, err
@@ -83,8 +83,9 @@ func (r *Repository) cancelJobRecord(parentCtx context.Context, jobID, terminalR
 
 	res, err := r.svc.Jobs.CancelJob(ctx, &jobspb.CancelJobRequest{
 		Id:                 jobID,
-		CommandId:          idempotency.JobCancelCommandID(jobID),
+		CommandId:          idempotency.JobCancelCommandID(jobID, generation, terminalReasonCode),
 		TerminalReasonCode: terminalReasonCode,
+		WorkflowGeneration: generation,
 	})
 	if err != nil {
 		if status.Code(err) == codes.FailedPrecondition || status.Code(err) == codes.NotFound {

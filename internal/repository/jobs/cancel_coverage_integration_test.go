@@ -53,7 +53,7 @@ func TestIntegrationCancelJobFaultsRollback(t *testing.T) {
 			}
 			remove := installCancelFault(ctx, t, pg, tc.table, tc.condition, tc.deferred)
 			commandID := "cancel-" + fixtureTag()
-			snapshot, err := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST")
+			snapshot, err := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST", 0)
 			if status.Code(err) != codes.Internal || !strings.Contains(err.Error(), tc.message) || !strings.Contains(err.Error(), "cancel coverage fault") || snapshot != nil {
 				t.Fatalf("cancel = %+v, %v; want Internal %q with injected cause", snapshot, err, tc.message)
 			}
@@ -68,7 +68,7 @@ func TestIntegrationCancelJobFaultsRollback(t *testing.T) {
 				t.Fatal("failed cancellation changed runtime capacity")
 			}
 			remove()
-			if _, err := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST"); err != nil {
+			if _, err := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST", 0); err != nil {
 				t.Fatalf("retry after removing fault: %v", err)
 			}
 			if got := readTerminalJobState(ctx, t, pg, jobID); got.Status != "CANCELED" || !got.CompletedAt.Valid {
@@ -136,7 +136,7 @@ func TestIntegrationCancelJobRejectsMalformedReplay(t *testing.T) {
 	repo := newTestRepository(t)
 	fixture := seedClaimedJob(ctx, t, pg, repo)
 	commandID := "cancel-corrupt-" + fixtureTag()
-	if _, err := repo.CancelJob(ctx, fixture.JobID, commandID, "OPERATOR_REQUEST"); err != nil {
+	if _, err := repo.CancelJob(ctx, fixture.JobID, commandID, "OPERATOR_REQUEST", 0); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	before := readTerminalJobState(ctx, t, pg, fixture.JobID)
@@ -151,7 +151,7 @@ func TestIntegrationCancelJobRejectsMalformedReplay(t *testing.T) {
 	`, commandidempotency.JobScope(fixture.JobID), commandidempotency.OperationJobCancel, commandID); err != nil {
 		t.Fatalf("corrupt replay: %v", err)
 	}
-	snapshot, err := repo.CancelJob(ctx, fixture.JobID, commandID, "OPERATOR_REQUEST")
+	snapshot, err := repo.CancelJob(ctx, fixture.JobID, commandID, "OPERATOR_REQUEST", 0)
 	if snapshot != nil || status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "failed to decode cancel replay") {
 		t.Fatalf("replay = %+v, %v", snapshot, err)
 	}
@@ -188,7 +188,7 @@ func TestIntegrationCancelJobCanceledCallerHasNoEffects(t *testing.T) {
 			}
 			cancel()
 			commandID := "cancel-context-" + fixtureTag()
-			snapshot, err := repo.CancelJob(caller, jobID, commandID, "OPERATOR_REQUEST")
+			snapshot, err := repo.CancelJob(caller, jobID, commandID, "OPERATOR_REQUEST", 0)
 			if snapshot != nil || status.Code(err) != tc.code {
 				t.Fatalf("cancel = %+v, %v; want %v", snapshot, err, tc.code)
 			}

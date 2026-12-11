@@ -260,6 +260,7 @@ type CancelJobRequest struct {
 	Id                 string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	CommandId          string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
 	TerminalReasonCode string                 `protobuf:"bytes,3,opt,name=terminal_reason_code,json=terminalReasonCode,proto3" json:"terminal_reason_code,omitempty"`
+	WorkflowGeneration int64                  `protobuf:"varint,4,opt,name=workflow_generation,json=workflowGeneration,proto3" json:"workflow_generation,omitempty"` // Required for workflow update and termination cancellations.
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -313,6 +314,13 @@ func (x *CancelJobRequest) GetTerminalReasonCode() string {
 		return x.TerminalReasonCode
 	}
 	return ""
+}
+
+func (x *CancelJobRequest) GetWorkflowGeneration() int64 {
+	if x != nil {
+		return x.WorkflowGeneration
+	}
+	return 0
 }
 
 // CancelJobResponse is the persisted pre-cancellation cleanup snapshot.
@@ -3838,12 +3846,13 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"\x0fidempotency_key\x18\x05 \x01(\tR\x0eidempotencyKey\x12/\n" +
 	"\x13workflow_generation\x18\x06 \x01(\x03R\x12workflowGeneration\"%\n" +
 	"\x13ScheduleJobResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"s\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xa4\x01\n" +
 	"\x10CancelJobRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tR\tcommandId\x120\n" +
-	"\x14terminal_reason_code\x18\x03 \x01(\tR\x12terminalReasonCode\"\xa4\x02\n" +
+	"\x14terminal_reason_code\x18\x03 \x01(\tR\x12terminalReasonCode\x12/\n" +
+	"\x13workflow_generation\x18\x04 \x01(\x03R\x12workflowGeneration\"\xa4\x02\n" +
 	"\x11CancelJobResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
 	"\x0fprevious_status\x18\x02 \x01(\tR\x0epreviousStatus\x12!\n" +

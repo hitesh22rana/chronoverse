@@ -200,7 +200,7 @@ func TestIntegrationCancelReplayCommitCancellationPreservesSnapshot(t *testing.T
 	pg := testkit.Postgres(t)
 	fixture := seedClaimedJob(t.Context(), t, pg, repo)
 	command := "cancel-commit-context-" + fixtureTag()
-	first, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST")
+	first, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestIntegrationCancelReplayCommitCancellationPreservesSnapshot(t *testing.T
 	if !exists {
 		t.Fatal("initial cancel command missing")
 	}
-	replay, err := repo.CancelJob(cancelAtCommitContext(t), fixture.JobID, command, "OPERATOR_REQUEST")
+	replay, err := repo.CancelJob(cancelAtCommitContext(t), fixture.JobID, command, "OPERATOR_REQUEST", 0)
 	if replay != nil || status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "failed to commit cancel replay") {
 		t.Fatalf("replay=%+v error=%v", replay, err)
 	}
@@ -221,7 +221,7 @@ func TestIntegrationCancelReplayCommitCancellationPreservesSnapshot(t *testing.T
 		t.Fatal("failed replay lost cancel command")
 	}
 	assertSameLedgerRow(t, ledgerAfter, ledgerBefore)
-	retry, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST")
+	retry, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST", 0)
 	if err != nil || !reflect.DeepEqual(retry, first) {
 		t.Fatalf("retry=%+v error=%v, want %+v", retry, err, first)
 	}

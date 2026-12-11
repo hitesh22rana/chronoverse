@@ -2657,7 +2657,7 @@ Scheduling, reads, status updates, lease claim and renewal, container attachment
 `workflow_generation`. A user JWT requesting `AUTOMATIC` receives `PermissionDenied`,
 even when the caller owns the workflow.
 
-`FailJob` requires a failure-family terminal reason code, while `CancelJob` and `CancelClaimedJob` require a cancellation-family code. Workers must use the dedicated terminal commands so failure kind, diagnostics, status, reason, and replay identity are recorded together. Job list and public detail responses expose only the normalized safe code and message, never the stored raw error.
+`FailJob` requires a failure-family terminal reason code, while `CancelJob` and `CancelClaimedJob` require a cancellation-family code. Workers must use the dedicated terminal commands so failure kind, diagnostics, status, reason, and replay identity are recorded together. Workflow-driven `CancelJob` requests must carry the positive lifecycle event generation. New commands with obsolete generation or mismatched termination state return `FailedPrecondition`; an accepted command can still replay its original cleanup snapshot. Operator and lease-bound cancellations use their existing authority. Job list and public detail responses expose only the normalized safe code and message, never the stored raw error.
 
 `SearchJobLogs` applies typo-tolerant matching to all of the first ten terms
 that Meilisearch identifies in `filters.message`. Terms after the tenth are

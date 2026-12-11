@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -18,12 +20,12 @@ func TestIntegrationCancelJobRefusesInvalidAndConflictingIdentity(t *testing.T) 
 	defer cancel()
 	pg := testkit.Postgres(t)
 	repo := newTestRepository(t)
-	if snapshot, err := repo.CancelJob(ctx, "invalid-id", "cancel-invalid", "OPERATOR_REQUEST"); snapshot != nil || status.Code(err) != codes.InvalidArgument {
+	if snapshot, err := repo.CancelJob(ctx, "invalid-id", "cancel-invalid", "OPERATOR_REQUEST", 0); snapshot != nil || status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("invalid identity = %+v, %v", snapshot, err)
 	}
 	fixture := seedClaimedJob(ctx, t, pg, repo)
 	commandID := "cancel-identity-" + fixtureTag()
-	if _, err := repo.CancelJob(ctx, fixture.JobID, commandID, "OPERATOR_REQUEST"); err != nil {
+	if _, err := repo.CancelJob(ctx, fixture.JobID, commandID, "OPERATOR_REQUEST", 0); err != nil {
 		t.Fatalf("initial cancellation: %v", err)
 	}
 	before := readTerminalJobState(ctx, t, pg, fixture.JobID)
@@ -31,7 +33,7 @@ func TestIntegrationCancelJobRefusesInvalidAndConflictingIdentity(t *testing.T) 
 	if !exists {
 		t.Fatal("initial cancellation did not persist its identity")
 	}
-	if snapshot, err := repo.CancelJob(ctx, fixture.JobID, commandID, "WORKFLOW_TERMINATED"); snapshot != nil || status.Code(err) != codes.AlreadyExists {
+	if snapshot, err := repo.CancelJob(ctx, fixture.JobID, commandID, "WORKFLOW_TERMINATED", 1); snapshot != nil || status.Code(err) != codes.AlreadyExists {
 		t.Fatalf("conflicting cancellation = %+v, %v", snapshot, err)
 	}
 	if after := readTerminalJobState(ctx, t, pg, fixture.JobID); *after != *before {
@@ -42,4 +44,52 @@ func TestIntegrationCancelJobRefusesInvalidAndConflictingIdentity(t *testing.T) 
 		t.Fatal("conflicting cancellation removed its original identity")
 	}
 	assertSameLedgerRow(t, after, ledger)
+}
+
+func TestIntegrationCancelJobFencesLifecycleAuthority(t *testing.T) {
+	ctx := t.Context()
+	repo := newTestRepository(t)
+	for _, trigger := range []string{"MANUAL", "AUTOMATIC"} {
+		t.Run(trigger, func(t *testing.T) {
+			owner, workflow := seedUserWorkflow(ctx, t, repo.pg)
+			old, err := repo.ScheduleJob(ctx, workflow, owner, time.Now().UTC().Format(time.RFC3339Nano), trigger, "old", 1)
+			require.NoError(t, err)
+			_, err = repo.pg.Exec(ctx, "UPDATE workflows SET terminated_at = clock_timestamp() WHERE id = $1", workflow)
+			require.NoError(t, err)
+			accepted, err := repo.CancelJob(ctx, old, "accepted", "WORKFLOW_TERMINATED", 1)
+			require.NoError(t, err)
+			require.Equal(t, "PENDING", accepted.PreviousStatus)
+
+			_, err = repo.pg.Exec(ctx, "UPDATE workflows SET generation = 2, terminated_at = NULL WHERE id = $1", workflow)
+			require.NoError(t, err)
+			fresh, err := repo.ScheduleJob(ctx, workflow, owner, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), trigger, "fresh", 2)
+			require.NoError(t, err)
+			replayed, err := repo.CancelJob(ctx, old, "accepted", "WORKFLOW_TERMINATED", 1)
+			require.NoError(t, err)
+			require.Equal(t, accepted, replayed)
+			_, err = repo.CancelJob(ctx, old, "accepted", "WORKFLOW_TERMINATED", 2)
+			require.Equal(t, codes.AlreadyExists, status.Code(err))
+
+			for _, stale := range []struct {
+				reason     string
+				generation int64
+				want       codes.Code
+			}{
+				{"WORKFLOW_UPDATED", 0, codes.InvalidArgument},
+				{"WORKFLOW_UPDATED", 1, codes.FailedPrecondition},
+				{"WORKFLOW_TERMINATED", 1, codes.FailedPrecondition},
+				{"WORKFLOW_TERMINATED", 2, codes.FailedPrecondition},
+			} {
+				snapshot, cancelErr := repo.CancelJob(ctx, fresh, "next", stale.reason, stale.generation)
+				require.Nil(t, snapshot)
+				require.Equal(t, stale.want, status.Code(cancelErr))
+			}
+			job, err := repo.GetJob(ctx, fresh, workflow, owner)
+			require.NoError(t, err)
+			require.Equal(t, "PENDING", job.JobStatus)
+			snapshot, err := repo.CancelJob(ctx, fresh, "next", "WORKFLOW_UPDATED", 2)
+			require.NoError(t, err)
+			require.Equal(t, "PENDING", snapshot.PreviousStatus)
+		})
+	}
 }

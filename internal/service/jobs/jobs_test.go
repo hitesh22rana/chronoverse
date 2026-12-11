@@ -226,11 +226,11 @@ func TestCancelJob(t *testing.T) {
 		{
 			name: "success",
 			request: &jobspb.CancelJobRequest{
-				Id: "job-1", CommandId: "cancel-command", TerminalReasonCode: terminalreason.WorkflowTerminated.String(),
+				Id: "job-1", CommandId: "cancel-command", TerminalReasonCode: terminalreason.WorkflowTerminated.String(), WorkflowGeneration: 3,
 			},
 			setup: func(repo *jobsmock.MockRepository) {
 				repo.EXPECT().CancelJob(
-					gomock.Any(), "job-1", "cancel-command", terminalreason.WorkflowTerminated.String(),
+					gomock.Any(), "job-1", "cancel-command", terminalreason.WorkflowTerminated.String(), int64(3),
 				).Return(&jobsmodel.CancelJobSnapshot{
 					ID:              "job-1",
 					PreviousStatus:  jobsmodel.JobStatusRunning.ToString(),
@@ -253,7 +253,7 @@ func TestCancelJob(t *testing.T) {
 		{
 			name: "missing job ID",
 			request: &jobspb.CancelJobRequest{
-				CommandId: "cancel-command", TerminalReasonCode: terminalreason.WorkflowTerminated.String(),
+				CommandId: "cancel-command", TerminalReasonCode: terminalreason.WorkflowTerminated.String(), WorkflowGeneration: 3,
 			},
 			setup:    func(*jobsmock.MockRepository) {},
 			wantCode: codes.InvalidArgument,
@@ -261,7 +261,7 @@ func TestCancelJob(t *testing.T) {
 		{
 			name: "missing command ID",
 			request: &jobspb.CancelJobRequest{
-				Id: "job-1", TerminalReasonCode: terminalreason.WorkflowTerminated.String(),
+				Id: "job-1", TerminalReasonCode: terminalreason.WorkflowTerminated.String(), WorkflowGeneration: 3,
 			},
 			setup:    func(*jobsmock.MockRepository) {},
 			wantCode: codes.InvalidArgument,
@@ -277,11 +277,11 @@ func TestCancelJob(t *testing.T) {
 		{
 			name: "repository failure",
 			request: &jobspb.CancelJobRequest{
-				Id: "job-1", CommandId: "cancel-command", TerminalReasonCode: terminalreason.WorkflowTerminated.String(),
+				Id: "job-1", CommandId: "cancel-command", TerminalReasonCode: terminalreason.WorkflowTerminated.String(), WorkflowGeneration: 3,
 			},
 			setup: func(repo *jobsmock.MockRepository) {
 				repo.EXPECT().CancelJob(
-					gomock.Any(), "job-1", "cancel-command", terminalreason.WorkflowTerminated.String(),
+					gomock.Any(), "job-1", "cancel-command", terminalreason.WorkflowTerminated.String(), int64(3),
 				).Return(nil, status.Error(codes.Internal, "cancel failed"))
 			},
 			wantCode: codes.Internal,

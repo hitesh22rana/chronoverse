@@ -251,7 +251,7 @@ func TestIntegrationMissingWorkflowStorageCannotMutateClaimOrSettlement(t *testi
 			return repo.ReleaseJobForRetry(t.Context(), req.JobID, req.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "runtime failed", uuid.NewString())
 		}},
 		{"cancel workflow job", func() error {
-			_, err := repo.CancelJob(t.Context(), req.JobID, uuid.NewString(), "WORKFLOW_TERMINATED")
+			_, err := repo.CancelJob(t.Context(), req.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
 			return err
 		}},
 	} {
@@ -316,7 +316,7 @@ func TestIntegrationCapacityFailureRollsBackTerminalSettlement(t *testing.T) {
 		{
 			"cancel command",
 			func(ctx context.Context, repo *Repository, job, _, command string) error {
-				_, err := repo.CancelJob(ctx, job, command, "WORKFLOW_TERMINATED")
+				_, err := repo.CancelJob(ctx, job, command, "OPERATOR_REQUEST", 0)
 				return err
 			},
 		},
@@ -427,7 +427,7 @@ func TestIntegrationContainerIdentityProducersAndConflicts(t *testing.T) {
 	}
 	command := uuid.NewString()
 	for range 2 {
-		canceled, err := repo.CancelJob(ctx, first.JobID, command, "WORKFLOW_TERMINATED")
+		canceled, err := repo.CancelJob(ctx, first.JobID, command, "OPERATOR_REQUEST", 0)
 		if err != nil {
 			t.Fatal(err)
 		}

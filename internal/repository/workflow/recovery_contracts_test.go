@@ -412,7 +412,7 @@ func TestCancellationAuthorizationAndListFailuresDoNotMutateJobs(t *testing.T) {
 	repo := &Repository{
 		auth: testAuth{issueToken: func(context.Context, string) (string, error) { return "", failure }},
 	}
-	if _, err := repo.cancelJobRecord(t.Context(), "job", "WORKFLOW_UPDATED"); !errors.Is(err, failure) {
+	if _, err := repo.cancelJobRecord(t.Context(), "job", "WORKFLOW_UPDATED", 1); !errors.Is(err, failure) {
 		t.Fatalf("direct cancellation auth error=%v", err)
 	}
 }

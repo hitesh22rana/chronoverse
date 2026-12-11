@@ -24,6 +24,7 @@ message CancelJobRequest {
   string id                   = 1;
   string command_id           = 2;
   string terminal_reason_code = 3;
+  int64 workflow_generation = 4; // Required for workflow update and termination cancellations.
 }
 
 // CancelJobResponse is the persisted pre-cancellation cleanup snapshot.

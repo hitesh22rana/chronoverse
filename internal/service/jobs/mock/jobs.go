@@ -72,18 +72,18 @@ func (mr *MockRepositoryMockRecorder) CancelClaimedJob(ctx, jobID, leaseToken, t
 }
 
 // CancelJob mocks base method.
-func (m *MockRepository) CancelJob(ctx context.Context, jobID, commandID, terminalReasonCode string) (*jobs.CancelJobSnapshot, error) {
+func (m *MockRepository) CancelJob(ctx context.Context, jobID, commandID, terminalReasonCode string, workflowGeneration int64) (*jobs.CancelJobSnapshot, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CancelJob", ctx, jobID, commandID, terminalReasonCode)
+	ret := m.ctrl.Call(m, "CancelJob", ctx, jobID, commandID, terminalReasonCode, workflowGeneration)
 	ret0, _ := ret[0].(*jobs.CancelJobSnapshot)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // CancelJob indicates an expected call of CancelJob.
-func (mr *MockRepositoryMockRecorder) CancelJob(ctx, jobID, commandID, terminalReasonCode any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) CancelJob(ctx, jobID, commandID, terminalReasonCode, workflowGeneration any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelJob", reflect.TypeOf((*MockRepository)(nil).CancelJob), ctx, jobID, commandID, terminalReasonCode)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelJob", reflect.TypeOf((*MockRepository)(nil).CancelJob), ctx, jobID, commandID, terminalReasonCode, workflowGeneration)
 }
 
 // ClaimJob mocks base method.

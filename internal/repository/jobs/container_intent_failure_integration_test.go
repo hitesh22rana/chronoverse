@@ -251,7 +251,7 @@ func TestIntegrationMissingWorkflowStorageCannotMutateClaimOrSettlement(t *testi
 			return repo.ReleaseJobForRetry(t.Context(), req.JobID, req.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "runtime failed", uuid.NewString())
 		}},
 		{"cancel workflow job", func() error {
-			_, err := repo.CancelJob(t.Context(), req.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
+			_, err := repo.CancelJob(t.Context(), req.JobID, uuid.NewString(), "WORKFLOW_TERMINATED", req.WorkflowGeneration)
 			return err
 		}},
 	} {
@@ -305,6 +305,18 @@ func TestIntegrationContainerIntentMissingAndUnknownOperationsFailClosed(t *test
 	}
 }
 
+func terminateFixtureWorkflow(ctx context.Context, repo *Repository, jobID string) (int64, error) {
+	var generation int64
+	err := repo.pg.QueryRow(ctx, `
+		UPDATE workflows AS w
+		SET terminated_at = COALESCE(w.terminated_at, clock_timestamp())
+		FROM jobs AS j
+		WHERE j.id = $1 AND w.id = j.workflow_id
+		RETURNING w.generation
+	`, jobID).Scan(&generation)
+	return generation, err
+}
+
 func TestIntegrationCapacityFailureRollsBackTerminalSettlement(t *testing.T) {
 	for _, operation := range []struct {
 		name   string
@@ -316,7 +328,11 @@ func TestIntegrationCapacityFailureRollsBackTerminalSettlement(t *testing.T) {
 		{
 			"cancel command",
 			func(ctx context.Context, repo *Repository, job, _, command string) error {
-				_, err := repo.CancelJob(ctx, job, command, "OPERATOR_REQUEST", 0)
+				generation, err := terminateFixtureWorkflow(ctx, repo, job)
+				if err != nil {
+					return err
+				}
+				_, err = repo.CancelJob(ctx, job, command, "WORKFLOW_TERMINATED", generation)
 				return err
 			},
 		},
@@ -425,9 +441,13 @@ func TestIntegrationContainerIdentityProducersAndConflicts(t *testing.T) {
 	if err != nil || untouched.Intent.ContainerID != "" {
 		t.Fatalf("failed observation changed identity: %+v %v", untouched, err)
 	}
+	generation, err := terminateFixtureWorkflow(ctx, repo, first.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	command := uuid.NewString()
 	for range 2 {
-		canceled, err := repo.CancelJob(ctx, first.JobID, command, "OPERATOR_REQUEST", 0)
+		canceled, err := repo.CancelJob(ctx, first.JobID, command, "WORKFLOW_TERMINATED", generation)
 		if err != nil {
 			t.Fatal(err)
 		}

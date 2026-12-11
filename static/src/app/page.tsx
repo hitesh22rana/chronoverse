@@ -275,16 +275,23 @@ export default function Home() {
           </div>
         </section>
 
-        <div className="marquee" aria-hidden="true">
-          <div className="marquee-track">
-            {[0, 1].map((copy) => (
-              <span key={copy} className="marquee-group">
-                {marqueeWords.map((word, index) => (
-                  <span key={word} className={index % 2 ? "marquee-word marquee-word-outline" : "marquee-word"}>{word}</span>
-                ))}
-              </span>
-            ))}
+        <div className="marquee">
+          <div className="marquee-viewport">
+            <div className="marquee-track" aria-hidden="true">
+              {[0, 1].map((copy) => (
+                <span key={copy} className="marquee-group">
+                  {marqueeWords.map((word, index) => (
+                    <span key={word} className={index % 2 ? "marquee-word marquee-word-outline" : "marquee-word"}>{word}</span>
+                  ))}
+                </span>
+              ))}
+            </div>
           </div>
+          <label className="marquee-toggle">
+            <input type="checkbox" className="marquee-toggle-input" aria-label="Pause or resume marquee" />
+            <span className="marquee-toggle-pause">Pause</span>
+            <span className="marquee-toggle-play">Play</span>
+          </label>
         </div>
 
         <section className="engineering-section" id="engineering">

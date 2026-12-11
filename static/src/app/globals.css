@@ -376,9 +376,18 @@ svg { flex: none; }
 .feature-icon { transition: background .35s cubic-bezier(.32, .72, 0, 1), color .35s cubic-bezier(.32, .72, 0, 1); }
 .capability-index { position: absolute; top: 1.1rem; right: 1.25rem; font-family: "SFMono-Regular", Consolas, monospace; font-size: .72rem; color: var(--muted-foreground); }
 
-.marquee { overflow: hidden; border-block: 1px solid var(--border); padding-block: 1.35rem; }
+.marquee { display: flex; align-items: center; border-block: 1px solid var(--border); padding-block: 1.35rem; }
+.marquee-viewport { flex: 1; min-width: 0; overflow: hidden; }
 .marquee-track { display: flex; width: max-content; animation: marquee-scroll 30s linear infinite; }
-.marquee:hover .marquee-track { animation-play-state: paused; }
+.marquee:hover .marquee-track,
+.marquee:has(.marquee-toggle-input:checked) .marquee-track { animation-play-state: paused; }
+.marquee-toggle { position: relative; flex: none; margin-inline: 1rem; border: 1px solid var(--border); border-radius: 999px; padding: .4rem .9rem; font-family: "SFMono-Regular", Consolas, monospace; font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted-foreground); cursor: pointer; transition: color .25s cubic-bezier(.32, .72, 0, 1), border-color .25s cubic-bezier(.32, .72, 0, 1); }
+.marquee-toggle:hover { color: var(--foreground); border-color: color-mix(in oklab, var(--primary) 50%, var(--border)); }
+.marquee-toggle:has(.marquee-toggle-input:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+.marquee-toggle-input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.marquee-toggle-play { display: none; }
+.marquee:has(.marquee-toggle-input:checked) .marquee-toggle-pause { display: none; }
+.marquee:has(.marquee-toggle-input:checked) .marquee-toggle-play { display: inline; }
 .marquee-group { display: flex; align-items: center; }
 .marquee-word { padding-inline: 1.6rem; font-size: clamp(2rem, 4.5vw, 3.4rem); font-weight: 700; line-height: 1; letter-spacing: -.05em; text-transform: uppercase; white-space: nowrap; }
 .marquee-word-outline { color: transparent; -webkit-text-stroke: 1px color-mix(in oklab, var(--foreground) 45%, transparent); }

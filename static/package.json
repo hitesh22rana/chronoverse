@@ -23,6 +23,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@gsap/react": "2.1.2",
     "@mdx-js/loader": "3.1.1",
     "@mdx-js/react": "3.1.1",
     "@next/mdx": "16.5.1",
@@ -33,6 +34,7 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "fuse.js": "7.5.0",
+    "gsap": "3.15.1",
     "lucide-react": "1.90.0",
     "next": "16.5.1",
     "next-themes": "0.4.6",

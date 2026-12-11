@@ -30,15 +30,27 @@ export function EmptyState({
             .fromTo("[data-empty-title]", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.out", clearProps: "opacity" }, 0.2)
             .fromTo("[data-empty-desc]", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.out", clearProps: "opacity" }, 0.3)
 
-        gsap.fromTo("[data-empty-icon]",
-            { boxShadow: "0 0 0 0 color-mix(in oklab, var(--primary) 0%, transparent)" },
-            { boxShadow: "0 0 0 10px color-mix(in oklab, var(--primary) 12%, transparent)", duration: 1.5, ease: "sine.inOut", yoyo: true, repeat: -1 })
-        gsap.fromTo("[data-empty-halo]",
-            { scale: 1 },
-            { scale: 1.1, duration: 2, ease: "sine.inOut", yoyo: true, repeat: -1 })
-        gsap.fromTo("[data-empty-blob]",
-            { borderRadius: "30% 70% 70% 30% / 30% 30% 70% 70%" },
-            { borderRadius: "70% 30% 30% 70% / 70% 70% 30% 30%", duration: 4, ease: "sine.inOut", yoyo: true, repeat: -1 })
+        const loops = [
+            gsap.fromTo("[data-empty-icon]",
+                { boxShadow: "0 0 0 0 color-mix(in oklab, var(--primary) 0%, transparent)" },
+                { boxShadow: "0 0 0 10px color-mix(in oklab, var(--primary) 12%, transparent)", duration: 1.5, ease: "sine.inOut", yoyo: true, repeat: -1 }),
+            gsap.fromTo("[data-empty-halo]",
+                { scale: 1 },
+                { scale: 1.1, duration: 2, ease: "sine.inOut", yoyo: true, repeat: -1 }),
+            gsap.fromTo("[data-empty-blob]",
+                { borderRadius: "30% 70% 70% 30% / 30% 30% 70% 70%" },
+                { borderRadius: "70% 30% 30% 70% / 70% 70% 30% 30%", duration: 4, ease: "sine.inOut", yoyo: true, repeat: -1 }),
+        ]
+
+        if (typeof window.matchMedia !== "function") return
+        const media = window.matchMedia("(prefers-reduced-motion: reduce)")
+        const stopOnReduce = (event: MediaQueryListEvent) => {
+            if (!event.matches) return
+            timeline.kill()
+            loops.forEach((loop) => loop.kill())
+        }
+        media.addEventListener("change", stopOnReduce)
+        return () => media.removeEventListener("change", stopOnReduce)
     }, { scope: scopeRef })
 
     return (

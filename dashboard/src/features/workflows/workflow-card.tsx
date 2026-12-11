@@ -39,7 +39,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
     return (
         <Link href={`/workflows/${workflow.id}`} prefetch={false} className="block h-full">
             <Card className={cn(
-                "h-full relative overflow-hidden transition-all duration-300 rounded-md",
+                "h-full relative overflow-hidden transition-all duration-300",
                 statusMeta.glowClass
             )}>
                 <div
@@ -127,7 +127,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
 
 export function WorkflowCardSkeleton() {
     return (
-        <Card className="h-full relative overflow-hidden rounded-md shadow-sm">
+        <Card className="h-full relative overflow-hidden">
             <CardHeader className="px-4">
                 <div className="flex flex-wrap gap-1.5 mb-2">
                     <Skeleton className="h-5 w-20 rounded-full" />

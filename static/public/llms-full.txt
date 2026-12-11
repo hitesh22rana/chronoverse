@@ -428,7 +428,7 @@ When retention is enabled, deterministic log events are published to Kafka. The 
 
 Retained read, search, and download routes return `412 Precondition Failed` when the workflow does not support retained logs. If SSE headers have already been written, stream-open failures use an `event: error` frame instead of changing the HTTP status.
 
-For a `CONTAINER` workflow with retention disabled, no log events are generated at all — nothing is published live or to Kafka, nothing is counted in analytics, and execution runs without a log stream while the container runtime discards output at the source, like `HEARTBEAT`. Job execution history and job/duration analytics are unaffected.
+For a `CONTAINER` workflow with retention disabled, no log events are generated at all: nothing is published live or to Kafka, nothing is counted in analytics, and execution runs without a log stream while the container runtime discards output at the source, like `HEARTBEAT`. Job execution history and job/duration analytics are unaffected.
 
 ## Ordering
 

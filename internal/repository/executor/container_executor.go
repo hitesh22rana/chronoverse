@@ -260,7 +260,6 @@ func (r *Repository) jobLogRecord(
 		TimeStamp:   log.Timestamp,
 		SequenceNum: log.SequenceNum,
 		Stream:      log.Stream,
-		Retention:   workflow.GetLogRetention(),
 	}
 
 	r.publishLiveJobLog(ctx, event)

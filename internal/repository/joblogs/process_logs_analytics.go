@@ -150,11 +150,6 @@ func collectLogAnalyticsEvents(batch []*queueData) []logAnalyticsEvent {
 		}
 
 		log := item.logEntry
-		if !log.Retention {
-			// logs_count is retained-only: non-retained lines arriving from
-			// older producers or backlog get no dedup row and no increment.
-			continue
-		}
 		eventKey := logAnalyticsEventKey(log)
 		if eventKey == "" {
 			continue

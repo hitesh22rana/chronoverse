@@ -97,25 +97,16 @@ func TestRetainedLogsFromBatch(t *testing.T) {
 				JobID:       "job-1",
 				Stream:      "stdout",
 				SequenceNum: 1,
-				Retention:   true,
 			},
 		},
 		{
 			logEntry: &jobsmodel.JobLogEvent{
-				EventKey:  "log-2",
-				Retention: true,
+				EventKey: "log-2",
 			},
 		},
 		{
 			logEntry: &jobsmodel.JobLogEvent{
-				EventKey:  "log-2",
-				Retention: true,
-			},
-		},
-		{
-			logEntry: &jobsmodel.JobLogEvent{
-				EventKey:  "log-3",
-				Retention: false,
+				EventKey: "log-2",
 			},
 		},
 		nil,

@@ -40,7 +40,7 @@ func batchContractRepository(t *testing.T) *Repository {
 	return &Repository{tp: otel.Tracer("joblogs-test"), pg: testkit.Postgres(t), ch: testkit.ClickHouse(t), ms: testkit.Meilisearch(t)}
 }
 
-func batchContractEvent(t *testing.T, repo *Repository, retention bool) *queueData {
+func batchContractEvent(t *testing.T, repo *Repository) *queueData {
 	t.Helper()
 	userID := testkit.SeedUser(t.Context(), t, repo.pg, "joblogs-"+uuid.NewString()+"@chronoverse.test")
 	workflowID := testkit.SeedWorkflow(t.Context(), t, repo.pg, userID, "joblogs-"+t.Name())
@@ -48,7 +48,7 @@ func batchContractEvent(t *testing.T, repo *Repository, retention bool) *queueDa
 	return &queueData{logEntry: &jobsmodel.JobLogEvent{
 		EventKey: idempotency.LogEventKey(jobID, "stdout", 1, 1), JobID: jobID, WorkflowID: workflowID, UserID: userID,
 		Stream: "stdout", SequenceNum: 1, Message: "batch contract " + t.Name(),
-		TimeStamp: time.Now().UTC().Truncate(time.Millisecond), Retention: retention,
+		TimeStamp: time.Now().UTC().Truncate(time.Millisecond),
 	}}
 }
 
@@ -135,44 +135,32 @@ func assertBatchStorage(t *testing.T, repo *Repository, item *queueData, want in
 	}
 }
 
-func TestIntegrationBatchRetentionAndReplay(t *testing.T) {
-	for _, retained := range []bool{false, true} {
-		t.Run(fmt.Sprintf("retained-%t", retained), func(t *testing.T) {
-			repo := batchContractRepository(t)
-			item := batchContractEvent(t, repo, retained)
-			duplicateLog := *item.logEntry
-			duplicate := &queueData{logEntry: &duplicateLog}
-			for attempt := range 2 {
-				got, err := repo.processLogsBatch(t.Context(), []*queueData{item, duplicate})
-				if err != nil || len(got) != 2 || got[0] != item || got[1] != duplicate {
-					t.Fatalf("attempt %d returned %v, %v", attempt, got, err)
-				}
-				expectedKey := fmt.Sprintf("log:%s:attempt:1:stdout:1", item.logEntry.JobID)
-				if item.logEntry.EventKey != expectedKey || duplicate.logEntry.EventKey != expectedKey {
-					t.Fatalf("event key = %q, want %q", item.logEntry.EventKey, expectedKey)
-				}
-				wantAnalytics := int64(0)
-				if retained {
-					wantAnalytics = 1
-				}
-				assertBatchAnalytics(t, repo, item, wantAnalytics)
-			}
-			// ReplacingMergeTree may retain physical replay copies until merges finish.
-			if retained {
-				if err := repo.ch.Exec(t.Context(), "OPTIMIZE TABLE job_logs FINAL"); err != nil {
-					t.Fatalf("merge replay copies: %v", err)
-				}
-				assertBatchStorage(t, repo, item, 1)
-			} else {
-				assertBatchStorage(t, repo, item, 0)
-			}
-		})
+func TestIntegrationBatchReplayDedupesStorageAndAnalytics(t *testing.T) {
+	repo := batchContractRepository(t)
+	item := batchContractEvent(t, repo)
+	duplicateLog := *item.logEntry
+	duplicate := &queueData{logEntry: &duplicateLog}
+	for attempt := range 2 {
+		got, err := repo.processLogsBatch(t.Context(), []*queueData{item, duplicate})
+		if err != nil || len(got) != 2 || got[0] != item || got[1] != duplicate {
+			t.Fatalf("attempt %d returned %v, %v", attempt, got, err)
+		}
+		expectedKey := fmt.Sprintf("log:%s:attempt:1:stdout:1", item.logEntry.JobID)
+		if item.logEntry.EventKey != expectedKey || duplicate.logEntry.EventKey != expectedKey {
+			t.Fatalf("event key = %q, want %q", item.logEntry.EventKey, expectedKey)
+		}
+		assertBatchAnalytics(t, repo, item, 1)
 	}
+	// ReplacingMergeTree may retain physical replay copies until merges finish.
+	if err := repo.ch.Exec(t.Context(), "OPTIMIZE TABLE job_logs FINAL"); err != nil {
+		t.Fatalf("merge replay copies: %v", err)
+	}
+	assertBatchStorage(t, repo, item, 1)
 }
 
 func TestIntegrationBatchInactiveWorkflowCleanup(t *testing.T) {
 	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	unrelated := seedUnrelatedBatchLog(t, repo)
 	if _, err := repo.processLogsBatch(t.Context(), []*queueData{item}); err != nil {
 		t.Fatalf("seed retained logs: %v", err)
@@ -195,7 +183,7 @@ func TestIntegrationPublishLogGuardsAndDelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	event := &jobsmodel.JobLogEvent{
-		EventKey: "log:live:stdout:1", JobID: uuid.NewString(), Retention: true,
+		EventKey: "log:live:stdout:1", JobID: uuid.NewString(),
 		WorkflowID: uuid.NewString(), UserID: uuid.NewString(),
 		Stream: "stdout", SequenceNum: 1, Message: "eligible",
 		TimeStamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -216,13 +204,12 @@ func TestIntegrationPublishLogGuardsAndDelivery(t *testing.T) {
 	repo.livePublisher = joblogevents.NewLivePublisher(rdb, joblogevents.LivePublisherConfig{BufferSize: 1})
 	repo.publishLog(ctx, nil)
 	for _, skip := range []jobsmodel.JobLogEvent{
-		{JobID: event.JobID, EventKey: "unretained", Retention: false},
-		{JobID: event.JobID, EventKey: "already-published", Retention: true, LivePublished: true},
+		{JobID: event.JobID, EventKey: "already-published", LivePublished: true},
 	} {
 		repo.publishLog(ctx, &skip)
 	}
 	repo.publishLog(ctx, event)
-	repo.publishLog(ctx, &jobsmodel.JobLogEvent{JobID: event.JobID, EventKey: "overflow", Retention: true})
+	repo.publishLog(ctx, &jobsmodel.JobLogEvent{JobID: event.JobID, EventKey: "overflow"})
 	// Starting after enqueueing makes skipped events observable in a one-slot queue.
 	done := repo.runLiveJobLogPublisher(ctx, nil)
 	defer func() {
@@ -244,7 +231,7 @@ func TestIntegrationPublishLogGuardsAndDelivery(t *testing.T) {
 
 func seedUnrelatedBatchLog(t *testing.T, repo *Repository) *queueData {
 	t.Helper()
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	if _, err := repo.processLogsBatch(t.Context(), []*queueData{item}); err != nil {
 		t.Fatalf("seed retained logs: %v", err)
 	}
@@ -285,7 +272,7 @@ func assertBatchFailure(t *testing.T, got []*queueData, err error, message strin
 
 func TestIntegrationBatchClickHouseFailureStopsProcessing(t *testing.T) {
 	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	healthyCH := repo.ch
 	repo.ch = isolatedBatchClickHouse(t)
 	if err := repo.ch.Close(); err != nil {
@@ -305,7 +292,7 @@ func TestIntegrationBatchClickHouseFailureStopsProcessing(t *testing.T) {
 
 func TestIntegrationBatchMeiliFailureRetriesWithoutDoubleCounting(t *testing.T) {
 	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	healthyMS := repo.ms
 	repo.ms = unavailableBatchMeili(t)
 	got, err := repo.processLogsBatch(t.Context(), []*queueData{item})
@@ -352,8 +339,8 @@ func TestIntegrationBatchDeletionDuringIndexingRemovesRetainedLogs(t *testing.T)
 	for _, mixed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("mixed-%t", mixed), func(t *testing.T) {
 			repo := batchContractRepository(t)
-			item := batchContractEvent(t, repo, true)
-			unrelated := batchContractEvent(t, repo, true)
+			item := batchContractEvent(t, repo)
+			unrelated := batchContractEvent(t, repo)
 			batch := []*queueData{item}
 			if mixed {
 				batch = append(batch, unrelated)
@@ -404,7 +391,7 @@ func isolatedBatchPostgres(t *testing.T) *postgres.Postgres {
 
 func TestIntegrationBatchSecondWorkflowCheckFailure(t *testing.T) {
 	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	healthyPG := repo.pg
 	repo.pg = isolatedBatchPostgres(t)
 	repo.ms = &afterBatchIndexing{ServiceManager: repo.ms, after: repo.pg.Close}
@@ -423,7 +410,7 @@ func TestIntegrationBatchDeletedCleanupFailureIsReturned(t *testing.T) {
 	for _, duringIndexing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("during-indexing-%t", duringIndexing), func(t *testing.T) {
 			repo := batchContractRepository(t)
-			item := batchContractEvent(t, repo, true)
+			item := batchContractEvent(t, repo)
 			unrelated := seedUnrelatedBatchLog(t, repo)
 			healthyCH := repo.ch
 			repo.ch = isolatedBatchClickHouse(t)
@@ -456,7 +443,7 @@ func TestIntegrationBatchDeletedCleanupFailureIsReturned(t *testing.T) {
 
 func TestIntegrationBatchAnalyticsFailureRollsBackReplayIdentity(t *testing.T) {
 	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -495,7 +482,7 @@ func TestIntegrationBatchAnalyticsFailureRollsBackReplayIdentity(t *testing.T) {
 
 func TestIntegrationProcessRecordsBatchInitialWorkflowCheckFailure(t *testing.T) {
 	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	payload, err := json.Marshal(item.logEntry)
 	if err != nil {
 		t.Fatal(err)
@@ -526,7 +513,7 @@ func TestIntegrationBatchClickHouseAppendFailureIsReturned(t *testing.T) {
 
 func TestIntegrationFilterActiveWorkflowLogsSkipsMalformedEntries(t *testing.T) {
 	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	active, skipped, err := repo.filterActiveWorkflowLogs(t.Context(), []*queueData{
 		nil,
 		{},
@@ -560,7 +547,7 @@ func TestIntegrationProcessLogsAnalyticsBeginTransactionFailure(t *testing.T) {
 
 func TestIntegrationProcessLogsAnalyticsCommitFailure(t *testing.T) {
 	repo := &Repository{tp: otel.Tracer("joblogs-test"), pg: testkit.Postgres(t)}
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	const triggerName = "reject_batch_analytics_commit"
 	cleanup := func() {
 		if _, err := repo.pg.Exec(context.Background(), fmt.Sprintf(
@@ -592,7 +579,7 @@ func TestIntegrationProcessLogsAnalyticsCommitFailure(t *testing.T) {
 
 func TestIntegrationProcessLogsAnalyticsReturnsTxFailure(t *testing.T) {
 	repo := &Repository{tp: otel.Tracer("joblogs-test"), pg: testkit.Postgres(t)}
-	item := batchContractEvent(t, repo, true)
+	item := batchContractEvent(t, repo)
 	const triggerName = "reject_batch_analytics_insert"
 	cleanup := func() {
 		if _, err := repo.pg.Exec(context.Background(), fmt.Sprintf(
@@ -626,7 +613,7 @@ func TestIntegrationSearchChunksPreserveLogsAndReplayAnalytics(t *testing.T) {
 	repo := batchContractRepository(t)
 	batch := make([]*queueData, 0, 3)
 	for range 3 {
-		item := batchContractEvent(t, repo, true)
+		item := batchContractEvent(t, repo)
 		item.logEntry.Message = strings.Repeat("<", 256<<10) // JSON escaping makes three records exceed 4 MiB.
 		batch = append(batch, item)
 	}

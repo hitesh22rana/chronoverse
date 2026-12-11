@@ -70,7 +70,7 @@ func TestIntegrationReplayedContainerLogsPreserveDurableIdentity(t *testing.T) {
 					wantKey := fmt.Sprintf("log:%s:attempt:2:%s:1", claim.GetId(), stream)
 					want := jobsmodel.JobLogEvent{
 						EventKey: wantKey, JobID: claim.GetId(), WorkflowID: workflow.GetId(), UserID: workflow.GetUserId(),
-						Message: "restored " + stream, TimeStamp: wantTime, Stream: stream, SequenceNum: 1, Retention: retained,
+						Message: "restored " + stream, TimeStamp: wantTime, Stream: stream, SequenceNum: 1,
 					}
 					if !reflect.DeepEqual(event, want) {
 						t.Fatalf("durable event = %+v; want %+v", event, want)
@@ -121,22 +121,19 @@ func TestIntegrationExecutorLiveLogQueueDropsWithoutClaimingPublication(t *testi
 	repo := &Repository{livePublisher: joblogevents.NewLivePublisher(store, joblogevents.LivePublisherConfig{BufferSize: 1})}
 	workflowID, userID := uuid.NewString(), uuid.NewString()
 	stamp := time.Now().UTC()
-	newEvent := func(sequence uint32, message string, retained bool) *jobsmodel.JobLogEvent {
+	newEvent := func(sequence uint32, message string) *jobsmodel.JobLogEvent {
 		return &jobsmodel.JobLogEvent{
 			EventKey: fmt.Sprintf("log:%s:stdout:%d", jobID, sequence), JobID: jobID,
 			WorkflowID: workflowID, UserID: userID, Message: message, TimeStamp: stamp,
-			Stream: "stdout", SequenceNum: sequence, Retention: retained,
+			Stream: "stdout", SequenceNum: sequence,
 		}
 	}
-	first := newEvent(1, "queued", true)
-	dropped := newEvent(2, "full queue", true)
-	unretained := newEvent(3, "durable only", false)
-	// Retention must reject the event while queue capacity is available.
-	repo.publishLiveJobLog(ctx, unretained)
+	first := newEvent(1, "queued")
+	dropped := newEvent(2, "full queue")
 	repo.publishLiveJobLog(ctx, first)
 	repo.publishLiveJobLog(ctx, dropped)
-	if !first.LivePublished || dropped.LivePublished || unretained.LivePublished {
-		t.Fatalf("publication flags = %t/%t/%t", first.LivePublished, dropped.LivePublished, unretained.LivePublished)
+	if !first.LivePublished || dropped.LivePublished {
+		t.Fatalf("publication flags = %t/%t", first.LivePublished, dropped.LivePublished)
 	}
 	want := *first
 	first.Message = "caller changed the original"

@@ -8,7 +8,6 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/joblogevents"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/redis"
 )
 
 func TestKafkaRecord(t *testing.T) {
@@ -23,7 +22,6 @@ func TestKafkaRecord(t *testing.T) {
 		TimeStamp:     time.Now().UTC(),
 		SequenceNum:   1,
 		Stream:        "stdout",
-		Retention:     true,
 		LivePublished: true,
 	}
 
@@ -47,28 +45,16 @@ func TestKafkaRecord(t *testing.T) {
 	}
 }
 
-func TestPublishLiveSkipsNilRedisAndEphemeralLogs(t *testing.T) {
+func TestPublishLiveSkipsNilRedis(t *testing.T) {
 	t.Parallel()
 
 	published, err := joblogevents.PublishLive(t.Context(), nil, &jobsmodel.JobLogEvent{
-		JobID:     "job-1",
-		Retention: true,
+		JobID: "job-1",
 	})
 	if err != nil {
 		t.Fatalf("PublishLive() nil redis error = %v", err)
 	}
 	if published {
 		t.Fatal("PublishLive() nil redis published = true, want false")
-	}
-
-	published, err = joblogevents.PublishLive(t.Context(), &redis.Store{}, &jobsmodel.JobLogEvent{
-		JobID:     "job-1",
-		Retention: false,
-	})
-	if err != nil {
-		t.Fatalf("PublishLive() ephemeral error = %v", err)
-	}
-	if published {
-		t.Fatal("PublishLive() ephemeral published = true, want false")
 	}
 }

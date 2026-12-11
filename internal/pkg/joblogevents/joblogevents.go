@@ -44,12 +44,12 @@ func Marshal(event *jobsmodel.JobLogEvent) ([]byte, error) {
 	return payload, nil
 }
 
-// PublishLive publishes a retained job log event to the live Redis stream.
+// PublishLive publishes a job log event to the live Redis stream.
 func PublishLive(ctx context.Context, rdb *redis.Store, event *jobsmodel.JobLogEvent) (bool, error) {
 	if event == nil {
 		return false, status.Error(codes.InvalidArgument, "job log event is required")
 	}
-	if rdb == nil || !event.Retention {
+	if rdb == nil {
 		return false, nil
 	}
 

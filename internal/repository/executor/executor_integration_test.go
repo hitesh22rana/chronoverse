@@ -87,7 +87,6 @@ func TestIntegrationPublishJobLogBatchToKafka(t *testing.T) {
 		TimeStamp:   time.Now().UTC(),
 		SequenceNum: 1,
 		Stream:      "stdout",
-		Retention:   true,
 	})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)

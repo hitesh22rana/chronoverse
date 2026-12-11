@@ -303,7 +303,6 @@ func (r *Repository) publishCanceledJobLog(
 		TimeStamp:   timestamp,
 		SequenceNum: log.SequenceNum,
 		Stream:      log.Stream,
-		Retention:   workflow.GetLogRetention(),
 	}
 	record, err := joblogevents.KafkaRecord(event)
 	if err != nil {

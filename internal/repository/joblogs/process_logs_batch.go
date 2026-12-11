@@ -64,13 +64,7 @@ func (r *Repository) processLogsBatch(ctx context.Context, batch []*queueData) (
 	logs := make([]*jobsmodel.JobLogEvent, 0, len(batch))
 
 	for _, item := range batch {
-		log := item.logEntry
-
-		if !log.Retention {
-			continue
-		}
-
-		logs = append(logs, log)
+		logs = append(logs, item.logEntry)
 	}
 
 	logs = dedupeLogsInBatch(logs)
@@ -316,12 +310,7 @@ func retainedLogsFromBatch(batch []*queueData) []*jobsmodel.JobLogEvent {
 			continue
 		}
 
-		log := item.logEntry
-		if !log.Retention {
-			continue
-		}
-
-		logs = append(logs, log)
+		logs = append(logs, item.logEntry)
 	}
 
 	return dedupeLogsInBatch(logs)

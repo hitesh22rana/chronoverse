@@ -74,11 +74,9 @@ func (r *Repository) publishRecoveredContainerLog(
 
 	workflowID := claim.GetWorkflowId()
 	userID := claim.GetUserId()
-	retention := false
 	if workflow != nil {
 		workflowID = workflow.GetId()
 		userID = workflow.GetUserId()
-		retention = workflow.GetLogRetention()
 	}
 
 	event := &jobsmodel.JobLogEvent{
@@ -90,7 +88,6 @@ func (r *Repository) publishRecoveredContainerLog(
 		TimeStamp:   recoveredLogTimestamp(log),
 		SequenceNum: log.SequenceNum,
 		Stream:      log.Stream,
-		Retention:   retention,
 	}
 
 	r.publishJobLogEvent(ctx, event)

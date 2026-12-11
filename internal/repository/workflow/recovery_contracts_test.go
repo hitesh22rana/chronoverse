@@ -65,7 +65,7 @@ func TestCanceledLogPublicationPreservesAttemptIdentityAndRetention(t *testing.T
 			want := jobsmodel.JobLogEvent{
 				EventKey: idempotency.LogEventKey(job.GetId(), "stderr", 17, 4),
 				JobID:    job.GetId(), WorkflowID: workflow.GetId(), UserID: workflow.GetUserId(),
-				Message: "retained output", SequenceNum: 17, Stream: "stderr", Retention: true, TimeStamp: wantStamp,
+				Message: "retained output", SequenceNum: 17, Stream: "stderr", TimeStamp: wantStamp,
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("log event=%+v want %+v", got, want)

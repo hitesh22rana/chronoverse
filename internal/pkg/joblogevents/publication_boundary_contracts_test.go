@@ -143,7 +143,6 @@ func TestLivePublicationPreservesPayloadAndReportsEncodingOrRedisFailure(t *test
 		JobID:      "job",
 		WorkflowID: "workflow",
 		EventKey:   "event",
-		Retention:  true,
 		Message:    "hello",
 		TimeStamp: time.Date(2026,
 			time.November,
@@ -190,7 +189,7 @@ func TestPublisherDrainsQueuedEventAndStopsWhenCanceled(t *testing.T) {
 	commands := make(chan []string, 4)
 	store := logPublicationStore(t, commands)
 	publisher := NewLivePublisher(store, LivePublisherConfig{BufferSize: 1, PublishTimeout: time.Second})
-	require.True(t, publisher.TryPublish(&jobsmodel.JobLogEvent{JobID: "job", WorkflowID: "workflow", EventKey: "event", Retention: true, Message: "queued"}))
+	require.True(t, publisher.TryPublish(&jobsmodel.JobLogEvent{JobID: "job", WorkflowID: "workflow", EventKey: "event", Message: "queued"}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})
@@ -233,7 +232,6 @@ func TestPublisherWarnsOnFailureWithoutBlockingDurableCaller(t *testing.T) {
 		JobID:      "job",
 		WorkflowID: "workflow",
 		EventKey:   "event",
-		Retention:  true,
 		TimeStamp: time.Date(10000,
 			time.January,
 			1,

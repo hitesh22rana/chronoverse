@@ -61,7 +61,7 @@ func verifyContainerLogFlush(t *testing.T, batchSize int) {
 		t.Fatal(err)
 	}
 	if event.JobID != jobID || event.WorkflowID != workflow.GetId() || event.SequenceNum != 2 ||
-		event.Message != "durable retained log" || !event.Retention || event.LivePublished || !event.TimeStamp.Equal(stamp) {
+		event.Message != "durable retained log" || event.LivePublished || !event.TimeStamp.Equal(stamp) {
 		t.Fatalf("flushed event=%+v", event)
 	}
 	// The source remains open: batch size one flushes immediately, while the

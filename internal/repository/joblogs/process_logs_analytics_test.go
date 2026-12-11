@@ -31,17 +31,6 @@ func TestCollectLogAnalyticsEvents(t *testing.T) {
 				UserID:      "user-2",
 				Stream:      "stderr",
 				SequenceNum: 7,
-				Retention:   true,
-			},
-		},
-		{
-			logEntry: &jobsmodel.JobLogEvent{
-				EventKey:    "log:job-9:stdout:1",
-				JobID:       "job-9",
-				WorkflowID:  "workflow-9",
-				UserID:      "user-9",
-				Stream:      "stdout",
-				SequenceNum: 1,
 			},
 		},
 		logRecord("", "workflow-3", "user-3"),
@@ -191,7 +180,7 @@ func (rows *batchAnalyticsRows) Close() {}
 
 func TestProcessLogsAnalyticsTxFailures(t *testing.T) {
 	batch := []*queueData{{logEntry: &jobsmodel.JobLogEvent{
-		EventKey: "log-1", WorkflowID: "workflow-1", UserID: "user-1", Retention: true,
+		EventKey: "log-1", WorkflowID: "workflow-1", UserID: "user-1",
 	}}}
 	tests := []struct {
 		name  string
@@ -262,7 +251,6 @@ func logRecord(eventKey, workflowID, userID string) *queueData {
 			EventKey:   eventKey,
 			WorkflowID: workflowID,
 			UserID:     userID,
-			Retention:  true,
 		},
 	}
 }

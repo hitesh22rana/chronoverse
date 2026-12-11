@@ -20,7 +20,9 @@ func (r *Repository) replayContainerLogs(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	containerID string,
 ) error {
-	if containerID == "" {
+	if containerID == "" || workflow == nil || !workflow.GetLogRetention() {
+		// Recovery only replays exited or terminated containers, so skipping
+		// the stream entirely cannot strand a blocked writer.
 		return nil
 	}
 

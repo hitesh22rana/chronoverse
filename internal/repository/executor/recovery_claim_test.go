@@ -179,6 +179,7 @@ func TestRecoverExpiredLeaseWithClaim(t *testing.T) {
 				Id: claim.GetId(), WorkflowId: claim.GetWorkflowId(),
 				UserId:      claim.GetUserId(),
 				ContainerId: "container-1", RuntimeNodeId: "runtime-1", RuntimeEndpoint: "tcp://docker-proxy:2375",
+				LogRetention: true,
 			}
 			if tt.changeJob != nil {
 				tt.changeJob(job)
@@ -233,7 +234,10 @@ func TestRecoveredLeaseSettlementRejectsStaleOwnership(t *testing.T) {
 			}
 			fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{}, nil, csvc)
 			claim := claimedJob(1)
-			job := &jobspb.ExpiredJobLease{Id: claim.GetId(), WorkflowId: claim.GetWorkflowId(), ContainerId: "container-1", RuntimeNodeId: "runtime-1", RuntimeEndpoint: "tcp://docker-proxy:2375"}
+			job := &jobspb.ExpiredJobLease{
+				Id: claim.GetId(), WorkflowId: claim.GetWorkflowId(), ContainerId: "container-1",
+				RuntimeNodeId: "runtime-1", RuntimeEndpoint: "tcp://docker-proxy:2375", LogRetention: true,
+			}
 			err := fixture.repo.recoverExpiredLeaseWithClaim(context.Background(), job, claim)
 			if !errors.Is(err, fenced) {
 				t.Fatalf("recovery error = %v, want fencing error", err)

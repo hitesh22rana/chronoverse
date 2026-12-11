@@ -31,6 +31,18 @@ func TestIntegrationReplayedContainerLogsPreserveDurableIdentity(t *testing.T) {
 			claim.Id = uuid.NewString()
 			workflow.LogRetention = retained
 			repo := &Repository{cfg: defaultConfig(), kfk: producer}
+			if !retained {
+				logs := make(chan *jobsmodel.JobLog, 1)
+				logs <- &jobsmodel.JobLog{Message: "not retained", Timestamp: time.Now().UTC(), Stream: "stdout", SequenceNum: 1}
+				container := &replayContractContainer{logs: logs, errs: make(chan error)}
+				if err := repo.replayContainerLogs(ctx, container, claim, workflow, "recovered-container"); err != nil {
+					t.Fatalf("non-retained replay: %v", err)
+				}
+				if container.logsCalls != 0 {
+					t.Fatalf("non-retained replay opened %d log streams, want 0", container.logsCalls)
+				}
+				return
+			}
 			stamp := time.Date(2026, time.January, 2, 3, 4, 5, 123456789, time.UTC)
 			for range 2 {
 				logs := make(chan *jobsmodel.JobLog, 4)

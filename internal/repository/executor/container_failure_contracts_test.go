@@ -225,9 +225,25 @@ func TestSettlementSucceedsDespiteContainerRemovalFailure(t *testing.T) {
 func TestJobLogRecordRejectsTimestampOutsideJSONRange(t *testing.T) {
 	t.Parallel()
 	repo := &Repository{}
-	record := repo.jobLogRecord(t.Context(), "job-1", 1, containerWorkflow(), &jobsmodel.JobLog{Stream: "stdout", SequenceNum: 1, Timestamp: time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)})
+	workflow := containerWorkflow()
+	workflow.LogRetention = true
+	record := repo.jobLogRecord(t.Context(), "job-1", 1, workflow, &jobsmodel.JobLog{Stream: "stdout", SequenceNum: 1, Timestamp: time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)})
 	if record != nil {
 		t.Fatalf("unencodable timestamp produced record=%v", record)
+	}
+}
+
+func TestJobLogRecordSkipsNonRetainedLogs(t *testing.T) {
+	t.Parallel()
+	repo := &Repository{}
+	log := &jobsmodel.JobLog{Stream: "stdout", SequenceNum: 1, Timestamp: time.Now().UTC(), Message: "not retained"}
+	if record := repo.jobLogRecord(t.Context(), "job-1", 1, containerWorkflow(), log); record != nil {
+		t.Fatalf("non-retained log produced record=%v", record)
+	}
+	workflow := containerWorkflow()
+	workflow.LogRetention = true
+	if record := repo.jobLogRecord(t.Context(), "job-1", 1, workflow, log); record == nil {
+		t.Fatal("retained log produced no record")
 	}
 }
 

@@ -110,11 +110,12 @@ function metric(label: string) {
     return { value: value?.textContent, helper: helper?.textContent }
 }
 
-/** The workflow names the ranking chart puts on its axis, in the order drawn. */
-const axisLabels = (container: HTMLElement) =>
-    Array.from(container.querySelectorAll(".recharts-cartesian-axis-tick-value")).map(
-        (tick) => tick.textContent,
-    )
+/** The workflow names inside the ranking bars, in ranked order. */
+const barNames = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll("[data-bar-name]")).map((node) => node.textContent)
+
+const barValues = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll("[data-bar-value]")).map((node) => node.textContent)
 
 beforeEach(() => {
     installChartLayout()
@@ -161,20 +162,20 @@ it("draws the workload mix with a total in the middle and a kind per slice", () 
         (row) => row.textContent,
     )
     expect(kinds).toEqual(["Container", "Heartbeat"])
-    expect(Array.from(container.querySelectorAll(".font-mono")).map((row) => row.textContent)).toEqual([
+    expect(Array.from(container.querySelectorAll(".font-mono:not([data-bar-value])")).map((row) => row.textContent)).toEqual([
         "8",
         "4",
     ])
 })
 
-it("ranks the busiest workflows and shortens a name that will not fit", () => {
+it("ranks the busiest workflows with names inside the bars", () => {
     const { container } = renderOverview(analytics)
 
     expect(screen.getByText("Most active workflows")).toBeTruthy()
     expect(screen.getByText("Top 10 ranked by durable terminal-job count")).toBeTruthy()
-    expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(2)
-    // The long name is elided for the axis; the short one is left alone.
-    expect(axisLabels(container)).toEqual(["Nightly container…", "API heartbeat"])
+    expect(container.querySelectorAll("[data-workflow-bar]")).toHaveLength(2)
+    expect(barNames(container)).toEqual(["Nightly container rebuild and publish", "API heartbeat"])
+    expect(barValues(container)).toEqual(["8", "4"])
 })
 
 it("keeps only the ten busiest workflows on the ranking chart", () => {
@@ -188,10 +189,10 @@ it("keeps only the ten busiest workflows on the ranking chart", () => {
     }))
     const { container } = renderOverview({ ...analytics, top_workflows: ranked })
 
-    expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(10)
-    expect(axisLabels(container)).toHaveLength(10)
-    expect(axisLabels(container)).toContain("Workflow 10")
-    expect(axisLabels(container)).not.toContain("Workflow 11")
+    expect(container.querySelectorAll("[data-workflow-bar]")).toHaveLength(10)
+    expect(barNames(container)).toHaveLength(10)
+    expect(barNames(container)).toContain("Workflow 10")
+    expect(barNames(container)).not.toContain("Workflow 11")
 })
 
 it("leaves out a workflow kind that has not finished a job", () => {

@@ -116,7 +116,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
                 {workflow.updated_at && (
                     <CardFooter className="px-4 text-xs text-muted-foreground [.border-t]:pt-2">
                         <span className="ml-auto">
-                            Updated {updatedAt}
+                            Last updated {updatedAt}
                         </span>
                     </CardFooter>
                 )}
@@ -162,7 +162,7 @@ export function WorkflowCardSkeleton() {
             </CardContent>
 
             <CardFooter className="px-4">
-                <Skeleton className="h-3.5 w-40 ml-auto" />
+                <Skeleton className="h-3.5 w-48 ml-auto" />
             </CardFooter>
         </Card>
     )

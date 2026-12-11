@@ -86,6 +86,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
     const topWorkflows = withTerminalJobActivity(analytics.top_workflows)
         .slice(0, topWorkflowsLimit)
     const maxTopJobs = topWorkflows.reduce((max, item) => Math.max(max, item.total_jobs), 0)
+    const workloadTotal = workloadData.reduce((sum, item) => sum + item.total_jobs, 0)
     const jobsPerWorkflow = formatJobsPerWorkflow(analytics.total_jobs, analytics.total_workflows)
     const secondsPerJob = divide(analytics.total_job_execution_duration, analytics.total_jobs)
     const logsPerJob = formatLogsPerJob(analytics.total_joblogs, analytics.total_jobs)
@@ -171,8 +172,9 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                                                 strokeWidth={4}
                                                 isAnimationActive={false}
                                                 labelLine={false}
-                                                label={({ cx, cy, x, y, innerRadius, outerRadius, percent, payload }) => {
-                                                    if (percent < 0.12) return <g key="hidden" />
+                                                label={({ cx, cy, x, y, innerRadius, outerRadius, payload, value }) => {
+                                                    const share = value / workloadTotal
+                                                    if (share < 0.12) return <g key="hidden" />
                                                     // x/y is recharts' own point just outside the ring at this
                                                     // slice's midpoint. Build the arc at the ring's middle
                                                     // radius from that direction, flipped on the bottom half
@@ -190,7 +192,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                                                             y: vx * Math.sin(radian) + vy * Math.cos(radian),
                                                         }
                                                     }
-                                                    const halfAngle = percent * 180
+                                                    const halfAngle = share * 180
                                                     const flipped = uy > 0
                                                     const behind = rotate(ux, uy, flipped ? halfAngle : -halfAngle)
                                                     const ahead = rotate(ux, uy, flipped ? -halfAngle : halfAngle)
@@ -198,9 +200,9 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                                                     const aheadPoint = { x: cx + ahead.x * midRadius, y: cy + ahead.y * midRadius }
                                                     const sweep = flipped ? 0 : 1
                                                     const arcId = `workload-slice-${payload.kind}`
-                                                    const path = percent >= 0.999
+                                                    const path = share >= 0.999
                                                         ? `M ${start.x} ${start.y} A ${midRadius} ${midRadius} 0 1 ${sweep} ${cx - behind.x * midRadius} ${cy - behind.y * midRadius} A ${midRadius} ${midRadius} 0 1 ${sweep} ${start.x} ${start.y}`
-                                                        : `M ${start.x} ${start.y} A ${midRadius} ${midRadius} 0 ${percent > 0.5 ? 1 : 0} ${sweep} ${aheadPoint.x} ${aheadPoint.y}`
+                                                        : `M ${start.x} ${start.y} A ${midRadius} ${midRadius} 0 ${share > 0.5 ? 1 : 0} ${sweep} ${aheadPoint.x} ${aheadPoint.y}`
                                                     return (
                                                         <g key={payload.kind}>
                                                             <defs>

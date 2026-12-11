@@ -514,7 +514,7 @@ components:
     Conflict: {description: Idempotency key was already used with a different logical request}
     Unauthorized: {description: Missing or invalid session}
     ServiceUnavailable:
-      description: A required service is unavailable, either the session store or an upstream service behind an open circuit breaker. Retrying the same request after it recovers is safe; operations that require an `Idempotency-Key` must reuse it.
+      description: A required service is unavailable, either the session store or an upstream service. The failure may occur before the request is executed or after an upstream write committed but its response was lost, so a write's outcome can be unknown. For operations that require an `Idempotency-Key`, reuse the original key for the exact same logical request; that retry is replay-protected only when no intervening write touched the same resource. For operations without replay protection, verify the current state before retrying, since an intervening update may have changed the resource (for example, reactivating a workflow you meant to terminate).
     NotFound: {description: Resource not found}
     PreconditionFailed: {description: Current workflow or job state does not allow the operation}
     TooManyRequests:

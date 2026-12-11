@@ -179,6 +179,8 @@ func (b *circuitBreaker) record(generation uint64, err error) {
 
 func (b *circuitBreaker) openAt(now int64) {
 	b.state = circuitOpen
+	// Only opening advances the generation. Closing does not, so a failed probe
+	// that lands after another probe closed the circuit still counts.
 	b.generation++
 	b.errors = 0
 	b.successes = 0

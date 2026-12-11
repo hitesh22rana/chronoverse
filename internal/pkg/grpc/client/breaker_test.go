@@ -148,6 +148,46 @@ func TestCircuitBreakerConcurrentTransitions(t *testing.T) {
 	}
 }
 
+func TestCircuitBreakerCountsFailureAfterRecovery(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(1, 1, time.Millisecond)
+	counted := func(error) bool { return false }
+	started := make(chan struct{})
+	release := make(chan struct{})
+	probe := make(chan error, 1)
+
+	if err := cb.Run(func() error { return errors.New("trip") }, counted); err == nil {
+		t.Fatal("trip error = nil, want failure")
+	}
+	time.Sleep(5 * time.Millisecond)
+
+	// Admit a half-open probe, then let another probe close the circuit first.
+	go func() {
+		probe <- cb.Run(func() error {
+			close(started)
+			<-release
+			return errors.New("late failure")
+		}, counted)
+	}()
+	<-started
+	if err := cb.Run(func() error { return nil }, counted); err != nil {
+		t.Fatalf("recovery error = %v", err)
+	}
+	if got := cb.GetState(); got != circuitClosed {
+		t.Fatalf("state after recovery = %v, want closed", got)
+	}
+
+	close(release)
+	if err := <-probe; err == nil {
+		t.Fatal("probe error = nil, want failure")
+	}
+	// Closing does not advance the generation, so the late failure still counts
+	// and reopens the circuit.
+	if got := cb.GetState(); got != circuitOpen {
+		t.Fatalf("state after late failure = %v, want open", got)
+	}
+}
+
 func TestCircuitBreakerMaxTimeoutDoesNotOverflow(t *testing.T) {
 	t.Parallel()
 	cb := newCircuitBreaker(1, 1, time.Duration(math.MaxInt64))

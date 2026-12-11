@@ -125,6 +125,22 @@ it.each([
     expect(mocks.replace).not.toHaveBeenCalled()
 })
 
+it("toasts a shared workflow fetch failure once across consumers", async () => {
+    mocks.fetchApiJson.mockRejectedValue(new Error("boom"))
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+    })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    renderHook(() => useWorkflowDetails("w1"), { wrapper })
+    renderHook(() => useWorkflowDetails("w1"), { wrapper })
+
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("boom"))
+    await act(async () => {})
+    expect(mocks.toast.error).toHaveBeenCalledTimes(1)
+})
+
 it.each([false, true])("an acknowledged edit supersedes an outstanding read (cached=%s)", async (cached) => {
     const old = Promise.withResolvers<Workflow>()
     const fresh = Promise.withResolvers<Workflow>()

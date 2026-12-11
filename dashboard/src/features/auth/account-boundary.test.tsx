@@ -291,6 +291,34 @@ it("announces verification outside the busy region and restores focus on failure
     }
 })
 
+it("moves focus to the signed-out heading when a protected request expires the account", async () => {
+    vi.resetModules()
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.stubGlobal("isSecureContext", true)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } })
+    localStorage.setItem("chronoverse.account", JSON.stringify({ token: "current", phase: "bootstrap-eligible" }))
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ email: "first@example.test" })))
+    const coordinator = await import("./account-coordination")
+    const dispose = coordinator.enableAccountCoordination()
+    const { AccountBoundary } = await import("./account-boundary")
+    const page = render(<AccountBoundary><button type="button">Protected action</button></AccountBoundary>)
+    try {
+        const action = await screen.findByRole("button", { name: "Protected action" })
+        action.focus()
+        expect(document.activeElement).toBe(action)
+
+        await act(async () => coordinator.expireAccount(coordinator.accountView().account))
+
+        const heading = await screen.findByRole("heading", { name: "You're signed out" })
+        expect(document.activeElement).toBe(heading)
+    } finally {
+        dispose()
+        await act(async () => page.unmount())
+        vi.unstubAllGlobals()
+    }
+})
+
 it.each([
     ["/", "?cursor=browser-back&query=keep"],
     ["/", "?query=keep"],

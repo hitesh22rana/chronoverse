@@ -20,6 +20,7 @@ export function AccountBoundary({ children }: { children: ReactNode }) {
     const view = useSyncExternalStore(subscribeAccount, accountView, initialAccountView)
     const lifetime = useRef<AbortController | null>(null)
     const restoreFocus = useRef(false)
+    const accountOpen = useRef(false)
     const headingRef = useRef<HTMLHeadingElement>(null)
     useEffect(() => {
         const controller = new AbortController()
@@ -35,12 +36,18 @@ export function AccountBoundary({ children }: { children: ReactNode }) {
     // A user-triggered verification replaces the focused button with the loader;
     // once it settles, move focus to the recovery heading so keyboard and
     // screen-reader users land on the outcome instead of the document body.
+    // A rejected session retiring an open account unmounts the focused control
+    // the same way, so that transition lands on the signed-out heading too.
     useEffect(() => {
         if (view.account) {
+            accountOpen.current = true
             restoreFocus.current = false
             return
         }
-        if (view.state === "checking" || !restoreFocus.current) return
+        if (view.state === "checking") return
+        const expired = accountOpen.current && view.state === "signed-out"
+        accountOpen.current = false
+        if (!expired && !restoreFocus.current) return
         restoreFocus.current = false
         headingRef.current?.focus()
     }, [view.account, view.state])

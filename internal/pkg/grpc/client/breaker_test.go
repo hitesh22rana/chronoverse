@@ -188,6 +188,120 @@ func TestCircuitBreakerCountsFailureAfterRecovery(t *testing.T) {
 	}
 }
 
+func TestCircuitBreakerIgnoresSuccessAfterRecovery(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(1, 1, time.Millisecond)
+	counted := func(error) bool { return false }
+	started := make(chan struct{})
+	release := make(chan struct{})
+	probe := make(chan error, 1)
+
+	if err := cb.Run(func() error { return errors.New("trip") }, counted); err == nil {
+		t.Fatal("trip error = nil, want failure")
+	}
+	time.Sleep(5 * time.Millisecond)
+
+	// Admit a half-open probe, then let another probe close the circuit first.
+	go func() {
+		probe <- cb.Run(func() error {
+			close(started)
+			<-release
+			return nil
+		}, counted)
+	}()
+	<-started
+	if err := cb.Run(func() error { return nil }, counted); err != nil {
+		t.Fatalf("recovery error = %v", err)
+	}
+	if got := cb.GetState(); got != circuitClosed {
+		t.Fatalf("state after recovery = %v, want closed", got)
+	}
+
+	close(release)
+	if err := <-probe; err != nil {
+		t.Fatalf("probe error = %v, want nil", err)
+	}
+	// The late success was admitted half-open but lands in the closed state, so
+	// it must not count toward anything.
+	if got := cb.GetState(); got != circuitClosed {
+		t.Fatalf("state after late success = %v, want closed", got)
+	}
+	if cb.successes != 0 {
+		t.Fatalf("successes = %d, want 0: late success counted after recovery", cb.successes)
+	}
+}
+
+func TestCircuitBreakerDiscardsResultTrippedWhileWaitingForLock(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(1, 1, time.Hour)
+	started := make(chan struct{})
+	done := make(chan struct{})
+
+	// Hold the breaker lock so the recording goroutine passes the generation
+	// precheck and then blocks acquiring the lock.
+	cb.mu.Lock()
+	go func() {
+		defer close(done)
+		close(started)
+		cb.record(0, errors.New("late failure"))
+	}()
+	<-started
+	time.Sleep(25 * time.Millisecond)
+
+	// Simulate a tripper completing openAt while the result waits for the lock.
+	cb.state = circuitOpen
+	cb.generation++
+	cb.errors = 0
+	cb.successes = 0
+	now := int64(time.Since(cb.epoch))
+	cb.lastErrorNano = now
+	cb.openedAt.Store(now)
+	cb.stateGen.Store(packStateGen(circuitOpen, cb.generation))
+	cb.mu.Unlock()
+
+	<-done
+	if got := cb.GetState(); got != circuitOpen {
+		t.Fatalf("state after discarded result = %v, want open", got)
+	}
+	if cb.errors != 0 {
+		t.Fatalf("errors = %d, want 0: result from before the trip was counted", cb.errors)
+	}
+}
+
+func TestCircuitBreakerRejectsUnderLockForFreshGeneration(t *testing.T) {
+	t.Parallel()
+	cb := newCircuitBreaker(1, 1, time.Millisecond)
+	counted := func(error) bool { return false }
+
+	if err := cb.Run(func() error { return errors.New("trip") }, counted); err == nil {
+		t.Fatal("trip error = nil, want failure")
+	}
+	staleOpenSG := cb.stateGen.Load()
+
+	// Cycle into half-open with a real admission, then simulate a fresh openAt
+	// that has published openedAt and the locked state but not stateGen yet. A
+	// caller still holding the stale open stateGen must be rejected by the lock
+	// path using the fresh generation's cooldown, not admitted.
+	time.Sleep(5 * time.Millisecond)
+	if got := cb.allow(); got == breakerRejected || circuitState(got&stateMask) != circuitHalfOpen {
+		t.Fatalf("allow() = %v, want half-open admission", got)
+	}
+	cb.timeout = time.Hour
+	now := int64(time.Since(cb.epoch))
+	cb.mu.Lock()
+	cb.state = circuitOpen
+	cb.generation++
+	cb.errors = 0
+	cb.successes = 0
+	cb.lastErrorNano = now
+	cb.openedAt.Store(now)
+	cb.mu.Unlock()
+
+	if got := cb.tryEnterOpen(staleOpenSG); got != breakerRejected {
+		t.Fatalf("tryEnterOpen(staleSG) = %v, want rejection for the fresh generation", got)
+	}
+}
+
 func TestCircuitBreakerMaxTimeoutDoesNotOverflow(t *testing.T) {
 	t.Parallel()
 	cb := newCircuitBreaker(1, 1, time.Duration(math.MaxInt64))

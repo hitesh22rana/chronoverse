@@ -1,0 +1,28 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from "@testing-library/react"
+import { afterEach, expect, it, vi } from "vitest"
+
+import { EmptyState } from "./empty-state"
+
+afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+})
+
+it("renders its content without animating when reduced motion is preferred", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("(prefers-reduced-motion: reduce)"),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+    }))
+
+    render(<EmptyState title="No workflows found" description="Create a workflow to get started." />)
+
+    expect(screen.getByRole("heading", { name: "No workflows found" })).toBeTruthy()
+    expect(screen.getByText("Create a workflow to get started.")).toBeTruthy()
+})

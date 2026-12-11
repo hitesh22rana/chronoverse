@@ -303,7 +303,7 @@ func dedupeLogsInBatch(logs []*jobsmodel.JobLogEvent) []*jobsmodel.JobLogEvent {
 	return filtered
 }
 
-func retainedLogsFromBatch(batch []*queueData) []*jobsmodel.JobLogEvent {
+func dedupedBatchLogs(batch []*queueData) []*jobsmodel.JobLogEvent {
 	logs := make([]*jobsmodel.JobLogEvent, 0, len(batch))
 	for _, item := range batch {
 		if item == nil || item.logEntry == nil {
@@ -347,7 +347,7 @@ func toAnySlice[T any](items []T) []any {
 }
 
 func (r *Repository) cleanupRetainedLogs(ctx context.Context, batch []*queueData) error {
-	logs := retainedLogsFromBatch(batch)
+	logs := dedupedBatchLogs(batch)
 	eventIDs := uniqueLogEventIDs(logs)
 	if len(eventIDs) == 0 {
 		return nil

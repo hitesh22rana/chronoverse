@@ -471,8 +471,9 @@ func TestCleanupCanceledJobContainerRetainsContainerWhenLogPublishFails(t *testi
 	err := repo.cleanupCanceledJobContainer(
 		t.Context(),
 		&workflowspb.GetWorkflowByIDResponse{
-			Id:   "workflow-1",
-			Kind: workflowsmodel.KindContainer.ToString(),
+			Id:           "workflow-1",
+			Kind:         workflowsmodel.KindContainer.ToString(),
+			LogRetention: true,
 		},
 		&jobspb.JobsResponse{
 			RuntimeInstance: "test-daemon", IntentId: "00000000-0000-4000-8000-000000000015",

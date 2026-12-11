@@ -256,8 +256,6 @@ function useWorkflowsModel() {
 }
 
 function renderWorkflowsView(model: ReturnType<typeof useWorkflowsModel>) {
-
-
     return (
         <div className="mt-8 flex min-h-0 w-full flex-1 flex-col">
             {renderWorkflowListControls(model)}

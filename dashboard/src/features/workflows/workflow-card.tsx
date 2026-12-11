@@ -39,7 +39,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
     return (
         <Link href={`/workflows/${workflow.id}`} prefetch={false} className="block h-full">
             <Card className={cn(
-                "h-full relative overflow-hidden transition-all duration-300",
+                "h-full relative overflow-hidden transition-all duration-300 pb-4",
                 statusMeta.glowClass
             )}>
                 <div
@@ -114,7 +114,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
                 </CardContent>
 
                 {workflow.updated_at && (
-                    <CardFooter className="px-4 border-t text-xs text-muted-foreground">
+                    <CardFooter className="px-4 text-xs text-muted-foreground [.border-t]:pt-2">
                         <span className="ml-auto">
                             Updated {updatedAt}
                         </span>
@@ -127,7 +127,9 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
 
 export function WorkflowCardSkeleton() {
     return (
-        <Card className="h-full relative overflow-hidden">
+        <Card className="h-full relative overflow-hidden pb-4">
+            <Skeleton className="absolute top-3.5 right-3.5 h-2.5 w-2.5 rounded-full" />
+
             <CardHeader className="px-4">
                 <div className="flex flex-wrap gap-1.5 mb-2">
                     <Skeleton className="h-5 w-20 rounded-full" />
@@ -147,7 +149,7 @@ export function WorkflowCardSkeleton() {
                     <Skeleton className="h-3.5 w-28" />
                 </div>
 
-                <div className="mt-3.5">
+                <div className="mt-3">
                     <div className="flex items-center justify-between mb-1">
                         <div className="flex">
                             <Skeleton className="h-3.5 w-3.5 mr-0.5 rounded-full" />
@@ -159,8 +161,8 @@ export function WorkflowCardSkeleton() {
                 </div>
             </CardContent>
 
-            <CardFooter className="px-4 pb-0.5 border-t">
-                <Skeleton className="h-3.5 w-32 ml-auto" />
+            <CardFooter className="px-4">
+                <Skeleton className="h-3.5 w-40 ml-auto" />
             </CardFooter>
         </Card>
     )

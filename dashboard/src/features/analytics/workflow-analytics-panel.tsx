@@ -144,7 +144,7 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
             {workflowKind === "CONTAINER" && !logRetention && (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
                     <ScrollText className="size-3.5 shrink-0" />
-                    Generated logs are counted for analytics but are not retained for retrieval.
+                    Logs are not generated, counted, or retained while retention is disabled.
                 </p>
             )}
         </>

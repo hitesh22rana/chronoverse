@@ -118,6 +118,14 @@ describe("DotThink", () => {
     expect(orb.style.height).toBe("160px")
   })
 
+  it("does not publish a live region when hidden", () => {
+    const { container } = render(<DotThink aria-hidden="true" />)
+    const orb = container.querySelector("[aria-hidden='true']")
+    expect(orb).not.toBeNull()
+    expect(orb?.getAttribute("role")).toBeNull()
+    expect(orb?.hasAttribute("aria-label")).toBe(false)
+  })
+
   it("paints only once the orb is on screen, then keeps spinning", () => {
     render(<DotThink />)
     expect(frames).toHaveLength(0)

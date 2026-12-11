@@ -102,12 +102,16 @@ export function LoaderCanvas<S extends { size: number; paused: boolean }, K exte
   pause,
   scene,
   label,
+  "aria-hidden": ariaHidden,
   className,
   style,
   ...rest
 }: LoaderCanvasProps<S, K, L>) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // A hidden loader is decorative; keeping role/label would leave a live region
+  // inside aria-hidden content.
+  const decorative = ariaHidden === true || ariaHidden === "true";
   // Only the first size reaches the DOM through React; after that the loop glides it.
   const [initialSize] = useState(settings.size);
   const latest = useRef({ settings, targets, shape, settle, pause, scene });
@@ -136,7 +140,15 @@ export function LoaderCanvas<S extends { size: number; paused: boolean }, K exte
   const wrapperStyle: CSSProperties = { width: initialSize, height: initialSize, ...style };
 
   return (
-    <div ref={wrapperRef} role="status" aria-label={label} className={className} style={wrapperStyle} {...rest}>
+    <div
+      ref={wrapperRef}
+      role={decorative ? undefined : "status"}
+      aria-label={decorative ? undefined : label}
+      aria-hidden={ariaHidden}
+      className={className}
+      style={wrapperStyle}
+      {...rest}
+    >
       <canvas ref={canvasRef} style={{ width: initialSize, height: initialSize, display: "block" }} />
     </div>
   );

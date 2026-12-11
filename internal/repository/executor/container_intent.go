@@ -60,7 +60,7 @@ func (r *Repository) executeContainerIntent(
 	}
 	stage = "CREATE"
 	request.Name, request.IntentID, request.JobID, request.Attempt = intent.GetName(), intent.GetId(), jobID, attempt
-	request.RetainLogs = intent.GetLogRetention()
+	request.DiscardLogs = !intent.GetLogRetention()
 	containerID, err = r.createIntentContainer(ctx, csvc, intent, request)
 	if err != nil {
 		return "", err

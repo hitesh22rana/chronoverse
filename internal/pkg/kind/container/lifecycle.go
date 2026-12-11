@@ -40,9 +40,10 @@ type CreateRequest struct {
 	Image                 string
 	Cmd, Env              []string
 	Timeout               time.Duration
-	// RetainLogs false discards container output in the daemon (log driver
-	// "none") instead of buffering it where nothing may read it back.
-	RetainLogs bool
+	// DiscardLogs true selects the daemon log driver "none" so output is
+	// discarded at the source instead of buffered where nothing may read
+	// it back. The zero value retains logs, matching Logs() readability.
+	DiscardLogs bool
 }
 
 type creationError struct {
@@ -149,7 +150,7 @@ func (w *DockerWorkflow) Create(
 	result, err := w.Client.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:       req.Name,
 		Config:     config,
-		HostConfig: w.hostConfig(req.RetainLogs),
+		HostConfig: w.hostConfig(!req.DiscardLogs),
 	})
 	if err != nil {
 		return "", lifecycleError(ctx, err)

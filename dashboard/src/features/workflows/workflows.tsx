@@ -307,12 +307,12 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
                             aria-label="spinner"
                         />
                     )}
-                    {(searchInput || activeFiltersCount > 0) && (
+                    {searchInput && (
                         <button
                             type="button"
                             className="absolute right-2.5 top-2.5 size-4 cursor-pointer text-muted-foreground hover:text-foreground"
                             onClick={clearSearch}
-                            aria-label="Clear search and filters"
+                            aria-label="Clear search"
                         >
                             <X className="size-4" aria-hidden="true" />
                         </button>

@@ -214,18 +214,18 @@ function renderWorkflowDetailsAndJobsView(model: ReturnType<typeof useWorkflowDe
                 onValueChange={handleTabsChange}
             >
                 <TabsList
-                    className="grid h-max lg:max-w-xs w-full grid-cols-2 rounded-xl bg-muted/80 backdrop-blur-sm border-dashed border-muted/50 p-1"
+                    className="grid h-max lg:max-w-xs w-full grid-cols-2 bg-muted/80 backdrop-blur-sm p-1"
                 >
                     <TabsTrigger
                         value="details"
-                        className="cursor-pointer flex items-center justify-center gap-2 p-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm rounded-lg transition-[color,background-color,border-color,box-shadow]"
+                        className="cursor-pointer flex items-center justify-center gap-2 p-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm transition-[color,background-color,border-color,box-shadow]"
                     >
                         <ScrollText className="h-4 w-4" />
                         <span>Details</span>
                     </TabsTrigger>
                     <TabsTrigger
                         value="jobs"
-                        className="cursor-pointer flex items-center justify-center gap-2 p-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm rounded-lg transition-[color,background-color,border-color,box-shadow]"
+                        className="cursor-pointer flex items-center justify-center gap-2 p-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm transition-[color,background-color,border-color,box-shadow]"
                     >
                         <Activity className="h-4 w-4" />
                         <span>Jobs</span>
@@ -289,7 +289,7 @@ function WorkflowDetailsSkeleton() {
 
                 <div className="space-y-1 pt-4 pb-2">
                     <Skeleton className="h-3.5 w-24" />
-                    <Skeleton className="h-[166px] w-full" />
+                    <Skeleton className="h-41.5 w-full" />
                 </div>
 
                 <Separator />
@@ -365,7 +365,7 @@ function renderWorkflowHeader(model: Parameters<typeof renderWorkflowDetailsAndJ
                         <Skeleton className="h-5 w-20" />
                     )}
                     {workflow?.created_at ? (
-                        <span className="text-xs text-muted-foreground max-w-40 w-full truncate">
+                        <span className="text-xs text-muted-foreground max-w-60 w-full truncate">
                             Created {formatDistanceToNow(new Date(workflow.created_at), { addSuffix: true })}
                         </span>
                     ) : (

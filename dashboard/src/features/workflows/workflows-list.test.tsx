@@ -149,7 +149,7 @@ async function commitHeldPush(held: string[], index: number) {
 }
 
 const searchBox = () => screen.getByPlaceholderText("Search workflows...(Ctrl+F)") as HTMLInputElement
-const clearSearch = () => screen.queryByRole("button", { name: "Clear search and filters" })
+const clearSearch = () => screen.queryByRole("button", { name: "Clear search" })
 /** Exact-name lookup would miss the active-filter badge inside the trigger. */
 const filterButton = () => screen.getByRole("button", { name: /^Filters/ })
 const refreshButton = () => screen.getByRole("button", { name: "Refresh" })
@@ -198,6 +198,8 @@ function installDomStubs() {
         Element.prototype.hasPointerCapture = () => false
         Element.prototype.setPointerCapture = () => {}
         Element.prototype.releasePointerCapture = () => {}
+    }
+    if (!Element.prototype.scrollIntoView) {
         Element.prototype.scrollIntoView = () => {}
     }
     if (!window.matchMedia) {
@@ -381,22 +383,16 @@ it("clears the search text and the applied query from the search box", async () 
     await waitFor(() => expect(lastPush()).toBe("?status=FAILED"))
     await waitFor(() => expect(lastListRequest()).toBe("/workflows?build_status=FAILED"))
     expect(searchBox()).toHaveProperty("value", "")
-    // A filter is still applied, so the affordance stays.
-    expect(clearSearch()).toBeTruthy()
+    // With the query gone the affordance leaves too, even though the filter
+    // remains; filters are cleared from the Filters popover, not here.
+    expect(clearSearch()).toBeNull()
 })
 
-it("keeps the clear affordance for an active filter with no search text", async () => {
-    const { user } = renderList("status=FAILED")
+it("shows no clear control in the search box when only a filter is active", async () => {
+    renderList("status=FAILED")
     await waitFor(() => expect(within(filterButton()).getByText("1")).toBeTruthy())
     expect(searchBox()).toHaveProperty("value", "")
-
-    await user.click(clearSearch()!)
-
-    // There is no query to drop, so only the search term leaves the address and
-    // the applied status filter survives.
-    await waitFor(() => expect(lastPush()).toBe("?status=FAILED"))
-    await waitFor(() => expect(lastListRequest()).toBe("/workflows?build_status=FAILED"))
-    expect(searchBox()).toHaveProperty("value", "")
+    expect(clearSearch()).toBeNull()
 })
 
 it("keeps a pending filter out of the request until Apply", async () => {
@@ -761,17 +757,16 @@ it("keeps searching when a filter apply wins the race with a search navigation",
 }, slowRace)
 
 it("keeps the clear control mounted while a search transition completes", async () => {
-    const { user } = renderList("status=FAILED")
-    await waitFor(() => expect(lastListRequest()).toBe("/workflows?build_status=FAILED"))
-    loseOneSearchPush()
+    const { user } = renderList("query=alpha&status=FAILED")
+    await waitFor(() => expect(lastListRequest()).toBe("/workflows?query=alpha&build_status=FAILED"))
     const clear = clearSearch()!
     await user.pointer({ target: clear, keys: "[MouseLeft>]" })
-    fireEvent.change(searchBox(), { target: { value: "alpha" } })
-    await waitFor(() => expect(lastPush()).toBe("?status=FAILED&query=alpha"), afterDebounce)
+    fireEvent.change(searchBox(), { target: { value: "beta" } })
+    await waitFor(() => expect(lastPush()).toBe("?query=beta&status=FAILED"), afterDebounce)
     expect(clearSearch()).toBe(clear)
     await user.pointer({ target: clear, keys: "[/MouseLeft]" })
     await waitFor(() => expect(searchBox()).toHaveProperty("value", ""))
-})
+}, slowRace)
 
 it("asks once for a clear whose navigation has not reached the address yet", async () => {
     const { user } = renderList("query=alpha")

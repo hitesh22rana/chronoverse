@@ -14,6 +14,7 @@ vi.mock("next/navigation", () => ({
 }))
 vi.mock("./logs/use-job-logs", () => ({ useJobLogs: () => mocks.logs }))
 vi.mock("./jobs/use-job-details", () => ({ useJobDetails: () => mocks.job }))
+vi.mock("./workflows/use-workflow-details", () => ({ useWorkflowDetails: () => ({ workflow: { kind: "CONTAINER" } }) }))
 vi.mock("react-virtuoso", () => ({ Virtuoso: ({ totalCount }: { totalCount: number }) => <div>Rows: {totalCount}</div> }))
 
 beforeEach(() => {

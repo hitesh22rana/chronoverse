@@ -72,11 +72,7 @@ export function WorkflowAnalyticsPanel({
     )
 }
 
-function getLogHelper(workflowKind: string, logRetention: boolean, totalLogs: number, totalJobs: number) {
-    if (workflowKind !== "CONTAINER") {
-        return "Not emitted by this workflow kind"
-    }
-
+function getLogHelper(logRetention: boolean, totalLogs: number, totalJobs: number) {
     if (!logRetention) {
         return "Retention disabled"
     }
@@ -117,7 +113,7 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
 
     return (
         <>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-2", workflowKind === "CONTAINER" ? "xl:grid-cols-4" : "xl:grid-cols-3")}>
                 <AnalyticsMetricCard
                     label="Job executions"
                     value={formatInteger(totalJobs)}
@@ -136,19 +132,19 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
                     helper="Per recorded job execution"
                     icon={Gauge}
                 />
-                <AnalyticsMetricCard
-                    label="Generated logs"
-                    value={formatInteger(totalLogs)}
-                    helper={getLogHelper(workflowKind, logRetention, totalLogs, totalJobs)}
-                    icon={ScrollText}
-                />
+                {workflowKind === "CONTAINER" && (
+                    <AnalyticsMetricCard
+                        label="Generated logs"
+                        value={formatInteger(totalLogs)}
+                        helper={getLogHelper(logRetention, totalLogs, totalJobs)}
+                        icon={ScrollText}
+                    />
+                )}
             </div>
-            {!logRetention && (
+            {workflowKind === "CONTAINER" && !logRetention && (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
                     <ScrollText className="size-3.5 shrink-0" />
-                    {workflowKind === "CONTAINER"
-                        ? "Generated logs are counted for analytics but are not retained for retrieval."
-                        : "This workflow kind does not retain execution logs."}
+                    Generated logs are counted for analytics but are not retained for retrieval.
                 </p>
             )}
         </>

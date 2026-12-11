@@ -34,7 +34,9 @@ export function UserAnalyticsDrawer() {
     return (
         <Drawer direction="bottom" open={open} onOpenChange={setOpen} handleOnly>
             <DrawerTrigger asChild>
-                <Button variant="outline" className="w-full cursor-pointer md:w-fit">
+                {/* Blurring before the drawer opens keeps the trigger from
+                    retaining focus inside the subtree Radix aria-hides. */}
+                <Button variant="outline" className="w-full cursor-pointer md:w-fit" onClick={(event) => event.currentTarget.blur()}>
                     <BarChart3 data-icon="inline-start" />
                     Analytics
                 </Button>

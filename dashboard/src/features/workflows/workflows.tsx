@@ -89,6 +89,7 @@ export function Workflows() {
 
 function useWorkflowsModel() {
     const [isSearchPending, startSearchTransition] = useTransition()
+    const [isFilterPending, startFilterTransition] = useTransition()
     const [isFiltersOpen, setIsFiltersOpen] = useState(false)
     const [isSearchFocused, setIsSearchFocused] = useState(false)
 
@@ -182,7 +183,7 @@ function useWorkflowsModel() {
     }, [isSearchFocused])
 
     const handleApplyFilters = () => {
-        startSearchTransition(() => {
+        startFilterTransition(() => {
             applyAllFilters(filterState)
             setIsFiltersOpen(false)
         })
@@ -201,14 +202,16 @@ function useWorkflowsModel() {
     }
 
     const handleClearFilters = () => {
-        clearAllFilters()
-        setFilterState({
-            status: "",
-            kind: "",
-            intervalMin: "",
-            intervalMax: "",
+        startFilterTransition(() => {
+            clearAllFilters()
+            setFilterState({
+                status: "",
+                kind: "",
+                intervalMin: "",
+                intervalMax: "",
+            })
+            setIsFiltersOpen(false)
         })
-        setIsFiltersOpen(false)
     }
 
     const activeFiltersCount = [statusFilter, kindFilter, intervalMin, intervalMax].filter(Boolean).length
@@ -232,6 +235,7 @@ function useWorkflowsModel() {
         setSearchInput,
         setIsSearchFocused,
         isSearchPending,
+        isFilterPending,
         activeFiltersCount,
         clearSearch,
         isFiltersOpen,
@@ -252,8 +256,6 @@ function useWorkflowsModel() {
 }
 
 function renderWorkflowsView(model: ReturnType<typeof useWorkflowsModel>) {
-
-
     return (
         <div className="mt-8 flex min-h-0 w-full flex-1 flex-col">
             {renderWorkflowListControls(model)}
@@ -270,6 +272,7 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
         setSearchInput,
         setIsSearchFocused,
         isSearchPending,
+        isFilterPending,
         activeFiltersCount,
         clearSearch,
         isFiltersOpen,
@@ -307,12 +310,12 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
                             aria-label="spinner"
                         />
                     )}
-                    {(searchInput || activeFiltersCount > 0) && (
+                    {searchInput && (
                         <button
                             type="button"
                             className="absolute right-2.5 top-2.5 size-4 cursor-pointer text-muted-foreground hover:text-foreground"
                             onClick={clearSearch}
-                            aria-label="Clear search and filters"
+                            aria-label="Clear search"
                         >
                             <X className="size-4" aria-hidden="true" />
                         </button>
@@ -323,7 +326,11 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
                     <Popover open={isFiltersOpen} onOpenChange={handleFiltersOpenChange}>
                         <PopoverTrigger asChild>
                             <Button variant="outline" className="relative h-9">
-                                <Filter className="size-3" />
+                                {isFilterPending ? (
+                                    <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                    <Filter className="size-3" aria-hidden="true" />
+                                )}
                                 <span className="sm:not-sr-only sr-only">Filters</span>
                                 {activeFiltersCount > 0 && (
                                     <Badge

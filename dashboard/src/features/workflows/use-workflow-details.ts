@@ -20,6 +20,11 @@ type UseWorkflowDetailsOptions = {
     analytics?: boolean
 }
 
+// Several components can consume this hook at once (for example the job page
+// and the logs viewer inside it). Keying toasts by error identity keeps one
+// failed fetch to one toast no matter how many consumers render it.
+const toastedWorkflowErrors = new WeakSet<Error>()
+
 export function useWorkflowDetails(
     routeWorkflowId: string,
     { analytics = false }: UseWorkflowDetailsOptions = {},
@@ -43,7 +48,8 @@ export function useWorkflowDetails(
         staleTime: queryStaleTimes.workflowDetails,
     })
 
-    if (scope.available && getWorkflowQuery.error instanceof Error) {
+    if (scope.available && getWorkflowQuery.error instanceof Error && !toastedWorkflowErrors.has(getWorkflowQuery.error)) {
+        toastedWorkflowErrors.add(getWorkflowQuery.error)
         toast.error(getWorkflowQuery.error.message)
     }
 

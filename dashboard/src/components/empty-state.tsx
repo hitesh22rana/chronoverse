@@ -46,8 +46,8 @@ export function EmptyState({
         const media = window.matchMedia("(prefers-reduced-motion: reduce)")
         const stopOnReduce = (event: MediaQueryListEvent) => {
             if (!event.matches) return
-            timeline.kill()
-            loops.forEach((loop) => loop.kill())
+            timeline.revert()
+            loops.forEach((loop) => loop.revert())
         }
         media.addEventListener("change", stopOnReduce)
         return () => media.removeEventListener("change", stopOnReduce)

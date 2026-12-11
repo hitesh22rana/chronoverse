@@ -48,6 +48,9 @@ it("stops its loops when reduced motion turns on after mount", () => {
 
     expect(screen.getByRole("heading", { name: "No workflows found" })).toBeTruthy()
     expect(screen.getByText("Create a workflow to get started.")).toBeTruthy()
+    const enter = document.querySelector("[data-empty-enter]") as HTMLElement
+    expect(enter.style.opacity).toBe("")
+    expect(enter.style.transform).toBe("")
 })
 
 it("renders when matchMedia is unavailable", () => {

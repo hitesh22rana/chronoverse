@@ -109,7 +109,7 @@ export function LandingMotion({ children }: { children: ReactNode }) {
               pulse,
               { x: 0 },
               {
-                x: () => (pulse.parentElement?.clientWidth ?? 40) - 8,
+                x: () => (pulse.parentElement as HTMLElement).clientWidth - 8,
                 duration: 1.6,
                 delay: i * 0.45,
                 repeat: -1,

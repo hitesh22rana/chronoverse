@@ -272,11 +272,10 @@ it("shows the heartbeat variant of the same summary", async () => {
     expect(screen.getByText("4 / 4")).toBeTruthy()
     expect(failureBar().style.width).toBe("100%")
 
-    // Heartbeats emit no logs, so the metric explains itself instead of
-    // promising a per-job rate.
-    expect(screen.getByText("Not emitted by this workflow kind")).toBeTruthy()
-    expect(screen.queryByText("~3 logs per job")).toBeNull()
-    expect(screen.getByText("This workflow kind does not retain execution logs.")).toBeTruthy()
+    // Heartbeats never emit logs, so the logs metric is not shown at all.
+    expect(screen.queryByText("Generated logs")).toBeNull()
+    expect(screen.queryByText("Not emitted by this workflow kind")).toBeNull()
+    expect(screen.queryByText("This workflow kind does not retain execution logs.")).toBeNull()
 })
 
 it("counts a workflow that has not failed a job yet", async () => {

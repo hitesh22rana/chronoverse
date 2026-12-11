@@ -27,6 +27,7 @@ import { JobStatusBadge } from "@/features/jobs/job-status-badge"
 import type { Job } from "./types"
 
 import { useJobDetails } from "@/features/jobs/use-job-details"
+import { useWorkflowDetails } from "@/features/workflows/use-workflow-details"
 
 export default function JobDetailsAndLogsPage() {
     const { workflowId, jobId } = useParams() as { workflowId: string, jobId: string }
@@ -39,6 +40,11 @@ export default function JobDetailsAndLogsPage() {
         error: jobError,
         refetch: refetchJob
     } = useJobDetails(workflowId, jobId)
+    const { workflow } = useWorkflowDetails(workflowId)
+    // Heartbeat workflows never emit logs, so their job pages show the job
+    // details only. The viewer mounts only once the kind is known to
+    // support logs, so it never flashes for heartbeat jobs while loading.
+    const showLogs = workflow?.kind === "CONTAINER"
 
     const handleRefresh = () => {
         refetchJob()
@@ -153,13 +159,15 @@ export default function JobDetailsAndLogsPage() {
                     </CardContent>
                 </Card>
 
-                <LogsViewer
-                    key={`${workflowId}:${jobId}`}
-                    workflowId={workflowId}
-                    jobId={jobId}
-                    jobStatus={job?.status}
-                    completedAt={job?.completed_at || ""}
-                />
+                {showLogs && (
+                    <LogsViewer
+                        key={`${workflowId}:${jobId}`}
+                        workflowId={workflowId}
+                        jobId={jobId}
+                        jobStatus={job?.status}
+                        completedAt={job?.completed_at || ""}
+                    />
+                )}
             </div>
         </div>
     )

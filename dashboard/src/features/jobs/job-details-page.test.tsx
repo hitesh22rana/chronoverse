@@ -378,6 +378,31 @@ it("says plainly when a failure arrives without an error to quote", async () => 
     expect(screen.queryByText("gateway timeout")).toBeNull()
 })
 
+it("shows no logs panel for a heartbeat job", async () => {
+    mocks.job = {
+        ...finishedJob(65),
+        status: "FAILED",
+        status_reason_message: "Endpoint responded with status 503",
+        status_reason_code: "EXPECTED_STATUS_MISMATCH",
+    }
+    const heartbeatWorkflow = { ...workflow, kind: "HEARTBEAT", log_retention: false }
+    mocks.fetchApiJson.mockImplementation(async (url: string) => {
+        if (isJobDetail(url)) return mocks.job
+        if (url.includes("/workflows/w1")) return heartbeatWorkflow
+        throw new Error(`unexpected transport call: ${url}`)
+    })
+
+    renderPage()
+
+    // The recorded outcome stays on the status badge, and no logs surface
+    // (viewer, empty state, or replacement panel) takes space below it.
+    expect(await screen.findByLabelText(/Endpoint responded with status 503/)).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText("Loading logs...")).toBeNull())
+    expect(screen.queryByText(/Logs are not available/)).toBeNull()
+    expect(screen.queryByText("Recent checks")).toBeNull()
+    expect(screen.queryByText("Result")).toBeNull()
+})
+
 it("hides the job after confirmed workflow deletion and ignores a saved retry", async () => {
     mocks.job = finishedJob(5)
     failJobDetailTimes(0, null)

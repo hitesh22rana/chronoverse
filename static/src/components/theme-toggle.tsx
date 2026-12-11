@@ -48,6 +48,10 @@ export function ThemeToggle() {
   }, [resolvedTheme]);
 
   useEffect(() => () => {
+    // Invalidate the pending request before skipping: skipTransition runs a
+    // not-yet-run update callback, which must not commit after unmount.
+    requestRef.current += 1;
+    pendingTargetRef.current = null;
     try { revealRef.current?.skipTransition(); } catch { /* already finished */ }
     revealRef.current = null;
     clearRevealOrigin();

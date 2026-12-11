@@ -18,6 +18,7 @@ vi.mock("gsap", () => ({ default: { fromTo: state.gsapFromTo } }));
 
 type FakeTransition = {
   skipped: boolean;
+  updated?: boolean;
   finished: Promise<void>;
   resolve: () => void;
   reject: (_reason?: unknown) => void;
@@ -25,7 +26,7 @@ type FakeTransition = {
   update: () => void;
 };
 
-function installViewTransition({ skipThrows = false } = {}) {
+function installViewTransition({ skipThrows = false, skipRunsUpdate = false } = {}) {
   const created: FakeTransition[] = [];
   const startViewTransition = vi.fn((update: () => void) => {
     let resolve!: () => void;
@@ -39,9 +40,14 @@ function installViewTransition({ skipThrows = false } = {}) {
       finished,
       resolve,
       reject,
-      update,
+      update: () => {
+        transition.updated = true;
+        update();
+      },
       skipTransition: () => {
         transition.skipped = true;
+        // Browsers run a not-yet-run update callback when skipping.
+        if (skipRunsUpdate && !transition.updated) transition.update();
         reject(new Error("skipped"));
         if (skipThrows) throw new Error("already finished");
       },
@@ -232,6 +238,19 @@ it("stops an in-flight reveal on unmount", async () => {
   await user.click(screen.getByRole("button", { name: "Switch to dark theme" }));
   expect(() => unmount()).not.toThrow();
   expect(created[0].skipped).toBe(true);
+});
+
+it("does not commit a pending reveal when unmount skipping runs its callback", async () => {
+  const { created } = installViewTransition({ skipRunsUpdate: true });
+  const user = userEvent.setup();
+  const { unmount } = render(<ThemeToggle />);
+
+  await user.click(screen.getByRole("button", { name: "Switch to dark theme" }));
+  unmount();
+
+  expect(created[0].updated).toBe(true);
+  expect(state.setTheme).not.toHaveBeenCalled();
+  expect(document.documentElement.classList.contains("dark")).toBe(false);
 });
 
 it("unmounts cleanly when no reveal is running", () => {

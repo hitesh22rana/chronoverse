@@ -43,6 +43,7 @@ func (s *observedContainerSvc) Start(
 	ctx context.Context,
 	d time.Duration,
 	_ string,
+	_ bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
@@ -56,6 +57,7 @@ func (s *failingContainerSvc) Start(
 	ctx context.Context,
 	d time.Duration,
 	_ string,
+	_ bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
@@ -69,6 +71,7 @@ func (s *recordingContainerSvc) Start(
 	ctx context.Context,
 	d time.Duration,
 	_ string,
+	_ bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
@@ -82,6 +85,7 @@ func (s *blockingRecoveryContainerSvc) Start(
 	ctx context.Context,
 	d time.Duration,
 	_ string,
+	_ bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
@@ -103,6 +107,7 @@ func (s *boundaryContainer) Start(
 	ctx context.Context,
 	d time.Duration,
 	_ string,
+	_ bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,

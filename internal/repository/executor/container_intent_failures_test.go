@@ -139,6 +139,7 @@ func (c *intentFaultRuntime) Start(
 	ctx context.Context,
 	d time.Duration,
 	id string,
+	retainLogs bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
@@ -148,7 +149,7 @@ func (c *intentFaultRuntime) Start(
 	if c.startErr != nil {
 		return nil, nil, c.startErr
 	}
-	return c.observedContainerSvc.Start(ctx, d, id)
+	return c.observedContainerSvc.Start(ctx, d, id, retainLogs)
 }
 
 //nolint:gocyclo // Each stage refusal must independently prevent Start and preserve its failure diagnostic.

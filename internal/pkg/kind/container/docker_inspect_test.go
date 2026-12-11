@@ -30,6 +30,11 @@ func TestDockerInspectStateAndFailures(t *testing.T) {
 		state                       *container.State
 	}{
 		{name: "running", body: `{"State":{"Running":true,"ExitCode":0,"Status":"running"}}`, state: &container.State{Running: true, Status: "running"}},
+		{
+			name:  "with labels",
+			body:  `{"Id":"container-42","Name":"/workload","Config":{"Labels":{"chronoverse.job_id":"job-1"}},"State":{"Running":false,"ExitCode":0,"Status":"exited"}}`,
+			state: &container.State{ID: "container-42", Name: "/workload", Labels: map[string]string{"chronoverse.job_id": "job-1"}, Status: "exited"},
+		},
 		{name: "exited", body: `{"State":{"Running":false,"ExitCode":137,"Status":"exited"}}`, state: &container.State{ExitCode: 137, Status: "exited"}},
 		{name: "missing base", body: `{}`, code: codes.Aborted, message: "has no state"},
 		{name: "missing state", body: `{"Id":"container-42","State":null}`, code: codes.Aborted, message: "has no state"},

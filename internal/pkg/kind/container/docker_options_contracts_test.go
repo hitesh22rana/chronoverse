@@ -29,7 +29,7 @@ func TestDockerOptionsReachDaemonAndContainerPolicy(t *testing.T) {
 	if got := workflow.DockerHost(); got != server.URL {
 		t.Fatalf("DockerHost=%q, want %q", got, server.URL)
 	}
-	policy := workflow.hostConfig()
+	policy := workflow.hostConfig(true)
 	if policy.Resources.Memory != limits.MemoryBytes {
 		t.Errorf("memory=%d", policy.Resources.Memory)
 	}

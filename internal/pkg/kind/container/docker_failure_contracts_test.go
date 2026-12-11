@@ -236,7 +236,7 @@ func TestDockerUnavailableDaemonContracts(t *testing.T) {
 			workflow := &DockerWorkflow{Client: cli}
 			switch op {
 			case "start":
-				_, _, err = workflow.Start(t.Context(), time.Second, strings.Repeat("a", 64))
+				_, _, err = workflow.Start(t.Context(), time.Second, strings.Repeat("a", 64), true)
 			case "remove":
 				err = workflow.Remove(t.Context(), strings.Repeat("a", 64))
 			case "stop":

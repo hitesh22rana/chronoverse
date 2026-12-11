@@ -46,7 +46,7 @@ type ContainerSvc interface {
 	DockerHost() string
 	RuntimeInstance(ctx context.Context) (string, error)
 	Create(ctx context.Context, req container.CreateRequest) (string, error)
-	Start(ctx context.Context, timeout time.Duration, containerID string) (<-chan *jobsmodel.JobLog, <-chan error, error)
+	Start(ctx context.Context, timeout time.Duration, containerID string, retainLogs bool) (<-chan *jobsmodel.JobLog, <-chan error, error)
 	Logs(ctx context.Context, containerID string) (<-chan *jobsmodel.JobLog, <-chan error, error)
 	Inspect(ctx context.Context, containerID string) (*container.State, error)
 	Remove(ctx context.Context, containerID string) error

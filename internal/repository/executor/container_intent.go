@@ -60,6 +60,7 @@ func (r *Repository) executeContainerIntent(
 	}
 	stage = "CREATE"
 	request.Name, request.IntentID, request.JobID, request.Attempt = intent.GetName(), intent.GetId(), jobID, attempt
+	request.RetainLogs = intent.GetLogRetention()
 	containerID, err = r.createIntentContainer(ctx, csvc, intent, request)
 	if err != nil {
 		return "", err
@@ -85,7 +86,7 @@ func (r *Repository) executeContainerIntent(
 		return containerID, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.Aborted, "container start permission was already consumed"))
 	}
 	stage = "START"
-	logs, errs, err := csvc.Start(ctx, request.Timeout, containerID)
+	logs, errs, err := csvc.Start(ctx, request.Timeout, containerID, intent.GetLogRetention())
 	if err != nil {
 		return containerID, err
 	}

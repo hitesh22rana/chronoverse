@@ -1238,7 +1238,7 @@ func TestExecuteCancellationReleasesSDKWaitBody(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer cli.Close()
-					logs, errs, startErr := (&DockerWorkflow{Client: cli}).Start(ctx, time.Minute, strings.Repeat("a", 64))
+					logs, errs, startErr := (&DockerWorkflow{Client: cli}).Start(ctx, time.Minute, strings.Repeat("a", 64), true)
 					if startErr != nil {
 						t.Fatal(startErr)
 					}
@@ -1263,6 +1263,39 @@ func TestExecuteCancellationReleasesSDKWaitBody(t *testing.T) {
 type waitTeardownTransport func(*http.Request) (*http.Response, error)
 
 func (f waitTeardownTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestStartWithoutLogRetentionNeverAttachesLogStream(t *testing.T) {
+	var logRequests atomic.Int32
+	workflow := newFakeDockerWorkflow(t, fakeDockerAPI{
+		logs: func(rw http.ResponseWriter, _ *http.Request) {
+			logRequests.Add(1)
+			if _, err := rw.Write(dockerLogFrame(stdcopy.Stdout, "must not be read\n")); err != nil {
+				t.Errorf("write log frame: %v", err)
+			}
+		},
+		wait: func(rw http.ResponseWriter, _ *http.Request) {
+			writeDockerTestResponse(t, rw, `{"StatusCode":7,"Error":null}`)
+		},
+	})
+
+	logs, errs, err := workflow.Start(t.Context(), time.Minute, strings.Repeat("a", 64), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := awaitDockerLogStream(t, logs, errs)
+	if len(result.logs) != 0 {
+		t.Fatalf("non-retained execution delivered logs: %v", logMessages(result.logs))
+	}
+	if len(result.errs) != 1 {
+		t.Fatalf("non-retained execution errs = %v, want one exit failure", result.errs)
+	}
+	if reason, ok := terminalreason.FromError(result.errs[0]); !ok || reason != terminalreason.NonZeroExit {
+		t.Fatalf("non-retained exit relabeled: %v", result.errs[0])
+	}
+	if got := logRequests.Load(); got != 0 {
+		t.Fatalf("non-retained execution attached log stream %d times, want 0", got)
+	}
+}
 
 //nolint:gocyclo // Each cause/result pair uses the same owned SDK and stream teardown.
 func TestExecuteReceivedExitSurvivesCanceledLogDrain(t *testing.T) {
@@ -1311,7 +1344,7 @@ func TestExecuteReceivedExitSurvivesCanceledLogDrain(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer cli.Close()
-					logs, errs, startErr := (&DockerWorkflow{Client: cli}).Start(ctx, timeout, strings.Repeat("a", 64))
+					logs, errs, startErr := (&DockerWorkflow{Client: cli}).Start(ctx, timeout, strings.Repeat("a", 64), true)
 					if startErr != nil {
 						t.Fatal(startErr)
 					}

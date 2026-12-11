@@ -21,7 +21,7 @@ func TestFakeContainerDoesNotPretendToImplementLifecycleAuthority(t *testing.T) 
 	if id != "" || status.Code(err) != codes.Unimplemented {
 		t.Fatalf("fake acknowledged unimplemented Create: %q %v", id, err)
 	}
-	logs, errs, err := svc.Start(t.Context(), time.Second, "container")
+	logs, errs, err := svc.Start(t.Context(), time.Second, "container", true)
 	if logs != nil || errs != nil || status.Code(err) != codes.Unimplemented {
 		t.Fatalf("fake acknowledged unimplemented Start: logs=%v errs=%v error=%v", logs, errs, err)
 	}

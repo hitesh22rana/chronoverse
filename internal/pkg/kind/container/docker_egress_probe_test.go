@@ -70,7 +70,7 @@ func TestIntegrationWorkloadEgressDropsHostListener(t *testing.T) {
 				Image: "alpine:3.24.2",
 				Cmd:   []string{"sh", "-c", fmt.Sprintf("echo probe | nc -w 5 %s %d", gateway, port)},
 			},
-			HostConfig: w.hostConfig(),
+			HostConfig: w.hostConfig(true),
 		})
 	require.NoError(t, err)
 	t.Cleanup(func() {

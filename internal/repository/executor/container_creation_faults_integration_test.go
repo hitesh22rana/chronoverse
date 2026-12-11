@@ -58,13 +58,14 @@ func (r *creationFaultRuntime) Start(
 	ctx context.Context,
 	timeout time.Duration,
 	id string,
+	retainLogs bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
 	err error,
 ) {
 	r.starts++
-	return r.DockerWorkflow.Start(ctx, timeout, id)
+	return r.DockerWorkflow.Start(ctx, timeout, id, retainLogs)
 }
 
 type creationFaultJobs struct {

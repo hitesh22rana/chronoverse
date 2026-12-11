@@ -35,6 +35,8 @@ const CHART_RECT = {
 } as DOMRect
 
 const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect
+const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")
+const originalClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")
 
 function installChartLayout() {
     // Recharts observes its container with a ResizeObserver, which jsdom lacks.
@@ -54,6 +56,23 @@ function installChartLayout() {
             ? CHART_RECT
             : originalGetBoundingClientRect.call(element)
     }
+    // Recharts 3.11 measures the content box from client sizes, not the rect.
+    Object.defineProperty(Element.prototype, "clientWidth", {
+        configurable: true,
+        get() {
+            return (this as Element).classList.contains("recharts-responsive-container")
+                ? CHART_RECT.width
+                : originalClientWidth?.get?.call(this) ?? 0
+        },
+    })
+    Object.defineProperty(Element.prototype, "clientHeight", {
+        configurable: true,
+        get() {
+            return (this as Element).classList.contains("recharts-responsive-container")
+                ? CHART_RECT.height
+                : originalClientHeight?.get?.call(this) ?? 0
+        },
+    })
 }
 
 function renderTooltip(payload: TooltipItem[], props: Partial<TooltipProps> = {}, config: ChartConfig = seriesConfig) {
@@ -85,6 +104,8 @@ beforeEach(() => {
 afterEach(() => {
     cleanup()
     Element.prototype.getBoundingClientRect = originalGetBoundingClientRect
+    if (originalClientWidth) Object.defineProperty(Element.prototype, "clientWidth", originalClientWidth)
+    if (originalClientHeight) Object.defineProperty(Element.prototype, "clientHeight", originalClientHeight)
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
 })

@@ -104,6 +104,8 @@ function installDomStubs() {
         Element.prototype.hasPointerCapture = () => false
         Element.prototype.setPointerCapture = () => {}
         Element.prototype.releasePointerCapture = () => {}
+    }
+    if (!Element.prototype.scrollIntoView) {
         Element.prototype.scrollIntoView = () => {}
     }
     if (!Element.prototype.scrollTo) {

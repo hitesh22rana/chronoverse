@@ -30,6 +30,16 @@ func TestFilterActiveWorkflowLogsWithoutValidPairs(t *testing.T) {
 	}
 }
 
+func TestInsertBatchesSkipEmptyInputsWithoutClients(t *testing.T) {
+	repo := &Repository{}
+	if err := repo.insertLogsBatchToClickhouse(t.Context(), nil); err != nil {
+		t.Fatalf("empty ClickHouse batch = %v, want nil", err)
+	}
+	if err := repo.insertLogsDocumentsToMeiliSearch(t.Context(), nil); err != nil {
+		t.Fatalf("empty Meilisearch batch = %v, want nil", err)
+	}
+}
+
 func TestRunLiveJobLogPublisherWithoutPublisher(t *testing.T) {
 	if done := (&Repository{}).runLiveJobLogPublisher(t.Context(), nil); done != nil {
 		t.Fatal("publisher without a live client returned a shutdown channel")

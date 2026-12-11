@@ -559,14 +559,16 @@ func (r *Repository) reserveJobCancellation(
 	return reservation, requestHash, nil
 }
 
-// The claim generation lets termination finish canceling earlier running attempts after reactivation.
+// Retry release preserves claim generation, so termination can still cancel the
+// job before it is claimed again under a newer generation.
 func (r *Repository) requireCancellationGeneration(ctx context.Context, tx pgx.Tx, jobID string, generation int64, terminated bool) error {
 	var matches bool
 	err := tx.QueryRow(ctx, `
 		SELECT
 			(w.generation = $2 AND (w.terminated_at IS NOT NULL) = $3)
 			OR (
-				$3 AND w.generation > $2 AND j.status = 'RUNNING'
+				$3 AND w.generation > $2
+				AND j.status IN ('PENDING', 'QUEUED', 'RUNNING')
 				AND COALESCE(j.claimed_workflow_generation <= $2, FALSE)
 			)
 		FROM

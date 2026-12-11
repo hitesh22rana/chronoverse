@@ -132,42 +132,65 @@ func TestIntegrationCancelJobAuthorityQueryCancellationRollsBackReservation(t *t
 	require.Equal(t, "PENDING", snapshot.PreviousStatus)
 }
 
-func TestIntegrationCancelJobPreservesEarlierRunningClaim(t *testing.T) {
+func TestIntegrationCancelJobPreservesAuthorityOverEarlierClaims(t *testing.T) {
 	ctx := t.Context()
 	repo := newTestRepository(t)
 	for _, trigger := range []string{"MANUAL", "AUTOMATIC"} {
-		t.Run(trigger, func(t *testing.T) {
-			owner, workflow := seedUserWorkflow(ctx, t, repo.pg)
-			claim := func(key string, generation int64) string {
-				t.Helper()
-				job, err := repo.ScheduleJob(ctx, workflow, owner, time.Now().UTC().Format(time.RFC3339Nano), trigger, key, generation)
-				require.NoError(t, err)
-				queueJob(ctx, t, repo.pg, job)
-				_, granted, reason, err := repo.ClaimJob(ctx, job, workflow, "worker",
-					"00000000-0000-4000-8000-000000000001", trigger+"-"+key, time.Minute, 1)
-				require.NoError(t, err)
-				require.True(t, granted, reason)
-				return job
-			}
-			old := claim("old", 1)
-			_, err := repo.pg.Exec(ctx, "UPDATE workflows SET terminated_at = clock_timestamp() WHERE id = $1", workflow)
-			require.NoError(t, err)
-			_, err = repo.pg.Exec(ctx, "UPDATE workflows SET generation = 2, terminated_at = NULL WHERE id = $1", workflow)
-			require.NoError(t, err)
+		for _, previousStatus := range []string{"RUNNING", "PENDING", "QUEUED"} {
+			t.Run(trigger+"/"+previousStatus, func(t *testing.T) {
+				owner, workflow := seedUserWorkflow(ctx, t, repo.pg)
+				seedReadyRuntimeNode(ctx, t, repo.pg, trigger+"-"+previousStatus)
+				claim := func(key string, generation int64) (string, string) {
+					t.Helper()
+					job, err := repo.ScheduleJob(ctx, workflow, owner, time.Now().UTC().Format(time.RFC3339Nano), trigger, key, generation)
+					require.NoError(t, err)
+					queueJob(ctx, t, repo.pg, job)
+					claimed, granted, reason, err := repo.ClaimJob(ctx, job, workflow, "worker",
+						"00000000-0000-4000-8000-000000000001", trigger+"-"+previousStatus+"-"+key, time.Minute, 1)
+					require.NoError(t, err)
+					require.True(t, granted, reason)
+					return job, claimed.LeaseToken
+				}
+				release := func(jobID, lease string) {
+					t.Helper()
+					next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+					require.NoError(t, repo.ReleaseJobForRetry(ctx, jobID, lease, next, "Unavailable", "runtime down", "release"))
+				}
 
-			canceled, err := repo.CancelJob(ctx, old, "terminate", "WORKFLOW_TERMINATED", 1)
-			require.NoError(t, err)
-			require.Equal(t, "RUNNING", canceled.PreviousStatus)
-			oldState, err := repo.GetJob(ctx, old, workflow, owner)
-			require.NoError(t, err)
-			require.Equal(t, "CANCELED", oldState.JobStatus)
+				old, oldLease := claim("old", 1)
+				_, err := repo.pg.Exec(ctx, "UPDATE workflows SET terminated_at = clock_timestamp() WHERE id = $1", workflow)
+				require.NoError(t, err)
+				_, err = repo.pg.Exec(ctx, "UPDATE workflows SET generation = 2, terminated_at = NULL WHERE id = $1", workflow)
+				require.NoError(t, err)
 
-			fresh := claim("fresh", 2)
-			_, err = repo.CancelJob(ctx, fresh, "terminate", "WORKFLOW_TERMINATED", 1)
-			require.Equal(t, codes.FailedPrecondition, status.Code(err))
-			freshState, err := repo.GetJob(ctx, fresh, workflow, owner)
-			require.NoError(t, err)
-			require.Equal(t, "RUNNING", freshState.JobStatus)
-		})
+				if previousStatus != "RUNNING" {
+					release(old, oldLease)
+				}
+				if previousStatus == "QUEUED" {
+					queueJob(ctx, t, repo.pg, old)
+				}
+				canceled, err := repo.CancelJob(ctx, old, "terminate", "WORKFLOW_TERMINATED", 1)
+				require.NoError(t, err)
+				require.Equal(t, previousStatus, canceled.PreviousStatus)
+				oldState, err := repo.GetJob(ctx, old, workflow, owner)
+				require.NoError(t, err)
+				require.Equal(t, "CANCELED", oldState.JobStatus)
+				require.Equal(t, "WORKFLOW_TERMINATED", oldState.TerminalReasonCode.String)
+
+				fresh, freshLease := claim("fresh", 2)
+				_, err = repo.CancelJob(ctx, fresh, "terminate", "WORKFLOW_TERMINATED", 1)
+				require.Equal(t, codes.FailedPrecondition, status.Code(err))
+				freshState, err := repo.GetJob(ctx, fresh, workflow, owner)
+				require.NoError(t, err)
+				require.Equal(t, "RUNNING", freshState.JobStatus)
+
+				release(fresh, freshLease)
+				_, err = repo.CancelJob(ctx, fresh, "terminate", "WORKFLOW_TERMINATED", 1)
+				require.Equal(t, codes.FailedPrecondition, status.Code(err))
+				freshState, err = repo.GetJob(ctx, fresh, workflow, owner)
+				require.NoError(t, err)
+				require.Equal(t, "PENDING", freshState.JobStatus)
+			})
+		}
 	}
 }

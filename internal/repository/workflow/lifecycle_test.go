@@ -226,7 +226,7 @@ func TestMarkRunningJobsCanceledPaginationAndTimestamps(t *testing.T) {
 		return &jobspb.ListJobsResponse{Jobs: []*jobspb.JobsResponse{{Id: "job-3"}}}, nil
 	}, cancelJob: func(_ context.Context, req *jobspb.CancelJobRequest) error {
 		canceled = append(canceled, req.GetId())
-		if req.GetCommandId() != idempotency.JobCancelCommandID(req.GetId()) {
+		if req.GetCommandId() != idempotency.JobCancelCommandID(req.GetId(), 3, req.GetTerminalReasonCode()) {
 			t.Fatal("unstable cancellation identity")
 		}
 		return nil
@@ -374,7 +374,7 @@ func TestTerminateWorkflowCancelsAllStatusesBeforeCleanupAndReplays(t *testing.T
 		}
 		canceled[state] = true
 		events.add("cancel-" + req.GetId())
-		if req.GetTerminalReasonCode() != "WORKFLOW_TERMINATED" || req.GetCommandId() != idempotency.JobCancelCommandID(req.GetId()) {
+		if req.GetTerminalReasonCode() != "WORKFLOW_TERMINATED" || req.GetCommandId() != idempotency.JobCancelCommandID(req.GetId(), 3, req.GetTerminalReasonCode()) {
 			t.Fatalf("cancel=%v", req)
 		}
 		return &jobspb.CancelJobResponse{

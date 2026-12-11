@@ -410,7 +410,7 @@ func TestIntegrationCancelJobReplaysSnapshot(t *testing.T) {
 
 	// Canceling a PENDING job persists the pre-cancellation cleanup snapshot.
 	commandID := "cancel-" + t.Name()
-	snapshot, cancelErr := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST")
+	snapshot, cancelErr := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST", 0)
 	if cancelErr != nil {
 		t.Fatalf("CancelJob: %v", cancelErr)
 	}
@@ -431,7 +431,7 @@ func TestIntegrationCancelJobReplaysSnapshot(t *testing.T) {
 	}
 
 	// Replaying the same cancellation command returns the stored snapshot.
-	replayedSnapshot, replayErr := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST")
+	replayedSnapshot, replayErr := repo.CancelJob(ctx, jobID, commandID, "OPERATOR_REQUEST", 0)
 	if replayErr != nil {
 		t.Fatalf("CancelJob (idempotent replay): %v", replayErr)
 	}
@@ -440,7 +440,7 @@ func TestIntegrationCancelJobReplaysSnapshot(t *testing.T) {
 	}
 
 	// Canceling an unknown job is not found.
-	if _, unknownErr := repo.CancelJob(ctx, "00000000-0000-0000-0000-000000000000", "cancel-unknown-"+t.Name(), "OPERATOR_REQUEST"); status.Code(unknownErr) != codes.NotFound {
+	if _, unknownErr := repo.CancelJob(ctx, "00000000-0000-0000-0000-000000000000", "cancel-unknown-"+t.Name(), "OPERATOR_REQUEST", 0); status.Code(unknownErr) != codes.NotFound {
 		t.Fatalf("CancelJob(unknown) code = %v, want %v (err: %v)", status.Code(unknownErr), codes.NotFound, unknownErr)
 	}
 }

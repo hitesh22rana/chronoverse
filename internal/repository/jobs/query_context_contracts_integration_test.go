@@ -124,7 +124,7 @@ func TestIntegrationCancelCanceledBeforeBeginPreservesSnapshot(t *testing.T) {
 	command := "cancel-before-begin-" + fixtureTag()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	result, err := repo.CancelJob(ctx, fixture.JobID, command, "OPERATOR_REQUEST")
+	result, err := repo.CancelJob(ctx, fixture.JobID, command, "OPERATOR_REQUEST", 0)
 	if result != nil || status.Code(err) != codes.Canceled {
 		t.Fatalf("snapshot=%+v error=%v", result, err)
 	}
@@ -135,7 +135,7 @@ func TestIntegrationCancelCanceledBeforeBeginPreservesSnapshot(t *testing.T) {
 		t.Fatalf("canceled caller retained command: %+v", ledger)
 	}
 	assertNoOutboxEffect(t.Context(), t, pg, fixture)
-	retry, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST")
+	retry, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST", 0)
 	if err != nil || retry == nil || retry.ID != fixture.JobID || retry.PreviousStatus != "RUNNING" {
 		t.Fatalf("retry=%+v error=%v", retry, err)
 	}
@@ -150,7 +150,7 @@ func TestIntegrationCancelSnapshotQueryFailureRollsBackReservation(t *testing.T)
 	slots := readRuntimeRunningJobs(t.Context(), t, pg, before.RuntimeNodeID.String)
 	command := "cancel-snapshot-query-" + fixtureTag()
 	ctx, target := cancelAtQueryContext(t, "SELECT", "SELECT j.id, j.status, j.container_id, j.runtime_node_id, j.runtime_endpoint, j.attempts")
-	result, err := repo.CancelJob(ctx, fixture.JobID, command, "OPERATOR_REQUEST")
+	result, err := repo.CancelJob(ctx, fixture.JobID, command, "OPERATOR_REQUEST", 0)
 	if !target.fired.Load() || ctx.Err() != context.Canceled || result != nil || status.Code(err) != codes.Internal ||
 		!strings.Contains(err.Error(), "failed to read cancellation snapshot") || !strings.Contains(err.Error(), "context canceled") {
 		t.Fatalf("target=%t snapshot=%+v error=%v", target.fired.Load(), result, err)
@@ -165,7 +165,7 @@ func TestIntegrationCancelSnapshotQueryFailureRollsBackReservation(t *testing.T)
 		t.Fatalf("snapshot failure retained reservation: %+v", ledger)
 	}
 	assertNoOutboxEffect(t.Context(), t, pg, fixture)
-	retry, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST")
+	retry, err := repo.CancelJob(t.Context(), fixture.JobID, command, "OPERATOR_REQUEST", 0)
 	if err != nil || retry == nil || retry.ID != fixture.JobID || retry.PreviousStatus != "RUNNING" {
 		t.Fatalf("retry=%+v error=%v", retry, err)
 	}

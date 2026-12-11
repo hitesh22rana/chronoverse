@@ -94,8 +94,13 @@ func TestDeterministicIdentitiesCanonicalizeUUIDText(t *testing.T) {
 	if got, want := idempotency.ClaimCommandID(upper, upper, 2), idempotency.ClaimCommandID(canonical, canonical, 2); got != want {
 		t.Fatalf("ClaimCommandID() differs by UUID spelling: %q != %q", got, want)
 	}
-	if got, want := idempotency.JobCancelCommandID(upper), idempotency.JobCancelCommandID(canonical); got != want {
+	if got, want := idempotency.JobCancelCommandID(upper, 1, "WORKFLOW_UPDATED"), idempotency.JobCancelCommandID(canonical, 1, "WORKFLOW_UPDATED"); got != want {
 		t.Fatalf("JobCancelCommandID() differs by UUID spelling: %q != %q", got, want)
+	}
+	originalCancel := idempotency.JobCancelCommandID(canonical, 1, "WORKFLOW_UPDATED")
+	if originalCancel == idempotency.JobCancelCommandID(canonical, 1, "WORKFLOW_TERMINATED") ||
+		originalCancel == idempotency.JobCancelCommandID(canonical, 2, "WORKFLOW_UPDATED") {
+		t.Fatal("lifecycle actions or generations share a cancellation command ID")
 	}
 	if got := idempotency.WorkflowEventKey(upper, "BUILD", 1); got != "workflow:"+canonical+":BUILD:1" {
 		t.Fatalf("WorkflowEventKey() = %q", got)

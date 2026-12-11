@@ -38,6 +38,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/redis"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -422,6 +423,7 @@ func (r *Repository) CancelJob(
 	jobID,
 	commandID,
 	terminalReasonCode string,
+	workflowGeneration int64,
 ) (
 	snapshot *jobsmodel.CancelJobSnapshot,
 	err error,
@@ -449,14 +451,8 @@ func (r *Repository) CancelJob(
 		return nil, lockErr
 	}
 
-	// A string map always has a JSON representation.
-	//nolint:errcheck // The concrete input cannot produce a recoverable encoding error.
-	requestHash, _ := idempotency.HashCanonical(map[string]string{
-		"job_id":                jobID,
-		terminalReasonCodeField: terminalReasonCode,
-	})
 	scope := commandidempotency.JobScope(jobID)
-	reservation, err := commandidempotency.Reserve(ctx, tx, scope, commandidempotency.OperationJobCancel, commandID, requestHash)
+	reservation, requestHash, err := r.reserveJobCancellation(ctx, tx, scope, jobID, commandID, terminalReasonCode, workflowGeneration)
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +525,71 @@ func (r *Repository) CancelJob(
 	return snapshot, nil
 }
 
-// GetJob returns the job details by ID and Job ID and user ID.
+// reserveJobCancellation checks authority under the workflow lock after resolving completed replays.
+func (r *Repository) reserveJobCancellation(
+	ctx context.Context,
+	tx pgx.Tx,
+	scope, jobID, commandID, terminalReasonCode string,
+	workflowGeneration int64,
+) (*commandidempotency.Reservation, string, error) {
+	terminate := terminalReasonCode == terminalreason.WorkflowTerminated.String()
+	lifecycle := terminate || terminalReasonCode == terminalreason.WorkflowUpdated.String()
+	if lifecycle && workflowGeneration <= 0 {
+		return nil, "", status.Error(codes.InvalidArgument, "workflow generation must be positive")
+	}
+
+	fields := map[string]string{
+		"job_id":                jobID,
+		terminalReasonCodeField: terminalReasonCode,
+	}
+	if lifecycle {
+		fields["workflow_generation"] = strconv.FormatInt(workflowGeneration, 10)
+	}
+	//nolint:errcheck // A string map always has a JSON representation.
+	requestHash, _ := idempotency.HashCanonical(fields)
+	reservation, err := commandidempotency.Reserve(ctx, tx, scope, commandidempotency.OperationJobCancel, commandID, requestHash)
+	if err != nil {
+		return nil, "", err
+	}
+	if lifecycle && !reservation.Replay {
+		if fenceErr := r.requireCancellationGeneration(ctx, tx, jobID, workflowGeneration, terminate); fenceErr != nil {
+			return nil, "", fenceErr
+		}
+	}
+	return reservation, requestHash, nil
+}
+
+// Retry release preserves claim generation, so termination can still cancel the
+// job before it is claimed again under a newer generation.
+func (r *Repository) requireCancellationGeneration(ctx context.Context, tx pgx.Tx, jobID string, generation int64, terminated bool) error {
+	var matches bool
+	err := tx.QueryRow(ctx, `
+		SELECT
+			(w.generation = $2 AND (w.terminated_at IS NOT NULL) = $3)
+			OR (
+				$3 AND w.generation > $2
+				AND j.status IN ('PENDING', 'QUEUED', 'RUNNING')
+				AND COALESCE(j.claimed_workflow_generation <= $2, FALSE)
+			)
+		FROM
+			workflows w
+			JOIN jobs j ON j.workflow_id = w.id
+		WHERE
+			j.id = $1;
+	`, jobID, generation, terminated).Scan(&matches)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return status.Error(codes.NotFound, "job not found")
+	}
+	if err != nil {
+		return r.mapJobLeaseReadError(err, "read workflow cancellation authority")
+	}
+	if !matches {
+		return status.Error(codes.FailedPrecondition, "workflow cancellation authority is obsolete")
+	}
+	return nil
+}
+
+// GetJob returns the job details by job, workflow, and user ID.
 func (r *Repository) GetJob(ctx context.Context, jobID, workflowID, userID string) (res *jobsmodel.GetJobResponse, err error) {
 	ctx, span := r.tp.Start(ctx, "Repository.GetJob")
 	defer func() {

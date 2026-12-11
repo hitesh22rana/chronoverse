@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_error_message TEXT DEFAULT NULL,
     lease_process_instance_id UUID DEFAULT NULL,
     workflow_generation BIGINT DEFAULT NULL CHECK (workflow_generation IS NULL OR workflow_generation >= 0),
+    claimed_workflow_generation BIGINT CHECK (claimed_workflow_generation > 0),
     runtime_node_id TEXT DEFAULT NULL REFERENCES runtime_nodes(id),
     runtime_endpoint TEXT DEFAULT NULL,
     terminal_reason_code TEXT DEFAULT NULL,

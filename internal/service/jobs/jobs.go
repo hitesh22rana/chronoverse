@@ -38,7 +38,7 @@ type Repository interface {
 	GetContainerCleanupReceipt(ctx context.Context, identity jobsmodel.CleanupIdentity) (bool, error)
 	RecordContainerCleanupReceipt(ctx context.Context, identity jobsmodel.CleanupIdentity) error
 	ScheduleJob(ctx context.Context, workflowID, userID, scheduledAt, trigger, idempotencyKey string, workflowGeneration int64) (string, error)
-	CancelJob(ctx context.Context, jobID, commandID, terminalReasonCode string) (*jobsmodel.CancelJobSnapshot, error)
+	CancelJob(ctx context.Context, jobID, commandID, terminalReasonCode string, workflowGeneration int64) (*jobsmodel.CancelJobSnapshot, error)
 	ClaimJob(ctx context.Context, jobID, workflowID, workerID, processInstanceID, commandID string, leaseDuration time.Duration, dispatchAttempt int32) (*jobsmodel.ClaimedJob, bool, string, error)
 	GetReadyRuntimeNode(ctx context.Context) (*jobsmodel.RuntimeNode, error)
 	ListReadyRuntimeNodes(ctx context.Context) ([]*jobsmodel.RuntimeNode, error)
@@ -95,7 +95,7 @@ func (s *Service) CancelJob(ctx context.Context, req *jobspb.CancelJobRequest) (
 	if err := terminalreason.ValidateCancellation(req.GetTerminalReasonCode()); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid terminal reason: %v", err)
 	}
-	return s.repo.CancelJob(ctx, req.GetId(), req.GetCommandId(), req.GetTerminalReasonCode())
+	return s.repo.CancelJob(ctx, req.GetId(), req.GetCommandId(), req.GetTerminalReasonCode(), req.GetWorkflowGeneration())
 }
 
 // ScheduleJobRequest holds the request parameters for scheduling a job.

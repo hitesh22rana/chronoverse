@@ -2601,7 +2601,7 @@ components:
       properties:
         total_workflows: {type: integer, minimum: 0}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded across the user's workflows; zero for retention-disabled workflows}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded across the user's workflows; no new events accumulate while retention is disabled and existing totals are preserved}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
         workflow_kinds: {type: array, items: {$ref: '#/components/schemas/WorkflowKindAnalytics'}}
         top_workflows: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/WorkflowAnalyticsSummary'}}
@@ -2612,7 +2612,7 @@ components:
         kind: {type: string}
         total_workflows: {type: integer, minimum: 0}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for this workflow kind; zero for retention-disabled workflows}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for this workflow kind; no new events accumulate while retention is disabled and existing totals are preserved}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
     WorkflowAnalyticsSummary:
       type: object
@@ -2622,7 +2622,7 @@ components:
         workflow_name: {type: string, description: Current workflow name or Deleted workflow when only durable history remains}
         kind: {type: string}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; zero when retention is disabled}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; no new events accumulate while retention is disabled and existing totals are preserved}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
     WorkflowAnalytics:
       type: object
@@ -2631,7 +2631,7 @@ components:
         workflow_id: {type: string, format: uuid}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; zero when retention is disabled}
+        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; no new events accumulate while retention is disabled and existing totals are preserved}
 ```
 </doc>
 

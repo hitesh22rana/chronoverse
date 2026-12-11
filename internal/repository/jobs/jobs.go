@@ -534,8 +534,8 @@ func (r *Repository) reserveJobCancellation(
 ) (*commandidempotency.Reservation, string, error) {
 	terminate := terminalReasonCode == terminalreason.WorkflowTerminated.String()
 	lifecycle := terminate || terminalReasonCode == terminalreason.WorkflowUpdated.String()
-	if lifecycle && workflowGeneration < 1 {
-		return nil, "", status.Error(codes.InvalidArgument, "workflow generation is required for lifecycle cancellation")
+	if lifecycle && workflowGeneration <= 0 {
+		return nil, "", status.Error(codes.InvalidArgument, "workflow generation must be positive")
 	}
 
 	fields := map[string]string{
@@ -559,11 +559,16 @@ func (r *Repository) reserveJobCancellation(
 	return reservation, requestHash, nil
 }
 
+// The claim generation lets termination finish canceling earlier running attempts after reactivation.
 func (r *Repository) requireCancellationGeneration(ctx context.Context, tx pgx.Tx, jobID string, generation int64, terminated bool) error {
 	var matches bool
 	err := tx.QueryRow(ctx, `
 		SELECT
-			w.generation = $2 AND (w.terminated_at IS NOT NULL) = $3
+			(w.generation = $2 AND (w.terminated_at IS NOT NULL) = $3)
+			OR (
+				$3 AND w.generation > $2 AND j.status = 'RUNNING'
+				AND COALESCE(j.claimed_workflow_generation <= $2, FALSE)
+			)
 		FROM
 			workflows w
 			JOIN jobs j ON j.workflow_id = w.id

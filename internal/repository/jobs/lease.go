@@ -168,7 +168,8 @@ func claimJobQuery() string {
 		WITH
 			workflow AS (
 				SELECT
-					kind
+					kind,
+					generation
 				FROM
 					%s
 				WHERE
@@ -227,6 +228,7 @@ func claimJobQuery() string {
 				UPDATE %s AS j
 				SET
 					status = 'RUNNING',
+					claimed_workflow_generation = (SELECT generation FROM workflow),
 					attempts = attempts + 1,
 					lease_token = $3,
 					leased_by = $4,

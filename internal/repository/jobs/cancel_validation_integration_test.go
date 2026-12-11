@@ -93,3 +93,43 @@ func TestIntegrationCancelJobFencesLifecycleAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationCancelJobPreservesEarlierRunningClaim(t *testing.T) {
+	ctx := t.Context()
+	repo := newTestRepository(t)
+	for _, trigger := range []string{"MANUAL", "AUTOMATIC"} {
+		t.Run(trigger, func(t *testing.T) {
+			owner, workflow := seedUserWorkflow(ctx, t, repo.pg)
+			claim := func(key string, generation int64) string {
+				t.Helper()
+				job, err := repo.ScheduleJob(ctx, workflow, owner, time.Now().UTC().Format(time.RFC3339Nano), trigger, key, generation)
+				require.NoError(t, err)
+				queueJob(ctx, t, repo.pg, job)
+				_, granted, reason, err := repo.ClaimJob(ctx, job, workflow, "worker",
+					"00000000-0000-4000-8000-000000000001", trigger+"-"+key, time.Minute, 1)
+				require.NoError(t, err)
+				require.True(t, granted, reason)
+				return job
+			}
+			old := claim("old", 1)
+			_, err := repo.pg.Exec(ctx, "UPDATE workflows SET terminated_at = clock_timestamp() WHERE id = $1", workflow)
+			require.NoError(t, err)
+			_, err = repo.pg.Exec(ctx, "UPDATE workflows SET generation = 2, terminated_at = NULL WHERE id = $1", workflow)
+			require.NoError(t, err)
+
+			canceled, err := repo.CancelJob(ctx, old, "terminate", "WORKFLOW_TERMINATED", 1)
+			require.NoError(t, err)
+			require.Equal(t, "RUNNING", canceled.PreviousStatus)
+			oldState, err := repo.GetJob(ctx, old, workflow, owner)
+			require.NoError(t, err)
+			require.Equal(t, "CANCELED", oldState.JobStatus)
+
+			fresh := claim("fresh", 2)
+			_, err = repo.CancelJob(ctx, fresh, "terminate", "WORKFLOW_TERMINATED", 1)
+			require.Equal(t, codes.FailedPrecondition, status.Code(err))
+			freshState, err := repo.GetJob(ctx, fresh, workflow, owner)
+			require.NoError(t, err)
+			require.Equal(t, "RUNNING", freshState.JobStatus)
+		})
+	}
+}

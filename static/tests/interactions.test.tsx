@@ -19,7 +19,7 @@ beforeEach(() => { theme.setTheme.mockClear(); });
 
 it.each(["dark", "light", undefined])("switches theme based on resolved theme %s", (resolved) => {
   theme.resolvedTheme = resolved as string;
-  render(<ThemeToggle />); fireEvent.click(screen.getByRole("button", { name: "Toggle color theme" }));
+  render(<ThemeToggle />); fireEvent.click(screen.getByRole("button", { name: resolved === "dark" ? "Switch to light theme" : "Switch to dark theme" }));
   expect(theme.setTheme).toHaveBeenCalledWith(resolved === "dark" ? "light" : "dark");
 });
 

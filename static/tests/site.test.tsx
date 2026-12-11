@@ -14,6 +14,9 @@ import { Dialog, DialogContent, DialogFooter, DialogTitle } from "@/components/u
 import { Separator } from "@/components/ui/separator";
 import { SearchProvider } from "@/components/docs/search-dialog";
 
+vi.mock("next/font/google", () => ({
+  Poppins: ({ variable }: { variable: string }) => ({ variable }),
+}));
 vi.mock("next-themes", () => ({ ThemeProvider: ({ children }: { children: React.ReactNode }) => children, useTheme: () => ({ resolvedTheme: "light", setTheme: vi.fn() }) }));
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });

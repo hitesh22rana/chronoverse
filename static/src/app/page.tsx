@@ -21,6 +21,7 @@ import Link from "next/link";
 
 import { ArchitectureMap } from "@/components/architecture-map";
 import { GitHubMark } from "@/components/github-mark";
+import { LandingMotion } from "@/components/landing-motion";
 import { JsonLd } from "@/components/seo/json-ld";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
@@ -70,6 +71,10 @@ const timeline = [
   ["04", "Execute", "A worker claims a lease and takes a runtime endpoint, then runs the container and renews the lease."],
   ["05", "Observe", "Logs, notifications, analytics, traces, and terminal state converge."],
 ];
+
+const marqueeWords = ["Schedule", "Dispatch", "Lease", "Execute", "Observe", "Recover"];
+
+const tagline = "Every run leaves a trail you can inspect. Every retry knows what already happened.";
 
 const lastUpdated = new Date();
 
@@ -199,137 +204,167 @@ const structuredData = {
 };
 
 export default function Home() {
+  const taglineWords = tagline.split(" ");
   return (
     <main>
       <JsonLd data={structuredData} />
-      <section className="hero section-shell">
-        <div className="hero-copy">
-          <Badge className="hero-status" variant="outline"><span className="status-dot" />Self-hosted orchestration</Badge>
-          <h1>Reliable scheduled work, on infrastructure you control.</h1>
-          <p>Chronoverse is a self-hosted scheduler for heartbeat checks and container workloads. Go services and Kafka workers sit behind it, state lives in PostgreSQL, and every run leaves a trail you can inspect.</p>
-          <div className="hero-actions">
-            <Button asChild size="lg"><Link href="/docs/quickstart">Read the docs<ArrowRight data-icon="inline-end" /></Link></Button>
-            <Button asChild size="lg" variant="outline"><a href={REPOSITORY_URL} target="_blank" rel="noopener noreferrer"><GitHubMark data-icon="inline-start" />View source</a></Button>
-          </div>
-          <div className="hero-command"><Terminal /><code>scripts/k8s/setup.sh --mode production --context &lt;context&gt;</code></div>
-        </div>
-        <div className="hero-visual" aria-label="Chronoverse engineering status panel">
-            {/* eslint-disable-next-line @next/next/no-img-element -- srcset needs hand-written candidates because the static export disables the image optimiser */}
-            <img
-              src={withBasePath("/assets/chronoverse.webp")}
-              srcSet={`${withBasePath("/assets/chronoverse-768.webp")} 768w, ${withBasePath("/assets/chronoverse-1152.webp")} 1152w, ${withBasePath("/assets/chronoverse.webp")} 1536w`}
-              sizes="(max-width: 850px) 100vw, 46vw"
-              alt="Chronoverse astronaut with an hourglass visor"
-              width={1536}
-              height={1024}
-              fetchPriority="high"
-              decoding="async"
-            />
-          <div className="hero-console">
-            <div><span>workflow.build</span><strong>completed</strong></div>
-            <div><span>job.lease</span><strong>renewed · 30s</strong></div>
-            <div><span>outbox.publish</span><strong>kafka/jobs</strong></div>
-            <div><span>trace.context</span><strong>propagated</strong></div>
-          </div>
-        </div>
-      </section>
-
-      <section className="signal-strip" aria-label="Platform summary">
-        <div><strong>5</strong><span>gRPC domains</span></div>
-        <div><strong>6</strong><span>worker roles</span></div>
-        <div><strong>4</strong><span>Kafka topics</span></div>
-        <div><strong>1+</strong><span>runtime nodes</span></div>
-      </section>
-
-      <section className="section-shell landing-section" id="product">
-        <div className="section-heading"><Badge variant="secondary">Product</Badge><h2>One lifecycle from schedule to evidence.</h2><p>Define work once, run it on a schedule or on demand, and keep the trail you need to explain what happened.</p></div>
-        <div className="capability-grid">
-          {capabilities.map(({ icon: Icon, title, text }) => (
-            <Card key={title}>
-              <CardHeader><span className="feature-icon"><Icon /></span><CardTitle>{title}</CardTitle></CardHeader>
-              <CardContent><CardDescription>{text}</CardDescription></CardContent>
-            </Card>
-          ))}
-        </div>
-      </section>
-
-      <section className="engineering-section" id="engineering">
-        <div className="section-shell landing-section">
-          <div className="section-heading section-heading-wide"><Badge variant="secondary">Engineering</Badge><h2>Synchronous ownership. Asynchronous progress.</h2><p>The API stays responsive across gRPC domain boundaries. Kafka workers route slow, distributed, and failure-prone work to the Docker nodes they own.</p></div>
-          <ArchitectureMap />
-
-          <div className="engineering-split">
-            <div>
-              <div className="eyebrow"><RadioTower /> Event flow</div>
-              <h3>Who owns each of the 5 stages, and where does recovery start?</h3>
+      <LandingMotion>
+        <section className="hero section-shell">
+          <div className="hero-word" aria-hidden="true">chronoverse</div>
+          <div className="hero-copy">
+            <Badge data-enter className="hero-status" variant="outline"><span className="status-dot" />Self-hosted orchestration</Badge>
+            <h1>
+              <span data-enter className="hero-line">Reliable scheduled</span>
+              <span data-enter className="hero-line">work, on</span>
+              <span data-enter className="hero-line">infrastructure <span className="hero-accent">you control.</span></span>
+            </h1>
+            <p data-enter>Chronoverse is a self-hosted scheduler for heartbeat checks and container workloads. Go services and Kafka workers sit behind it, state lives in PostgreSQL, and every run leaves a trail you can inspect.</p>
+            <div data-enter className="hero-actions">
+              <Button asChild size="lg"><Link href="/docs/quickstart">Read the docs<ArrowRight data-icon="inline-end" /></Link></Button>
+              <Button asChild size="lg" variant="outline"><a href={REPOSITORY_URL} target="_blank" rel="noopener noreferrer"><GitHubMark data-icon="inline-start" />View source</a></Button>
             </div>
-            <ol className="execution-timeline">
-              {timeline.map(([number, title, text]) => <li key={number}><span>{number}</span><div><strong>{title}</strong><p>{text}</p></div></li>)}
-            </ol>
+            <div data-enter className="hero-command"><Terminal /><code>scripts/k8s/setup.sh --mode production --context &lt;context&gt;</code></div>
+            <div data-enter className="hero-live" aria-hidden="true"><span className="status-dot" /><span data-tick>workflow.build_invoice · completed in 42s</span></div>
           </div>
-
-          <Separator />
-
-          <div className="reliability-grid">
-            <div className="reliability-intro">
-              <div className="eyebrow"><RefreshCw /> Reliability model</div>
-              <h3>Failure is represented in state, not hidden behind retries.</h3>
-              <p>Chronoverse assumes messages repeat, processes restart, and ownership expires. Explicit invariants keep it correct at every boundary, and idempotency records outlive the longest redrive window.</p>
-              <Button asChild variant="outline"><Link href="/docs/engineering/replay-safety">Explore replay safety<ArrowRight data-icon="inline-end" /></Link></Button>
-            </div>
-            <div className="reliability-list">
-              {reliability.map(([title, text]) => <div key={title}><CheckCircle2 /><span><strong>{title}</strong><p>{text}</p></span></div>)}
+          <div data-enter className="hero-visual" aria-label="Chronoverse engineering status panel">
+              {/* eslint-disable-next-line @next/next/no-img-element -- srcset needs hand-written candidates because the static export disables the image optimiser */}
+              <img
+                src={withBasePath("/assets/chronoverse.webp")}
+                srcSet={`${withBasePath("/assets/chronoverse-768.webp")} 768w, ${withBasePath("/assets/chronoverse-1152.webp")} 1152w, ${withBasePath("/assets/chronoverse.webp")} 1536w`}
+                sizes="(max-width: 850px) 100vw, 46vw"
+                alt="Chronoverse astronaut with an hourglass visor"
+                width={1536}
+                height={1024}
+                fetchPriority="high"
+                decoding="async"
+              />
+            <div className="hero-console">
+              <div><span>workflow.build</span><strong>completed</strong></div>
+              <div><span>job.lease</span><strong>renewed · 30s</strong></div>
+              <div><span>outbox.publish</span><strong>kafka/jobs</strong></div>
+              <div><span>trace.context</span><strong>propagated</strong></div>
             </div>
           </div>
+        </section>
 
-          <div className="infra-grid">
-            <Card><CardHeader><Database /><CardTitle>PostgreSQL</CardTitle></CardHeader><CardContent><CardDescription>Transactional state, idempotency, outbox rows, leases, retries, and analytics.</CardDescription></CardContent></Card>
-            <Card><CardHeader><Boxes /><CardTitle>ClickHouse + Meilisearch</CardTitle></CardHeader><CardContent><CardDescription>Ordered retained output with low-latency text search and safe highlights.</CardDescription></CardContent></Card>
-<Card><CardHeader><KeyRound /><CardTitle>Redis</CardTitle></CardHeader><CardContent><CardDescription>HTTP sessions, live log delivery, workflow lifecycle locks, and runtime-node-scoped image pull locks.</CardDescription></CardContent></Card>
-          <Card><CardHeader><ShieldCheck /><CardTitle>TLS + OpenTelemetry</CardTitle></CardHeader><CardContent><CardDescription>mTLS between services, and trace propagation across HTTP, gRPC and Kafka.</CardDescription></CardContent></Card>
+        <section className="signal-strip" aria-label="Platform summary">
+          <div><strong data-count="5">5</strong><span>gRPC domains</span></div>
+          <div><strong data-count="6">6</strong><span>worker roles</span></div>
+          <div><strong data-count="4">4</strong><span>Kafka topics</span></div>
+          <div><strong data-count="1" data-suffix="+">1+</strong><span>runtime nodes</span></div>
+        </section>
 
+        <section className="section-shell tagline" aria-label="Chronoverse in one line">
+          <p>
+            {taglineWords.map((word, index) => (
+              <span key={index} className="tagline-word">{word}{index < taglineWords.length - 1 ? " " : ""}</span>
+            ))}
+          </p>
+        </section>
+
+        <section className="section-shell landing-section" id="product">
+          <div className="section-heading"><Badge variant="secondary">Product</Badge><h2>One lifecycle from schedule to evidence.</h2><p>Define work once, run it on a schedule or on demand, and keep the trail you need to explain what happened.</p></div>
+          <div className="capability-grid">
+            {capabilities.map(({ icon: Icon, title, text }, index) => (
+              <Card key={title}>
+                <span className="capability-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+                <CardHeader><span className="feature-icon"><Icon /></span><CardTitle>{title}</CardTitle></CardHeader>
+                <CardContent><CardDescription>{text}</CardDescription></CardContent>
+              </Card>
+            ))}
+          </div>
+        </section>
+
+        <div className="marquee" aria-hidden="true">
+          <div className="marquee-track">
+            {[0, 1].map((copy) => (
+              <span key={copy} className="marquee-group">
+                {marqueeWords.map((word, index) => (
+                  <span key={word} className={index % 2 ? "marquee-word marquee-word-outline" : "marquee-word"}>{word}</span>
+                ))}
+              </span>
+            ))}
           </div>
         </div>
-      </section>
 
-      <section className="section-shell landing-section" id="operations">
-        <div className="section-heading"><Badge variant="secondary">Operations</Badge><h2>Can you inspect it while it runs?</h2><p>Startup order comes from health checks. LGTM receives traces, metrics and logs. Recovery loops make abandoned work visible and bounded.</p></div>
-        <div className="operations-panel">
-          <div className="operations-code">
-            <span>$ kubectl -n chronoverse get deploy,ds</span>
-            <code>outbox-relay       2/2 available</code>
-            <code>execution-worker   2/2 available</code>
-            <code>docker-proxy ds    runtime-agent sidecars ready</code>
-            <code>joblogs-processor  2/2 available</code>
-            <code>server             2/2 available</code>
+        <section className="engineering-section" id="engineering">
+          <div className="section-shell landing-section">
+            <div className="section-heading section-heading-wide"><Badge variant="secondary">Engineering</Badge><h2>Synchronous ownership. Asynchronous progress.</h2><p>The API stays responsive across gRPC domain boundaries. Kafka workers route slow, distributed, and failure-prone work to the Docker nodes they own.</p></div>
+            <ArchitectureMap />
+
+            <div className="engineering-split" data-lifecycle>
+              <div>
+                <div className="eyebrow"><RadioTower /> Event flow</div>
+                <h3>Who owns each of the 5 stages, and where does recovery start?</h3>
+              </div>
+              <div className="execution-timeline" role="list">
+                <span className="lifecycle-track" aria-hidden="true"><span className="lifecycle-progress" /></span>
+                {timeline.map(([number, title, text]) => <div key={number} role="listitem" data-stage><span>{number}</span><div><strong>{title}</strong><p>{text}</p></div></div>)}
+              </div>
+            </div>
+
+            <Separator />
+
+            <div className="reliability-grid">
+              <div className="reliability-intro">
+                <div className="eyebrow"><RefreshCw /> Reliability model</div>
+                <h3>Failure is represented in state, not hidden behind retries.</h3>
+                <p>Chronoverse assumes messages repeat, processes restart, and ownership expires. Explicit invariants keep it correct at every boundary, and idempotency records outlive the longest redrive window.</p>
+                <Button asChild variant="outline"><Link href="/docs/engineering/replay-safety">Explore replay safety<ArrowRight data-icon="inline-end" /></Link></Button>
+              </div>
+              <div className="reliability-list">
+                {reliability.map(([title, text]) => <div key={title}><CheckCircle2 /><span><strong>{title}</strong><p>{text}</p></span></div>)}
+              </div>
+            </div>
+
+            <div className="infra-grid">
+              <Card><CardHeader><Database /><CardTitle>PostgreSQL</CardTitle></CardHeader><CardContent><CardDescription>Transactional state, idempotency, outbox rows, leases, retries, and analytics.</CardDescription></CardContent></Card>
+              <Card><CardHeader><Boxes /><CardTitle>ClickHouse + Meilisearch</CardTitle></CardHeader><CardContent><CardDescription>Ordered retained output with low-latency text search and safe highlights.</CardDescription></CardContent></Card>
+              <Card><CardHeader><KeyRound /><CardTitle>Redis</CardTitle></CardHeader><CardContent><CardDescription>HTTP sessions, live log delivery, workflow lifecycle locks, and runtime-node-scoped image pull locks.</CardDescription></CardContent></Card>
+              <Card><CardHeader><ShieldCheck /><CardTitle>TLS + OpenTelemetry</CardTitle></CardHeader><CardContent><CardDescription>mTLS between services, and trace propagation across HTTP, gRPC and Kafka.</CardDescription></CardContent></Card>
+            </div>
           </div>
-          <div className="operations-links">
-            <Link href="/docs/operations/monitoring"><strong>Monitoring</strong><span>Health signals and first response</span><ArrowRight /></Link>
-            <Link href="/docs/operations/scaling"><strong>Scaling</strong><span>Partitions, replicas, and capacity</span><ArrowRight /></Link>
-            <Link href="/docs/operations/troubleshooting"><strong>Troubleshooting</strong><span>TLS, readiness, logs, and SSE</span><ArrowRight /></Link>
+        </section>
+
+        <section className="section-shell landing-section" id="operations">
+          <div className="section-heading"><Badge variant="secondary">Operations</Badge><h2>Can you inspect it while it runs?</h2><p>Startup order comes from health checks. LGTM receives traces, metrics and logs. Recovery loops make abandoned work visible and bounded.</p></div>
+          <div className="operations-panel">
+            <div className="operations-code">
+              <span data-term-line>$ kubectl -n chronoverse get deploy,ds</span>
+              <code data-term-line>outbox-relay       2/2 available</code>
+              <code data-term-line>execution-worker   2/2 available</code>
+              <code data-term-line>docker-proxy ds    runtime-agent sidecars ready</code>
+              <code data-term-line>joblogs-processor  2/2 available</code>
+              <code data-term-line>server             2/2 available<span className="term-caret" aria-hidden="true" /></code>
+            </div>
+            <div className="operations-links">
+              <Link href="/docs/operations/monitoring"><strong>Monitoring</strong><span>Health signals and first response</span><ArrowRight /></Link>
+              <Link href="/docs/operations/scaling"><strong>Scaling</strong><span>Partitions, replicas, and capacity</span><ArrowRight /></Link>
+              <Link href="/docs/operations/troubleshooting"><strong>Troubleshooting</strong><span>TLS, readiness, logs, and SSE</span><ArrowRight /></Link>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section className="section-shell docs-cta">
-        <Badge variant="secondary">Documentation</Badge>
-        <h2>Where does the engineering reference live?</h2>
-        <p>The guides, the OpenAPI contract, the navigation, the link checks and this site are all authored in this repository and deployed together.</p>
-        <div className="hero-actions"><Button asChild size="lg"><Link href="/docs">Open documentation<ArrowRight data-icon="inline-end" /></Link></Button><Button asChild size="lg" variant="outline"><Link href="/docs/api/reference">Browse the API</Link></Button></div>
-      </section>
+        <section className="section-shell docs-cta docs-cta-band">
+          <Badge variant="secondary">Documentation</Badge>
+          <h2>Where does the engineering reference live?</h2>
+          <p>The guides, the OpenAPI contract, the navigation, the link checks and this site are all authored in this repository and deployed together.</p>
+          <div className="hero-actions"><Button asChild size="lg"><Link href="/docs">Open documentation<ArrowRight data-icon="inline-end" /></Link></Button><Button asChild size="lg" variant="outline"><Link href="/docs/api/reference">Browse the API</Link></Button></div>
+        </section>
 
-      <Separator className="section-rule" />
-      <section className="section-shell landing-section faq-section" id="faq">
-        <div className="section-heading"><Badge variant="secondary">FAQ</Badge><h2>Questions readers ask first.</h2><p>Short answers, taken from the configuration reference and the source.</p></div>
-        <Accordion className="faq-accordion" collapsible defaultValue="lease" type="single">
-          {faq.map(({ question, answer }, index) => (
-            <AccordionItem key={question} value={["lease", "retention", "runs", "needs", "licence"][index]}>
-              <AccordionTrigger>{question}</AccordionTrigger>
-              <AccordionContent>{answer}</AccordionContent>
-            </AccordionItem>
-          ))}
-        </Accordion>
-      </section>
+        <Separator className="section-rule" />
+        <section className="section-shell landing-section faq-section" id="faq">
+          <div className="section-heading"><Badge variant="secondary">FAQ</Badge><h2>Questions readers ask first.</h2><p>Short answers, taken from the configuration reference and the source.</p></div>
+          <Accordion className="faq-accordion" collapsible defaultValue="lease" type="single">
+            {faq.map(({ question, answer }, index) => (
+              <AccordionItem key={question} value={["lease", "retention", "runs", "needs", "licence"][index]}>
+                <AccordionTrigger>{question}</AccordionTrigger>
+                <AccordionContent>{answer}</AccordionContent>
+              </AccordionItem>
+            ))}
+          </Accordion>
+        </section>
+      </LandingMotion>
     </main>
   );
 }

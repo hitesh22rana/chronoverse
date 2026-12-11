@@ -81,7 +81,7 @@ it("offers no recovery action while the account is still being verified", async 
     const { AccountBoundary } = await import("./account-boundary")
     const page = render(<AccountBoundary><span>Protected dashboard</span></AccountBoundary>)
     try {
-        await screen.findByText(/Checking your account/)
+        await screen.findByText(/Verifying your account/)
         expect(screen.queryByRole("link", { name: "Reconnect" })).toBeNull()
         expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull()
     } finally {

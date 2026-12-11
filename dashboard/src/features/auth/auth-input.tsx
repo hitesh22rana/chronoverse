@@ -15,7 +15,7 @@ export function AuthInput({ name, label, type, placeholder }: {
         <FormField control={control} name={name} render={({ field }) => (
             <FormItem>
                 <FormLabel>{label}</FormLabel>
-                <FormControl><Input type={type} placeholder={placeholder} {...field} /></FormControl>
+                <FormControl><Input type={type} placeholder={placeholder} className="h-11 px-4" {...field} /></FormControl>
                 <FormMessage />
             </FormItem>
         )} />

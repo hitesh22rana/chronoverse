@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"google.golang.org/grpc/codes"
@@ -92,6 +93,43 @@ func TestIntegrationCancelJobFencesLifecycleAuthority(t *testing.T) {
 			require.Equal(t, "PENDING", snapshot.PreviousStatus)
 		})
 	}
+}
+
+func TestIntegrationCancelJobMissingLifecycleTargetRollsBackReservation(t *testing.T) {
+	ctx := t.Context()
+	repo := newTestRepository(t)
+	jobID := uuid.NewString()
+	const command = "missing-lifecycle-target"
+
+	snapshot, err := repo.CancelJob(ctx, jobID, command, "WORKFLOW_UPDATED", 1)
+	require.Nil(t, snapshot)
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, exists := readJobCommand(ctx, t, repo.pg, jobID, commandidempotency.OperationJobCancel, command)
+	require.False(t, exists)
+}
+
+func TestIntegrationCancelJobAuthorityQueryCancellationRollsBackReservation(t *testing.T) {
+	repo := newCommitCancellationRepository(t)
+	owner, workflow := seedUserWorkflow(t.Context(), t, repo.pg)
+	jobID, err := repo.ScheduleJob(t.Context(), workflow, owner, time.Now().UTC().Format(time.RFC3339Nano), "MANUAL", "authority", 1)
+	require.NoError(t, err)
+
+	const command = "interrupted-authority"
+	ctx, target := cancelAtQueryContext(t, "SELECT", "SELECT (w.generation = $2")
+	snapshot, err := repo.CancelJob(ctx, jobID, command, "WORKFLOW_UPDATED", 1)
+	require.True(t, target.fired.Load())
+	require.Nil(t, snapshot)
+	require.Equal(t, codes.Canceled, status.Code(err))
+
+	job, err := repo.GetJob(t.Context(), jobID, workflow, owner)
+	require.NoError(t, err)
+	require.Equal(t, "PENDING", job.JobStatus)
+	_, exists := readJobCommand(t.Context(), t, repo.pg, jobID, commandidempotency.OperationJobCancel, command)
+	require.False(t, exists)
+
+	snapshot, err = repo.CancelJob(t.Context(), jobID, command, "WORKFLOW_UPDATED", 1)
+	require.NoError(t, err)
+	require.Equal(t, "PENDING", snapshot.PreviousStatus)
 }
 
 func TestIntegrationCancelJobPreservesEarlierRunningClaim(t *testing.T) {

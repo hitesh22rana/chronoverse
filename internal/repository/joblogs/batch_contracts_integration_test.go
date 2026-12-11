@@ -151,7 +151,11 @@ func TestIntegrationBatchRetentionAndReplay(t *testing.T) {
 				if item.logEntry.EventKey != expectedKey || duplicate.logEntry.EventKey != expectedKey {
 					t.Fatalf("event key = %q, want %q", item.logEntry.EventKey, expectedKey)
 				}
-				assertBatchAnalytics(t, repo, item, 1)
+				wantAnalytics := int64(0)
+				if retained {
+					wantAnalytics = 1
+				}
+				assertBatchAnalytics(t, repo, item, wantAnalytics)
 			}
 			// ReplacingMergeTree may retain physical replay copies until merges finish.
 			if retained {
@@ -556,7 +560,7 @@ func TestIntegrationProcessLogsAnalyticsBeginTransactionFailure(t *testing.T) {
 
 func TestIntegrationProcessLogsAnalyticsCommitFailure(t *testing.T) {
 	repo := &Repository{tp: otel.Tracer("joblogs-test"), pg: testkit.Postgres(t)}
-	item := batchContractEvent(t, repo, false)
+	item := batchContractEvent(t, repo, true)
 	const triggerName = "reject_batch_analytics_commit"
 	cleanup := func() {
 		if _, err := repo.pg.Exec(context.Background(), fmt.Sprintf(
@@ -582,6 +586,38 @@ func TestIntegrationProcessLogsAnalyticsCommitFailure(t *testing.T) {
 	err := repo.processLogsAnalytics(t.Context(), []*queueData{item})
 	if status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), "failed to commit log analytics transaction") {
 		t.Fatalf("commit failure = %v, want Internal", err)
+	}
+	assertBatchAnalytics(t, repo, item, 0)
+}
+
+func TestIntegrationProcessLogsAnalyticsReturnsTxFailure(t *testing.T) {
+	repo := &Repository{tp: otel.Tracer("joblogs-test"), pg: testkit.Postgres(t)}
+	item := batchContractEvent(t, repo, true)
+	const triggerName = "reject_batch_analytics_insert"
+	cleanup := func() {
+		if _, err := repo.pg.Exec(context.Background(), fmt.Sprintf(
+			"DROP TRIGGER IF EXISTS %s ON analytics; DROP FUNCTION IF EXISTS %s()", triggerName, triggerName,
+		)); err != nil {
+			t.Errorf("remove analytics insert trigger: %v", err)
+		}
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	if _, err := repo.pg.Exec(t.Context(), fmt.Sprintf(`
+		CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.workflow_id = '%[2]s'::uuid THEN RAISE EXCEPTION 'analytics insert unavailable'; END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER %[1]s BEFORE INSERT OR UPDATE ON analytics
+		FOR EACH ROW EXECUTE FUNCTION %[1]s();`,
+		triggerName, item.logEntry.WorkflowID,
+	)); err != nil {
+		t.Fatalf("install insert failure: %v", err)
+	}
+	err := repo.processLogsAnalytics(t.Context(), []*queueData{item})
+	if status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), "failed to update logs analytics") {
+		t.Fatalf("tx failure = %v, want Internal", err)
 	}
 	assertBatchAnalytics(t, repo, item, 0)
 }

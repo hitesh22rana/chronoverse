@@ -79,8 +79,8 @@ function fullFixture() {
       <span data-enter>Enter</span>
       <span data-tick>first-tick</span>
       <div className="hero-word">chronoverse</div>
-      <strong data-count="5">0</strong>
-      <strong data-count="1" data-suffix="+">0</strong>
+      <strong data-count="5">5</strong>
+      <strong data-count="1" data-suffix="+">1+</strong>
       <span className="tagline-word">Every</span>
       <span className="tagline-word">run</span>
       <span>
@@ -157,9 +157,16 @@ it("runs the desktop motion set: counters, ticker, pulses, and pinned lifecycle"
   window.dispatchEvent(new Event("load"));
   expect(fake.refresh).toHaveBeenCalled();
 
+  // Simulate a count stranded mid-animation by a reduced-motion flip:
+  // cleanup must restore the server-rendered numbers, not the partial ones.
+  const countEls = Array.from(document.querySelectorAll<HTMLElement>("[data-count]"));
+  countEls[0].textContent = "2";
+  countEls[1].textContent = "0";
+
   expect(typeof cleanupHandler).toBe("function");
   (cleanupHandler as () => void)();
   expect(removeSpy).toHaveBeenCalledWith("load", expect.any(Function));
+  expect(countEls.map((el) => el.textContent)).toEqual(["5", "1+"]);
 
   view.unmount();
   expect(fake.revert).toHaveBeenCalled();

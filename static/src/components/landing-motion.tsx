@@ -74,8 +74,12 @@ export function LandingMotion({ children }: { children: ReactNode }) {
             scrollTrigger: { trigger: ".hero", start: "top top", end: "bottom top", scrub: true },
           });
 
-          // Signal-strip counters.
+          // Signal-strip counters. GSAP revert restores inline styles but
+          // not textContent, so the matchMedia cleanup below puts the
+          // server-rendered numbers back if motion turns off mid-count.
+          const counterOriginals: Array<{ el: HTMLElement; text: string | null }> = [];
           scopeRef.current?.querySelectorAll<HTMLElement>("[data-count]").forEach((el) => {
+            counterOriginals.push({ el, text: el.textContent });
             const target = Number(el.dataset.count);
             const suffix = el.dataset.suffix ?? "";
             const state = { value: 0 };
@@ -162,7 +166,10 @@ export function LandingMotion({ children }: { children: ReactNode }) {
 
           const refresh = () => ScrollTrigger.refresh();
           window.addEventListener("load", refresh);
-          return () => window.removeEventListener("load", refresh);
+          return () => {
+            window.removeEventListener("load", refresh);
+            for (const { el, text } of counterOriginals) el.textContent = text;
+          };
         },
       );
 

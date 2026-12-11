@@ -20,6 +20,11 @@ Transport code handles protocol concerns; services own domain authorization and
 behavior, repositories own persistence, and runtime adapters own Docker evidence.
 Keep dashboard routes thin and domain code under `dashboard/src/features/`.
 
+Authorize delayed work at the service or transaction that commits the effect.
+Test the boundary where authority can change between selection and execution.
+Distinguish a new attempt from a retry of an earlier attempt, and preserve the
+recorded result when an accepted command is replayed.
+
 ## Project Structure & Module Organization
 
 `cmd/` contains service entry points; `internal/` contains application, service,
@@ -53,6 +58,10 @@ the pinned binary and direct Go commands below.
 Kustomize rendering is offline; kubectl/setup dry runs can inspect the selected
 cluster. Check its context first. Run checks appropriate to the change and report
 which were skipped; do not describe unavailable infrastructure as a passing gate.
+When changing dashboard hooks or state used by React Compiler, also run
+`npm run test:compiler` in `dashboard/`. Use a real multi-tab browser test for
+cross-tab cookie, session, or browser-lock ordering changes. State which backend
+and deployment topology the test exercised.
 
 ## Worktree & Environment Safety
 
@@ -67,6 +76,9 @@ real session tokens or secret-bearing logs. Preserve authorization and tenant
 boundaries. Update configuration references when defaults or validation change.
 Recreate only explicitly disposable development databases; deployment data needs
 an appropriate migration/rollback plan, not an assumed reset.
+When the user explicitly confirms fresh bootstrap is sufficient, prefer updating
+the existing bootstrap schema over adding upgrade-only migration or compatibility
+code. Record the assumption and test against a fresh database.
 
 ## Go Style & Naming Conventions
 
@@ -125,6 +137,10 @@ Use Go’s testing package, existing assertion helpers, and Vitest in the fronte
 workspaces. Database integration tests use `TestIntegration...` names and existing
 `internal/pkg/testkit` fixtures.
 Investigate coverage gaps; coverage alone does not prove concurrency safety.
+Target full coverage in the reported function inventory with behavior tests.
+Use the coverage report for the exact candidate, and state its measured scope.
+For a reproduced regression, verify that the test fails on the predecessor for
+the reported reason and passes on the fix when practical.
 
 ## Commit & Pull Request Guidelines
 
@@ -136,6 +152,9 @@ branch/worktree; create new PRs only when requested. For new work, use descripti
 behavior changes, linked issues, validation and limitations. Do not monitor CI
 continuously after pushing unless asked. Merge or delete branches only when
 authorized. Report checks actually run, failures and skipped validation.
+Before merging, verify the live PR head matches the reviewed candidate and that
+its required checks and review rules are satisfied. Before deleting a branch
+after a squash merge, verify the merged tree contains the reviewed changes.
 
 ## Local Records & Safety
 
@@ -145,3 +164,7 @@ without permission. Preserve cancellation, transaction authority and exact clean
 receipts. Timeouts do not prove remote side effects never happened. Storage
 pressure, age or a missing daemon does not authorize proof deletion or forced
 success; proof GC and accepting-side fencing need their own safety design.
+For iterative reviews, keep a local record of the reviewed refs, findings,
+dispositions, and supporting evidence. Base follow-up reviews on the current
+diff and reopen a resolved finding only with contradictory evidence or a distinct
+failure sequence.

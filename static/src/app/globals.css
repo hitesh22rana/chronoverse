@@ -414,8 +414,8 @@ svg { flex: none; }
 .docs-cta-band h2 { color: oklch(.97 .008 75); }
 .docs-cta-band > p { color: oklch(.78 .02 75); }
 .docs-cta-band [data-slot="badge"] { background: oklch(.25 .03 75); color: oklch(.92 .02 75); }
-.docs-cta-band [data-slot="button"][variant="outline"] { background: transparent; color: oklch(.95 .01 75); border-color: oklch(.4 .03 75); }
-.docs-cta-band [data-slot="button"][variant="outline"]:hover { background: oklch(.22 .03 75); color: oklch(.97 .008 75); }
+.docs-cta-band [data-slot="button"][data-variant="outline"] { background: transparent; color: oklch(.95 .01 75); border-color: oklch(.4 .03 75); }
+.docs-cta-band [data-slot="button"][data-variant="outline"]:hover { background: oklch(.22 .03 75); color: oklch(.97 .008 75); }
 
 @media (max-width: 1180px) {
   .site-header-inner { gap: 1.25rem; }

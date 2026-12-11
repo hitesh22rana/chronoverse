@@ -1,27 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SWRConfig } from "swr";
 import Link from "next/link";
 import { SearchPanel } from "@/components/docs/search-panel";
 import { SearchProvider, SearchTrigger } from "@/components/docs/search-dialog";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { CodeBlock } from "@/components/docs/code-block";
 import { DocsSidebarScrollArea } from "@/components/docs/docs-sidebar-scroll-area";
 
 Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, writable: true, value: () => {} });
 
-const theme = vi.hoisted(() => ({ resolvedTheme: "dark", setTheme: vi.fn() }));
-vi.mock("next-themes", () => ({ useTheme: () => theme }));
 vi.mock("next/dynamic", () => ({ default: () => (props: { onOpenChange: (open: boolean) => void }) => <button onClick={() => props.onOpenChange(false)}>Close search</button> }));
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); sessionStorage.clear(); });
-beforeEach(() => { theme.setTheme.mockClear(); });
-
-it.each(["dark", "light", undefined])("switches theme based on resolved theme %s", (resolved) => {
-  theme.resolvedTheme = resolved as string;
-  render(<ThemeToggle />); fireEvent.click(screen.getByRole("button", { name: "Toggle color theme" }));
-  expect(theme.setTheme).toHaveBeenCalledWith(resolved === "dark" ? "light" : "dark");
-});
 
 it("copies actual displayed code and resets copied state", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);

@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { Brand } from "@/components/brand";
 import { SearchTrigger } from "@/components/docs/search-dialog";
 import { GitHubMark } from "@/components/github-mark";
@@ -10,6 +12,13 @@ export function SiteHeader() {
     <header className="site-header">
       <div className="site-header-inner">
         <Brand eager />
+        <nav className="site-nav" aria-label="Primary">
+          <Link href="/#product">Product</Link>
+          <Link href="/#engineering">Engineering</Link>
+          <Link href="/#operations">Operations</Link>
+          <Link href="/docs">Docs</Link>
+          <Link href="/#faq">FAQ</Link>
+        </nav>
         <div className="header-actions">
           <SearchTrigger compact />
           <ThemeToggle />

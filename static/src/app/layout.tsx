@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Poppins as FontPoppins } from "next/font/google";
 
 import { SearchProvider } from "@/components/docs/search-dialog";
 import { SiteFooter } from "@/components/site-footer";
@@ -7,6 +8,15 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { SITE_URL, SOCIAL_IMAGE_ALT, SOCIAL_IMAGE_TYPE, SOCIAL_IMAGE_URL, siteAssetUrl, sitePageUrl } from "@/lib/site";
 
 import "./globals.css";
+
+// Same family as the dashboard; next/font self-hosts it, so the strict
+// `font-src 'self'` CSP below still holds.
+const fontSans = FontPoppins({
+  weight: ["400", "500", "600", "700"],
+  subsets: ["latin"],
+  variable: "--font-sans",
+  display: "swap",
+});
 
 // GitHub Pages serves static files and cannot send custom response headers, so the
 // policy ships as a meta tag, and only in production: React's dev build needs
@@ -52,7 +62,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html data-scroll-behavior="smooth" lang="en" suppressHydrationWarning>
+    <html data-scroll-behavior="smooth" lang="en" suppressHydrationWarning className={fontSans.variable}>
       <head>
         {process.env.NODE_ENV === "production" && <meta httpEquiv="Content-Security-Policy" content={CONTENT_SECURITY_POLICY} />}
         <link rel="alternate" type="text/plain" href={siteAssetUrl("/llms.txt")} title="llms.txt" />

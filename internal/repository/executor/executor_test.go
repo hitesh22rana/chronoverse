@@ -384,6 +384,7 @@ func TestRecoverExpiredLeaseRenewsLeaseWhileReplayingLogs(t *testing.T) {
 			LeaseToken:      "lease-1",
 			Trigger:         jobsmodel.JobTriggerAutomatic.ToString(),
 			Attempts:        1,
+			LogRetention:    true,
 		})
 	}()
 

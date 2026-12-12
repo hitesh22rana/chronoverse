@@ -15,7 +15,7 @@ type TooltipItem = NonNullable<TooltipProps["payload"]>[number]
 
 const seriesConfig = {
     total_jobs: { label: "Terminal jobs", color: "var(--chart-2)" },
-    total_joblogs: { label: "Generated logs", theme: { light: "#111111", dark: "#eeeeee" } },
+    total_joblogs: { label: "Retained logs", theme: { light: "#111111", dark: "#eeeeee" } },
 } satisfies ChartConfig
 
 /** A tooltip entry as recharts hands it to the content: key, name, value and colour. */
@@ -225,7 +225,7 @@ it("resolves the entry's label through its own datum", () => {
         labelKey: "count",
     })
 
-    expect(tooltipHeading(container)?.textContent).toBe("Generated logs")
+    expect(tooltipHeading(container)?.textContent).toBe("Retained logs")
 })
 
 it("falls back to the entry's own name when the config has nothing for it", () => {

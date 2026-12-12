@@ -87,7 +87,6 @@ func TestIntegrationProcessesJobLogsEndToEnd(t *testing.T) {
 			TimeStamp:   time.Now().UTC(),
 			SequenceNum: i,
 			Stream:      "stdout",
-			Retention:   true,
 		})
 		if err != nil {
 			t.Fatalf("KafkaRecord %d: %v", i, err)
@@ -202,7 +201,6 @@ func TestIntegrationDropsLogsForUnknownWorkflows(t *testing.T) {
 		TimeStamp:   time.Now().UTC(),
 		SequenceNum: 1,
 		Stream:      "stdout",
-		Retention:   true,
 	})
 	if err != nil {
 		t.Fatalf("KafkaRecord: %v", err)

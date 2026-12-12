@@ -136,6 +136,6 @@ func (*FakeContainerSvc) Create(context.Context, containerpkg.CreateRequest) (st
 }
 
 // Start is not implemented by the double.
-func (*FakeContainerSvc) Start(context.Context, time.Duration, string) (logs <-chan *jobsmodel.JobLog, errs <-chan error, err error) {
+func (*FakeContainerSvc) Start(context.Context, time.Duration, string, bool) (logs <-chan *jobsmodel.JobLog, errs <-chan error, err error) {
 	return nil, nil, status.Error(codes.Unimplemented, "not implemented")
 }

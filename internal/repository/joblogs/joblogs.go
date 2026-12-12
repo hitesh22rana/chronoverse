@@ -181,7 +181,6 @@ func (r *Repository) parseRecord(ctx context.Context, record *kgo.Record) *queue
 		attribute.String("user_id", logEntry.UserID),
 		attribute.String("stream", logEntry.Stream),
 		attribute.Int64("sequence_num", int64(logEntry.SequenceNum)),
-		attribute.Bool("retention", logEntry.Retention),
 		attribute.Bool("live_published", logEntry.LivePublished),
 	)
 
@@ -192,7 +191,7 @@ func (r *Repository) parseRecord(ctx context.Context, record *kgo.Record) *queue
 }
 
 func (r *Repository) publishLog(ctx context.Context, logEntry *jobsmodel.JobLogEvent) {
-	if r.livePublisher == nil || logEntry == nil || !logEntry.Retention || logEntry.LivePublished {
+	if r.livePublisher == nil || logEntry == nil || logEntry.LivePublished {
 		return
 	}
 

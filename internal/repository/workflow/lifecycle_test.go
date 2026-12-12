@@ -341,6 +341,7 @@ func TestTerminateWorkflowCancelsAllStatusesBeforeCleanupAndReplays(t *testing.T
 	t.Parallel()
 	w := lifecycleWorkflow()
 	w.Kind = workflowsmodel.KindContainer.ToString()
+	w.LogRetention = true
 	w.TerminatedAt = time.Now().Format(time.RFC3339Nano)
 	r, l := lifecycleRepository(w)
 	events := &orderedEvents{}
@@ -602,6 +603,7 @@ func TestCleanupJobsWithStatusContinuesAfterErrorAcrossPages(t *testing.T) {
 	t.Parallel()
 	w := lifecycleWorkflow()
 	w.Kind = workflowsmodel.KindContainer.ToString()
+	w.LogRetention = true
 	r, _ := lifecycleRepository(w)
 	first := status.Error(codes.Unavailable, "first runtime failed")
 	var cursors, endpoints []string

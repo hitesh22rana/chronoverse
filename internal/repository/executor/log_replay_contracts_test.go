@@ -126,6 +126,19 @@ func TestContextErrorReturnsNilWithoutCause(t *testing.T) {
 	}
 }
 
+func TestReplayContainerLogsSkipsNonRetainedStream(t *testing.T) {
+	t.Parallel()
+	container := &replayContractContainer{}
+	claim, workflow := replayContractIdentity()
+	workflow.LogRetention = false
+	if err := (&Repository{}).replayContainerLogs(t.Context(), container, claim, workflow, "container-1"); err != nil {
+		t.Fatalf("non-retained replay = %v, want nil", err)
+	}
+	if container.logsCalls != 0 {
+		t.Fatalf("non-retained replay opened %d log streams, want 0", container.logsCalls)
+	}
+}
+
 func TestReplayContainerLogsSkipsEmptyContainer(t *testing.T) {
 	t.Parallel()
 	container := &replayContractContainer{}

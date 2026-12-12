@@ -60,10 +60,10 @@ without a JWT.
 - `execution-worker` consumes job events, claims durable leases, runs containers,
   streams/publishes logs through the assigned runtime endpoint, renews leases,
   and recovers expired leases.
-- `joblogs-processor` consumes log events and batches retained logs into
-  ClickHouse and Meilisearch.
-- `analytics-processor` consumes workflow, job, and log events and updates
-  analytics tables.
+- `joblogs-processor` consumes `job_logs`, stores retained logs in ClickHouse,
+  indexes them in Meilisearch, and counts unique log events in PostgreSQL.
+- `analytics-processor` consumes `analytics` and updates workflow and job
+  aggregates.
 - `outbox-relay` claims transactional outbox rows and publishes them to Kafka.
 - `database-migration` applies PostgreSQL migrations, ClickHouse migrations, and
   Meilisearch index setup before application services start.
@@ -166,6 +166,8 @@ workers are deployed together on the user's Kubernetes infrastructure.
 - `CONTAINER` workflows can retain stdout/stderr logs when `log_retention` is
   enabled.
 - `HEARTBEAT` workflows do not generate execution logs.
+- `CONTAINER` workflows with retention disabled likewise generate no log
+  events and record no log analytics; job execution analytics still apply.
 - Running jobs can stream live logs over Server-Sent Events.
 - Completed retained logs are read from ClickHouse and searched through
   Meilisearch.

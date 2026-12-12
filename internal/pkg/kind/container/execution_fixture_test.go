@@ -40,7 +40,7 @@ func (w *DockerWorkflow) ExecuteTestFixture(
 					StopTimeout: &containerTimeout,
 					Env:         env,
 				},
-				HostConfig: w.hostConfig(),
+				HostConfig: w.hostConfig(true),
 			},
 		)
 	}
@@ -64,6 +64,6 @@ func (w *DockerWorkflow) ExecuteTestFixture(
 		return containerID, nil, nil, status.Errorf(codes.Aborted, "failed to start container: %v", err)
 	}
 
-	logs, errs := w.watchContainer(ctx, timeout, containerID)
+	logs, errs := w.watchContainer(ctx, timeout, containerID, true)
 	return containerID, logs, errs, nil
 }

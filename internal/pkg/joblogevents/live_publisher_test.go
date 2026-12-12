@@ -13,8 +13,7 @@ func TestLivePublisherTryPublishIsBounded(t *testing.T) {
 
 	publisher := NewLivePublisher(&redis.Store{}, LivePublisherConfig{BufferSize: 1})
 	event := &jobsmodel.JobLogEvent{
-		JobID:     "job-1",
-		Retention: true,
+		JobID: "job-1",
 	}
 
 	if !publisher.TryPublish(event) {
@@ -34,14 +33,14 @@ func TestLivePublisherTryPublishIsBounded(t *testing.T) {
 	}
 }
 
-func TestLivePublisherTryPublishSkipsUnretainedLogs(t *testing.T) {
+func TestLivePublisherTryPublishSkipsNilLogs(t *testing.T) {
 	t.Parallel()
 
 	publisher := &LivePublisher{
 		events: make(chan *jobsmodel.JobLogEvent, 1),
 	}
 
-	if publisher.TryPublish(&jobsmodel.JobLogEvent{JobID: "job-1"}) {
-		t.Fatal("TryPublish() unretained event = true, want false")
+	if publisher.TryPublish(nil) {
+		t.Fatal("TryPublish() nil event = true, want false")
 	}
 }

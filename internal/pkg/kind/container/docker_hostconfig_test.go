@@ -9,7 +9,7 @@ import (
 
 func TestHostConfigWorkloadIsolation(t *testing.T) {
 	w := &DockerWorkflow{workloadNetwork: DefaultWorkloadNetwork, resourceLimits: ResourceLimits{MemoryBytes: 1 << 20, NanoCPUs: 1e9, PidsLimit: 64}}
-	hc := w.hostConfig()
+	hc := w.hostConfig(true)
 
 	if string(hc.NetworkMode) != DefaultWorkloadNetwork {
 		t.Errorf("NetworkMode = %q, want %q", hc.NetworkMode, DefaultWorkloadNetwork)
@@ -39,9 +39,19 @@ func TestHostConfigWorkloadIsolation(t *testing.T) {
 
 func TestHostConfigDefaults(t *testing.T) {
 	// Zero-value workflow still pins the default workload network.
-	hc := (&DockerWorkflow{}).hostConfig()
+	hc := (&DockerWorkflow{}).hostConfig(true)
 	if string(hc.NetworkMode) != DefaultWorkloadNetwork {
 		t.Errorf("NetworkMode = %q, want default %q", hc.NetworkMode, DefaultWorkloadNetwork)
+	}
+}
+
+func TestHostConfigDiscardsLogsWithoutRetention(t *testing.T) {
+	w := &DockerWorkflow{}
+	if got := w.hostConfig(false).LogConfig.Type; got != "none" {
+		t.Errorf("non-retained LogConfig.Type = %q, want none", got)
+	}
+	if got := w.hostConfig(true).LogConfig.Type; got != "" {
+		t.Errorf("retained LogConfig.Type = %q, want daemon default", got)
 	}
 }
 

@@ -65,7 +65,7 @@ func TestCanceledLogPublicationPreservesAttemptIdentityAndRetention(t *testing.T
 			want := jobsmodel.JobLogEvent{
 				EventKey: idempotency.LogEventKey(job.GetId(), "stderr", 17, 4),
 				JobID:    job.GetId(), WorkflowID: workflow.GetId(), UserID: workflow.GetUserId(),
-				Message: "retained output", SequenceNum: 17, Stream: "stderr", Retention: true, TimeStamp: wantStamp,
+				Message: "retained output", SequenceNum: 17, Stream: "stderr", TimeStamp: wantStamp,
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("log event=%+v want %+v", got, want)
@@ -90,6 +90,24 @@ func TestCanceledLogPublicationPreservesAttemptIdentityAndRetention(t *testing.T
 			t.Fatalf("invalid timestamp error=%v", err)
 		}
 	})
+}
+
+func TestCanceledLogPublicationSkipsNonRetainedLogs(t *testing.T) {
+	workflow := buildContractWorkflow()
+	job := &jobspb.JobsResponse{Id: "job-recovery", Attempts: 4}
+	producer := &recoveryProducer{}
+	repo := &Repository{kfk: producer}
+	log := &jobsmodel.JobLog{Message: "not retained", Stream: "stdout", SequenceNum: 1}
+	if err := repo.publishCanceledJobLog(t.Context(), workflow, job, log); err != nil {
+		t.Fatalf("non-retained publication = %v, want nil", err)
+	}
+	repo.kfk = nil
+	if err := repo.publishCanceledJobLog(t.Context(), workflow, job, log); err != nil {
+		t.Fatalf("non-retained publication without broker = %v, want nil", err)
+	}
+	if len(producer.records) != 0 {
+		t.Fatalf("non-retained publication produced %d records, want 0", len(producer.records))
+	}
 }
 
 func TestCanceledLogReplayHandlesChannelFailuresAndDeadline(t *testing.T) {
@@ -144,8 +162,10 @@ func TestCanceledLogReplayHandlesChannelFailuresAndDeadline(t *testing.T) {
 					close(errs)
 					return logs, errs, nil
 				}}
+				workflow := buildContractWorkflow()
+				workflow.LogRetention = true
 				before := time.Now()
-				err := repo.replayCanceledJobContainerLogs(parent, container, buildContractWorkflow(), &jobspb.JobsResponse{
+				err := repo.replayCanceledJobContainerLogs(parent, container, workflow, &jobspb.JobsResponse{
 					RuntimeInstance: "test-daemon", IntentId: "00000000-0000-4000-8000-000000000015",
 					Id: "job-recovery", ContainerId: "container-recovery",
 				})
@@ -493,6 +513,7 @@ func TestCleanupRetainsContainerForRetryAfterReplayFailure(t *testing.T) {
 	parent := t.Context()
 	workflow := buildContractWorkflow()
 	workflow.Kind = "CONTAINER"
+	workflow.LogRetention = true
 	container := &recoveryCleanupContainer{}
 	container.logs = func(context.Context, string) (<-chan *jobsmodel.JobLog, <-chan error, error) {
 		container.replayed++

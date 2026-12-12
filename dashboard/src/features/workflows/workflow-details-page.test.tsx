@@ -251,6 +251,7 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(screen.getByText("2 / 3")).toBeTruthy()
     expect(parseFloat(failureBar().style.width)).toBeCloseTo(66.6667, 4)
 
+    expect(screen.getByText("Retained logs")).toBeTruthy()
     // 9 logs over 3 recorded job executions.
     expect(screen.getByText("~3 logs per job")).toBeTruthy()
     expect(screen.getByText("2m 5s")).toBeTruthy()
@@ -273,7 +274,7 @@ it("shows the heartbeat variant of the same summary", async () => {
     expect(failureBar().style.width).toBe("100%")
 
     // Heartbeats never emit logs, so the logs metric is not shown at all.
-    expect(screen.queryByText("Generated logs")).toBeNull()
+    expect(screen.queryByText("Retained logs")).toBeNull()
     expect(screen.queryByText("Not emitted by this workflow kind")).toBeNull()
     expect(screen.queryByText("This workflow kind does not retain execution logs.")).toBeNull()
 })
@@ -340,12 +341,12 @@ it("blocks duplicate analytics retries while a retained-data refetch is pending"
     expect(screen.queryByText("Analytics unavailable")).toBeNull()
 })
 
-it("explains that a workflow with no recorded executions has generated no logs", async () => {
+it("explains that a workflow with no recorded executions has no retained logs", async () => {
     mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration: 0 }
     renderPage()
 
     expect(await screen.findByText("Job executions")).toBeTruthy()
-    expect(screen.getByText("No logs generated")).toBeTruthy()
+    expect(screen.getByText("No logs retained")).toBeTruthy()
 })
 
 it("holds the details card back while loading but still offers editing", async () => {

@@ -448,6 +448,7 @@ func (w *DockerWorkflow) watchContainer(
 	ctx context.Context,
 	timeout time.Duration,
 	containerID string,
+	retainLogs bool,
 ) (
 	logStream <-chan *jobsmodel.JobLog,
 	errorStream <-chan error,
@@ -481,10 +482,17 @@ func (w *DockerWorkflow) watchContainer(
 		}()
 
 		logsDone := make(chan struct{})
-		go func() {
-			defer close(logsDone)
-			w.streamContainerLogs(timeoutCtx, containerID, logs, errs, true)
-		}()
+		if retainLogs {
+			go func() {
+				defer close(logsDone)
+				w.streamContainerLogs(timeoutCtx, containerID, logs, errs, true)
+			}()
+		} else {
+			// Retention disabled: never attach the log stream. Exit and
+			// timeout still come from ContainerWait alone; the daemon's own
+			// log driver owns container output the workload writes.
+			close(logsDone)
+		}
 
 		// The stream goroutine is the only other publisher on logs and errs, so it
 		// must be finished before the deferred closes run; canceling first bounds
@@ -565,7 +573,7 @@ func (w *DockerWorkflow) publishExecutionFailure(ctx context.Context, containerI
 	_, _ = w.Client.ContainerStop(stopCtx, containerID, client.ContainerStopOptions{Timeout: &stopTimeout})
 }
 
-func (w *DockerWorkflow) hostConfig() *container.HostConfig {
+func (w *DockerWorkflow) hostConfig(retainLogs bool) *container.HostConfig {
 	// Workload isolation: dedicated network, no capabilities, no privilege
 	// escalation, read-only rootfs with a writable /tmp.
 	networkMode := DefaultWorkloadNetwork
@@ -596,6 +604,11 @@ func (w *DockerWorkflow) hostConfig() *container.HostConfig {
 		resources.PidsLimit = &pidsLimit
 	}
 	hostConfig.Resources = resources
+	if !retainLogs {
+		// Discard at the daemon: no log buffering in memory or on disk for
+		// output no Chronoverse path may read back.
+		hostConfig.LogConfig = container.LogConfig{Type: "none"}
+	}
 
 	return hostConfig
 }

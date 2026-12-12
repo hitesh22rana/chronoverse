@@ -64,13 +64,7 @@ func (r *Repository) processLogsBatch(ctx context.Context, batch []*queueData) (
 	logs := make([]*jobsmodel.JobLogEvent, 0, len(batch))
 
 	for _, item := range batch {
-		log := item.logEntry
-
-		if !log.Retention {
-			continue
-		}
-
-		logs = append(logs, log)
+		logs = append(logs, item.logEntry)
 	}
 
 	logs = dedupeLogsInBatch(logs)
@@ -309,19 +303,14 @@ func dedupeLogsInBatch(logs []*jobsmodel.JobLogEvent) []*jobsmodel.JobLogEvent {
 	return filtered
 }
 
-func retainedLogsFromBatch(batch []*queueData) []*jobsmodel.JobLogEvent {
+func dedupedBatchLogs(batch []*queueData) []*jobsmodel.JobLogEvent {
 	logs := make([]*jobsmodel.JobLogEvent, 0, len(batch))
 	for _, item := range batch {
 		if item == nil || item.logEntry == nil {
 			continue
 		}
 
-		log := item.logEntry
-		if !log.Retention {
-			continue
-		}
-
-		logs = append(logs, log)
+		logs = append(logs, item.logEntry)
 	}
 
 	return dedupeLogsInBatch(logs)
@@ -358,7 +347,7 @@ func toAnySlice[T any](items []T) []any {
 }
 
 func (r *Repository) cleanupRetainedLogs(ctx context.Context, batch []*queueData) error {
-	logs := retainedLogsFromBatch(batch)
+	logs := dedupedBatchLogs(batch)
 	eventIDs := uniqueLogEventIDs(logs)
 	if len(eventIDs) == 0 {
 		return nil

@@ -52,9 +52,9 @@ func NewLivePublisher(rdb *redis.Store, cfg LivePublisherConfig) *LivePublisher 
 	}
 }
 
-// TryPublish queues a retained log event for best-effort Redis live publishing.
+// TryPublish queues a log event for best-effort Redis live publishing.
 func (p *LivePublisher) TryPublish(event *jobsmodel.JobLogEvent) bool {
-	if p == nil || event == nil || !event.Retention {
+	if p == nil || event == nil {
 		return false
 	}
 

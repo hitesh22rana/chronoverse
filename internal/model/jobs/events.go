@@ -12,6 +12,5 @@ type JobLogEvent struct {
 	TimeStamp     time.Time
 	SequenceNum   uint32
 	Stream        string // "stdout" or "stderr"
-	Retention     bool   // whether the log is retained or ephemeral
 	LivePublished bool   // whether live publish was already attempted before durable processing
 }

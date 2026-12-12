@@ -25,7 +25,7 @@ analytics into one self-hosted stack.
 - **Job execution lifecycle**: queued, running, completed, failed, and canceled jobs with automatic retry handling for system failures and safe explanations for terminal failures and cancellations.
 - **Retained job logs**: ClickHouse-backed logs, Meilisearch-backed search, raw log download, stream filtering, shareable line selections, and Server-Sent Events for live output.
 - **Retention controls**: per-workflow log retention with explicit behavior for non-log-producing or retention-disabled workflows.
-- **Notifications and analytics**: user notifications, workflow/job analytics, generated log counts, and execution duration summaries.
+- **Notifications and analytics**: user notifications, workflow/job analytics, retained log counts, and execution duration summaries.
 - **Security by default in compose**: generated certificates, TLS/mTLS across infrastructure and gRPC services, CSRF-protected session cookies, and Ed25519 JWTs for service authorization.
 - **Observability**: OpenTelemetry traces, metrics, and logs exported to the bundled Grafana OTEL LGTM stack, with a pre-provisioned Chronoverse dashboard.
 
@@ -67,8 +67,8 @@ For the full event flow and replay-safety model, see the
 - `scheduling-worker`: scans due workflows and creates replay-safe job dispatch events.
 - `workflow-worker`: processes workflow build events, resolves container image digests, and performs owner-aware cleanup.
 - `execution-worker`: claims leased jobs, routes container execution to the assigned runtime endpoint, renews leases, publishes logs, and recovers expired leases.
-- `joblogs-processor`: batches log events into ClickHouse and Meilisearch when retention is enabled.
-- `analytics-processor`: consumes workflow, job, and log events into analytics tables with dedupe.
+- `joblogs-processor`: stores retained logs in ClickHouse, indexes them in Meilisearch, and counts unique log events in PostgreSQL.
+- `analytics-processor`: deduplicates workflow and job events and updates their aggregates.
 - `outbox-relay`: publishes transactional outbox events to Kafka with processing leases, retries, dead handling, and cleanup.
 - `database-migration`: applies PostgreSQL, ClickHouse, and Meilisearch schema/index migrations.
 

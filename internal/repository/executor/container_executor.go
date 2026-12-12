@@ -246,6 +246,11 @@ func (r *Repository) jobLogRecord(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	log *jobsmodel.JobLog,
 ) *kgo.Record {
+	if !workflow.GetLogRetention() {
+		// The publish loop still drains the log channel; a non-retained line
+		// produces no live event, Kafka record, or analytics downstream.
+		return nil
+	}
 	event := &jobsmodel.JobLogEvent{
 		EventKey:    idempotency.LogEventKey(jobID, log.Stream, log.SequenceNum, attempts),
 		JobID:       jobID,
@@ -255,7 +260,6 @@ func (r *Repository) jobLogRecord(
 		TimeStamp:   log.Timestamp,
 		SequenceNum: log.SequenceNum,
 		Stream:      log.Stream,
-		Retention:   workflow.GetLogRetention(),
 	}
 
 	r.publishLiveJobLog(ctx, event)

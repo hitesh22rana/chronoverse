@@ -4,6 +4,7 @@ package container
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -123,7 +124,7 @@ func TestRuntimeInstanceAndStartIdentityBoundary(t *testing.T) {
 		t.Fatalf("runtime identity %q %v", instance, err)
 	}
 	for _, id := range []string{"cv-name", "short-id", strings.Repeat("A", 64)} {
-		_, _, err = workflow.Start(t.Context(), time.Second, id)
+		_, _, err = workflow.Start(t.Context(), time.Second, id, true)
 		if status.Code(err) != codes.InvalidArgument {
 			t.Errorf("nonimmutable start accepted %q: %v", id, err)
 		}
@@ -131,7 +132,7 @@ func TestRuntimeInstanceAndStartIdentityBoundary(t *testing.T) {
 	if starts.Load() != 0 {
 		t.Fatal("name-shaped start reached Docker")
 	}
-	_, _, err = workflow.Start(t.Context(), time.Second, strings.Repeat("a", 64))
+	_, _, err = workflow.Start(t.Context(), time.Second, strings.Repeat("a", 64), true)
 	if err == nil || starts.Load() != 1 {
 		t.Fatalf("start retry or lost error: %d %v", starts.Load(), err)
 	}
@@ -260,7 +261,7 @@ func TestStartFailureClassification(t *testing.T) {
 						t.Error(err)
 					}
 				}))
-				logs, errs, err := workflow.Start(t.Context(), time.Second, strings.Repeat("a", 64))
+				logs, errs, err := workflow.Start(t.Context(), time.Second, strings.Repeat("a", 64), true)
 				reason, tagged := terminalreason.FromError(err)
 				require.Nil(t, logs)
 				require.Nil(t, errs)
@@ -274,6 +275,20 @@ func TestStartFailureClassification(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCreationOutcomeClassifiesTerminalReasons(t *testing.T) {
+	t.Parallel()
+	plain := errors.New("plain failure")
+	if got := CreationOutcome(terminalreason.Wrap(terminalreason.ExecutionFailed, plain)); got != CreationOutcomeRejected {
+		t.Errorf("workload reason outcome = %q, want %q", got, CreationOutcomeRejected)
+	}
+	if got := CreationOutcome(terminalreason.Wrap(terminalreason.SystemError, plain)); got != CreationOutcomeSystem {
+		t.Errorf("system reason outcome = %q, want %q", got, CreationOutcomeSystem)
+	}
+	if got := CreationOutcome(plain); got != CreationOutcomeSystem {
+		t.Errorf("reasonless outcome = %q, want %q", got, CreationOutcomeSystem)
 	}
 }
 
@@ -291,7 +306,7 @@ func TestStartParentContextPreventsMutation(t *testing.T) {
 				cancel()
 			}
 			defer cancel()
-			logs, errs, err := workflow.Start(ctx, time.Second, strings.Repeat("a", 64))
+			logs, errs, err := workflow.Start(ctx, time.Second, strings.Repeat("a", 64), true)
 			want := codes.Canceled
 			if deadline {
 				want = codes.DeadlineExceeded

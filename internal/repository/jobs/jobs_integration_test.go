@@ -863,7 +863,6 @@ func TestIntegrationStreamJobLogsOverRedis(t *testing.T) {
 		TimeStamp:   time.Now().UTC(),
 		SequenceNum: 1,
 		Stream:      "stdout",
-		Retention:   true,
 	}
 	if published, publishErr := joblogevents.PublishLive(ctx, testkit.Redis(t), event); publishErr != nil || !published {
 		t.Fatalf("PublishLive: published=%v error=%v", published, publishErr)

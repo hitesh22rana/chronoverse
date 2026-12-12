@@ -229,6 +229,11 @@ func (r *Repository) replayCanceledJobContainerLogs(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	job *jobspb.JobsResponse,
 ) error {
+	if !workflow.GetLogRetention() {
+		// Canceled containers are already terminated before replay, so no
+		// stream needs draining when retention is disabled.
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(parentCtx, canceledJobLogReplayTimeout)
 	defer cancel()
 
@@ -281,7 +286,7 @@ func (r *Repository) publishCanceledJobLog(
 	job *jobspb.JobsResponse,
 	log *jobsmodel.JobLog,
 ) error {
-	if log == nil {
+	if log == nil || !workflow.GetLogRetention() {
 		return nil
 	}
 
@@ -298,7 +303,6 @@ func (r *Repository) publishCanceledJobLog(
 		TimeStamp:   timestamp,
 		SequenceNum: log.SequenceNum,
 		Stream:      log.Stream,
-		Retention:   workflow.GetLogRetention(),
 	}
 	record, err := joblogevents.KafkaRecord(event)
 	if err != nil {

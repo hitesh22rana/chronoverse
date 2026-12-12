@@ -40,11 +40,11 @@ func verifyContainerLogFlush(t *testing.T, batchSize int) {
 	jobID := uuid.NewString()
 	consumer := testkit.KafkaRecordConsumer(t, kafkapkg.TopicJobLogs)
 	workflow := containerWorkflow()
-	workflow.LogRetention = false
+	workflow.LogRetention = true
 	logs := make(chan *jobsmodel.JobLog, 2)
 	logs <- &jobsmodel.JobLog{Stream: "stdout", SequenceNum: 1, Timestamp: time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)}
 	stamp := time.Now().UTC()
-	logs <- &jobsmodel.JobLog{Stream: "stdout", SequenceNum: 2, Timestamp: stamp, Message: "durable without live retention"}
+	logs <- &jobsmodel.JobLog{Stream: "stdout", SequenceNum: 2, Timestamp: stamp, Message: "durable retained log"}
 	done := make(chan struct{})
 	stopped := repo.publishContainerLogs(ctx, jobID, 3, workflow, logs, done)
 	defer func() {
@@ -61,7 +61,7 @@ func verifyContainerLogFlush(t *testing.T, batchSize int) {
 		t.Fatal(err)
 	}
 	if event.JobID != jobID || event.WorkflowID != workflow.GetId() || event.SequenceNum != 2 ||
-		event.Message != "durable without live retention" || event.Retention || event.LivePublished || !event.TimeStamp.Equal(stamp) {
+		event.Message != "durable retained log" || event.LivePublished || !event.TimeStamp.Equal(stamp) {
 		t.Fatalf("flushed event=%+v", event)
 	}
 	// The source remains open: batch size one flushes immediately, while the

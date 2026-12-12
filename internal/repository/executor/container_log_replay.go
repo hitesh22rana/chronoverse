@@ -20,7 +20,9 @@ func (r *Repository) replayContainerLogs(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	containerID string,
 ) error {
-	if containerID == "" {
+	if containerID == "" || workflow == nil || !workflow.GetLogRetention() {
+		// Recovery only replays exited or terminated containers, so skipping
+		// the stream entirely cannot strand a blocked writer.
 		return nil
 	}
 
@@ -72,11 +74,9 @@ func (r *Repository) publishRecoveredContainerLog(
 
 	workflowID := claim.GetWorkflowId()
 	userID := claim.GetUserId()
-	retention := false
 	if workflow != nil {
 		workflowID = workflow.GetId()
 		userID = workflow.GetUserId()
-		retention = workflow.GetLogRetention()
 	}
 
 	event := &jobsmodel.JobLogEvent{
@@ -88,7 +88,6 @@ func (r *Repository) publishRecoveredContainerLog(
 		TimeStamp:   recoveredLogTimestamp(log),
 		SequenceNum: log.SequenceNum,
 		Stream:      log.Stream,
-		Retention:   retention,
 	}
 
 	r.publishJobLogEvent(ctx, event)

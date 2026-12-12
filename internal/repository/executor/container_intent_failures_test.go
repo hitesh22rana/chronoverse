@@ -34,8 +34,9 @@ func (a *intentFaultAuth) IssueToken(context.Context, string, ...string) (string
 
 type intentFaultJobs struct {
 	*scriptedJobsClient
-	fault   string
-	reports []*jobspb.ContainerIntentCommand
+	fault      string
+	retainLogs bool
+	reports    []*jobspb.ContainerIntentCommand
 }
 
 func (j *intentFaultJobs) EnsureContainerIntent(
@@ -47,6 +48,7 @@ func (j *intentFaultJobs) EnsureContainerIntent(
 	error,
 ) {
 	result := fakeIntent(req)
+	result.Intent.LogRetention = j.retainLogs
 	switch j.fault {
 	case "missing intent":
 		result.Intent.Id = ""
@@ -107,6 +109,7 @@ type intentFaultRuntime struct {
 	inspectFn                                            func(int, string) (*containerpkg.State, error)
 	createErr, startErr                                  error
 	instanceCalls, inspectCalls, createCalls, startCalls int
+	retainLogs                                           bool
 }
 
 func (c *intentFaultRuntime) RuntimeInstance(context.Context) (string, error) {
@@ -139,16 +142,42 @@ func (c *intentFaultRuntime) Start(
 	ctx context.Context,
 	d time.Duration,
 	id string,
+	retainLogs bool,
 ) (
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
 	err error,
 ) {
 	c.startCalls++
+	c.retainLogs = retainLogs
 	if c.startErr != nil {
 		return nil, nil, c.startErr
 	}
-	return c.observedContainerSvc.Start(ctx, d, id)
+	return c.observedContainerSvc.Start(ctx, d, id, retainLogs)
+}
+
+func TestContainerIntentControlsLogRetention(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%t", retain), func(t *testing.T) {
+			runtime := &intentFaultRuntime{}
+			scripted := &scriptedJobsClient{}
+			fixture := newClaimedRunFixture(scripted, &scriptedWorkflowsClient{}, nil, runtime)
+			fixture.repo.svc.Jobs = &intentFaultJobs{scriptedJobsClient: scripted, retainLogs: retain}
+			workflow := containerWorkflow()
+			workflow.LogRetention = !retain // Distinguish the intent snapshot from the workflow response.
+
+			_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, workflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.createCalls != 1 || runtime.startCalls != 1 {
+				t.Fatalf("creates=%d starts=%d", runtime.createCalls, runtime.startCalls)
+			}
+			if runtime.request.DiscardLogs != !retain || runtime.retainLogs != retain {
+				t.Fatalf("intent retention=%t, Create.DiscardLogs=%t, Start retainLogs=%t", retain, runtime.request.DiscardLogs, runtime.retainLogs)
+			}
+		})
+	}
 }
 
 //nolint:gocyclo // Each stage refusal must independently prevent Start and preserve its failure diagnostic.

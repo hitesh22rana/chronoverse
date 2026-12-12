@@ -89,7 +89,7 @@ func TestWorkflowLogPairKeyFromLog(t *testing.T) {
 	}
 }
 
-func TestRetainedLogsFromBatch(t *testing.T) {
+func TestDedupedBatchLogs(t *testing.T) {
 	records := []*queueData{
 		{
 			logEntry: &jobsmodel.JobLogEvent{
@@ -97,33 +97,24 @@ func TestRetainedLogsFromBatch(t *testing.T) {
 				JobID:       "job-1",
 				Stream:      "stdout",
 				SequenceNum: 1,
-				Retention:   true,
 			},
 		},
 		{
 			logEntry: &jobsmodel.JobLogEvent{
-				EventKey:  "log-2",
-				Retention: true,
+				EventKey: "log-2",
 			},
 		},
 		{
 			logEntry: &jobsmodel.JobLogEvent{
-				EventKey:  "log-2",
-				Retention: true,
-			},
-		},
-		{
-			logEntry: &jobsmodel.JobLogEvent{
-				EventKey:  "log-3",
-				Retention: false,
+				EventKey: "log-2",
 			},
 		},
 		nil,
 	}
 
-	logs := retainedLogsFromBatch(records)
+	logs := dedupedBatchLogs(records)
 	if len(logs) != 2 {
-		t.Fatalf("expected 2 retained deduped logs, got %d", len(logs))
+		t.Fatalf("expected 2 deduped logs, got %d", len(logs))
 	}
 
 	expectedGeneratedKey := "log:job-1:stdout:1"
@@ -131,7 +122,7 @@ func TestRetainedLogsFromBatch(t *testing.T) {
 		t.Fatalf("expected generated event key %q, got %q", expectedGeneratedKey, logs[0].EventKey)
 	}
 	if logs[1].EventKey != "log-2" {
-		t.Fatalf("expected second retained key log-2, got %q", logs[1].EventKey)
+		t.Fatalf("expected second deduped key log-2, got %q", logs[1].EventKey)
 	}
 }
 

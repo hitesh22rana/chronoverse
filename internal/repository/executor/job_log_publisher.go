@@ -16,7 +16,7 @@ import (
 )
 
 func (r *Repository) publishLiveJobLog(ctx context.Context, event *jobsmodel.JobLogEvent) {
-	if r.livePublisher == nil || event == nil || !event.Retention {
+	if r.livePublisher == nil || event == nil {
 		return
 	}
 

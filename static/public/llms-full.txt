@@ -359,8 +359,8 @@ Workers own asynchronous background processing. Kafka partitions provide distrib
 | Workflow worker | Validates container payloads, resolves image digests, and updates build state |
 | Execution worker | Claims jobs, routes containers to the assigned runtime endpoint, renews leases, and recovers abandoned work |
 | Runtime agent | Registers a Docker-capable runtime node and heartbeats endpoint capacity |
-| Job logs processor | Writes retained logs to ClickHouse and Meilisearch |
-| Analytics processor | Applies workflow, job, and log events to aggregates |
+| Job logs processor | Stores retained logs in ClickHouse, indexes them in Meilisearch, and counts unique log events in PostgreSQL |
+| Analytics processor | Updates workflow and job aggregates from analytics events |
 | Outbox relay | Publishes committed outbox rows to Kafka |
 | Database migration | Applies PostgreSQL and ClickHouse migrations and Meilisearch setup |
 
@@ -414,11 +414,11 @@ Log behavior depends on workflow kind, retention policy, and job state.
 
 ## Supported workflows
 
-`HEARTBEAT` workflows never produce execution logs and persist with retention disabled. `CONTAINER` workflows can publish live output and optionally retain it.
+`HEARTBEAT` workflows never produce execution logs and persist with retention disabled. `CONTAINER` workflows require retention for both live and stored logs.
 
 ## Live logs
 
-While a container job is running, the execution worker publishes output for Redis-backed live delivery. The HTTP gateway exposes that stream as Server-Sent Events.
+While a container job with retention enabled is running, the execution worker publishes output for Redis-backed live delivery. The HTTP gateway exposes that stream as Server-Sent Events.
 
 ## Retained logs
 
@@ -428,7 +428,7 @@ When retention is enabled, deterministic log events are published to Kafka. The 
 
 Retained read, search, and download routes return `412 Precondition Failed` when the workflow does not support retained logs. If SSE headers have already been written, stream-open failures use an `event: error` frame instead of changing the HTTP status.
 
-For a `CONTAINER` workflow with retention disabled, no log events are generated at all: nothing is published live or to Kafka, nothing is counted in analytics, and execution runs without a log stream while the container runtime discards output at the source, like `HEARTBEAT`. Job execution history and job/duration analytics are unaffected.
+With retention disabled, Docker discards container stdout and stderr using the `none` logging driver. The execution worker skips the log stream, so no log events reach Redis, Kafka or analytics. Job history, job counts and execution duration are unaffected.
 
 ## Ordering
 
@@ -575,7 +575,7 @@ Start-reserved ID is unresolved.
 
 ## Logs and analytics
 
-Live output uses Redis pub/sub. Retained output flows through Kafka to ClickHouse and Meilisearch. Workflow, job, and log events feed replay-safe analytics updates in PostgreSQL.
+With retention enabled, the execution worker publishes live output through Redis pub/sub and sends log events to Kafka. The job logs processor stores them in ClickHouse, indexes them in Meilisearch, and counts unique events in PostgreSQL. Workflow and job analytics continue when retention is disabled.
 
 ## Failure path
 
@@ -772,7 +772,7 @@ Chronoverse uses Kafka for durable asynchronous workflows and preserves ordering
 | `workflows` | Workflow build and lifecycle events |
 | `jobs` | Dispatch and execution work |
 | `job_logs` | Retained stdout and stderr events |
-| `analytics` | Workflow, job, and log analytics events |
+| `analytics` | Workflow and job analytics events |
 
 Topic auto-creation is disabled. The Compose initialization job creates or expands the required partition counts.
 
@@ -1138,7 +1138,7 @@ If no ranked workflows are available, the dashboard explains that activity will 
 
 `GET /analytics/{workflow_id}` returns job count, retained log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
 
-Analytics are historical counters. Only retained log events are counted. Workflows with log retention disabled behave like `HEARTBEAT` workflows: no log events are generated, counted, or stored in ClickHouse and Meilisearch, while job counts and execution durations still accumulate. Previously aggregated history is not erased. The dashboard therefore labels the metric as generated logs and separately explains when logs are not generated.
+The dashboard shows `total_joblogs` as **Retained logs**. This lifetime counter counts each retained log event once, even if the processor replays it. Jobs with retention disabled still contribute to job counts and execution duration. They add no log events and leave earlier totals intact.
 
 ## Request timeout
 
@@ -2735,7 +2735,7 @@ Kafka events connect the durable state owned by services with the asynchronous w
 - `workflows`: build, reschedule, termination, deletion, workflow terminal effects, and immutable container-cleanup snapshots.
 - `jobs`: dispatch and container execution work.
 - `job_logs`: deterministic retained stdout and stderr events.
-- `analytics`: workflow, job, and log aggregate inputs.
+- `analytics`: workflow and job aggregate inputs. The consumer also accepts `LOGS` aggregates, but the job logs processor updates log counts directly from `job_logs` without publishing a separate analytics event.
 
 ## Event identity
 

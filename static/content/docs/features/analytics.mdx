@@ -14,7 +14,7 @@ If no ranked workflows are available, the dashboard explains that activity will 
 
 `GET /analytics/{workflow_id}` returns job count, retained log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
 
-Analytics are historical counters. Only retained log events are counted. Workflows with log retention disabled behave like `HEARTBEAT` workflows: no log events are generated, counted, or stored in ClickHouse and Meilisearch, while job counts and execution durations still accumulate. Previously aggregated history is not erased. The dashboard therefore labels the metric as generated logs and separately explains when logs are not generated.
+The dashboard shows `total_joblogs` as **Retained logs**. This lifetime counter counts each retained log event once, even if the processor replays it. Jobs with retention disabled still contribute to job counts and execution duration. They add no log events and leave earlier totals intact.
 
 ## Request timeout
 

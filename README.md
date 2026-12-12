@@ -67,8 +67,8 @@ For the full event flow and replay-safety model, see the
 - `scheduling-worker`: scans due workflows and creates replay-safe job dispatch events.
 - `workflow-worker`: processes workflow build events, resolves container image digests, and performs owner-aware cleanup.
 - `execution-worker`: claims leased jobs, routes container execution to the assigned runtime endpoint, renews leases, publishes logs, and recovers expired leases.
-- `joblogs-processor`: batches log events into ClickHouse and Meilisearch when retention is enabled.
-- `analytics-processor`: consumes workflow, job, and log events into analytics tables with dedupe.
+- `joblogs-processor`: stores retained logs in ClickHouse, indexes them in Meilisearch, and counts unique log events in PostgreSQL.
+- `analytics-processor`: deduplicates workflow and job events and updates their aggregates.
 - `outbox-relay`: publishes transactional outbox events to Kafka with processing leases, retries, dead handling, and cleanup.
 - `database-migration`: applies PostgreSQL, ClickHouse, and Meilisearch schema/index migrations.
 

@@ -41,7 +41,7 @@ describe("analytics utilities", () => {
         expect(withTerminalJobActivity([{ kind: "HEARTBEAT", total_jobs: 0 }])).toEqual([])
     })
 
-    it("formats generated-log rates as safe whole-number approximations", () => {
+    it("formats retained log rates as safe whole-number approximations", () => {
         expect(formatLogsPerJob(26056, 286)).toBe("~91 logs per job")
         expect(formatLogsPerJob(1, 10)).toBe("<1 log per job")
         expect(formatLogsPerJob(1, 1)).toBe("~1 log per job")

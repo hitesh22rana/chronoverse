@@ -214,7 +214,7 @@ it("reports the account totals once the drawer has them", async () => {
     // The four headline totals come straight from the response.
     expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow" })
     expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m average runtime" })
-    expect(metric("Generated logs")).toEqual({ value: "30", helper: "~3 logs per job" })
+    expect(metric("Retained logs")).toEqual({ value: "30", helper: "~3 logs per job" })
     expect(metric("Execution time")).toEqual({ value: "1h", helper: "Across 12 terminal jobs" })
     // The single workflow kind in the payload is labeled inside its slice.
     expect(await screen.findByText("Container")).toBeTruthy()
@@ -295,7 +295,7 @@ it("explains an empty account instead of drawing empty charts", async () => {
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
     // With no jobs there is nothing to average, and the card says so.
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
-    expect(screen.getByText("No logs generated")).toBeTruthy()
+    expect(screen.getByText("No logs retained")).toBeTruthy()
     // The section titles stay put so the drawer keeps its shape.
     expect(screen.getByText("Workload mix")).toBeTruthy()
     expect(screen.getByText("Most active workflows")).toBeTruthy()

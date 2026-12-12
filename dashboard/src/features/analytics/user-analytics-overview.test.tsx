@@ -134,7 +134,7 @@ it("states the account totals and the rates derived from them", () => {
 
     expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow" })
     expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m 5s average runtime" })
-    expect(metric("Generated logs")).toEqual({ value: "30", helper: "~3 logs per job" })
+    expect(metric("Retained logs")).toEqual({ value: "30", helper: "~3 logs per job" })
     expect(metric("Execution time")).toEqual({
         value: "1h 1m",
         helper: "Across 12 terminal jobs",
@@ -278,6 +278,6 @@ it("says so instead of averaging nothing when no job has run", () => {
     expect(screen.getByText("No terminal job activity yet")).toBeTruthy()
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
-    expect(screen.getByText("No logs generated")).toBeTruthy()
+    expect(screen.getByText("No logs retained")).toBeTruthy()
     expect(screen.getByText("0s")).toBeTruthy()
 })

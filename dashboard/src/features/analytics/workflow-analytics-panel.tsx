@@ -77,7 +77,7 @@ function getLogHelper(logRetention: boolean, totalLogs: number, totalJobs: numbe
         return "Retention disabled"
     }
 
-    return formatLogsPerJob(totalLogs, totalJobs) ?? "No logs generated"
+    return formatLogsPerJob(totalLogs, totalJobs) ?? "No logs retained"
 }
 
 function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, logRetention, onRetry, workflowKind }: WorkflowAnalyticsPanelProps) {
@@ -134,7 +134,7 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
                 />
                 {workflowKind === "CONTAINER" && (
                     <AnalyticsMetricCard
-                        label="Generated logs"
+                        label="Retained logs"
                         value={formatInteger(totalLogs)}
                         helper={getLogHelper(logRetention, totalLogs, totalJobs)}
                         icon={ScrollText}
@@ -144,7 +144,7 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
             {workflowKind === "CONTAINER" && !logRetention && (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
                     <ScrollText className="size-3.5 shrink-0" />
-                    Logs are not generated, counted, or retained while retention is disabled.
+                    With retention disabled, container output is discarded and does not count toward analytics.
                 </p>
             )}
         </>

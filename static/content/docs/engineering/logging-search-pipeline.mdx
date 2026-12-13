@@ -12,7 +12,7 @@ When workflow retention is enabled, the worker also publishes deterministic log 
 
 ## Replay handling
 
-Log event IDs remain stable across retries. ClickHouse storage and analytics processing use those identifiers to avoid duplicate retained output and counts.
+Log event IDs remain stable across retries. ClickHouse and Meilisearch use those identifiers to deduplicate retained output. Analytics uses job aggregates, so replaying log batches cannot increase the counter.
 
 ## Query behavior
 

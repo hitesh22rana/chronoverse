@@ -60,8 +60,8 @@ without a JWT.
 - `execution-worker` consumes job events, claims durable leases, runs containers,
   streams/publishes logs through the assigned runtime endpoint, renews leases,
   and recovers expired leases.
-- `joblogs-processor` consumes `job_logs`, stores retained logs in ClickHouse,
-  indexes them in Meilisearch, and counts unique log events in PostgreSQL.
+- `joblogs-processor` consumes `job_logs`, stores retained logs in ClickHouse
+  and indexes them in Meilisearch.
 - `analytics-processor` consumes `analytics` and updates workflow and job
   aggregates.
 - `outbox-relay` claims transactional outbox rows and publishes them to Kafka.
@@ -172,7 +172,11 @@ workers are deployed together on the user's Kubernetes infrastructure.
 - Completed retained logs are read from ClickHouse and searched through
   Meilisearch.
 - `joblogs-processor` writes deterministic log event IDs so replayed log events
-  do not double-count or duplicate retained logs.
+  do not duplicate retained logs.
+- The execution worker counts captured lines before publication. Completion
+  and failure include this total in the job analytics outbox event. Retry
+  release and canceled container cleanup can emit a logs-only job aggregate
+  keyed by job and attempt. Neither increments the terminal job count.
 - `analytics-processor` deduplicates processed events and cleans old processed
   event records.
 

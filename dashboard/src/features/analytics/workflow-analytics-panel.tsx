@@ -77,7 +77,7 @@ function getLogHelper(logRetention: boolean, totalLogs: number, totalJobs: numbe
         return "Retention disabled"
     }
 
-    return formatLogsPerJob(totalLogs, totalJobs) ?? "No logs retained"
+    return formatLogsPerJob(totalLogs, totalJobs) ?? "No logs captured"
 }
 
 function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, logRetention, onRetry, workflowKind }: WorkflowAnalyticsPanelProps) {
@@ -134,7 +134,7 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
                 />
                 {workflowKind === "CONTAINER" && (
                     <AnalyticsMetricCard
-                        label="Retained logs"
+                        label="Captured logs"
                         value={formatInteger(totalLogs)}
                         helper={getLogHelper(logRetention, totalLogs, totalJobs)}
                         icon={ScrollText}

@@ -488,8 +488,10 @@ Returns workflow aggregate totals:
 - `total_jobs`
 - `total_joblogs`
 
-These counters are lifetime aggregates. `total_joblogs` counts retained log
-events only. Workflows with log retention disabled behave like `HEARTBEAT`
+These counters are lifetime aggregates. `total_joblogs` counts lines captured
+on retention-enabled attempts, including retries and recoverable canceled output.
+Totals update asynchronously after settlement and may include lines that
+failed publication. Workflows with log retention disabled behave like `HEARTBEAT`
 workflows: no log events are generated, counted, or stored, while job counts
 and execution durations still accumulate. Previously aggregated history is
 not erased.

@@ -13,6 +13,7 @@ export function formatJobsPerWorkflow(totalJobs: number, totalWorkflows: number)
 }
 
 export function formatLogsPerJob(totalLogs: number, totalJobs: number) {
+    if (totalLogs > 0 && totalJobs === 0) return "No terminal jobs yet"
     return formatApproximateRate(totalLogs, totalJobs, "log", "logs", "job")
 }
 

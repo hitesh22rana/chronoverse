@@ -128,9 +128,9 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                     icon={Activity}
                 />
                 <AnalyticsMetricCard
-                    label="Retained logs"
+                    label="Captured logs"
                     value={formatInteger(analytics.total_joblogs)}
-                    helper={logsPerJob ?? "No logs retained"}
+                    helper={logsPerJob ?? "No logs captured"}
                     icon={ScrollText}
                 />
                 <AnalyticsMetricCard

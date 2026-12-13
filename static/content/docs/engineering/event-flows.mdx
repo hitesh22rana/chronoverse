@@ -31,7 +31,7 @@ Start-reserved ID is unresolved.
 
 ## Logs and analytics
 
-With retention enabled, the execution worker publishes live output through Redis pub/sub and sends log events to Kafka. The job logs processor stores them in ClickHouse, indexes them in Meilisearch, and counts unique events in PostgreSQL. Workflow and job analytics continue when retention is disabled.
+With retention enabled, the execution worker publishes live output through Redis pub/sub and sends log events to Kafka. The job logs processor stores them in ClickHouse and indexes them in Meilisearch. The execution worker counts captured lines locally and reports the attempt total through the jobs service. Workflow and job analytics continue when retention is disabled.
 
 ## Failure path
 

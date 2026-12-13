@@ -93,10 +93,6 @@ func (r *Repository) processRecord(ctx context.Context, record *kgo.Record) erro
 
 	var processErr error
 	switch event.EventType {
-	case analyticsmodel.EventTypeLogs:
-		processErr = retrypkg.Do(ctxWithTrace, 2, retryBackoff, func() error {
-			return r.processLogsEvent(ctxWithTrace, &event)
-		})
 	case analyticsmodel.EventTypeJobs:
 		processErr = retrypkg.Do(ctxWithTrace, 2, retryBackoff, func() error {
 			return r.processJobsEvent(ctxWithTrace, &event)

@@ -17,8 +17,7 @@ func TestAnalyticEventWireFormat(t *testing.T) {
 		payload   string
 	}{
 		{"WORKFLOWS", analyticsmodel.EventTypeWorkflows, analyticsmodel.EventTypeWorkflowsData{Kind: "HEARTBEAT"}, `{"kind":"HEARTBEAT"}`},
-		{"JOBS", analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{JobExecutionDuration: 9007199254740993}, `{"job_execution_duration":9007199254740993}`},
-		{"LOGS", analyticsmodel.EventTypeLogs, analyticsmodel.EventTypeLogsData{Count: 7}, `{"count":7}`},
+		{"JOBS", analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{LogsCount: 7, JobExecutionDuration: 9007199254740993}, `{"logs_count":7,"job_execution_duration":9007199254740993}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.name, tc.eventType.ToString())
@@ -38,7 +37,7 @@ func TestAnalyticEventWireFormat(t *testing.T) {
 }
 
 func TestAnalyticEventRejectsUnserializablePayload(t *testing.T) {
-	encoded, err := analyticsmodel.NewAnalyticEventBytesWithKey("event-key", "user-id", "workflow-id", analyticsmodel.EventTypeLogs, make(chan int))
+	encoded, err := analyticsmodel.NewAnalyticEventBytesWithKey("event-key", "user-id", "workflow-id", analyticsmodel.EventTypeJobs, make(chan int))
 	var unsupported *json.UnsupportedTypeError
 	require.ErrorAs(t, err, &unsupported)
 	require.Nil(t, encoded)

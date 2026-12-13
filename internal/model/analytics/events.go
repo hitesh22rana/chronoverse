@@ -10,7 +10,6 @@ type EventType string
 const (
 	EventTypeWorkflows EventType = "WORKFLOWS"
 	EventTypeJobs      EventType = "JOBS"
-	EventTypeLogs      EventType = "LOGS"
 )
 
 // ToString converts the EventType to its string representation.
@@ -25,12 +24,9 @@ type EventTypeWorkflowsData struct {
 
 // EventTypeJobsData represents the data structure for jobs analytics events.
 type EventTypeJobsData struct {
+	LogsCount            uint64 `json:"logs_count"`
+	LogsOnly             bool   `json:"logs_only,omitempty"`    // Retry and cancellation do not finish a counted job.
 	JobExecutionDuration uint64 `json:"job_execution_duration"` // Job execution duration in seconds
-}
-
-// EventTypeLogsData represents the data structure for logs analytics events.
-type EventTypeLogsData struct {
-	Count uint64 `json:"count"`
 }
 
 // AnalyticEvent represents a generic analytic event, which is used to track various types of events in the system.

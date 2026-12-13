@@ -60,11 +60,11 @@ func TestIntegrationProcessesAnalyticsEvents(t *testing.T) {
 		_ = repo.Run(ctx)
 	}()
 
-	// Produce one event of each type.
+	// Publish a terminal job and a previous attempt in reverse order.
 	events := [][]byte{
 		mustAnalyticEvent(t, "workflow:"+workflowID, userID, workflowID, analyticsmodel.EventTypeWorkflows, analyticsmodel.EventTypeWorkflowsData{Kind: "CONTAINER"}),
-		mustAnalyticEvent(t, "job:"+workflowID, userID, workflowID, analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{JobExecutionDuration: 42}),
-		mustAnalyticEvent(t, "logs:"+workflowID, userID, workflowID, analyticsmodel.EventTypeLogs, analyticsmodel.EventTypeLogsData{Count: 7}),
+		mustAnalyticEvent(t, "job:"+workflowID, userID, workflowID, analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{JobExecutionDuration: 42, LogsCount: 4}),
+		mustAnalyticEvent(t, "logs:"+workflowID, userID, workflowID, analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{LogsOnly: true, LogsCount: 3}),
 	}
 	for _, event := range events {
 		if err := producer.ProduceSync(ctx, &kgo.Record{Topic: kafkapkg.TopicAnalytics, Value: event}).FirstErr(); err != nil {
@@ -116,7 +116,7 @@ func TestIntegrationDeduplicatesEventsByKey(t *testing.T) {
 	}()
 
 	// The same event (same key) is produced twice; it must be processed once.
-	event := mustAnalyticEvent(t, "dedup-"+t.Name(), userID, workflowID, analyticsmodel.EventTypeLogs, analyticsmodel.EventTypeLogsData{Count: 3})
+	event := mustAnalyticEvent(t, "dedup-"+t.Name(), userID, workflowID, analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{LogsOnly: true, LogsCount: 3})
 	for range 2 {
 		if err := producer.ProduceSync(ctx, &kgo.Record{Topic: kafkapkg.TopicAnalytics, Value: event}).FirstErr(); err != nil {
 			t.Fatalf("produce analytics event: %v", err)

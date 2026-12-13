@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -18,7 +19,7 @@ import (
 )
 
 func TestIntegrationAnalyticsDeliveryContracts(t *testing.T) {
-	for _, kind := range []analyticsmodel.EventType{analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeLogs, analyticsmodel.EventTypeWorkflows} {
+	for _, kind := range []analyticsmodel.EventType{analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeWorkflows} {
 		t.Run(string(kind), func(t *testing.T) {
 			pg := testkit.Postgres(t)
 			repo := &Repository{pg: pg, tp: otel.Tracer("analytics-delivery-test")}
@@ -26,13 +27,10 @@ func TestIntegrationAnalyticsDeliveryContracts(t *testing.T) {
 			workflow := uuid.NewString()
 			event := &analyticsmodel.AnalyticEvent{UserID: user, WorkflowID: workflow, EventType: kind}
 			process := repo.processJobsEvent
-			payload, changed := `{"job_execution_duration":11}`, `{"job_execution_duration":90}`
+			payload, changed := `{"job_execution_duration":11,"logs_count":7}`, `{"job_execution_duration":90}`
 			switch kind {
 			case analyticsmodel.EventTypeJobs:
 				// Jobs use the initial processor and payload.
-			case analyticsmodel.EventTypeLogs:
-				process = repo.processLogsEvent
-				payload, changed = `{"count":7}`, `{"count":90}`
 			case analyticsmodel.EventTypeWorkflows:
 				process = repo.processWorkflowsEvent
 				payload, changed = `{"kind":"CONTAINER"}`, `{"kind":"HEARTBEAT"}`
@@ -61,9 +59,7 @@ func TestIntegrationAnalyticsDeliveryContracts(t *testing.T) {
 			wantKind, jobs, logs, duration := "", int64(0), int64(0), int64(0)
 			switch kind {
 			case analyticsmodel.EventTypeJobs:
-				jobs, duration = 1, 11
-			case analyticsmodel.EventTypeLogs:
-				logs = 7
+				jobs, logs, duration = 1, 7, 11
 			case analyticsmodel.EventTypeWorkflows:
 				wantKind = "CONTAINER"
 			}
@@ -128,14 +124,14 @@ func TestIntegrationAnalyticsRecordDispatchContracts(t *testing.T) {
 	}
 	user := testkit.SeedUser(t.Context(), t, pg, "dispatch-contract@chronoverse.test")
 	workflow := uuid.NewString()
-	for _, kind := range []analyticsmodel.EventType{analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeLogs, analyticsmodel.EventTypeWorkflows} {
-		data := mustAnalyticEvent(t, uuid.NewString(), user, workflow, kind, map[string]any{"job_execution_duration": 4, "count": 2, "kind": "CONTAINER"})
+	for _, kind := range []analyticsmodel.EventType{analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeWorkflows} {
+		data := mustAnalyticEvent(t, uuid.NewString(), user, workflow, kind, map[string]any{"job_execution_duration": 4, "logs_count": 2, "kind": "CONTAINER"})
 		if err := repo.processRecord(t.Context(), &kgo.Record{Value: data}); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		canceledRecord := mustAnalyticEvent(t, uuid.NewString(), user, workflow, kind, map[string]any{"job_execution_duration": 4, "count": 2, "kind": "CONTAINER"})
+		canceledRecord := mustAnalyticEvent(t, uuid.NewString(), user, workflow, kind, map[string]any{"job_execution_duration": 4, "logs_count": 2, "kind": "CONTAINER"})
 		if err := repo.processRecord(ctx, &kgo.Record{Value: canceledRecord}); err == nil {
 			t.Fatalf("canceled %s record succeeded", kind)
 		}
@@ -174,9 +170,7 @@ func assertAnalyticsFailureRetry(
 	}
 	switch event.EventType {
 	case analyticsmodel.EventTypeJobs:
-		jobs, duration = 1, 11
-	case analyticsmodel.EventTypeLogs:
-		logs = 7
+		jobs, logs, duration = 1, 7, 11
 	case analyticsmodel.EventTypeWorkflows:
 		jobs, logs, duration = 0, 0, 0
 	}
@@ -197,4 +191,40 @@ func assertAnalyticsLedgerCount(t *testing.T, repo *Repository, key string, want
 	`, key).Scan(&count); err != nil || count != want {
 		t.Fatalf("ledger=%d error=%v, want %d", count, err, want)
 	}
+}
+
+func TestIntegrationCapturedLogsReplayWindow(t *testing.T) {
+	ctx := t.Context()
+	repo := &Repository{pg: testkit.Postgres(t)}
+	user := testkit.SeedUser(ctx, t, repo.pg, "logs-"+uuid.NewString()+"@chronoverse.test")
+	workflow := uuid.NewString()
+	event := &analyticsmodel.AnalyticEvent{
+		EventKey: uuid.NewString(), UserID: user, WorkflowID: workflow, EventType: analyticsmodel.EventTypeJobs,
+		Data: json.RawMessage(`{"logs_count":100000,"job_execution_duration":11}`),
+	}
+	for range 2 {
+		if err := repo.processJobsEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAnalyticsState(t, repo, user, workflow, "", 1, 100000, 11, true)
+	assertAnalyticsLedgerCount(t, repo, event.EventKey, 1)
+	event.EventKey = uuid.NewString()
+	event.Data = json.RawMessage(`{"logs_count":17,"logs_only":true}`)
+	for range 2 {
+		if err := repo.processJobsEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAnalyticsState(t, repo, user, workflow, "", 1, 100017, 11, true)
+	if _, err := repo.pg.Exec(ctx, `UPDATE processed_events SET created_at=now()-interval '15 days' WHERE event_key=$1`, event.EventKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CleanupProcessedEvents(ctx, 14*24*time.Hour, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.processJobsEvent(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	assertAnalyticsState(t, repo, user, workflow, "", 1, 100034, 11, true)
 }

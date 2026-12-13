@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -1305,6 +1306,18 @@ func TestIntegrationCapturedLogsFollowAttemptAuthority(t *testing.T) {
 func canceledLogReceipt(t *testing.T, repo *Repository, req *jobsmodel.ContainerIntentCommand, command string) func(uint64) error {
 	t.Helper()
 	ctx := t.Context()
+	identity := attachLogContainer(t, repo, req)
+	if err := repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", command); err != nil {
+		t.Fatal(err)
+	}
+	return func(n uint64) error {
+		return repo.RecordContainerCleanupReceipt(ctx, identity, n)
+	}
+}
+
+func attachLogContainer(t *testing.T, repo *Repository, req *jobsmodel.ContainerIntentCommand) jobsmodel.CleanupIdentity {
+	t.Helper()
+	ctx := t.Context()
 	grant, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationReserveCreate, req)
 	if err != nil {
 		t.Fatal(err)
@@ -1316,14 +1329,59 @@ func canceledLogReceipt(t *testing.T, repo *Repository, req *jobsmodel.Container
 	if err := repo.AttachJobContainer(ctx, req.JobID, req.LeaseToken, req.ContainerID, grant.Intent.RuntimeNodeID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", command); err != nil {
-		t.Fatal(err)
+	return jobsmodel.CleanupIdentity{
+		JobID: req.JobID, ContainerID: req.ContainerID, RuntimeInstance: req.RuntimeInstance, IntentID: req.IntentID,
 	}
-	return func(n uint64) error {
-		return repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
-			JobID: req.JobID, ContainerID: req.ContainerID, RuntimeInstance: req.RuntimeInstance, IntentID: req.IntentID,
-		}, n)
+}
+
+func TestIntegrationCleanupLogsWaitForSettlement(t *testing.T) {
+	ctx := t.Context()
+	repo := isolatedContainerIntentRepository(t)
+	req := seedIntentFailureFixture(t, repo)
+	identity := attachLogContainer(t, repo, req)
+	key := idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+
+	invalid := identity
+	invalid.JobID = "invalid"
+	require.Equal(t, codes.InvalidArgument, status.Code(repo.RecordContainerCleanupReceipt(ctx, invalid, 2)))
+	wrong := identity
+	wrong.RuntimeInstance = "different-daemon"
+	require.Error(t, repo.RecordContainerCleanupReceipt(ctx, wrong, 2))
+
+	// Physical proof and the saved count must commit together.
+	remove := scopedJobFaultTrigger(ctx, t, repo.pg, "jobs", "UPDATE", false, map[string]string{"id": req.JobID})
+	require.Error(t, repo.RecordContainerCleanupReceipt(ctx, identity, 2))
+	remove()
+	completed, err := repo.GetContainerCleanupReceipt(ctx, identity)
+	require.NoError(t, err)
+	require.False(t, completed)
+	require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, 2))
+	require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, 99))
+
+	command := uuid.NewString()
+	next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+	release := func() error {
+		return repo.ReleaseJobForRetry(ctx, req.JobID, req.LeaseToken, next, "Unavailable", "retry", command, 2)
 	}
+	pending := func() uint64 {
+		var count uint64
+		require.NoError(t, repo.pg.QueryRow(ctx, "SELECT pending_captured_logs FROM jobs WHERE id = $1", req.JobID).Scan(&count))
+		return count
+	}
+	remove = scopedJobFaultTrigger(ctx, t, repo.pg, "jobs", "UPDATE", false, map[string]string{"id": req.JobID})
+	require.ErrorContains(t, release(), "job contract fault")
+	remove()
+	remove = scopedJobFaultTrigger(ctx, t, repo.pg, "outbox_events", "INSERT", false, map[string]string{"event_key": key})
+	require.ErrorContains(t, release(), "job contract fault")
+	remove()
+	require.Equal(t, uint64(2), pending())
+	require.NoError(t, release())
+	require.NoError(t, release())
+	require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, 99), "late proof after release")
+	require.Zero(t, pending(), "next attempt must start with no saved count")
+	_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, repo.pg, key).Payload)
+	require.Equal(t, uint64(2), data.LogsCount)
+	require.True(t, data.LogsOnly)
 }
 
 // The same command must still succeed after a failed aggregate write. In

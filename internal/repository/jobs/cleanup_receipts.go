@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -51,24 +52,22 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Rollback is a no-op after commit.
+	currentAttempt, canceled, err := r.lockCleanupAttempt(ctx, tx, identity, capturedLogs)
+	if err != nil {
+		return err
+	}
+
 	// Serialize receipt proof with Start reservation before either can install or release a hold.
 	var node string
 	var attempt attemptAnalytics
-	var canceled bool
+	var retained bool
 	err = tx.QueryRow(ctx, `
 		SELECT
 			i.runtime_node_id,
 			i.user_id,
 			i.workflow_id,
 			i.attempt,
-			($5::boolean AND i.log_retention AND i.container_id IS NOT DISTINCT FROM m.container_id AND EXISTS (
-				SELECT 1
-				FROM jobs j
-				WHERE j.id = i.job_id
-					AND j.status = 'CANCELED'
-					AND j.attempts = i.attempt
-					AND j.container_id = m.container_id
-			))
+			i.log_retention AND i.container_id IS NOT DISTINCT FROM m.container_id
 		FROM
 			container_creation_intents i
 			JOIN container_materializations m ON m.intent_id = i.id
@@ -80,8 +79,8 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 			AND i.runtime_instance = $4
 		FOR UPDATE OF
 			i
-	`, identity.IntentID, identity.JobID, identity.ContainerID, identity.RuntimeInstance, capturedLogs > 0).Scan(
-		&node, &attempt.UserID, &attempt.WorkflowID, &attempt.Number, &canceled,
+	`, identity.IntentID, identity.JobID, identity.ContainerID, identity.RuntimeInstance).Scan(
+		&node, &attempt.UserID, &attempt.WorkflowID, &attempt.Number, &retained,
 	)
 	if err != nil {
 		return r.mapJobLeaseReadError(err, "validate cleanup provenance")
@@ -103,10 +102,8 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 	if err != nil {
 		return err
 	}
-	// Cleanup also runs after completion, retry and deletion. Only the first
-	// receipt for the canceled attempt can contribute a replay count.
-	if firstReceipt && canceled {
-		if logErr := attempt.insertLogs(ctx, tx, identity.JobID, capturedLogs); logErr != nil {
+	if firstReceipt && retained && currentAttempt == attempt.Number {
+		if logErr := attempt.recordCleanupLogs(ctx, tx, identity.JobID, canceled, capturedLogs); logErr != nil {
 			return logErr
 		}
 	}
@@ -143,6 +140,46 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// Lock the job before the intent, as settlement does. Intent attempt numbers
+// start at one. Zero skips analytics while still allowing physical cleanup
+// after deletion or settlement, or when the worker has no count to report.
+func (r *Repository) lockCleanupAttempt(
+	ctx context.Context,
+	tx pgx.Tx,
+	identity jobsmodel.CleanupIdentity,
+	count uint64,
+) (number int32, canceled bool, err error) {
+	if count == 0 {
+		return 0, false, nil
+	}
+	err = tx.QueryRow(ctx, `
+		SELECT
+			attempts,
+			status = 'CANCELED'
+		FROM
+			jobs
+		WHERE
+			id = $1
+			AND container_id = $2
+			AND status IN ('RUNNING', 'CANCELED')
+		FOR UPDATE
+	`, identity.JobID, identity.ContainerID).Scan(&number, &canceled)
+	if r.pg.IsNoRows(err) {
+		return 0, false, nil
+	}
+	return number, canceled, r.mapJobLeaseReadError(err, "lock cleanup attempt")
+}
+
+// Cancellation already settled the job. Otherwise keep the count until an
+// authorized transition consumes it, even if a new lease must finish recovery.
+func (a attemptAnalytics) recordCleanupLogs(ctx context.Context, tx pgx.Tx, jobID string, canceled bool, count uint64) error {
+	if canceled {
+		return a.insertLogs(ctx, tx, jobID, count)
+	}
+	_, err := tx.Exec(ctx, "UPDATE jobs SET pending_captured_logs = $2 WHERE id = $1", jobID, count)
+	return err
 }
 
 // Keep this format aligned with enqueue_intent_container_cleanup in 000008_outbox.up.sql.

@@ -30,11 +30,12 @@ import (
 const maxJobErrorMessageLength = 4096
 
 type terminalJobSnapshot struct {
-	ID          string
-	WorkflowID  string
-	UserID      string
-	StartedAt   sql.NullTime
-	CompletedAt time.Time
+	ID                  string
+	WorkflowID          string
+	UserID              string
+	StartedAt           sql.NullTime
+	CompletedAt         time.Time
+	PendingCapturedLogs uint64
 }
 
 // ClaimJob atomically claims a queued job for execution.
@@ -677,6 +678,7 @@ func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, command
 		UPDATE %s
 		SET
 			status = 'COMPLETED',
+			pending_captured_logs = 0,
 			completed_at = now() AT TIME ZONE 'utc',
 			lease_token = NULL,
 			leased_by = NULL,
@@ -692,7 +694,8 @@ func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, command
 			workflow_id,
 			user_id,
 			started_at,
-			completed_at;
+			completed_at,
+			OLD.pending_captured_logs;
 	`, postgres.TableJobs)
 
 	snapshot, err := r.scanTerminalJobSnapshot(ctx, tx, query, "complete job", jobID, leaseToken)
@@ -764,6 +767,7 @@ func (r *Repository) FailJob(
 		UPDATE %s
 		SET
 			status = 'FAILED',
+			pending_captured_logs = 0,
 			completed_at = now() AT TIME ZONE 'utc',
 			lease_token = NULL,
 			leased_by = NULL,
@@ -783,7 +787,8 @@ func (r *Repository) FailJob(
 			workflow_id,
 			user_id,
 			started_at,
-			completed_at;
+			completed_at,
+			OLD.pending_captured_logs;
 	`, postgres.TableJobs)
 
 	truncatedMessage := truncateJobError(errorMessage)
@@ -843,6 +848,7 @@ func (r *Repository) CancelClaimedJob(ctx context.Context, jobID, leaseToken, te
 		UPDATE %s
 		SET
 			status = 'CANCELED',
+			pending_captured_logs = 0,
 			completed_at = now() AT TIME ZONE 'utc',
 			lease_token = NULL,
 			leased_by = NULL,
@@ -853,14 +859,13 @@ func (r *Repository) CancelClaimedJob(ctx context.Context, jobID, leaseToken, te
 		WHERE
 			id = $1
 			AND lease_token = $2
-			AND status = 'RUNNING';
+			AND status = 'RUNNING'
+		RETURNING
+			user_id, workflow_id, attempts, OLD.pending_captured_logs;
 	`, postgres.TableJobs)
-	ct, err := tx.Exec(ctx, query, jobID, leaseToken, terminalReasonCode)
-	if err != nil {
-		return r.mapJobLeaseWriteError(err, "cancel claimed job")
-	}
-	if ct.RowsAffected() == 0 {
-		return status.Errorf(grpccodes.FailedPrecondition, "%s: job lease not held", "cancel claimed job")
+	row := tx.QueryRow(ctx, query, jobID, leaseToken, terminalReasonCode)
+	if logErr := r.settleAttemptLogs(ctx, tx, row, jobID, "cancel claimed job", 0); logErr != nil {
+		return logErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobCancelClaimed, commandID, requestHash); completeErr != nil {
 		return completeErr
@@ -937,15 +942,7 @@ func (r *Repository) ReleaseJobForRetry(
 		row = tx.QueryRow(ctx, releaseJobForRetryQuery(), jobID, leaseToken, nextAttemptAtTime,
 			jobsmodel.FailureKindSystem.ToString(), errorCode, truncateJobError(errorMessage))
 	}
-	var attempt attemptAnalytics
-	err = row.Scan(&attempt.UserID, &attempt.WorkflowID, &attempt.Number)
-	if r.pg.IsNoRows(err) {
-		return status.Error(grpccodes.FailedPrecondition, "release job for retry: job lease not held")
-	}
-	if err != nil {
-		return r.mapJobLeaseWriteError(err, "release job for retry")
-	}
-	if logErr := attempt.insertLogs(ctx, tx, jobID, capturedLogs); logErr != nil {
+	if logErr := r.settleAttemptLogs(ctx, tx, row, jobID, "release job for retry", capturedLogs); logErr != nil {
 		return logErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobReleaseForRetry, commandID, requestHash); completeErr != nil {
@@ -1108,6 +1105,7 @@ func releaseJobForRetryQuery() string {
 		UPDATE %s
 		SET
 			status = 'PENDING',
+			pending_captured_logs = 0,
 			queued_at = NULL,
 			container_id = NULL,
 			runtime_node_id = NULL,
@@ -1129,7 +1127,7 @@ func releaseJobForRetryQuery() string {
 			AND lease_token = $2
 			AND status = 'RUNNING'
 		RETURNING
-			user_id, workflow_id, attempts;
+			user_id, workflow_id, attempts, OLD.pending_captured_logs;
 	`, postgres.TableJobs)
 }
 
@@ -1166,6 +1164,7 @@ func cancelTerminatedReleaseQuery() string {
 		UPDATE %s
 		SET
 			status = 'CANCELED',
+			pending_captured_logs = 0,
 			completed_at = now() AT TIME ZONE 'utc',
 			lease_token = NULL,
 			leased_by = NULL,
@@ -1178,7 +1177,7 @@ func cancelTerminatedReleaseQuery() string {
 			AND lease_token = $2
 			AND status = 'RUNNING'
 		RETURNING
-			user_id, workflow_id, attempts;
+			user_id, workflow_id, attempts, OLD.pending_captured_logs;
 	`, postgres.TableJobs)
 }
 
@@ -1344,6 +1343,7 @@ func (r *Repository) scanTerminalJobSnapshot(
 		&snapshot.UserID,
 		&snapshot.StartedAt,
 		&snapshot.CompletedAt,
+		&snapshot.PendingCapturedLogs,
 	)
 	if err == nil {
 		return snapshot, nil
@@ -1365,7 +1365,7 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 	errorCode,
 	errorMessage string,
 ) error {
-	data := analyticsmodel.EventTypeJobsData{JobExecutionDuration: job.executionDurationSeconds(), LogsCount: capturedLogs}
+	data := analyticsmodel.EventTypeJobsData{JobExecutionDuration: job.executionDurationSeconds(), LogsCount: max(capturedLogs, job.PendingCapturedLogs)}
 	if err := insertJobAnalytics(ctx, tx, idempotency.JobCompletedAnalyticsEventKey(job.ID), job.UserID, job.WorkflowID, data); err != nil {
 		return err
 	}
@@ -1401,6 +1401,21 @@ type attemptAnalytics struct {
 	UserID     string
 	WorkflowID string
 	Number     int32
+}
+
+// Both sources describe the same stream. Keep the larger observation if the
+// cleanup replay and the direct report saw different prefixes.
+func (r *Repository) settleAttemptLogs(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID, operation string, capturedLogs uint64) error {
+	var attempt attemptAnalytics
+	var pending uint64
+	err := row.Scan(&attempt.UserID, &attempt.WorkflowID, &attempt.Number, &pending)
+	if r.pg.IsNoRows(err) {
+		return status.Errorf(grpccodes.FailedPrecondition, "%s: job lease not held", operation)
+	}
+	if err != nil {
+		return r.mapJobLeaseWriteError(err, operation)
+	}
+	return attempt.insertLogs(ctx, tx, jobID, max(capturedLogs, pending))
 }
 
 // A retry may never reach a terminal job event. Use one key per attempt

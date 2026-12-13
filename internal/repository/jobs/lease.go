@@ -874,8 +874,6 @@ func (r *Repository) CancelClaimedJob(ctx context.Context, jobID, leaseToken, te
 // ReleaseJobForRetry releases a running claimed job back to pending for a later retry.
 // If the owning workflow terminated concurrently, the job is moved to CANCELED
 // with WORKFLOW_TERMINATED instead of PENDING so scheduler never resurrects it.
-//
-//nolint:gocyclo // Transactional reserve/replay/release branches mirror FailJob/CompleteJob.
 func (r *Repository) ReleaseJobForRetry(
 	ctx context.Context,
 	jobID,
@@ -1391,14 +1389,10 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 }
 
 func insertJobAnalytics(ctx context.Context, tx pgx.Tx, key, userID, workflowID string, data analyticsmodel.EventTypeJobsData) error {
-	payload, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
 	return outbox.InsertTx(ctx, tx, &outbox.Event{
 		Topic: kafka.TopicAnalytics, KafkaKey: workflowID, EventKey: key,
-		Payload: &analyticsmodel.AnalyticEvent{
-			EventKey: key, UserID: userID, WorkflowID: workflowID, EventType: analyticsmodel.EventTypeJobs, Data: payload,
+		Payload: &analyticsmodel.Envelope[analyticsmodel.EventTypeJobsData]{
+			EventKey: key, UserID: userID, WorkflowID: workflowID, EventType: analyticsmodel.EventTypeJobs, Data: data,
 		},
 	})
 }

@@ -1284,6 +1284,7 @@ func TestIntegrationCapturedLogsFollowAttemptAuthority(t *testing.T) {
 				key = idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
 				submit = canceledLogReceipt(t, repo, req, command)
 			}
+			assertLogOutboxRollback(t, repo, req.JobID, key, func() error { return submit(lines) })
 			for range 2 {
 				if err := submit(lines); err != nil {
 					t.Fatal(err)
@@ -1322,5 +1323,32 @@ func canceledLogReceipt(t *testing.T, repo *Repository, req *jobsmodel.Container
 		return repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
 			JobID: req.JobID, ContainerID: req.ContainerID, RuntimeInstance: req.RuntimeInstance, IntentID: req.IntentID,
 		}, n)
+	}
+}
+
+// The same command must still succeed after a failed aggregate write. In
+// particular, a committed receipt would cause the next attempt to skip counting.
+func assertLogOutboxRollback(t *testing.T, repo *Repository, jobID, key string, submit func() error) {
+	t.Helper()
+	ctx := t.Context()
+	before := readTerminalJobState(ctx, t, repo.pg, jobID)
+	remove := scopedJobFaultTrigger(ctx, t, repo.pg, "outbox_events", "INSERT", false, map[string]string{"event_key": key})
+	if err := submit(); status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "job contract fault") {
+		t.Fatalf("expected analytics outbox failure, got %v", err)
+	}
+	remove()
+	if after := readTerminalJobState(ctx, t, repo.pg, jobID); *after != *before {
+		t.Fatalf("failed aggregate changed job state: %+v -> %+v", before, after)
+	}
+	var persisted bool
+	if err := repo.pg.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM outbox_events WHERE event_key = $1)
+			OR EXISTS (SELECT 1 FROM container_cleanup_receipts WHERE job_id = $2)
+	`, key, jobID).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted {
+		t.Fatal("failed aggregate left an event or cleanup receipt behind")
 	}
 }

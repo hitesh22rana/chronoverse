@@ -502,6 +502,7 @@ func (r *Repository) CancelJob(
 			UPDATE %s
 			SET
 				status = 'CANCELED',
+				canceled_logs_reported = pending_captured_logs > 0,
 				pending_captured_logs = 0,
 				completed_at = clock_timestamp() AT TIME ZONE 'utc',
 				lease_token = NULL,

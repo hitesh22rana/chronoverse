@@ -848,6 +848,7 @@ func (r *Repository) CancelClaimedJob(ctx context.Context, jobID, leaseToken, te
 		UPDATE %s
 		SET
 			status = 'CANCELED',
+			canceled_logs_reported = pending_captured_logs > 0,
 			pending_captured_logs = 0,
 			completed_at = now() AT TIME ZONE 'utc',
 			lease_token = NULL,
@@ -937,7 +938,7 @@ func (r *Repository) ReleaseJobForRetry(
 	}
 	var row pgx.Row
 	if terminated {
-		row = tx.QueryRow(ctx, cancelTerminatedReleaseQuery(), jobID, leaseToken)
+		row = tx.QueryRow(ctx, cancelTerminatedReleaseQuery(), jobID, leaseToken, capturedLogs > 0)
 	} else {
 		row = tx.QueryRow(ctx, releaseJobForRetryQuery(), jobID, leaseToken, nextAttemptAtTime,
 			jobsmodel.FailureKindSystem.ToString(), errorCode, truncateJobError(errorMessage))
@@ -1164,6 +1165,7 @@ func cancelTerminatedReleaseQuery() string {
 		UPDATE %s
 		SET
 			status = 'CANCELED',
+			canceled_logs_reported = pending_captured_logs > 0 OR $3,
 			pending_captured_logs = 0,
 			completed_at = now() AT TIME ZONE 'utc',
 			lease_token = NULL,

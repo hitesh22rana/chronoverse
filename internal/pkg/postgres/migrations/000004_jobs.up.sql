@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     pending_captured_logs BIGINT NOT NULL DEFAULT 0 CHECK (pending_captured_logs >= 0),
+    -- Prevent late receipts from recreating a canceled attempt's pruned outbox event.
+    canceled_logs_reported BOOLEAN NOT NULL DEFAULT FALSE,
     next_attempt_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NULL,
     failure_kind TEXT DEFAULT NULL,
     last_error_code TEXT DEFAULT NULL,

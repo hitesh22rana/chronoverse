@@ -1355,8 +1355,11 @@ func TestIntegrationCleanupLogsWaitForSettlement(t *testing.T) {
 	completed, err := repo.GetContainerCleanupReceipt(ctx, identity)
 	require.NoError(t, err)
 	require.False(t, completed)
-	require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, 2))
-	require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, 99))
+	// A verified absence can arrive first. Observations of the same stream
+	// can then arrive in any order without replacing a larger count.
+	for _, count := range []uint64{0, 2, 5, 3, 0} {
+		require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, count))
+	}
 
 	command := uuid.NewString()
 	next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
@@ -1374,13 +1377,13 @@ func TestIntegrationCleanupLogsWaitForSettlement(t *testing.T) {
 	remove = scopedJobFaultTrigger(ctx, t, repo.pg, "outbox_events", "INSERT", false, map[string]string{"event_key": key})
 	require.ErrorContains(t, release(), "job contract fault")
 	remove()
-	require.Equal(t, uint64(2), pending())
+	require.Equal(t, uint64(5), pending())
 	require.NoError(t, release())
 	require.NoError(t, release())
 	require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, 99), "late proof after release")
 	require.Zero(t, pending(), "next attempt must start with no saved count")
 	_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, repo.pg, key).Payload)
-	require.Equal(t, uint64(2), data.LogsCount)
+	require.Equal(t, uint64(5), data.LogsCount)
 	require.True(t, data.LogsOnly)
 }
 
@@ -1408,5 +1411,58 @@ func assertLogOutboxRollback(t *testing.T, repo *Repository, jobID, key string, 
 	}
 	if persisted {
 		t.Fatal("failed aggregate left an event or cleanup receipt behind")
+	}
+}
+
+func TestIntegrationCanceledLogsSurviveOutboxPruning(t *testing.T) {
+	for _, path := range []string{"late count", "cancel", "cancel claimed", "terminated release"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			repo := isolatedContainerIntentRepository(t)
+			req := seedIntentFailureFixture(t, repo)
+			identity := attachLogContainer(t, repo, req)
+			key := idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+			report := func(count uint64) error {
+				return repo.RecordContainerCleanupReceipt(ctx, identity, count)
+			}
+			require.NoError(t, report(0))
+			if path == "cancel" || path == "cancel claimed" {
+				require.NoError(t, report(7))
+			}
+			switch path {
+			case "cancel claimed":
+				require.NoError(t, repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", uuid.NewString()))
+			case "terminated release":
+				_, err := repo.pg.Exec(ctx, `
+					UPDATE workflows SET terminated_at = now() AT TIME ZONE 'utc'
+					WHERE id = (SELECT workflow_id FROM jobs WHERE id = $1)
+				`, req.JobID)
+				require.NoError(t, err)
+				next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+				require.NoError(t, repo.ReleaseJobForRetry(ctx, req.JobID, req.LeaseToken, next, "Unavailable", "retry", uuid.NewString(), 7))
+			default:
+				_, err := repo.CancelJob(ctx, req.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
+				require.NoError(t, err)
+			}
+			if path == "late count" {
+				remove := scopedJobFaultTrigger(ctx, t, repo.pg, "outbox_events", "INSERT", false, map[string]string{"event_key": key})
+				require.ErrorContains(t, report(7), "job contract fault")
+				remove()
+				require.NoError(t, report(7))
+			}
+			require.NoError(t, report(11))
+			_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, repo.pg, key).Payload)
+			require.Equal(t, uint64(7), data.LogsCount)
+			require.True(t, data.LogsOnly)
+
+			// Once the outbox row is pruned, its unique key no longer protects
+			// against a new insert. The job must remember the committed count.
+			_, err := repo.pg.Exec(ctx, "DELETE FROM outbox_events WHERE event_key = $1", key)
+			require.NoError(t, err)
+			require.NoError(t, report(19))
+			var emitted bool
+			require.NoError(t, repo.pg.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM outbox_events WHERE event_key = $1)", key).Scan(&emitted))
+			require.False(t, emitted)
+		})
 	}
 }

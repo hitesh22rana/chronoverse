@@ -102,11 +102,17 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 	if err != nil {
 		return err
 	}
-	if firstReceipt && retained && currentAttempt == attempt.Number {
+	// A competing worker may have confirmed absence without seeing any logs.
+	// Accept its proof and the executor's count in either order.
+	if retained && currentAttempt == attempt.Number {
 		if logErr := attempt.recordCleanupLogs(ctx, tx, identity.JobID, canceled, capturedLogs); logErr != nil {
 			return logErr
 		}
 	}
+	if !firstReceipt {
+		return tx.Commit(ctx)
+	}
+
 	_, err = tx.Exec(ctx, `
 		UPDATE outbox_events
 		SET
@@ -164,6 +170,7 @@ func (r *Repository) lockCleanupAttempt(
 			id = $1
 			AND container_id = $2
 			AND status IN ('RUNNING', 'CANCELED')
+			AND NOT canceled_logs_reported
 		FOR UPDATE
 	`, identity.JobID, identity.ContainerID).Scan(&number, &canceled)
 	if r.pg.IsNoRows(err) {
@@ -176,9 +183,19 @@ func (r *Repository) lockCleanupAttempt(
 // authorized transition consumes it, even if a new lease must finish recovery.
 func (a attemptAnalytics) recordCleanupLogs(ctx context.Context, tx pgx.Tx, jobID string, canceled bool, count uint64) error {
 	if canceled {
-		return a.insertLogs(ctx, tx, jobID, count)
+		if err := a.insertLogs(ctx, tx, jobID, count); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE jobs SET canceled_logs_reported = TRUE WHERE id = $1", jobID)
+		return err
 	}
-	_, err := tx.Exec(ctx, "UPDATE jobs SET pending_captured_logs = $2 WHERE id = $1", jobID, count)
+	// All reports describe the same attempt. Only a larger observation
+	// improves the saved count, so repeated or shorter reports need no write.
+	_, err := tx.Exec(ctx, `
+		UPDATE jobs
+		SET pending_captured_logs = $2
+		WHERE id = $1 AND pending_captured_logs < $2
+	`, jobID, count)
 	return err
 }
 

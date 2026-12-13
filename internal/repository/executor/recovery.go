@@ -232,7 +232,7 @@ func (r *Repository) settleRecoveredContainer(
 	workflowForLogs := workflowFromExpiredLease(job)
 
 	if !intent.GetStartReserved() || state.Status == string(dockercontainer.StateCreated) || (!state.Running && state.Status != string(dockercontainer.StateExited)) {
-		if cleanupErr := r.cleanupContainer(ctx, csvc, claim.GetId(), job.GetContainerId()); cleanupErr != nil {
+		if cleanupErr := r.cleanupContainer(ctx, csvc, claim.GetId(), job.GetContainerId(), 0); cleanupErr != nil {
 			return cleanupErr
 		}
 		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "container execution was not proven by a reserved exited lifecycle"), 0)
@@ -272,7 +272,7 @@ func (r *Repository) recoverRunningContainer(
 	if logErr := r.replayContainerLogs(ctx, csvc, claim, workflowFromExpiredLease(job), job.GetContainerId(), &capturedLogs); logErr != nil {
 		return logErr
 	}
-	if removeErr := r.cleanupContainer(ctx, csvc, claim.GetId(), job.GetContainerId()); removeErr != nil {
+	if removeErr := r.cleanupContainer(ctx, csvc, claim.GetId(), job.GetContainerId(), capturedLogs); removeErr != nil {
 		loggerpkg.FromContext(ctx).Warn("failed to remove expired leased container",
 			zap.String("job_id", job.GetId()),
 			zap.String("container_id", job.GetContainerId()),

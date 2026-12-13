@@ -306,7 +306,7 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 		}
 	}
 	// Use the production cleanup path, including the original-instance receipt.
-	if err = repo.cleanupContainer(ctx, runtime, fixture.JobID, runtime.id); err != nil {
+	if err = repo.cleanupContainer(ctx, runtime, fixture.JobID, runtime.id, 0); err != nil {
 		t.Fatal(err)
 	}
 	completed, err := jobs.GetContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{

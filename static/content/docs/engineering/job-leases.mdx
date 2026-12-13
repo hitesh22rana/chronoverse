@@ -36,6 +36,8 @@ Internal workers check a jobs-service completion receipt before contacting Docke
 
 Expired-container recovery checks receipts before resolving the runtime and records confirmed absence or successful removal before lease settlement. Lease-owned recovery has a three-minute attempt deadline and preserves caller/lease cancellation; receipt I/O and removal use ten-second budgets. Cleanup after an accepted terminal settlement retains its detached ten-second budget.
 
+If cleanup finishes before settlement, the first verified receipt saves the captured line count for the current retained attempt. A new lease holder can settle that count without reopening the container. Settlement uses the larger of the saved and directly reported counts because both describe the same output. It clears the saved count in the same transaction as the analytics outbox write. If cancellation commits first, the receipt can publish the attempt count through the outbox. Lines can still be lost if the worker crashes after removal and before saving the count.
+
 Receipts have no automatic expiry. Published cleanup events remain in the outbox until a matching receipt exists; ordinary published-event retention does not discard unfinished cleanup snapshots. Outbox publication alone is not evidence of removal, and outbox retention must not delete completion evidence. A crash after Docker removal but before receipt commit can still require another confirmation; cleanup is not an exactly-once external operation. Cleanup quarantine/redrive is a separate policy from completion evidence.
 
 ## Split-brain prevention

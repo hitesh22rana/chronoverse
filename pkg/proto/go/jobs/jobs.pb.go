@@ -2997,7 +2997,7 @@ type ContainerCleanupReceiptRequest struct {
 	ContainerId     string                 `protobuf:"bytes,2,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	RuntimeInstance string                 `protobuf:"bytes,3,opt,name=runtime_instance,json=runtimeInstance,proto3" json:"runtime_instance,omitempty"`
 	IntentId        string                 `protobuf:"bytes,4,opt,name=intent_id,json=intentId,proto3" json:"intent_id,omitempty"`
-	CapturedLogs    uint64                 `protobuf:"varint,5,opt,name=captured_logs,json=capturedLogs,proto3" json:"captured_logs,omitempty"` // Canceled attempt replay count on receipt recording only.
+	CapturedLogs    uint64                 `protobuf:"varint,5,opt,name=captured_logs,json=capturedLogs,proto3" json:"captured_logs,omitempty"` // Lines captured before removal, supplied only when recording cleanup.
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }

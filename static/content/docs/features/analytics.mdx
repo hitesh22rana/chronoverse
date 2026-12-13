@@ -23,7 +23,7 @@ Both analytics routes can return `504 Gateway Timeout`. The analytics service's
 
 ## Processing model
 
-The analytics processor consumes Kafka events and updates PostgreSQL aggregates. Completion and failure include the captured line count in the terminal job event. Retry release and canceled container cleanup report nonzero counts by job and attempt without adding a job or execution time. PostgreSQL records aggregate event keys and updates counters in one statement. Replaying individual log lines has no effect on analytics.
+The analytics processor consumes Kafka events and updates PostgreSQL aggregates. Completion and failure include the captured line count in the terminal job event. Retry release and cancellation report nonzero counts by job and attempt without adding a job or execution time. PostgreSQL records aggregate event keys and updates counters in one statement. Replaying individual log lines has no effect on analytics.
 
 ## Cleanup
 

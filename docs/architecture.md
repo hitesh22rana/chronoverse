@@ -175,8 +175,11 @@ workers are deployed together on the user's Kubernetes infrastructure.
   do not duplicate retained logs.
 - The execution worker counts captured lines before publication. Completion
   and failure include this total in the job analytics outbox event. Retry
-  release and canceled container cleanup can emit a logs-only job aggregate
-  keyed by job and attempt. Neither increments the terminal job count.
+  release and cancellation can emit a logs-only aggregate keyed by job
+  and attempt. If removal precedes settlement, the first verified cleanup
+  receipt saves the retained count on the running job. Settlement consumes
+  and clears it atomically. If cancellation wins first, the receipt emits
+  the aggregate directly. Neither path increments the terminal job count.
 - `analytics-processor` deduplicates processed events and cleans old processed
   event records.
 

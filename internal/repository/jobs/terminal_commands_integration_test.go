@@ -1282,25 +1282,7 @@ func TestIntegrationCapturedLogsFollowAttemptAuthority(t *testing.T) {
 				}
 			case "cancel":
 				key = idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
-				grant, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationReserveCreate, req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.ContainerID = strings.Repeat("a", 64)
-				if _, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationObserve, req); err != nil {
-					t.Fatal(err)
-				}
-				if err := repo.AttachJobContainer(ctx, req.JobID, req.LeaseToken, req.ContainerID, grant.Intent.RuntimeNodeID, uuid.NewString()); err != nil {
-					t.Fatal(err)
-				}
-				if err := repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", command); err != nil {
-					t.Fatal(err)
-				}
-				submit = func(n uint64) error {
-					return repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
-						JobID: req.JobID, ContainerID: req.ContainerID, RuntimeInstance: req.RuntimeInstance, IntentID: req.IntentID,
-					}, n)
-				}
+				submit = canceledLogReceipt(t, repo, req, command)
 			}
 			for range 2 {
 				if err := submit(lines); err != nil {
@@ -1316,5 +1298,29 @@ func TestIntegrationCapturedLogsFollowAttemptAuthority(t *testing.T) {
 				t.Fatalf("unexpected analytics event %s", row.Payload)
 			}
 		})
+	}
+}
+
+func canceledLogReceipt(t *testing.T, repo *Repository, req *jobsmodel.ContainerIntentCommand, command string) func(uint64) error {
+	t.Helper()
+	ctx := t.Context()
+	grant, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationReserveCreate, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContainerID = strings.Repeat("a", 64)
+	if _, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationObserve, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AttachJobContainer(ctx, req.JobID, req.LeaseToken, req.ContainerID, grant.Intent.RuntimeNodeID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", command); err != nil {
+		t.Fatal(err)
+	}
+	return func(n uint64) error {
+		return repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
+			JobID: req.JobID, ContainerID: req.ContainerID, RuntimeInstance: req.RuntimeInstance, IntentID: req.IntentID,
+		}, n)
 	}
 }

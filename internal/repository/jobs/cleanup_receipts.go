@@ -106,8 +106,8 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 	// Cleanup also runs after completion, retry and deletion. Only the first
 	// receipt for the canceled attempt can contribute a replay count.
 	if firstReceipt && canceled {
-		if err = attempt.insertLogs(ctx, tx, identity.JobID, capturedLogs); err != nil {
-			return err
+		if logErr := attempt.insertLogs(ctx, tx, identity.JobID, capturedLogs); logErr != nil {
+			return logErr
 		}
 	}
 	_, err = tx.Exec(ctx, `

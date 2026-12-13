@@ -53,8 +53,8 @@ func batchContractEvent(t *testing.T, repo *Repository) *queueData {
 }
 
 func assertNoBatchAnalytics(t *testing.T, repo *Repository, item *queueData) {
-	const want = 0
 	t.Helper()
+	const want = 0
 	var count int64
 	if err := repo.pg.QueryRow(t.Context(),
 		`

@@ -106,6 +106,11 @@ func JobCompletedAnalyticsEventKey(jobID string) string {
 	return fmt.Sprintf("analytics:job:%s:completed", jobID)
 }
 
+// JobAttemptLogsEventKey identifies a retry or cancellation independently of its delivery path.
+func JobAttemptLogsEventKey(jobID string, attempt int32) string {
+	return fmt.Sprintf("analytics:job:%s:attempt:%d:logs", CanonicalUUIDText(jobID), attempt)
+}
+
 // WorkflowAnalyticsEventKey returns the deterministic analytics event key for a workflow.
 func WorkflowAnalyticsEventKey(workflowID string) string {
 	workflowID = CanonicalUUIDText(workflowID)

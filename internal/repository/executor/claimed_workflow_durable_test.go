@@ -99,6 +99,7 @@ func (c *durableJobsClient) ReleaseJobForRetry(
 		req.GetErrorCode(),
 		req.GetErrorMessage(),
 		req.GetCommandId(),
+		req.GetCapturedLogs(),
 	); err != nil {
 		return nil, err
 	}
@@ -132,6 +133,7 @@ func (c *durableJobsClient) FailJob(
 		req.GetErrorMessage(),
 		req.GetTerminalReasonCode(),
 		req.GetCommandId(),
+		req.GetCapturedLogs(),
 	); err != nil {
 		return nil, err
 	}
@@ -144,7 +146,7 @@ func (c *durableJobsClient) CompleteJob(
 	req *jobspb.CompleteJobRequest,
 	_ ...grpc.CallOption,
 ) (*jobspb.CompleteJobResponse, error) {
-	if err := c.repo.CompleteJob(ctx, req.GetId(), req.GetLeaseToken(), req.GetCommandId()); err != nil {
+	if err := c.repo.CompleteJob(ctx, req.GetId(), req.GetLeaseToken(), req.GetCommandId(), req.GetCapturedLogs()); err != nil {
 		return nil, err
 	}
 
@@ -181,7 +183,7 @@ func (c *durableJobsClient) RecordContainerCleanupReceipt(
 		ContainerID:     req.GetContainerId(),
 		RuntimeInstance: req.GetRuntimeInstance(),
 		IntentID:        req.GetIntentId(),
-	}); err != nil {
+	}, req.GetCapturedLogs()); err != nil {
 		return nil, err
 	}
 	return &jobspb.RecordContainerCleanupReceiptResponse{}, nil

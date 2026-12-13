@@ -106,7 +106,7 @@ func TestIntegrationContainerIntentUnavailableStorageHasNoSuccess(t *testing.T) 
 		ContainerID:     "container",
 		RuntimeInstance: command.RuntimeInstance,
 		IntentID:        command.IntentID,
-	}); err == nil {
+	}, 0); err == nil {
 		t.Fatal("closed pool recorded removal proof")
 	}
 }
@@ -165,7 +165,7 @@ BEGIN RAISE EXCEPTION 'runtime accounting unavailable'; END; $$`); err != nil {
 				ContainerID:     req.ContainerID,
 				RuntimeInstance: req.RuntimeInstance,
 				IntentID:        req.IntentID,
-			}); err == nil {
+			}, 0); err == nil {
 				t.Fatal("partial removal proof was acknowledged")
 			}
 			remove()
@@ -240,15 +240,15 @@ func TestIntegrationMissingWorkflowStorageCannotMutateClaimOrSettlement(t *testi
 		{"attachment", func() error {
 			return repo.AttachJobContainer(t.Context(), req.JobID, req.LeaseToken, strings.Repeat("a", 64), "runtime", uuid.NewString())
 		}},
-		{"complete", func() error { return repo.CompleteJob(t.Context(), req.JobID, req.LeaseToken, uuid.NewString()) }},
+		{"complete", func() error { return repo.CompleteJob(t.Context(), req.JobID, req.LeaseToken, uuid.NewString(), 0) }},
 		{"fail", func() error {
-			return repo.FailJob(t.Context(), req.JobID, req.LeaseToken, "SYSTEM", "Unavailable", "runtime failed", "SYSTEM_ERROR", uuid.NewString())
+			return repo.FailJob(t.Context(), req.JobID, req.LeaseToken, "SYSTEM", "Unavailable", "runtime failed", "SYSTEM_ERROR", uuid.NewString(), 0)
 		}},
 		{"cancel claimed", func() error {
 			return repo.CancelClaimedJob(t.Context(), req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", uuid.NewString())
 		}},
 		{"retry", func() error {
-			return repo.ReleaseJobForRetry(t.Context(), req.JobID, req.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "runtime failed", uuid.NewString())
+			return repo.ReleaseJobForRetry(t.Context(), req.JobID, req.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "runtime failed", uuid.NewString(), 0)
 		}},
 		{"cancel workflow job", func() error {
 			_, err := repo.CancelJob(t.Context(), req.JobID, uuid.NewString(), "WORKFLOW_TERMINATED", req.WorkflowGeneration)
@@ -468,7 +468,7 @@ VALUES($1,$2,$3,$4)`, first.JobID, first.ContainerID, first.RuntimeInstance, sec
 		RuntimeInstance: first.RuntimeInstance,
 		IntentID:        first.IntentID,
 	}
-	if err := repo.RecordContainerCleanupReceipt(ctx, identity); err == nil {
+	if err := repo.RecordContainerCleanupReceipt(ctx, identity, 0); err == nil {
 		t.Fatal("conflicting receipt released authority")
 	}
 	var held bool
@@ -479,7 +479,7 @@ VALUES($1,$2,$3,$4)`, first.JobID, first.ContainerID, first.RuntimeInstance, sec
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := repo.RecordContainerCleanupReceipt(ctx, identity); err != nil {
+		if err := repo.RecordContainerCleanupReceipt(ctx, identity, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

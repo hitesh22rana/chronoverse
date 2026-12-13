@@ -41,7 +41,7 @@ func (r *Repository) GetContainerCleanupReceipt(ctx context.Context, identity jo
 }
 
 // RecordContainerCleanupReceipt releases only the capacity held for the verified identity.
-func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity jobsmodel.CleanupIdentity) error {
+func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity jobsmodel.CleanupIdentity, capturedLogs uint64) error {
 	err := validateCleanupIdentity(identity)
 	if err != nil {
 		return err
@@ -53,9 +53,22 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 	defer tx.Rollback(ctx) //nolint:errcheck // Rollback is a no-op after commit.
 	// Serialize receipt proof with Start reservation before either can install or release a hold.
 	var node string
+	var attempt attemptAnalytics
+	var canceled bool
 	err = tx.QueryRow(ctx, `
 		SELECT
-			i.runtime_node_id
+			i.runtime_node_id,
+			i.user_id,
+			i.workflow_id,
+			i.attempt,
+			($5::boolean AND i.log_retention AND i.container_id IS NOT DISTINCT FROM m.container_id AND EXISTS (
+				SELECT 1
+				FROM jobs j
+				WHERE j.id = i.job_id
+					AND j.status = 'CANCELED'
+					AND j.attempts = i.attempt
+					AND j.container_id = m.container_id
+			))
 		FROM
 			container_creation_intents i
 			JOIN container_materializations m ON m.intent_id = i.id
@@ -67,11 +80,13 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 			AND i.runtime_instance = $4
 		FOR UPDATE OF
 			i
-	`, identity.IntentID, identity.JobID, identity.ContainerID, identity.RuntimeInstance).Scan(&node)
+	`, identity.IntentID, identity.JobID, identity.ContainerID, identity.RuntimeInstance, capturedLogs > 0).Scan(
+		&node, &attempt.UserID, &attempt.WorkflowID, &attempt.Number, &canceled,
+	)
 	if err != nil {
 		return r.mapJobLeaseReadError(err, "validate cleanup provenance")
 	}
-	var recorded bool
+	var firstReceipt bool
 	err = tx.QueryRow(ctx, `
 		INSERT INTO
 			container_cleanup_receipts AS receipt (job_id, container_id, runtime_instance, intent_id)
@@ -83,10 +98,17 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 		WHERE
 			receipt.intent_id = EXCLUDED.intent_id
 		RETURNING
-			true
-	`, identity.JobID, identity.ContainerID, identity.RuntimeInstance, identity.IntentID).Scan(&recorded)
+			OLD.job_id IS NULL
+	`, identity.JobID, identity.ContainerID, identity.RuntimeInstance, identity.IntentID).Scan(&firstReceipt)
 	if err != nil {
 		return err
+	}
+	// Cleanup also runs after completion, retry and deletion. Only the first
+	// receipt for the canceled attempt can contribute a replay count.
+	if firstReceipt && canceled {
+		if err = attempt.insertLogs(ctx, tx, identity.JobID, capturedLogs); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE outbox_events

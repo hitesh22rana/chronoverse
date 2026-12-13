@@ -643,7 +643,7 @@ func normalizeAttachJobContainerIdentity(jobID, rawRuntimeNodeID string) (canoni
 }
 
 // CompleteJob completes a running claimed job.
-func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, commandID string) (err error) {
+func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, commandID string, capturedLogs uint64) (err error) {
 	ctx, span := r.tp.Start(ctx, "Repository.CompleteJob")
 	defer func() {
 		if err != nil {
@@ -665,7 +665,7 @@ func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, command
 	if lockErr := r.lockJobWorkflow(ctx, tx, jobID); lockErr != nil {
 		return lockErr
 	}
-	requestHash, replay, err := reserveJobCommand(ctx, tx, jobID, commandidempotency.OperationJobComplete, commandID, map[string]any{leaseTokenField: leaseToken})
+	requestHash, replay, err := reserveJobCommand(ctx, tx, jobID, commandidempotency.OperationJobComplete, commandID, map[string]any{capturedLogsField: capturedLogs, leaseTokenField: leaseToken})
 	if err != nil {
 		return err
 	}
@@ -700,7 +700,7 @@ func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, command
 		return err
 	}
 
-	if outboxErr := r.insertTerminalJobOutboxEvents(ctx, tx, snapshot, workflowsmodel.ActionJobCompleted, "", "", ""); outboxErr != nil {
+	if outboxErr := r.insertTerminalJobOutboxEvents(ctx, tx, snapshot, capturedLogs, workflowsmodel.ActionJobCompleted, "", "", ""); outboxErr != nil {
 		return outboxErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobComplete, commandID, requestHash); completeErr != nil {
@@ -724,6 +724,7 @@ func (r *Repository) FailJob(
 	errorMessage,
 	terminalReasonCode,
 	commandID string,
+	capturedLogs uint64,
 ) (
 	err error,
 ) {
@@ -749,7 +750,7 @@ func (r *Repository) FailJob(
 		return lockErr
 	}
 	requestHash, replay, err := reserveJobCommand(ctx, tx, jobID, commandidempotency.OperationJobFail, commandID, map[string]any{
-		leaseTokenField: leaseToken, "failure_kind": failureKind, "error_code": errorCode,
+		capturedLogsField: capturedLogs, leaseTokenField: leaseToken, "failure_kind": failureKind, "error_code": errorCode,
 		"error_message": truncateJobError(errorMessage), terminalReasonCodeField: terminalReasonCode,
 	})
 	if err != nil {
@@ -791,7 +792,7 @@ func (r *Repository) FailJob(
 		return err
 	}
 
-	if outboxErr := r.insertTerminalJobOutboxEvents(ctx, tx, snapshot, workflowsmodel.ActionJobFailed, failureKind, errorCode, truncatedMessage); outboxErr != nil {
+	if outboxErr := r.insertTerminalJobOutboxEvents(ctx, tx, snapshot, capturedLogs, workflowsmodel.ActionJobFailed, failureKind, errorCode, truncatedMessage); outboxErr != nil {
 		return outboxErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobFail, commandID, requestHash); completeErr != nil {
@@ -883,6 +884,7 @@ func (r *Repository) ReleaseJobForRetry(
 	errorCode,
 	errorMessage,
 	commandID string,
+	capturedLogs uint64,
 ) (
 	err error,
 ) {
@@ -916,7 +918,7 @@ func (r *Repository) ReleaseJobForRetry(
 	// request: the stored next_attempt_at is UTC either way, so two spellings of the same
 	// instant must not reserve two command identities or reject the second as a mismatch.
 	requestHash, replay, err := reserveJobCommand(ctx, tx, jobID, commandidempotency.OperationJobReleaseForRetry, commandID, map[string]any{
-		leaseTokenField: leaseToken, "next_attempt_at": nextAttemptAtTime, "error_code": errorCode, "error_message": truncateJobError(errorMessage),
+		capturedLogsField: capturedLogs, leaseTokenField: leaseToken, "next_attempt_at": nextAttemptAtTime, "error_code": errorCode, "error_message": truncateJobError(errorMessage),
 	})
 	if err != nil {
 		return err
@@ -930,35 +932,23 @@ func (r *Repository) ReleaseJobForRetry(
 	if termErr != nil {
 		return termErr
 	}
+	var row pgx.Row
 	if terminated {
-		if cancelErr := r.cancelTerminatedRelease(ctx, tx, jobID, leaseToken); cancelErr != nil {
-			return cancelErr
-		}
-		if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobReleaseForRetry, commandID, requestHash); completeErr != nil {
-			return completeErr
-		}
-		if commitErr := tx.Commit(ctx); commitErr != nil {
-			return r.mapJobLeaseWriteError(commitErr, "commit terminated release transaction")
-		}
-		return nil
+		row = tx.QueryRow(ctx, cancelTerminatedReleaseQuery(), jobID, leaseToken)
+	} else {
+		row = tx.QueryRow(ctx, releaseJobForRetryQuery(), jobID, leaseToken, nextAttemptAtTime,
+			jobsmodel.FailureKindSystem.ToString(), errorCode, truncateJobError(errorMessage))
 	}
-
-	var releasedCount int
-	err = tx.QueryRow(
-		ctx,
-		releaseJobForRetryQuery(),
-		jobID,
-		leaseToken,
-		nextAttemptAtTime,
-		jobsmodel.FailureKindSystem.ToString(),
-		errorCode,
-		truncateJobError(errorMessage),
-	).Scan(&releasedCount)
+	var attempt attemptAnalytics
+	err = row.Scan(&attempt.UserID, &attempt.WorkflowID, &attempt.Number)
+	if r.pg.IsNoRows(err) {
+		return status.Error(grpccodes.FailedPrecondition, "release job for retry: job lease not held")
+	}
 	if err != nil {
 		return r.mapJobLeaseWriteError(err, "release job for retry")
 	}
-	if releasedCount == 0 {
-		return status.Errorf(grpccodes.FailedPrecondition, "%s: job lease not held", "release job for retry")
+	if logErr := attempt.insertLogs(ctx, tx, jobID, capturedLogs); logErr != nil {
+		return logErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobReleaseForRetry, commandID, requestHash); completeErr != nil {
 		return completeErr
@@ -1117,50 +1107,32 @@ func renewRecoveryReplayQuery() string {
 
 func releaseJobForRetryQuery() string {
 	return fmt.Sprintf(`
-		WITH
-			target AS (
-				SELECT
-					id
-				FROM
-					%s
-				WHERE
-					id = $1
-					AND lease_token = $2
-					AND status = 'RUNNING'
-				FOR UPDATE
-			),
-			released AS (
-				UPDATE %s AS j
-				SET
-					status = 'PENDING',
-					queued_at = NULL,
-					container_id = NULL,
-					runtime_node_id = NULL,
-					runtime_endpoint = NULL,
-					started_at = NULL,
-					completed_at = NULL,
-					lease_token = NULL,
-					leased_by = NULL,
-					lease_process_instance_id = NULL,
-					lease_expires_at = NULL,
-					last_heartbeat_at = NULL,
-					terminal_reason_code = NULL,
-					next_attempt_at = $3,
-					failure_kind = $4,
-					last_error_code = $5,
-					last_error_message = $6
-				FROM
-					target
-				WHERE
-					j.id = target.id
-				RETURNING
-					j.id
-			)
-		SELECT
-			COUNT(*)
-		FROM
-			released;
-	`, postgres.TableJobs, postgres.TableJobs)
+		UPDATE %s
+		SET
+			status = 'PENDING',
+			queued_at = NULL,
+			container_id = NULL,
+			runtime_node_id = NULL,
+			runtime_endpoint = NULL,
+			started_at = NULL,
+			completed_at = NULL,
+			lease_token = NULL,
+			leased_by = NULL,
+			lease_process_instance_id = NULL,
+			lease_expires_at = NULL,
+			last_heartbeat_at = NULL,
+			terminal_reason_code = NULL,
+			next_attempt_at = $3,
+			failure_kind = $4,
+			last_error_code = $5,
+			last_error_message = $6
+		WHERE
+			id = $1
+			AND lease_token = $2
+			AND status = 'RUNNING'
+		RETURNING
+			user_id, workflow_id, attempts;
+	`, postgres.TableJobs)
 }
 
 func (r *Repository) isWorkflowTerminated(ctx context.Context, tx pgx.Tx, jobID string) (bool, error) {
@@ -1191,8 +1163,8 @@ func (r *Repository) isWorkflowTerminated(ctx context.Context, tx pgx.Tx, jobID 
 	return terminated, nil
 }
 
-func (r *Repository) cancelTerminatedRelease(ctx context.Context, tx pgx.Tx, jobID, leaseToken string) error {
-	query := fmt.Sprintf(`
+func cancelTerminatedReleaseQuery() string {
+	return fmt.Sprintf(`
 		UPDATE %s
 		SET
 			status = 'CANCELED',
@@ -1206,16 +1178,10 @@ func (r *Repository) cancelTerminatedRelease(ctx context.Context, tx pgx.Tx, job
 		WHERE
 			id = $1
 			AND lease_token = $2
-			AND status = 'RUNNING';
+			AND status = 'RUNNING'
+		RETURNING
+			user_id, workflow_id, attempts;
 	`, postgres.TableJobs)
-	ct, err := tx.Exec(ctx, query, jobID, leaseToken)
-	if err != nil {
-		return r.mapJobLeaseWriteError(err, "cancel terminated release")
-	}
-	if ct.RowsAffected() == 0 {
-		return status.Errorf(grpccodes.FailedPrecondition, "%s: job lease not held", "cancel terminated release")
-	}
-	return nil
 }
 
 func reserveJobCommand(
@@ -1395,31 +1361,14 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 	ctx context.Context,
 	tx pgx.Tx,
 	job *terminalJobSnapshot,
+	capturedLogs uint64,
 	action workflowsmodel.Action,
 	failureKind,
 	errorCode,
 	errorMessage string,
 ) error {
-	duration := job.executionDurationSeconds()
-	// Job analytics data contains only an unsigned integer.
-	//nolint:errcheck // The concrete input cannot produce a recoverable encoding error.
-	data, _ := json.Marshal(&analyticsmodel.EventTypeJobsData{
-		JobExecutionDuration: duration,
-	})
-
-	analyticsEvent := &analyticsmodel.AnalyticEvent{
-		EventKey:   idempotency.JobCompletedAnalyticsEventKey(job.ID),
-		UserID:     job.UserID,
-		WorkflowID: job.WorkflowID,
-		EventType:  analyticsmodel.EventTypeJobs,
-		Data:       data,
-	}
-	if err := outbox.InsertTx(ctx, tx, &outbox.Event{
-		Topic:    kafka.TopicAnalytics,
-		KafkaKey: job.WorkflowID,
-		EventKey: analyticsEvent.EventKey,
-		Payload:  analyticsEvent,
-	}); err != nil {
+	data := analyticsmodel.EventTypeJobsData{JobExecutionDuration: job.executionDurationSeconds(), LogsCount: capturedLogs}
+	if err := insertJobAnalytics(ctx, tx, idempotency.JobCompletedAnalyticsEventKey(job.ID), job.UserID, job.WorkflowID, data); err != nil {
 		return err
 	}
 
@@ -1439,6 +1388,35 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 		EventKey: event.EventKey,
 		Payload:  event,
 	})
+}
+
+func insertJobAnalytics(ctx context.Context, tx pgx.Tx, key, userID, workflowID string, data analyticsmodel.EventTypeJobsData) error {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return outbox.InsertTx(ctx, tx, &outbox.Event{
+		Topic: kafka.TopicAnalytics, KafkaKey: workflowID, EventKey: key,
+		Payload: &analyticsmodel.AnalyticEvent{
+			EventKey: key, UserID: userID, WorkflowID: workflowID, EventType: analyticsmodel.EventTypeJobs, Data: payload,
+		},
+	})
+}
+
+type attemptAnalytics struct {
+	UserID     string
+	WorkflowID string
+	Number     int32
+}
+
+// A retry may never reach a terminal job event. Use one key per attempt
+// across release and cancellation without incrementing jobs_count.
+func (a attemptAnalytics) insertLogs(ctx context.Context, tx pgx.Tx, jobID string, count uint64) error {
+	if count == 0 {
+		return nil
+	}
+	key := idempotency.JobAttemptLogsEventKey(jobID, a.Number)
+	return insertJobAnalytics(ctx, tx, key, a.UserID, a.WorkflowID, analyticsmodel.EventTypeJobsData{LogsCount: count, LogsOnly: true})
 }
 
 func (j *terminalJobSnapshot) executionDurationSeconds() uint64 {

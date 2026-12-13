@@ -130,7 +130,7 @@ var terminalCommandOperations = []terminalCommandOperation{
 // completeJobTerminal invokes CompleteJob with the arguments the executor uses
 // to report a workload that ran to a successful finish.
 func completeJobTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, commandID string) error {
-	return repo.CompleteJob(ctx, jobID, leaseToken, commandID)
+	return repo.CompleteJob(ctx, jobID, leaseToken, commandID, 0)
 }
 
 // failJobTerminal invokes FailJob with the arguments the executor uses for a
@@ -139,7 +139,7 @@ func failJobTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, c
 	return repo.FailJob(
 		ctx, jobID, leaseToken,
 		jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, terminalFailureMessage,
-		terminalreason.NonZeroExit.String(), commandID,
+		terminalreason.NonZeroExit.String(), commandID, 0,
 	)
 }
 
@@ -762,7 +762,7 @@ func TestIntegrationFailJobStoresBoundedValidUTF8FailureMessage(t *testing.T) {
 			if err := repo.FailJob(
 				ctx, fixture.JobID, fixture.LeaseToken,
 				jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, testCase.message,
-				terminalreason.ExecutionFailed.String(), commandID,
+				terminalreason.ExecutionFailed.String(), commandID, 0,
 			); err != nil {
 				t.Fatalf("FailJob: %v", err)
 			}
@@ -789,7 +789,7 @@ func TestIntegrationFailJobStoresBoundedValidUTF8FailureMessage(t *testing.T) {
 			if err := repo.FailJob(
 				ctx, fixture.JobID, fixture.LeaseToken,
 				jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, testCase.message,
-				terminalreason.ExecutionFailed.String(), commandID,
+				terminalreason.ExecutionFailed.String(), commandID, 0,
 			); err != nil {
 				t.Fatalf("FailJob (replay of the same oversized message): %v", err)
 			}
@@ -992,7 +992,7 @@ func conflictingTerminalPayloads(operation string) []conflictingTerminalPayload 
 	}
 	fail := func(kind, errorCode, message, reason string) func(context.Context, *Repository, claimedFixture, string) error {
 		return func(ctx context.Context, repo *Repository, fixture claimedFixture, commandID string) error {
-			return repo.FailJob(ctx, fixture.JobID, fixture.LeaseToken, kind, errorCode, message, reason, commandID)
+			return repo.FailJob(ctx, fixture.JobID, fixture.LeaseToken, kind, errorCode, message, reason, commandID, 0)
 		}
 	}
 	if operation == commandidempotency.OperationJobCancelClaimed {
@@ -1009,7 +1009,7 @@ func conflictingTerminalPayloads(operation string) []conflictingTerminalPayload 
 		return []conflictingTerminalPayload{{
 			name: "different lease token",
 			invoke: func(ctx context.Context, repo *Repository, fixture claimedFixture, commandID string) error {
-				return repo.CompleteJob(ctx, fixture.JobID, staleLeaseToken(fixture.LeaseToken), commandID)
+				return repo.CompleteJob(ctx, fixture.JobID, staleLeaseToken(fixture.LeaseToken), commandID, 0)
 			},
 		}}
 	}
@@ -1254,5 +1254,67 @@ func assertOutboxEffectCount(ctx context.Context, t *testing.T, pg *postgres.Pos
 	}
 	if got := countJobScopedOutboxEvents(ctx, t, pg, fixture.JobID, fixture.WorkflowID); got != want {
 		t.Fatalf("job scoped outbox events for job %q = %d, want %d", fixture.JobID, got, want)
+	}
+}
+
+func TestIntegrationCapturedLogsFollowAttemptAuthority(t *testing.T) {
+	for _, outcome := range []string{"complete", "fail", "retry", "cancel"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			repo := isolatedContainerIntentRepository(t)
+			req := seedIntentFailureFixture(t, repo)
+			key := idempotency.JobCompletedAnalyticsEventKey(req.JobID)
+			command := uuid.NewString()
+			next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+			const lines = 100_000
+			var submit func(uint64) error
+			switch outcome {
+			case "complete":
+				submit = func(n uint64) error { return repo.CompleteJob(ctx, req.JobID, req.LeaseToken, command, n) }
+			case "fail":
+				submit = func(n uint64) error {
+					return repo.FailJob(ctx, req.JobID, req.LeaseToken, "USER", "Aborted", "exit", "NON_ZERO_EXIT", command, n)
+				}
+			case "retry":
+				key = idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+				submit = func(n uint64) error {
+					return repo.ReleaseJobForRetry(ctx, req.JobID, req.LeaseToken, next, "Unavailable", "retry", command, n)
+				}
+			case "cancel":
+				key = idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+				grant, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationReserveCreate, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.ContainerID = strings.Repeat("a", 64)
+				if _, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationObserve, req); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.AttachJobContainer(ctx, req.JobID, req.LeaseToken, req.ContainerID, grant.Intent.RuntimeNodeID, uuid.NewString()); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", command); err != nil {
+					t.Fatal(err)
+				}
+				submit = func(n uint64) error {
+					return repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
+						JobID: req.JobID, ContainerID: req.ContainerID, RuntimeInstance: req.RuntimeInstance, IntentID: req.IntentID,
+					}, n)
+				}
+			}
+			for range 2 {
+				if err := submit(lines); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if outcome != "cancel" && submit(lines+1) == nil {
+				t.Fatal("accepted a changed count under the same command")
+			}
+			row := readJobOutboxEvent(ctx, t, repo.pg, key)
+			event, data := decodeAnalyticsEvent(t, row.Payload)
+			if event.EventKey != key || data.LogsCount != lines || data.LogsOnly != (outcome == "retry" || outcome == "cancel") {
+				t.Fatalf("unexpected analytics event %s", row.Payload)
+			}
+		})
 	}
 }

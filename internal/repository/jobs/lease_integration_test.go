@@ -56,7 +56,7 @@ func releaseForRetry(t *testing.T, repo *Repository, jobID, leaseToken, tag stri
 	t.Helper()
 
 	nextAttemptAt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
-	if err := repo.ReleaseJobForRetry(context.Background(), jobID, leaseToken, nextAttemptAt, "Unavailable", "runtime down", "release-"+tag); err != nil {
+	if err := repo.ReleaseJobForRetry(context.Background(), jobID, leaseToken, nextAttemptAt, "Unavailable", "runtime down", "release-"+tag, 0); err != nil {
 		t.Fatalf("ReleaseJobForRetry: %v", err)
 	}
 }
@@ -142,7 +142,7 @@ func TestIntegrationReleaseForRetryStoresAnOffsetSpellingAsItsInstant(t *testing
 	instant := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
 	spelling := instant.In(time.FixedZone("plus2", 2*3600))
 	if err := repo.ReleaseJobForRetry(
-		ctx, jobID, leaseToken, spelling.Format(time.RFC3339Nano), "Unavailable", "runtime down", "release-offset-"+t.Name(),
+		ctx, jobID, leaseToken, spelling.Format(time.RFC3339Nano), "Unavailable", "runtime down", "release-offset-"+t.Name(), 0,
 	); err != nil {
 		t.Fatalf("ReleaseJobForRetry: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestIntegrationReleaseForRetryTreatsTwoSpellingsOfOneInstantAsOneRequest(t 
 	instant := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
 	commandID := "release-spelling-" + t.Name()
 	if err := repo.ReleaseJobForRetry(
-		ctx, jobID, leaseToken, instant.Format(time.RFC3339Nano), "Unavailable", "runtime down", commandID,
+		ctx, jobID, leaseToken, instant.Format(time.RFC3339Nano), "Unavailable", "runtime down", commandID, 0,
 	); err != nil {
 		t.Fatalf("ReleaseJobForRetry (UTC spelling): %v", err)
 	}
@@ -185,7 +185,7 @@ func TestIntegrationReleaseForRetryTreatsTwoSpellingsOfOneInstantAsOneRequest(t 
 	// matches; a mismatch reads as a reused commandID with a different request.
 	spelling := instant.In(time.FixedZone("plus2", 2*3600))
 	if err := repo.ReleaseJobForRetry(
-		ctx, jobID, leaseToken, spelling.Format(time.RFC3339Nano), "Unavailable", "runtime down", commandID,
+		ctx, jobID, leaseToken, spelling.Format(time.RFC3339Nano), "Unavailable", "runtime down", commandID, 0,
 	); err != nil {
 		t.Fatalf("ReleaseJobForRetry (offset spelling) read as a different request: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestIntegrationReleaseForRetryAbandonedCallerLeavesNoDurableEffect(t *testi
 	commandID := "release-abandoned-" + t.Name()
 	err := repo.ReleaseJobForRetry(
 		abandoned, jobID, leaseToken, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
-		"Unavailable", "runtime down", commandID,
+		"Unavailable", "runtime down", commandID, 0,
 	)
 	if status.Code(err) != codes.Canceled {
 		t.Fatalf("ReleaseJobForRetry from an abandoned caller = %v, want %s", err, codes.Canceled)
@@ -252,7 +252,7 @@ func TestIntegrationReleaseForRetryTerminatedPathFaults(t *testing.T) {
 			release := func() error {
 				return repo.ReleaseJobForRetry(ctx, jobID, leaseToken,
 					time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
-					"Unavailable", "runtime down", commandID)
+					"Unavailable", "runtime down", commandID, 0)
 			}
 
 			remove := scheduleFaultTrigger(ctx, t, pg, tc.table, tc.event, tc.deferred)
@@ -336,7 +336,7 @@ func TestIntegrationReleaseForRetrySerializesWithConcurrentTermination(t *testin
 	done := make(chan error, 1)
 	go func() {
 		nextAttemptAt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
-		done <- repo.ReleaseJobForRetry(context.Background(), jobID, leaseToken, nextAttemptAt, "Unavailable", "runtime down", "release-concurrent-"+t.Name())
+		done <- repo.ReleaseJobForRetry(context.Background(), jobID, leaseToken, nextAttemptAt, "Unavailable", "runtime down", "release-concurrent-"+t.Name(), 0)
 	}()
 
 	// Give the release time to reach the workflow check. Without the row
@@ -392,7 +392,7 @@ func TestIntegrationReleaseForRetryRejectsBadInputBeforeTouchingTheJob(t *testin
 		{name: "next attempt is not a timestamp", jobID: jobID, nextAttemptAt: "not-a-timestamp", want: "invalid next_attempt_at"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := repo.ReleaseJobForRetry(ctx, tc.jobID, leaseToken, tc.nextAttemptAt, "Unavailable", "runtime down", "release-bad-"+fixtureTag())
+			err := repo.ReleaseJobForRetry(ctx, tc.jobID, leaseToken, tc.nextAttemptAt, "Unavailable", "runtime down", "release-bad-"+fixtureTag(), 0)
 			if err == nil {
 				t.Fatal("ReleaseJobForRetry accepted invalid input")
 			}
@@ -424,7 +424,7 @@ func TestIntegrationReleaseForRetryWithoutTheHeldLeaseIsRejected(t *testing.T) {
 
 	err := repo.ReleaseJobForRetry(
 		ctx, jobID, uuid.NewString(), time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano),
-		"Unavailable", "runtime down", "release-stale-"+t.Name(),
+		"Unavailable", "runtime down", "release-stale-"+t.Name(), 0,
 	)
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("ReleaseJobForRetry with a stale token = %v, want %s", err, codes.FailedPrecondition)
@@ -465,7 +465,7 @@ func TestIntegrationReleaseForRetryFaultsRollBackAndRecoverWithTheSameCommand(t 
 			instant := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
 			release := func() error {
 				return repo.ReleaseJobForRetry(ctx, jobID, leaseToken, instant.Format(time.RFC3339Nano),
-					"Unavailable", "runtime down", commandID)
+					"Unavailable", "runtime down", commandID, 0)
 			}
 
 			remove := scheduleFaultTrigger(ctx, t, pg, tc.table, tc.event, tc.deferred)

@@ -243,7 +243,7 @@ func TestIntegrationAttachedContainerFitsCleanupReceipt(t *testing.T) {
 		ContainerID:     containerID,
 		RuntimeInstance: provenance.RuntimeInstance,
 		IntentID:        provenance.IntentID,
-	}); err != nil {
+	}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if completed, err := repo.GetContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{

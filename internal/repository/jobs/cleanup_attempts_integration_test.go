@@ -264,7 +264,7 @@ func verifyCleanupCompletion(t *testing.T, update cleanupUpdate, fixture *retain
 		ContainerID:     fixture.ContainerID,
 		RuntimeInstance: fixture.Instance,
 		IntentID:        fixture.IntentID,
-	}); err != nil {
+	}, 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, op := range []string{jobsmodel.CleanupOperationBegin, jobsmodel.CleanupOperationFail, jobsmodel.CleanupOperationRedrive} {

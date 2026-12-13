@@ -181,7 +181,7 @@ func leaseServiceCases() []func() *leaseServiceContract {
 			}
 		},
 		func() *leaseServiceContract {
-			req := &jobspb.ContainerCleanupReceiptRequest{RuntimeInstance: "test-daemon", IntentId: leaseContractJobID, JobId: leaseContractJobID, ContainerId: "container"}
+			req := &jobspb.ContainerCleanupReceiptRequest{CapturedLogs: 73, RuntimeInstance: "test-daemon", IntentId: leaseContractJobID, JobId: leaseContractJobID, ContainerId: "container"}
 			return &leaseServiceContract{
 				name: "RecordContainerCleanupReceipt", request: req, required: []string{"job_id", "container_id", "runtime_instance", "intent_id"},
 				invalid: map[string]protoreflect.Value{"job_id": protoreflect.ValueOfString("bad-id"), "container_id": protoreflect.ValueOfString(strings.Repeat("x", 257))},
@@ -194,8 +194,8 @@ func leaseServiceCases() []func() *leaseServiceContract {
 						ContainerID:     req.ContainerId,
 						RuntimeInstance: req.RuntimeInstance,
 						IntentID:        req.IntentId,
-					}).
-						DoAndReturn(func(ctx context.Context, _ jobsmodel.CleanupIdentity) error { check(ctx); return failure })
+					}, req.GetCapturedLogs()).
+						DoAndReturn(func(ctx context.Context, _ jobsmodel.CleanupIdentity, _ uint64) error { check(ctx); return failure })
 					return nil
 				},
 			}
@@ -261,6 +261,7 @@ func leaseServiceCases() []func() *leaseServiceContract {
 		},
 		func() *leaseServiceContract {
 			req := &jobspb.FailJobRequest{
+				CapturedLogs:       73,
 				Id:                 leaseContractJobID,
 				LeaseToken:         "lease",
 				CommandId:          jobsmodel.CleanupOperationFail,
@@ -281,7 +282,7 @@ func leaseServiceCases() []func() *leaseServiceContract {
 						req.GetErrorCode(),
 						req.GetErrorMessage(),
 						req.GetTerminalReasonCode(),
-						req.GetCommandId()).DoAndReturn(func(ctx context.Context,
+						req.GetCommandId(), req.GetCapturedLogs()).DoAndReturn(func(ctx context.Context,
 						_ string,
 						_ string,
 						_ string,
@@ -289,6 +290,7 @@ func leaseServiceCases() []func() *leaseServiceContract {
 						_ string,
 						_ string,
 						_ string,
+						_ uint64,
 					) error {
 						check(ctx)
 						return failure
@@ -376,7 +378,7 @@ func leaseServiceCases() []func() *leaseServiceContract {
 			}
 		},
 		func() *leaseServiceContract {
-			req := &jobspb.CompleteJobRequest{Id: leaseContractJobID, LeaseToken: "lease", CommandId: "complete"}
+			req := &jobspb.CompleteJobRequest{CapturedLogs: 73, Id: leaseContractJobID, LeaseToken: "lease", CommandId: "complete"}
 			return &leaseServiceContract{
 				name: "CompleteJob", request: req, required: []string{"id", "lease_token", "command_id"},
 				invoke: func(ctx context.Context, svc *jobs.Service) (any, error) { return nil, svc.CompleteJob(ctx, req) },
@@ -384,10 +386,11 @@ func leaseServiceCases() []func() *leaseServiceContract {
 					repo.EXPECT().CompleteJob(gomock.Any(),
 						req.GetId(),
 						req.GetLeaseToken(),
-						req.GetCommandId()).DoAndReturn(func(ctx context.Context,
+						req.GetCommandId(), req.GetCapturedLogs()).DoAndReturn(func(ctx context.Context,
 						_ string,
 						_ string,
 						_ string,
+						_ uint64,
 					) error {
 						check(ctx)
 						return failure
@@ -398,6 +401,7 @@ func leaseServiceCases() []func() *leaseServiceContract {
 		},
 		func() *leaseServiceContract {
 			req := &jobspb.ReleaseJobForRetryRequest{
+				CapturedLogs:  73,
 				Id:            leaseContractJobID,
 				LeaseToken:    "lease",
 				CommandId:     "retry",
@@ -418,13 +422,14 @@ func leaseServiceCases() []func() *leaseServiceContract {
 						req.GetNextAttemptAt(),
 						req.GetErrorCode(),
 						req.GetErrorMessage(),
-						req.GetCommandId()).DoAndReturn(func(ctx context.Context,
+						req.GetCommandId(), req.GetCapturedLogs()).DoAndReturn(func(ctx context.Context,
 						_ string,
 						_ string,
 						_ string,
 						_ string,
 						_ string,
 						_ string,
+						_ uint64,
 					) error {
 						check(ctx)
 						return failure

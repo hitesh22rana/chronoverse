@@ -1053,9 +1053,10 @@ func (*AttachJobContainerResponse) Descriptor() ([]byte, []int) {
 // CompleteJobRequest contains the details needed to complete a claimed job.
 type CompleteJobRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                   // ID of the job
-	LeaseToken    string                 `protobuf:"bytes,2,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"` // Current lease token
-	CommandId     string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`    // Logical completion command
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                          // ID of the job
+	LeaseToken    string                 `protobuf:"bytes,2,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"`        // Current lease token
+	CommandId     string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`           // Logical completion command
+	CapturedLogs  uint64                 `protobuf:"varint,4,opt,name=captured_logs,json=capturedLogs,proto3" json:"captured_logs,omitempty"` // Lines captured during this attempt, including publication failures.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1111,6 +1112,13 @@ func (x *CompleteJobRequest) GetCommandId() string {
 	return ""
 }
 
+func (x *CompleteJobRequest) GetCapturedLogs() uint64 {
+	if x != nil {
+		return x.CapturedLogs
+	}
+	return 0
+}
+
 // CompleteJobResponse contains the result of completing a job.
 type CompleteJobResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1158,6 +1166,7 @@ type FailJobRequest struct {
 	ErrorMessage       string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`                     // Error message
 	TerminalReasonCode string                 `protobuf:"bytes,6,opt,name=terminal_reason_code,json=terminalReasonCode,proto3" json:"terminal_reason_code,omitempty"` // Normalized failure reason
 	CommandId          string                 `protobuf:"bytes,7,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`                              // Logical failure command
+	CapturedLogs       uint64                 `protobuf:"varint,8,opt,name=captured_logs,json=capturedLogs,proto3" json:"captured_logs,omitempty"`                    // Lines captured during this attempt, including publication failures.
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1239,6 +1248,13 @@ func (x *FailJobRequest) GetCommandId() string {
 		return x.CommandId
 	}
 	return ""
+}
+
+func (x *FailJobRequest) GetCapturedLogs() uint64 {
+	if x != nil {
+		return x.CapturedLogs
+	}
+	return 0
 }
 
 // FailJobResponse contains the result of failing a job.
@@ -1393,6 +1409,7 @@ type ReleaseJobForRetryRequest struct {
 	ErrorCode     string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`               // Error code
 	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`      // Error message
 	CommandId     string                 `protobuf:"bytes,6,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`               // Logical release command
+	CapturedLogs  uint64                 `protobuf:"varint,7,opt,name=captured_logs,json=capturedLogs,proto3" json:"captured_logs,omitempty"`     // Lines captured during this attempt, including publication failures.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1467,6 +1484,13 @@ func (x *ReleaseJobForRetryRequest) GetCommandId() string {
 		return x.CommandId
 	}
 	return ""
+}
+
+func (x *ReleaseJobForRetryRequest) GetCapturedLogs() uint64 {
+	if x != nil {
+		return x.CapturedLogs
+	}
+	return 0
 }
 
 // ReleaseJobForRetryResponse contains the result of releasing a job for retry.
@@ -2973,6 +2997,7 @@ type ContainerCleanupReceiptRequest struct {
 	ContainerId     string                 `protobuf:"bytes,2,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	RuntimeInstance string                 `protobuf:"bytes,3,opt,name=runtime_instance,json=runtimeInstance,proto3" json:"runtime_instance,omitempty"`
 	IntentId        string                 `protobuf:"bytes,4,opt,name=intent_id,json=intentId,proto3" json:"intent_id,omitempty"`
+	CapturedLogs    uint64                 `protobuf:"varint,5,opt,name=captured_logs,json=capturedLogs,proto3" json:"captured_logs,omitempty"` // Canceled attempt replay count on receipt recording only.
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -3033,6 +3058,13 @@ func (x *ContainerCleanupReceiptRequest) GetIntentId() string {
 		return x.IntentId
 	}
 	return ""
+}
+
+func (x *ContainerCleanupReceiptRequest) GetCapturedLogs() uint64 {
+	if x != nil {
+		return x.CapturedLogs
+	}
+	return 0
 }
 
 type GetContainerCleanupReceiptResponse struct {
@@ -3911,14 +3943,15 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"\x0fruntime_node_id\x18\x04 \x01(\tR\rruntimeNodeId\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x05 \x01(\tR\tcommandId\"\x1c\n" +
-	"\x1aAttachJobContainerResponse\"d\n" +
+	"\x1aAttachJobContainerResponse\"\x89\x01\n" +
 	"\x12CompleteJobRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vlease_token\x18\x02 \x01(\tR\n" +
 	"leaseToken\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\"\x15\n" +
-	"\x13CompleteJobResponse\"\xf9\x01\n" +
+	"command_id\x18\x03 \x01(\tR\tcommandId\x12#\n" +
+	"\rcaptured_logs\x18\x04 \x01(\x04R\fcapturedLogs\"\x15\n" +
+	"\x13CompleteJobResponse\"\x9e\x02\n" +
 	"\x0eFailJobRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vlease_token\x18\x02 \x01(\tR\n" +
@@ -3929,7 +3962,8 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\x120\n" +
 	"\x14terminal_reason_code\x18\x06 \x01(\tR\x12terminalReasonCode\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\a \x01(\tR\tcommandId\"\x11\n" +
+	"command_id\x18\a \x01(\tR\tcommandId\x12#\n" +
+	"\rcaptured_logs\x18\b \x01(\x04R\fcapturedLogs\"\x11\n" +
 	"\x0fFailJobResponse\"\x9b\x01\n" +
 	"\x17CancelClaimedJobRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
@@ -3938,7 +3972,7 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"\x14terminal_reason_code\x18\x03 \x01(\tR\x12terminalReasonCode\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x04 \x01(\tR\tcommandId\"\x1a\n" +
-	"\x18CancelClaimedJobResponse\"\xd7\x01\n" +
+	"\x18CancelClaimedJobResponse\"\xfc\x01\n" +
 	"\x19ReleaseJobForRetryRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vlease_token\x18\x02 \x01(\tR\n" +
@@ -3948,7 +3982,8 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
 	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x06 \x01(\tR\tcommandId\"\x1c\n" +
+	"command_id\x18\x06 \x01(\tR\tcommandId\x12#\n" +
+	"\rcaptured_logs\x18\a \x01(\x04R\fcapturedLogs\"\x1c\n" +
 	"\x1aReleaseJobForRetryResponse\"\xbe\x03\n" +
 	"\x0fExpiredJobLease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
@@ -4096,12 +4131,13 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"\tintent_id\x18\x11 \x01(\tR\bintentId\"R\n" +
 	"\x10ListJobsResponse\x12&\n" +
 	"\x04jobs\x18\x01 \x03(\v2\x12.jobs.JobsResponseR\x04jobs\x12\x16\n" +
-	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"\xa2\x01\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"\xc7\x01\n" +
 	"\x1eContainerCleanupReceiptRequest\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12!\n" +
 	"\fcontainer_id\x18\x02 \x01(\tR\vcontainerId\x12)\n" +
 	"\x10runtime_instance\x18\x03 \x01(\tR\x0fruntimeInstance\x12\x1b\n" +
-	"\tintent_id\x18\x04 \x01(\tR\bintentId\"B\n" +
+	"\tintent_id\x18\x04 \x01(\tR\bintentId\x12#\n" +
+	"\rcaptured_logs\x18\x05 \x01(\x04R\fcapturedLogs\"B\n" +
 	"\"GetContainerCleanupReceiptResponse\x12\x1c\n" +
 	"\tcompleted\x18\x01 \x01(\bR\tcompleted\"'\n" +
 	"%RecordContainerCleanupReceiptResponse\"\xb1\x02\n" +

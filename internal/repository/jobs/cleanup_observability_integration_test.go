@@ -163,7 +163,7 @@ VALUES('workflows','ordinary','ordinary','{}','DEAD')`); err != nil {
 		t.Fatal(err)
 	}
 	check(1, 0, 1)
-	if err := repo.RecordContainerCleanupReceipt(t.Context(), identity); err != nil {
+	if err := repo.RecordContainerCleanupReceipt(t.Context(), identity, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := check(0, 0, 0)

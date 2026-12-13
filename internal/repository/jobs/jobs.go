@@ -61,6 +61,7 @@ const (
 	jobLogsMessageField        = "message"
 	terminalReasonCodeField    = "terminal_reason_code"
 	leaseTokenField            = "lease_token"
+	capturedLogsField          = "captured_logs"
 	claimResultField           = "claimed"
 	claimReasonField           = "reason"
 	jobLogsEventIDField        = "event_id"

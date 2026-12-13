@@ -244,9 +244,9 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 		}
 		err = repo.recoverExpiredLease(ctx, recovered[0].ToProto())
 	case wantSuccess:
-		err = jobs.CompleteJob(ctx, fixture.JobID, fixture.LeaseToken, uuid.NewString())
+		err = jobs.CompleteJob(ctx, fixture.JobID, fixture.LeaseToken, uuid.NewString(), 0)
 	default:
-		err = jobs.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "fault recovery", uuid.NewString())
+		err = jobs.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "fault recovery", uuid.NewString(), 0)
 	}
 	if err != nil {
 		t.Fatal(err)

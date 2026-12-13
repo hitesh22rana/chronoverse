@@ -104,31 +104,31 @@ func (mr *MockRepositoryMockRecorder) ClaimJob(ctx, jobID, workflowID, workerID,
 }
 
 // CompleteJob mocks base method.
-func (m *MockRepository) CompleteJob(ctx context.Context, jobID, leaseToken, commandID string) error {
+func (m *MockRepository) CompleteJob(ctx context.Context, jobID, leaseToken, commandID string, capturedLogs uint64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CompleteJob", ctx, jobID, leaseToken, commandID)
+	ret := m.ctrl.Call(m, "CompleteJob", ctx, jobID, leaseToken, commandID, capturedLogs)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // CompleteJob indicates an expected call of CompleteJob.
-func (mr *MockRepositoryMockRecorder) CompleteJob(ctx, jobID, leaseToken, commandID any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) CompleteJob(ctx, jobID, leaseToken, commandID, capturedLogs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteJob", reflect.TypeOf((*MockRepository)(nil).CompleteJob), ctx, jobID, leaseToken, commandID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteJob", reflect.TypeOf((*MockRepository)(nil).CompleteJob), ctx, jobID, leaseToken, commandID, capturedLogs)
 }
 
 // FailJob mocks base method.
-func (m *MockRepository) FailJob(ctx context.Context, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID string) error {
+func (m *MockRepository) FailJob(ctx context.Context, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID string, capturedLogs uint64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "FailJob", ctx, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID)
+	ret := m.ctrl.Call(m, "FailJob", ctx, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID, capturedLogs)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // FailJob indicates an expected call of FailJob.
-func (mr *MockRepositoryMockRecorder) FailJob(ctx, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) FailJob(ctx, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID, capturedLogs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailJob", reflect.TypeOf((*MockRepository)(nil).FailJob), ctx, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailJob", reflect.TypeOf((*MockRepository)(nil).FailJob), ctx, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID, capturedLogs)
 }
 
 // GetContainerCleanupReceipt mocks base method.
@@ -252,17 +252,17 @@ func (mr *MockRepositoryMockRecorder) ListReadyRuntimeNodes(ctx any) *gomock.Cal
 }
 
 // RecordContainerCleanupReceipt mocks base method.
-func (m *MockRepository) RecordContainerCleanupReceipt(ctx context.Context, identity jobs.CleanupIdentity) error {
+func (m *MockRepository) RecordContainerCleanupReceipt(ctx context.Context, identity jobs.CleanupIdentity, capturedLogs uint64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RecordContainerCleanupReceipt", ctx, identity)
+	ret := m.ctrl.Call(m, "RecordContainerCleanupReceipt", ctx, identity, capturedLogs)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // RecordContainerCleanupReceipt indicates an expected call of RecordContainerCleanupReceipt.
-func (mr *MockRepositoryMockRecorder) RecordContainerCleanupReceipt(ctx, identity any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) RecordContainerCleanupReceipt(ctx, identity, capturedLogs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordContainerCleanupReceipt", reflect.TypeOf((*MockRepository)(nil).RecordContainerCleanupReceipt), ctx, identity)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordContainerCleanupReceipt", reflect.TypeOf((*MockRepository)(nil).RecordContainerCleanupReceipt), ctx, identity, capturedLogs)
 }
 
 // RecoverExpiredJobLeases mocks base method.
@@ -281,17 +281,17 @@ func (mr *MockRepositoryMockRecorder) RecoverExpiredJobLeases(ctx, batchSize, wo
 }
 
 // ReleaseJobForRetry mocks base method.
-func (m *MockRepository) ReleaseJobForRetry(ctx context.Context, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID string) error {
+func (m *MockRepository) ReleaseJobForRetry(ctx context.Context, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID string, capturedLogs uint64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ReleaseJobForRetry", ctx, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID)
+	ret := m.ctrl.Call(m, "ReleaseJobForRetry", ctx, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID, capturedLogs)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ReleaseJobForRetry indicates an expected call of ReleaseJobForRetry.
-func (mr *MockRepositoryMockRecorder) ReleaseJobForRetry(ctx, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) ReleaseJobForRetry(ctx, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID, capturedLogs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleaseJobForRetry", reflect.TypeOf((*MockRepository)(nil).ReleaseJobForRetry), ctx, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleaseJobForRetry", reflect.TypeOf((*MockRepository)(nil).ReleaseJobForRetry), ctx, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID, capturedLogs)
 }
 
 // RenewJobLease mocks base method.

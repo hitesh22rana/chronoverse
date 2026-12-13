@@ -72,22 +72,11 @@ func (r *Repository) publishRecoveredContainerLog(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	log *jobsmodel.JobLog,
 ) {
-	if log == nil {
-		return
-	}
-
-	workflowID := claim.GetWorkflowId()
-	userID := claim.GetUserId()
-	if workflow != nil {
-		workflowID = workflow.GetId()
-		userID = workflow.GetUserId()
-	}
-
 	event := &jobsmodel.JobLogEvent{
 		EventKey:    idempotency.LogEventKey(claim.GetId(), log.Stream, log.SequenceNum, claim.GetAttempts()),
 		JobID:       claim.GetId(),
-		WorkflowID:  workflowID,
-		UserID:      userID,
+		WorkflowID:  workflow.GetId(),
+		UserID:      workflow.GetUserId(),
 		Message:     log.Message,
 		TimeStamp:   recoveredLogTimestamp(log),
 		SequenceNum: log.SequenceNum,

@@ -166,3 +166,22 @@ func TestRecoveredLogTimestampFillsMissingTimestamp(t *testing.T) {
 		t.Fatalf("stored timestamp = %v, want %v", got, stamp)
 	}
 }
+
+func TestReplayContainerLogsCountsOnlyCapturedLines(t *testing.T) {
+	t.Parallel()
+	claim, workflow := replayContractIdentity()
+	logs := make(chan *jobsmodel.JobLog, 3)
+	logs <- &jobsmodel.JobLog{Stream: "stdout", Message: "first"}
+	logs <- nil
+	logs <- &jobsmodel.JobLog{Stream: "stderr", Message: "second", SequenceNum: 1}
+	close(logs)
+	container := &replayContractContainer{logs: logs}
+	repo := &Repository{cfg: defaultConfig()}
+	var captured uint64
+	if err := repo.replayContainerLogs(t.Context(), container, claim, workflow, "container-1", &captured); err != nil {
+		t.Fatal(err)
+	}
+	if captured != 2 {
+		t.Fatalf("recovered %d lines, want 2", captured)
+	}
+}

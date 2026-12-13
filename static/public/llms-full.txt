@@ -751,7 +751,11 @@ Internal workers check a jobs-service completion receipt before contacting Docke
 
 Expired-container recovery checks receipts before resolving the runtime and records confirmed absence or successful removal before lease settlement. Lease-owned recovery has a three-minute attempt deadline and preserves caller/lease cancellation; receipt I/O and removal use ten-second budgets. Cleanup after an accepted terminal settlement retains its detached ten-second budget.
 
-If cleanup finishes before settlement, the first verified receipt saves the captured line count for the current retained attempt. A new lease holder can settle that count without reopening the container. Settlement uses the larger of the saved and directly reported counts because both describe the same output. It clears the saved count in the same transaction as the analytics outbox write. If cancellation commits first, the receipt can publish the attempt count through the outbox. Lines can still be lost if the worker crashes after removal and before saving the count.
+A completed receipt confirms physical removal. A worker that finds the container missing can record a zero count while another worker still has captured output. The second worker skips removal and submits its count against the same job, attempt, intent and runtime identity.
+
+For retained output, a running job keeps the largest reported count. Settlement takes the larger of the saved and directly reported counts because both describe the same stream. It clears the saved count in the same transaction as the analytics outbox write. A new lease holder can finish settlement without reopening the container.
+
+Cancellation emits any saved count. If no count was available, the first matching nonzero report can still emit it. The canceled job records that the aggregate was emitted, so duplicate receipts cannot recreate it after outbox pruning. If removal succeeds and no worker persists its count, recovery may have no output left to replay.
 
 Receipts have no automatic expiry. Published cleanup events remain in the outbox until a matching receipt exists; ordinary published-event retention does not discard unfinished cleanup snapshots. Outbox publication alone is not evidence of removal, and outbox retention must not delete completion evidence. A crash after Docker removal but before receipt commit can still require another confirmation; cleanup is not an exactly-once external operation. Cleanup quarantine/redrive is a separate policy from completion evidence.
 
@@ -2656,7 +2660,7 @@ Workflow CRUD, build status, list filters, failure counters, termination, deleti
 
 Scheduling, reads, status updates, lease claim and renewal, container attachment, completion, failure, cancellation, retry release, expired-lease recovery, logs, search, live streaming, and job listing.
 
-`CompleteJob`, `FailJob` and `ReleaseJobForRetry` carry the attempt’s `captured_logs` total. Reusing a command ID requires the same count. `RecordContainerCleanupReceipt` accepts streamed or replayed lines on the first matching receipt for a retained attempt. For a running job it saves the count until settlement. For a canceled job it writes the attempt aggregate immediately.
+`CompleteJob`, `FailJob` and `ReleaseJobForRetry` carry the attempt’s `captured_logs` total. Reusing a command ID requires the same count. `RecordContainerCleanupReceipt` accepts streamed or replayed lines for the same retained attempt even after another worker confirmed removal. A worker with a nonzero count still reports it when `GetContainerCleanupReceipt` returns completed and skips removal. A running job keeps the largest report until settlement. A canceled job emits the first nonzero count once.
 
 `ScheduleJob` accepts `MANUAL` from a user JWT for a workflow owned by the token subject.
 `AUTOMATIC` requires an internal admin JWT valid for jobs-service and a positive

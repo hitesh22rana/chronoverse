@@ -687,22 +687,33 @@ func (r *Repository) cleanupContainer(ctx context.Context, csvc ContainerSvc, jo
 	if err != nil {
 		return normalizeExecutionError(err)
 	}
+	// A receipt proves removal, but the worker that recorded it may have
+	// found an absent container and had no output to report.
 	if receipt.GetCompleted() {
-		return nil
-	}
-	if err = csvc.Remove(cleanupCtx, containerID); err != nil {
-		return normalizeExecutionError(err)
-	}
-	instance, err = containerInstance(cleanupCtx, csvc)
-	if err != nil {
-		return err
-	}
-	if instance != request.RuntimeInstance {
-		return status.Error(codes.Unavailable, "runtime instance changed during cleanup")
+		if capturedLogs == 0 {
+			return nil
+		}
+	} else if removeErr := removeFromRuntime(cleanupCtx, csvc, containerID, instance); removeErr != nil {
+		return removeErr
 	}
 	request.CapturedLogs = capturedLogs
 	_, err = r.svc.Jobs.RecordContainerCleanupReceipt(authCtx, request)
 	return normalizeExecutionError(err)
+}
+
+// A removal on a replacement daemon cannot confirm the original container's absence.
+func removeFromRuntime(ctx context.Context, csvc ContainerSvc, containerID, expectedInstance string) error {
+	if err := csvc.Remove(ctx, containerID); err != nil {
+		return normalizeExecutionError(err)
+	}
+	instance, err := containerInstance(ctx, csvc)
+	if err != nil {
+		return err
+	}
+	if instance != expectedInstance {
+		return status.Error(codes.Unavailable, "runtime instance changed during cleanup")
+	}
+	return nil
 }
 
 type executionFailureDecision struct {

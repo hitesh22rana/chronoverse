@@ -114,3 +114,45 @@ func TestIntegrationCleanupPreservesCapturedLogs(t *testing.T) {
 		})
 	}
 }
+
+// A concurrent cleanup can confirm absence before the executor checks for
+// proof, or after its check but before it records the streamed count.
+func TestIntegrationExecutorReportsLogsAfterEmptyReceipt(t *testing.T) {
+	pg := testkit.Postgres(t)
+	for _, phase := range []string{"before receipt check", "during removal"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			jobs, workflows := newDurableRepositories(pg)
+			fixture, expired := seedDurableRecovery(t, pg, jobs, 1, false)
+			repo := newDurableExecutor(fixture, jobs, workflows, nil, &rejectingContainerSvc{})
+			_, err := jobs.CancelJob(ctx, fixture.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
+			require.NoError(t, err)
+
+			identity := jobsmodel.CleanupIdentity{
+				JobID: fixture.JobID, ContainerID: fixture.ContainerID,
+				RuntimeInstance: fixture.RuntimeInstance, IntentID: fixture.IntentID,
+			}
+			runtime := &recoveryContainer{}
+			if phase == "before receipt check" {
+				require.NoError(t, jobs.RecordContainerCleanupReceipt(ctx, identity, 0))
+			} else {
+				runtime.onRemove = func(ctx context.Context, _ string) error {
+					return jobs.RecordContainerCleanupReceipt(ctx, identity, 0)
+				}
+			}
+
+			err = repo.failClaimedJob(ctx, fixture.claim(), runtime, context.Canceled, fixture.ContainerID, 2)
+			require.Equal(t, codes.FailedPrecondition, status.Code(err), "cancellation revoked the lease")
+			if phase == "before receipt check" {
+				require.Empty(t, runtime.calls, "the executor must not remove a confirmed container twice")
+			} else {
+				require.Equal(t, []string{"remove:" + fixture.ContainerID}, runtime.calls)
+			}
+			key := idempotency.JobAttemptLogsEventKey(fixture.JobID, expired.GetAttempts())
+			var event analyticsmodel.Envelope[analyticsmodel.EventTypeJobsData]
+			require.NoError(t, pg.QueryRow(ctx, "SELECT payload FROM outbox_events WHERE event_key = $1", key).Scan(&event))
+			require.True(t, event.Data.LogsOnly)
+			require.Equal(t, uint64(2), event.Data.LogsCount)
+		})
+	}
+}

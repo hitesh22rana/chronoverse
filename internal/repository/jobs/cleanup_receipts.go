@@ -109,10 +109,8 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 			return logErr
 		}
 	}
-	if !firstReceipt {
-		return tx.Commit(ctx)
-	}
-
+	// A repeated receipt can repair an outstanding cleanup marker. Pruning
+	// requires both the physical proof and a completed outbox event.
 	_, err = tx.Exec(ctx, `
 		UPDATE outbox_events
 		SET
@@ -123,10 +121,13 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 		WHERE
 			topic = 'workflows'
 			AND event_key = $1
-			AND cleanup_state IS NOT NULL
+			AND cleanup_state <> 'COMPLETED'
 	`, cleanupEventKey(identity.JobID, identity.ContainerID, identity.RuntimeInstance))
 	if err != nil {
 		return err
+	}
+	if !firstReceipt {
+		return tx.Commit(ctx)
 	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM runtime_nodes WHERE id=$1 FOR UPDATE", node); err != nil {
 		return err

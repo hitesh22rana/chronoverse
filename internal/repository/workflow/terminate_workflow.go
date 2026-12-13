@@ -213,12 +213,14 @@ func (r *Repository) cleanupCanceledJobContainer(
 	if identityErr := verifyCleanupRuntime(parentCtx, csvc, receiptRequest.GetRuntimeInstance()); identityErr != nil {
 		return identityErr
 	}
-	if cleanupErr := r.removeCanceledJobContainer(parentCtx, csvc, workflow, job); cleanupErr != nil {
+	var capturedLogs uint64
+	if cleanupErr := r.removeCanceledJobContainer(parentCtx, csvc, workflow, job, &capturedLogs); cleanupErr != nil {
 		return cleanupErr
 	}
 	if identityErr := verifyCleanupRuntime(parentCtx, csvc, receiptRequest.GetRuntimeInstance()); identityErr != nil {
 		return identityErr
 	}
+	receiptRequest.CapturedLogs = capturedLogs
 	_, err = r.svc.Jobs.RecordContainerCleanupReceipt(authCtx, receiptRequest)
 	return err
 }
@@ -228,6 +230,7 @@ func (r *Repository) replayCanceledJobContainerLogs(
 	csvc ContainerSvc,
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	job *jobspb.JobsResponse,
+	capturedLogs *uint64,
 ) error {
 	if !workflow.GetLogRetention() {
 		// Canceled containers are already terminated before replay, so no
@@ -252,6 +255,10 @@ func (r *Repository) replayCanceledJobContainerLogs(
 				logs = nil
 				continue
 			}
+			if log == nil {
+				continue
+			}
+			*capturedLogs++
 			if err := r.publishCanceledJobLog(ctx, workflow, job, log); err != nil {
 				return err
 			}
@@ -638,6 +645,7 @@ func (r *Repository) removeCanceledJobContainer(
 	csvc ContainerSvc,
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	job *jobspb.JobsResponse,
+	capturedLogs *uint64,
 ) error {
 	var err error
 	if stopErr := csvc.Terminate(parentCtx, job.GetContainerId()); stopErr != nil {
@@ -646,7 +654,7 @@ func (r *Repository) removeCanceledJobContainer(
 	if err = parentCtx.Err(); err != nil {
 		return status.FromContextError(err).Err()
 	}
-	if err = r.replayCanceledJobContainerLogs(parentCtx, csvc, workflow, job); err != nil {
+	if err = r.replayCanceledJobContainerLogs(parentCtx, csvc, workflow, job, capturedLogs); err != nil {
 		loggerpkg.FromContext(parentCtx).Warn("failed to replay canceled job logs",
 			zap.String("workflow_id", workflow.GetId()),
 			zap.String("job_id", job.GetId()),

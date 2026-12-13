@@ -31,6 +31,7 @@ func (r *Repository) executeContainerWorkflow(
 	runtimeNodeID string,
 	attempts int32,
 	workflow *workflowspb.GetWorkflowByIDResponse,
+	capturedLogs *uint64,
 ) (string, error) {
 	details, err := container.ExtractAndValidateContainerDetails(workflow.GetPayload())
 	if err != nil {
@@ -48,7 +49,7 @@ func (r *Repository) executeContainerWorkflow(
 
 	return r.executeContainerIntent(ctx, csvc, jobID, leaseToken, runtimeNodeID, attempts, workflow, container.CreateRequest{
 		Image: image, Cmd: append([]string(nil), details.Cmd...), Env: append([]string(nil), details.Env...), Timeout: details.TimeOut,
-	})
+	}, capturedLogs)
 }
 
 func (r *Repository) attachJobContainer(ctx context.Context, jobID, leaseToken, containerID, runtimeNodeID string) error {
@@ -81,11 +82,12 @@ func (r *Repository) processContainerExecution(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	logs <-chan *jobsmodel.JobLog,
 	errs <-chan error,
+	capturedLogs *uint64,
 ) error {
 	done := make(chan struct{})
 	defer close(done)
 
-	logDone := r.publishContainerLogs(ctx, jobID, attempts, workflow, logs, done)
+	logDone := r.publishContainerLogs(ctx, jobID, attempts, workflow, logs, done, capturedLogs)
 	execErrors := errs
 	var execErr error
 	var secondary strings.Builder
@@ -193,6 +195,7 @@ func (r *Repository) publishContainerLogs(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	logs <-chan *jobsmodel.JobLog,
 	done <-chan struct{},
+	capturedLogs *uint64,
 ) <-chan struct{} {
 	logDone := make(chan struct{})
 	go func() {
@@ -219,6 +222,12 @@ func (r *Repository) publishContainerLogs(
 					flush()
 					return
 				}
+				if log == nil || !workflow.GetLogRetention() {
+					continue
+				}
+				// The caller reads the attempt total only after logDone closes.
+				// Kafka retries and dropped batches cannot change it.
+				*capturedLogs++
 				record := r.jobLogRecord(ctx, jobID, attempts, workflow, log)
 				if record == nil {
 					continue

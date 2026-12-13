@@ -52,7 +52,8 @@ func batchContractEvent(t *testing.T, repo *Repository) *queueData {
 	}}
 }
 
-func assertBatchAnalytics(t *testing.T, repo *Repository, item *queueData, want int64) {
+func assertNoBatchAnalytics(t *testing.T, repo *Repository, item *queueData) {
+	const want = 0
 	t.Helper()
 	var count int64
 	if err := repo.pg.QueryRow(t.Context(),
@@ -80,43 +81,10 @@ func batchProcessedIdentityCount(t *testing.T, repo *Repository, item *queueData
 	t.Helper()
 	key := item.logEntry.EventKey
 	var count int64
-	if err := repo.pg.QueryRow(t.Context(), `SELECT count(*) FROM processed_events WHERE consumer=$1 AND event_key=$2`, logAnalyticsConsumer, key).Scan(&count); err != nil {
+	if err := repo.pg.QueryRow(t.Context(), `SELECT count(*) FROM processed_events WHERE consumer=$1 AND event_key=$2`, "joblogs-processor:analytics", key).Scan(&count); err != nil {
 		t.Fatalf("read processed identity: %v", err)
 	}
 	return count
-}
-
-func TestIntegrationBatchProcessedIdentityAssertion(t *testing.T) {
-	repo := &Repository{pg: testkit.Postgres(t)}
-	for _, explicit := range []bool{false, true} {
-		t.Run(fmt.Sprintf("explicit-%t", explicit), func(t *testing.T) {
-			item := &queueData{logEntry: &jobsmodel.JobLogEvent{JobID: uuid.NewString(), Stream: "stderr", SequenceNum: 7}}
-			key := idempotency.LogEventKey(item.logEntry.JobID, item.logEntry.Stream, item.logEntry.SequenceNum, 1)
-			if explicit {
-				key = "explicit-" + uuid.NewString()
-				item.logEntry.EventKey = key
-			}
-			item.logEntry.EventKey = key
-			original := item.logEntry.EventKey
-			if got := batchProcessedIdentityCount(t, repo, item); got != 0 {
-				t.Fatalf("unprocessed identity count = %d, want 0", got)
-			}
-			if _, err := repo.pg.Exec(t.Context(), `INSERT INTO processed_events (consumer,event_key) VALUES ($1,$2)`, logAnalyticsConsumer, key); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if _, err := repo.pg.Exec(context.Background(), `DELETE FROM processed_events WHERE consumer=$1 AND event_key=$2`, logAnalyticsConsumer, key); err != nil {
-					t.Errorf("remove seeded processed identity: %v", err)
-				}
-			})
-			if got := batchProcessedIdentityCount(t, repo, item); got != 1 {
-				t.Fatalf("seeded identity count = %d, want 1", got)
-			}
-			if item.logEntry.EventKey != original {
-				t.Fatalf("assertion changed event key from %q to %q", original, item.logEntry.EventKey)
-			}
-		})
-	}
 }
 
 func assertBatchStorage(t *testing.T, repo *Repository, item *queueData, want int64) {
@@ -135,7 +103,7 @@ func assertBatchStorage(t *testing.T, repo *Repository, item *queueData, want in
 	}
 }
 
-func TestIntegrationBatchReplayDedupesStorageAndAnalytics(t *testing.T) {
+func TestIntegrationBatchReplayDedupesStorageWithoutAnalytics(t *testing.T) {
 	repo := batchContractRepository(t)
 	item := batchContractEvent(t, repo)
 	duplicateLog := *item.logEntry
@@ -149,7 +117,7 @@ func TestIntegrationBatchReplayDedupesStorageAndAnalytics(t *testing.T) {
 		if item.logEntry.EventKey != expectedKey || duplicate.logEntry.EventKey != expectedKey {
 			t.Fatalf("event key = %q, want %q", item.logEntry.EventKey, expectedKey)
 		}
-		assertBatchAnalytics(t, repo, item, 1)
+		assertNoBatchAnalytics(t, repo, item)
 	}
 	// ReplacingMergeTree may retain physical replay copies until merges finish.
 	if err := repo.ch.Exec(t.Context(), "OPTIMIZE TABLE job_logs FINAL"); err != nil {
@@ -173,9 +141,9 @@ func TestIntegrationBatchInactiveWorkflowCleanup(t *testing.T) {
 		t.Fatalf("inactive batch = %v, %v", got, err)
 	}
 	assertBatchStorage(t, repo, item, 0)
-	assertBatchAnalytics(t, repo, item, 1)
+	assertNoBatchAnalytics(t, repo, item)
 	assertBatchStorage(t, repo, unrelated, 1)
-	assertBatchAnalytics(t, repo, unrelated, 1)
+	assertNoBatchAnalytics(t, repo, unrelated)
 }
 
 func TestIntegrationPublishLogGuardsAndDelivery(t *testing.T) {
@@ -282,12 +250,12 @@ func TestIntegrationBatchClickHouseFailureStopsProcessing(t *testing.T) {
 	assertBatchFailure(t, got, err, "failed to prepare batch")
 	repo.ch = healthyCH
 	assertBatchStorage(t, repo, item, 0)
-	assertBatchAnalytics(t, repo, item, 0)
+	assertNoBatchAnalytics(t, repo, item)
 	if _, err := repo.processLogsBatch(t.Context(), []*queueData{item}); err != nil {
 		t.Fatalf("retry after storage recovery: %v", err)
 	}
 	assertBatchStorage(t, repo, item, 1)
-	assertBatchAnalytics(t, repo, item, 1)
+	assertNoBatchAnalytics(t, repo, item)
 }
 
 func TestIntegrationBatchMeiliFailureRetriesWithoutDoubleCounting(t *testing.T) {
@@ -300,7 +268,7 @@ func TestIntegrationBatchMeiliFailureRetriesWithoutDoubleCounting(t *testing.T) 
 	if count := clickHouseRowCount(t.Context(), repo.ch, item.logEntry.JobID); count != 1 {
 		t.Fatalf("durable first-stage rows = %d, want 1", count)
 	}
-	assertBatchAnalytics(t, repo, item, 0)
+	assertNoBatchAnalytics(t, repo, item)
 	repo.ms = healthyMS
 	if _, err := repo.processLogsBatch(t.Context(), []*queueData{item}); err != nil {
 		t.Fatalf("retry after Meili recovery: %v", err)
@@ -309,7 +277,7 @@ func TestIntegrationBatchMeiliFailureRetriesWithoutDoubleCounting(t *testing.T) 
 		t.Fatalf("merge replay copies: %v", err)
 	}
 	assertBatchStorage(t, repo, item, 1)
-	assertBatchAnalytics(t, repo, item, 1)
+	assertNoBatchAnalytics(t, repo, item)
 }
 
 // afterBatchIndexing runs once after real indexing completes, before the second workflow check.
@@ -364,9 +332,9 @@ func TestIntegrationBatchDeletionDuringIndexingRemovesRetainedLogs(t *testing.T)
 				t.Fatalf("deleted batch = %v; want nil", got)
 			}
 			assertBatchStorage(t, repo, item, 0)
-			assertBatchAnalytics(t, repo, item, 0)
+			assertNoBatchAnalytics(t, repo, item)
 			assertBatchStorage(t, repo, unrelated, 1)
-			assertBatchAnalytics(t, repo, unrelated, 1)
+			assertNoBatchAnalytics(t, repo, unrelated)
 		})
 	}
 }
@@ -399,11 +367,11 @@ func TestIntegrationBatchSecondWorkflowCheckFailure(t *testing.T) {
 	assertBatchFailure(t, got, err, "failed to fetch active workflows")
 	repo.pg = healthyPG
 	assertBatchStorage(t, repo, item, 1)
-	assertBatchAnalytics(t, repo, item, 0)
+	assertNoBatchAnalytics(t, repo, item)
 	if _, err := repo.processLogsBatch(t.Context(), []*queueData{item}); err != nil {
 		t.Fatalf("retry after PostgreSQL recovery: %v", err)
 	}
-	assertBatchAnalytics(t, repo, item, 1)
+	assertNoBatchAnalytics(t, repo, item)
 }
 
 func TestIntegrationBatchDeletedCleanupFailureIsReturned(t *testing.T) {
@@ -430,54 +398,15 @@ func TestIntegrationBatchDeletedCleanupFailureIsReturned(t *testing.T) {
 			got, err := repo.processLogsBatch(t.Context(), []*queueData{item})
 			assertBatchFailure(t, got, err, "failed to delete skipped ClickHouse logs")
 			repo.ch = healthyCH
-			assertBatchAnalytics(t, repo, item, 0)
+			assertNoBatchAnalytics(t, repo, item)
 			if _, err := repo.processLogsBatch(t.Context(), []*queueData{item}); err != nil {
 				t.Fatalf("retry deleted cleanup: %v", err)
 			}
 			assertBatchStorage(t, repo, item, 0)
 			assertBatchStorage(t, repo, unrelated, 1)
-			assertBatchAnalytics(t, repo, unrelated, 1)
+			assertNoBatchAnalytics(t, repo, unrelated)
 		})
 	}
-}
-
-func TestIntegrationBatchAnalyticsFailureRollsBackReplayIdentity(t *testing.T) {
-	repo := batchContractRepository(t)
-	item := batchContractEvent(t, repo)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := repo.pg.Exec(ctx, `
-			DROP TRIGGER IF EXISTS reject_batch_analytics ON analytics;
-
-			DROP FUNCTION IF EXISTS reject_batch_analytics ()
-		`); err != nil {
-			t.Errorf("remove analytics failure: %v", err)
-		}
-	})
-	if _, err := repo.pg.Exec(t.Context(), fmt.Sprintf(`
-		CREATE FUNCTION reject_batch_analytics () RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-		IF NEW.workflow_id = '%s'::uuid THEN RAISE EXCEPTION 'analytics storage unavailable'; END IF;
-		RETURN NEW; END $$;
-
-		CREATE TRIGGER reject_batch_analytics
-		BEFORE INSERT OR UPDATE ON analytics FOR EACH ROW
-		EXECUTE FUNCTION reject_batch_analytics ()
-	`, item.logEntry.WorkflowID)); err != nil {
-		t.Fatalf("install analytics failure: %v", err)
-	}
-	got, err := repo.processLogsBatch(t.Context(), []*queueData{item})
-	assertBatchFailure(t, got, err, "failed to update logs analytics")
-	assertBatchStorage(t, repo, item, 1)
-	assertBatchAnalytics(t, repo, item, 0)
-	if _, err := repo.pg.Exec(t.Context(), `DROP TRIGGER reject_batch_analytics ON analytics; DROP FUNCTION reject_batch_analytics()`); err != nil {
-		t.Fatalf("recover analytics: %v", err)
-	}
-	if _, err := repo.processLogsBatch(t.Context(), []*queueData{item}); err != nil {
-		t.Fatalf("retry after analytics recovery: %v", err)
-	}
-	assertBatchAnalytics(t, repo, item, 1)
 }
 
 func TestIntegrationProcessRecordsBatchInitialWorkflowCheckFailure(t *testing.T) {
@@ -496,7 +425,7 @@ func TestIntegrationProcessRecordsBatchInitialWorkflowCheckFailure(t *testing.T)
 	}
 	repo.pg = healthyPG
 	assertBatchStorage(t, repo, item, 0)
-	assertBatchAnalytics(t, repo, item, 0)
+	assertNoBatchAnalytics(t, repo, item)
 }
 
 func TestIntegrationBatchClickHouseAppendFailureIsReturned(t *testing.T) {
@@ -535,81 +464,7 @@ func TestIntegrationFetchActiveWorkflowLogPairsReportsInvalidIDs(t *testing.T) {
 	}
 }
 
-func TestIntegrationProcessLogsAnalyticsBeginTransactionFailure(t *testing.T) {
-	pg := isolatedBatchPostgres(t)
-	pg.Close()
-	repo := &Repository{tp: otel.Tracer("joblogs-test"), pg: pg}
-	err := repo.processLogsAnalytics(t.Context(), nil)
-	if status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), "failed to start log analytics transaction") {
-		t.Fatalf("begin failure = %v, want Internal", err)
-	}
-}
-
-func TestIntegrationProcessLogsAnalyticsCommitFailure(t *testing.T) {
-	repo := &Repository{tp: otel.Tracer("joblogs-test"), pg: testkit.Postgres(t)}
-	item := batchContractEvent(t, repo)
-	const triggerName = "reject_batch_analytics_commit"
-	cleanup := func() {
-		if _, err := repo.pg.Exec(context.Background(), fmt.Sprintf(
-			"DROP TRIGGER IF EXISTS %s ON analytics; DROP FUNCTION IF EXISTS %s()", triggerName, triggerName,
-		)); err != nil {
-			t.Errorf("remove analytics commit trigger: %v", err)
-		}
-	}
-	cleanup()
-	t.Cleanup(cleanup)
-	if _, err := repo.pg.Exec(t.Context(), fmt.Sprintf(`
-		CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			IF NEW.workflow_id = '%[2]s'::uuid THEN RAISE EXCEPTION 'analytics commit unavailable'; END IF;
-			RETURN NEW;
-		END $$;
-		CREATE CONSTRAINT TRIGGER %[1]s AFTER INSERT OR UPDATE ON analytics
-		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION %[1]s();`,
-		triggerName, item.logEntry.WorkflowID,
-	)); err != nil {
-		t.Fatalf("install commit failure: %v", err)
-	}
-	err := repo.processLogsAnalytics(t.Context(), []*queueData{item})
-	if status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), "failed to commit log analytics transaction") {
-		t.Fatalf("commit failure = %v, want Internal", err)
-	}
-	assertBatchAnalytics(t, repo, item, 0)
-}
-
-func TestIntegrationProcessLogsAnalyticsReturnsTxFailure(t *testing.T) {
-	repo := &Repository{tp: otel.Tracer("joblogs-test"), pg: testkit.Postgres(t)}
-	item := batchContractEvent(t, repo)
-	const triggerName = "reject_batch_analytics_insert"
-	cleanup := func() {
-		if _, err := repo.pg.Exec(context.Background(), fmt.Sprintf(
-			"DROP TRIGGER IF EXISTS %s ON analytics; DROP FUNCTION IF EXISTS %s()", triggerName, triggerName,
-		)); err != nil {
-			t.Errorf("remove analytics insert trigger: %v", err)
-		}
-	}
-	cleanup()
-	t.Cleanup(cleanup)
-	if _, err := repo.pg.Exec(t.Context(), fmt.Sprintf(`
-		CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			IF NEW.workflow_id = '%[2]s'::uuid THEN RAISE EXCEPTION 'analytics insert unavailable'; END IF;
-			RETURN NEW;
-		END $$;
-		CREATE TRIGGER %[1]s BEFORE INSERT OR UPDATE ON analytics
-		FOR EACH ROW EXECUTE FUNCTION %[1]s();`,
-		triggerName, item.logEntry.WorkflowID,
-	)); err != nil {
-		t.Fatalf("install insert failure: %v", err)
-	}
-	err := repo.processLogsAnalytics(t.Context(), []*queueData{item})
-	if status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), "failed to update logs analytics") {
-		t.Fatalf("tx failure = %v, want Internal", err)
-	}
-	assertBatchAnalytics(t, repo, item, 0)
-}
-
-func TestIntegrationSearchChunksPreserveLogsAndReplayAnalytics(t *testing.T) {
+func TestIntegrationSearchChunksPreserveLogsWithoutAnalytics(t *testing.T) {
 	repo := batchContractRepository(t)
 	batch := make([]*queueData, 0, 3)
 	for range 3 {
@@ -628,7 +483,7 @@ func TestIntegrationSearchChunksPreserveLogsAndReplayAnalytics(t *testing.T) {
 	}
 	for _, item := range batch {
 		assertBatchStorage(t, repo, item, 1)
-		assertBatchAnalytics(t, repo, item, 1)
+		assertNoBatchAnalytics(t, repo, item)
 		result, err := repo.ms.Index("job_logs").SearchWithContext(t.Context(), "", &meilisearch.SearchRequest{
 			Filter: fmt.Sprintf("job_id = %q", item.logEntry.JobID), Limit: 1,
 		})

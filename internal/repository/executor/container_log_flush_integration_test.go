@@ -46,7 +46,7 @@ func verifyContainerLogFlush(t *testing.T, batchSize int) {
 	stamp := time.Now().UTC()
 	logs <- &jobsmodel.JobLog{Stream: "stdout", SequenceNum: 2, Timestamp: stamp, Message: "durable retained log"}
 	done := make(chan struct{})
-	stopped := repo.publishContainerLogs(ctx, jobID, 3, workflow, logs, done)
+	stopped := repo.publishContainerLogs(ctx, jobID, 3, workflow, logs, done, new(uint64))
 	defer func() {
 		close(done)
 		select {

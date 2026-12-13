@@ -166,7 +166,7 @@ func TestContainerIntentControlsLogRetention(t *testing.T) {
 			workflow := containerWorkflow()
 			workflow.LogRetention = !retain // Distinguish the intent snapshot from the workflow response.
 
-			_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, workflow)
+			_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, workflow, new(uint64))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -261,7 +261,7 @@ func TestContainerIntentRefusalsNeverReachStart(t *testing.T) {
 				wantCreates = 1
 				wantStarts = 1
 			}
-			_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow())
+			_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow(), new(uint64))
 			if status.Code(err) != wantCode || runtime.createCalls != wantCreates || runtime.startCalls != wantStarts {
 				t.Fatalf("unsafe stage progression: creates=%d starts=%d error=%v", runtime.createCalls, runtime.startCalls, err)
 			}

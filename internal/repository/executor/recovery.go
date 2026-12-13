@@ -168,13 +168,13 @@ func (r *Repository) recoverExpiredLeaseWithClaim(
 	defer cancel()
 	defer func() { err = normalizeExecutionError(err) }()
 	if job.GetRuntimeUnavailable() {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "runtime node unavailable during lease recovery"))
+		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "runtime node unavailable during lease recovery"), 0)
 	}
 	if job.GetContainerId() == "" {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "job lease expired without a container id"))
+		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "job lease expired without a container id"), 0)
 	}
 	if job.GetRuntimeEndpoint() == "" {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "job lease expired without a runtime endpoint"))
+		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "job lease expired without a runtime endpoint"), 0)
 	}
 	authCtx, err := r.withAuthorization(ctx)
 	if err != nil {
@@ -182,11 +182,11 @@ func (r *Repository) recoverExpiredLeaseWithClaim(
 	}
 	intentResult, err := r.svc.Jobs.GetContainerIntent(authCtx, &jobspb.ContainerIntentCommand{JobId: job.GetId(), ContainerId: job.GetContainerId()})
 	if err != nil {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, err)
+		return r.releaseOrFailRecoveredSystem(ctx, claim, err, 0)
 	}
 	intent := intentResult.GetIntent()
 	if intent.GetRuntimeNodeId() != job.GetRuntimeNodeId() || intent.GetRuntimeEndpoint() != job.GetRuntimeEndpoint() {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "recovery routing differs from creation intent"))
+		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "recovery routing differs from creation intent"), 0)
 	}
 	request := &jobspb.ContainerCleanupReceiptRequest{JobId: claim.GetId(), ContainerId: job.GetContainerId(), IntentId: intent.GetId(), RuntimeInstance: intent.GetRuntimeInstance()}
 	readCtx, stopRead := context.WithTimeout(authCtx, containerCleanupTimeout)
@@ -196,24 +196,24 @@ func (r *Repository) recoverExpiredLeaseWithClaim(
 		return err
 	}
 	if receipt.GetCompleted() {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "container was already cleaned before recovery settlement"))
+		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "container was already cleaned before recovery settlement"), 0)
 	}
 	csvc, err := r.containerSvcForEndpoint(job.GetRuntimeNodeId(), job.GetRuntimeEndpoint())
 	if err != nil {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, err)
+		return r.releaseOrFailRecoveredSystem(ctx, claim, err, 0)
 	}
 
 	instance, err := containerInstance(ctx, csvc)
 	if err != nil {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, err)
+		return r.releaseOrFailRecoveredSystem(ctx, claim, err, 0)
 	}
 	if instance != intent.GetRuntimeInstance() {
-		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "recovery runtime instance changed"))
+		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "recovery runtime instance changed"), 0)
 	}
 	state, err := r.inspectRecoveredContainer(ctx, csvc, request)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			return r.releaseOrFailRecoveredSystem(ctx, claim, err)
+			return r.releaseOrFailRecoveredSystem(ctx, claim, err, 0)
 		}
 		return err
 	}
@@ -235,22 +235,23 @@ func (r *Repository) settleRecoveredContainer(
 		if cleanupErr := r.cleanupContainer(ctx, csvc, claim.GetId(), job.GetContainerId()); cleanupErr != nil {
 			return cleanupErr
 		}
-		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "container execution was not proven by a reserved exited lifecycle"))
+		return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "container execution was not proven by a reserved exited lifecycle"), 0)
 	}
 	if state.Running {
 		return r.recoverRunningContainer(ctx, csvc, job, claim)
 	}
 
-	if logErr := r.replayContainerLogs(ctx, csvc, claim, workflowForLogs, job.GetContainerId()); logErr != nil {
+	var capturedLogs uint64
+	if logErr := r.replayContainerLogs(ctx, csvc, claim, workflowForLogs, job.GetContainerId(), &capturedLogs); logErr != nil {
 		return logErr
 	}
 
 	if state.ExitCode == 0 {
-		return r.completeClaimedJob(ctx, claim, csvc, job.GetContainerId())
+		return r.completeClaimedJob(ctx, claim, csvc, job.GetContainerId(), capturedLogs)
 	}
 
 	execErr := terminalreason.Wrap(terminalreason.NonZeroExit, status.Errorf(codes.Aborted, "container exited with non-zero code during lease recovery: %d", state.ExitCode))
-	return r.failClaimedJob(ctx, claim, csvc, execErr, job.GetContainerId())
+	return r.failClaimedJob(ctx, claim, csvc, execErr, job.GetContainerId(), capturedLogs)
 }
 
 func (r *Repository) recoverRunningContainer(
@@ -267,7 +268,8 @@ func (r *Repository) recoverRunningContainer(
 		)
 		return terminateErr
 	}
-	if logErr := r.replayContainerLogs(ctx, csvc, claim, workflowFromExpiredLease(job), job.GetContainerId()); logErr != nil {
+	var capturedLogs uint64
+	if logErr := r.replayContainerLogs(ctx, csvc, claim, workflowFromExpiredLease(job), job.GetContainerId(), &capturedLogs); logErr != nil {
 		return logErr
 	}
 	if removeErr := r.cleanupContainer(ctx, csvc, claim.GetId(), job.GetContainerId()); removeErr != nil {
@@ -278,7 +280,7 @@ func (r *Repository) recoverRunningContainer(
 		)
 		return removeErr
 	}
-	return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "job lease expired while container was still running"))
+	return r.releaseOrFailRecoveredSystem(ctx, claim, status.Error(codes.Unavailable, "job lease expired while container was still running"), capturedLogs)
 }
 
 func (r *Repository) containerSvcForEndpoint(runtimeNodeID, endpoint string) (ContainerSvc, error) {
@@ -295,9 +297,10 @@ func (r *Repository) releaseOrFailRecoveredSystem(
 	ctx context.Context,
 	claim *jobspb.ClaimJobResponse,
 	cause error,
+	capturedLogs uint64,
 ) error {
 	// Recovery established an infrastructure failure; preserve its original diagnostic code.
-	return r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, cause))
+	return r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, cause), capturedLogs)
 }
 
 func (r *Repository) recoveryBatchSize() int32 {

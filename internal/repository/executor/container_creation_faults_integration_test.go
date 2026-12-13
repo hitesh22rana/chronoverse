@@ -207,7 +207,7 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 	} else {
 		_, runErr = repo.executeContainerIntent(ctx, runtime, fixture.JobID, fixture.LeaseToken, node, 1, workflow, containerpkg.CreateRequest{
 			Image: "alpine:3.24.2", Cmd: []string{"true"}, Timeout: 5 * time.Second,
-		})
+		}, new(uint64))
 	}
 
 	wantSuccess := mode == "success" || mode == "Create reply lost"
@@ -354,7 +354,7 @@ func TestContainerCreationCrashChild(t *testing.T) {
 	workflow.Id, workflow.Generation = fixture.WorkflowID, 1
 	_, err = repo.executeContainerIntent(ctx, runtime, fixture.JobID, fixture.LeaseToken, os.Getenv("CV015_CRASH_NODE"), 1, workflow, containerpkg.CreateRequest{
 		Image: "alpine:3.24.2", Cmd: []string{"true"}, Timeout: 5 * time.Second,
-	})
+	}, new(uint64))
 	t.Fatalf("child survived the crash boundary: %v", err)
 }
 

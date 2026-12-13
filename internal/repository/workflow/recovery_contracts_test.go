@@ -168,7 +168,7 @@ func TestCanceledLogReplayHandlesChannelFailuresAndDeadline(t *testing.T) {
 				err := repo.replayCanceledJobContainerLogs(parent, container, workflow, &jobspb.JobsResponse{
 					RuntimeInstance: "test-daemon", IntentId: "00000000-0000-4000-8000-000000000015",
 					Id: "job-recovery", ContainerId: "container-recovery",
-				})
+				}, new(uint64))
 				if status.Code(err) != tc.want {
 					t.Fatalf("replay=%v want %v", err, tc.want)
 				}

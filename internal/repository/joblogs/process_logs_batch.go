@@ -108,11 +108,6 @@ func (r *Repository) processLogsBatch(ctx context.Context, batch []*queueData) (
 		return nil, nil
 	}
 
-	if err := r.processLogsAnalytics(ctx, batch); err != nil {
-		logger.Error("failed to process logs analytics", zap.Error(err))
-		return nil, err
-	}
-
 	logger.Info(
 		"successfully processed batch of logs",
 		zap.Int("records", len(batch)),

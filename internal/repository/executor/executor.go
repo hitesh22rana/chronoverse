@@ -346,47 +346,48 @@ func (r *Repository) runClaimedWorkflow(
 
 	authCtx, err := r.withAuthorization(ctx)
 	if err != nil {
-		return r.releaseClaimForSystemRetry(ctx, claim, err)
+		return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 	}
 
 	workflow, err := r.svc.Workflows.GetWorkflowByID(authCtx, &workflowspb.GetWorkflowByIDRequest{
 		Id: claim.GetWorkflowId(),
 	})
 	if err != nil {
-		return r.releaseClaimForSystemRetry(ctx, claim, err)
+		return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 	}
 
 	if workflow.GetTerminatedAt() != "" {
 		return r.cancelClaimedJob(ctx, claim)
 	}
 	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"))
+		return r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"), 0)
 	}
 
 	switch claim.GetTrigger() {
 	case jobsmodel.JobTriggerAutomatic.ToString():
 		if err = r.scheduleNextAutomaticJob(authCtx, claim, workflow, lastScheduledAt, workflowGeneration); err != nil {
-			return r.releaseClaimForSystemRetry(ctx, claim, err)
+			return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 		}
 	case jobsmodel.JobTriggerManual.ToString():
 	default:
-		return r.failClaimedJob(ctx, claim, nil, status.Errorf(codes.FailedPrecondition, "unknown job trigger: %s", claim.GetTrigger()), "")
+		return r.failClaimedJob(ctx, claim, nil, status.Errorf(codes.FailedPrecondition, "unknown job trigger: %s", claim.GetTrigger()), "", 0)
 	}
 
 	var csvc ContainerSvc
 	if workflow.GetKind() == workflowsmodel.KindContainer.ToString() {
 		csvc, err = r.containerSvcForClaim(claim)
 		if err != nil {
-			return r.releaseClaimForSystemRetry(ctx, claim, err)
+			return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 		}
 	}
 
-	containerID, executeErr := r.executeWorkflow(ctx, csvc, claim.GetId(), claim.GetLeaseToken(), claim.GetRuntimeNodeId(), claim.GetAttempts(), workflow)
+	var capturedLogs uint64
+	containerID, executeErr := r.executeWorkflow(ctx, csvc, claim.GetId(), claim.GetLeaseToken(), claim.GetRuntimeNodeId(), claim.GetAttempts(), workflow, &capturedLogs)
 	if executeErr != nil {
-		return r.failClaimedJob(ctx, claim, csvc, executeErr, containerID)
+		return r.failClaimedJob(ctx, claim, csvc, executeErr, containerID, capturedLogs)
 	}
 
-	return r.completeClaimedJob(ctx, claim, csvc, containerID)
+	return r.completeClaimedJob(ctx, claim, csvc, containerID, capturedLogs)
 }
 
 func (r *Repository) scheduleNextAutomaticJob(
@@ -522,10 +523,10 @@ func (r *Repository) cancelClaimedJob(ctx context.Context, claim *jobspb.ClaimJo
 	return err
 }
 
-func (r *Repository) releaseClaimForSystemRetry(ctx context.Context, claim *jobspb.ClaimJobResponse, cause error) error {
+func (r *Repository) releaseClaimForSystemRetry(ctx context.Context, claim *jobspb.ClaimJobResponse, cause error, capturedLogs uint64) error {
 	cause = normalizeExecutionError(cause)
 	if int(claim.GetAttempts()) >= r.cfg.SystemRetryLimit {
-		return r.failClaimedJob(ctx, claim, nil, cause, "")
+		return r.failClaimedJob(ctx, claim, nil, cause, "", capturedLogs)
 	}
 
 	authCtx, err := r.withAuthorization(ctx)
@@ -536,6 +537,7 @@ func (r *Repository) releaseClaimForSystemRetry(ctx context.Context, claim *jobs
 	backoff := r.systemRetryBackoff(claim.GetAttempts())
 	nextAttemptAt := time.Now().Add(backoff).Format(time.RFC3339Nano)
 	_, err = r.svc.Jobs.ReleaseJobForRetry(authCtx, &jobspb.ReleaseJobForRetryRequest{
+		CapturedLogs:  capturedLogs,
 		Id:            claim.GetId(),
 		LeaseToken:    claim.GetLeaseToken(),
 		NextAttemptAt: nextAttemptAt,
@@ -564,6 +566,7 @@ func (r *Repository) failClaimedJob(
 	csvc ContainerSvc,
 	executeErr error,
 	containerID string,
+	capturedLogs uint64,
 ) error {
 	executeErr = normalizeExecutionError(executeErr)
 	decision := classifyExecutionFailure(executeErr)
@@ -576,7 +579,7 @@ func (r *Repository) failClaimedJob(
 				zap.Error(cleanupErr),
 			)
 		}
-		return r.releaseClaimForSystemRetry(retryCtx, claim, executeErr)
+		return r.releaseClaimForSystemRetry(retryCtx, claim, executeErr, capturedLogs)
 	}
 
 	authCtx, err := r.withAuthorization(ctx)
@@ -585,6 +588,7 @@ func (r *Repository) failClaimedJob(
 	}
 
 	_, err = r.svc.Jobs.FailJob(authCtx, &jobspb.FailJobRequest{
+		CapturedLogs:       capturedLogs,
 		Id:                 claim.GetId(),
 		LeaseToken:         claim.GetLeaseToken(),
 		FailureKind:        decision.Kind,
@@ -623,6 +627,7 @@ func (r *Repository) completeClaimedJob(
 	claim *jobspb.ClaimJobResponse,
 	csvc ContainerSvc,
 	containerID string,
+	capturedLogs uint64,
 ) error {
 	authCtx, err := r.withAuthorization(ctx)
 	if err != nil {
@@ -630,9 +635,10 @@ func (r *Repository) completeClaimedJob(
 	}
 
 	if _, err = r.svc.Jobs.CompleteJob(authCtx, &jobspb.CompleteJobRequest{
-		Id:         claim.GetId(),
-		LeaseToken: claim.GetLeaseToken(),
-		CommandId:  uuid.NewString(),
+		CapturedLogs: capturedLogs,
+		Id:           claim.GetId(),
+		LeaseToken:   claim.GetLeaseToken(),
+		CommandId:    uuid.NewString(),
 	}); err != nil {
 		return err
 	}
@@ -802,12 +808,13 @@ func (r *Repository) executeWorkflow(
 	runtimeNodeID string,
 	attempts int32,
 	workflow *workflowspb.GetWorkflowByIDResponse,
+	capturedLogs *uint64,
 ) (string, error) {
 	switch workflow.GetKind() {
 	case workflowsmodel.KindHeartbeat.ToString():
 		return "", r.executeHeartbeatWorkflow(ctx, workflow)
 	case workflowsmodel.KindContainer.ToString():
-		return r.executeContainerWorkflow(ctx, csvc, jobID, leaseToken, runtimeNodeID, attempts, workflow)
+		return r.executeContainerWorkflow(ctx, csvc, jobID, leaseToken, runtimeNodeID, attempts, workflow, capturedLogs)
 	default:
 		return "", status.Error(codes.InvalidArgument, "invalid workflow kind")
 	}

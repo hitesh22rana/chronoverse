@@ -99,7 +99,7 @@ func TestContainerExecutionFailurePreservesAttachmentOrdering(t *testing.T) {
 			case "fallback image":
 				workflow.ResolvedImageDigest = ""
 			}
-			id, err := fixture.repo.executeContainerWorkflow(t.Context(), csvc, claimedJobID, claimedLeaseToken, "runtime-1", 1, workflow)
+			id, err := fixture.repo.executeContainerWorkflow(t.Context(), csvc, claimedJobID, claimedLeaseToken, "runtime-1", 1, workflow, new(uint64))
 			if id != wantID || status.Code(err) != wantCode {
 				t.Fatalf("execution=(%q,%v), want %q/%s", id, err, wantID, wantCode)
 			}
@@ -145,7 +145,7 @@ func TestContainerLogsWaitForAttachment(t *testing.T) {
 		case <-t.Context().Done():
 		}
 	}()
-	id, err := fixture.repo.executeContainerWorkflow(t.Context(), csvc, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow())
+	id, err := fixture.repo.executeContainerWorkflow(t.Context(), csvc, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow(), new(uint64))
 	if id != "container-1" || err != nil {
 		t.Fatalf("execution=(%q,%v), want container-1/nil", id, err)
 	}
@@ -166,11 +166,11 @@ func TestSettlementAuthorizationFailureLeavesContainerAndAuthority(t *testing.T)
 			case "cancel":
 				err = fixture.repo.cancelClaimedJob(t.Context(), claim)
 			case "release":
-				err = fixture.repo.releaseClaimForSystemRetry(t.Context(), claim, cause)
+				err = fixture.repo.releaseClaimForSystemRetry(t.Context(), claim, cause, 0)
 			case "complete":
-				err = fixture.repo.completeClaimedJob(t.Context(), claim, csvc, "container-1")
+				err = fixture.repo.completeClaimedJob(t.Context(), claim, csvc, "container-1", 0)
 			case "fail":
-				err = fixture.repo.failClaimedJob(t.Context(), claim, csvc, cause, "container-1")
+				err = fixture.repo.failClaimedJob(t.Context(), claim, csvc, cause, "container-1", 0)
 			case "attach":
 				err = fixture.repo.attachJobContainer(t.Context(), claim.GetId(), claim.GetLeaseToken(), "container-1", "runtime-1")
 			}
@@ -197,15 +197,15 @@ func TestSettlementSucceedsDespiteContainerRemovalFailure(t *testing.T) {
 			var err error
 			switch name {
 			case "complete":
-				err = fixture.repo.completeClaimedJob(t.Context(), claim, csvc, "container-1")
+				err = fixture.repo.completeClaimedJob(t.Context(), claim, csvc, "container-1", 0)
 			case "terminal failure":
 				wantOp = commandFailJob
 				wantCode = codes.InvalidArgument
-				err = fixture.repo.failClaimedJob(t.Context(), claim, csvc, cause, "container-1")
+				err = fixture.repo.failClaimedJob(t.Context(), claim, csvc, cause, "container-1", 0)
 			case "retryable failure":
 				wantOp = commandReleaseRetry
 				cause = status.Error(codes.Unavailable, "runtime wait unavailable")
-				err = fixture.repo.failClaimedJob(t.Context(), claim, csvc, cause, "container-1")
+				err = fixture.repo.failClaimedJob(t.Context(), claim, csvc, cause, "container-1", 0)
 			}
 			if status.Code(err) != wantCode {
 				t.Fatalf("settlement error=%v, want %s", err, wantCode)
@@ -252,7 +252,7 @@ func TestContainerLogPublisherStopsWhenOwnerFinishes(t *testing.T) {
 	repo := &Repository{cfg: defaultConfig()}
 	logs := make(chan *jobsmodel.JobLog)
 	done := make(chan struct{})
-	stopped := repo.publishContainerLogs(t.Context(), "job-1", 1, containerWorkflow(), logs, done)
+	stopped := repo.publishContainerLogs(t.Context(), "job-1", 1, containerWorkflow(), logs, done, new(uint64))
 	close(done)
 	select {
 	case <-stopped:
@@ -348,4 +348,23 @@ func TestRecoveryBatchDoesNotSettleLeaseWhoseRenewalWasRejected(t *testing.T) {
 		t.Fatalf("rejected renewal effects=%+v", commands)
 	}
 	assertNoOwnershipStealing(t, fixture.log)
+}
+
+func TestCapturedLogsCountBeforePublication(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		workflow := containerWorkflow()
+		workflow.LogRetention = enabled
+		logs := make(chan *jobsmodel.JobLog, 3)
+		logs <- nil
+		logs <- &jobsmodel.JobLog{Stream: "stdout"}
+		logs <- &jobsmodel.JobLog{Stream: "stderr", SequenceNum: 1}
+		close(logs)
+		// No Kafka client. Dropping the batch must not lose captured lines.
+		repo := &Repository{cfg: defaultConfig()}
+		var captured uint64
+		<-repo.publishContainerLogs(t.Context(), "job-1", 1, workflow, logs, nil, &captured)
+		if (enabled && captured != 2) || (!enabled && captured != 0) {
+			t.Fatalf("retention=%v captured=%d", enabled, captured)
+		}
+	}
 }

@@ -69,7 +69,7 @@ func TestReplayContainerLogsPreservesDependencyFailures(t *testing.T) {
 			container := &replayContractContainer{logs: logs, errs: streamErrors, startErr: tt.startErr}
 			repo := &Repository{}
 			claim, workflow := replayContractIdentity()
-			err := repo.replayContainerLogs(t.Context(), container, claim, workflow, "container-1")
+			err := repo.replayContainerLogs(t.Context(), container, claim, workflow, "container-1", new(uint64))
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("replay error = %v, want original %v", err, tt.want)
 			}
@@ -106,7 +106,7 @@ func TestReplayContainerLogsClassifiesCallerCancellation(t *testing.T) {
 			defer cancel()
 			container := &replayContractContainer{logs: make(chan *jobsmodel.JobLog), errs: make(chan error)}
 			claim, workflow := replayContractIdentity()
-			err := (&Repository{}).replayContainerLogs(ctx, container, claim, workflow, "container-1")
+			err := (&Repository{}).replayContainerLogs(ctx, container, claim, workflow, "container-1", new(uint64))
 			if status.Code(err) != want {
 				t.Fatalf("replay error = %v, want %s", err, want)
 			}
@@ -131,7 +131,7 @@ func TestReplayContainerLogsSkipsNonRetainedStream(t *testing.T) {
 	container := &replayContractContainer{}
 	claim, workflow := replayContractIdentity()
 	workflow.LogRetention = false
-	if err := (&Repository{}).replayContainerLogs(t.Context(), container, claim, workflow, "container-1"); err != nil {
+	if err := (&Repository{}).replayContainerLogs(t.Context(), container, claim, workflow, "container-1", new(uint64)); err != nil {
 		t.Fatalf("non-retained replay = %v, want nil", err)
 	}
 	if container.logsCalls != 0 {
@@ -143,7 +143,7 @@ func TestReplayContainerLogsSkipsEmptyContainer(t *testing.T) {
 	t.Parallel()
 	container := &replayContractContainer{}
 	claim, workflow := replayContractIdentity()
-	if err := (&Repository{}).replayContainerLogs(t.Context(), container, claim, workflow, ""); err != nil {
+	if err := (&Repository{}).replayContainerLogs(t.Context(), container, claim, workflow, "", new(uint64)); err != nil {
 		t.Fatalf("empty replay = %v, want nil", err)
 	}
 	if container.logsCalls != 0 {

@@ -19,6 +19,7 @@ func (r *Repository) replayContainerLogs(
 	claim *jobspb.ClaimJobResponse,
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	containerID string,
+	capturedLogs *uint64,
 ) error {
 	if containerID == "" || workflow == nil || !workflow.GetLogRetention() {
 		// Recovery only replays exited or terminated containers, so skipping
@@ -44,7 +45,10 @@ func (r *Repository) replayContainerLogs(
 				logs = nil
 				continue
 			}
-			r.publishRecoveredContainerLog(ctx, claim, workflow, log)
+			if log != nil {
+				*capturedLogs++
+				r.publishRecoveredContainerLog(ctx, claim, workflow, log)
+			}
 		case err, ok := <-errs:
 			if !ok {
 				errs = nil

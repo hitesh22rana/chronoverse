@@ -54,15 +54,19 @@ export CLICKHOUSE_PASSWORD="$(openssl rand -hex 24)"
 export MEILI_MASTER_KEY="$(openssl rand -hex 32)"
 export CRYPTO_SECRET="$(openssl rand -hex 16)"
 export SERVER_CSRF_HMAC_SECRET="$(openssl rand -hex 32)"
+export WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$(openssl rand -hex 16)"
 export GF_SECURITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export KAFKA_SSL_KEYSTORE_PASSWORD="$(openssl rand -hex 32)"
 export KAFKA_SSL_TRUSTSTORE_PASSWORD="$(openssl rand -hex 32)"
 COMPOSE_FILE=compose.prod.yaml scripts/compose/up.sh
 ```
 
-Set all eight values in the shell or copy `.env.example` to `.env` and fill it.
+Set all nine values in the shell or copy `.env.example` to `.env` and fill it.
 Persist them in your secret manager and reuse them across server restarts.
-`CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be distinct.
+`CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be distinct, and
+`WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` must be a separate persistent 32-byte
+value known only to workflows-service (losing it makes stored workflow
+payloads undecryptable).
 
 Useful endpoints:
 

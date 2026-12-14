@@ -256,6 +256,11 @@ expected operating conditions.
 - The HTTP server uses encrypted session cookies, constant-time CSRF HMAC
   verification, browser security response headers, and service JWT metadata for
   downstream gRPC calls.
+- Workflow payloads are encrypted at rest (AES-256-GCM, ciphertext bound to the
+  workflow ID) with a dedicated secret mounted only into workflows-service.
+  Plaintext leaves that service only in authenticated gRPC responses to
+  internal consumers and to the owning user; losing the secret makes stored
+  payloads undecryptable.
 - Production startup rejects the known development secret placeholder and
   rejects reuse of one value for encryption and CSRF signing.
 - Services and workers export OpenTelemetry data to `lgtm:4317`.

@@ -341,6 +341,10 @@ and ceilings. These are lag targets, not time-window or arrival-rate metrics.
 
 ### Workflows Service
 
+- `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` (required, exactly 32 bytes) encrypts
+  workflow payloads at rest. It is known only to workflows-service; use a
+  distinct persistent random value. Losing it makes stored payloads
+  undecryptable.
 - `WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT`
 
 Shared command-ledger cleanup is owned by the outbox relay and is independent
@@ -641,6 +645,8 @@ partial Secrets, reused server secrets, and partial internal TLS trust chains:
 - `meilisearch-secret`: `MEILISEARCH_MASTER_KEY`, `MEILI_MASTER_KEY`
 - `kafka-tls-secret`: Kafka keystore, truststore, and key passwords
 - `chronoverse-server-security`: `CRYPTO_SECRET`, `SERVER_CSRF_HMAC_SECRET`
+- `chronoverse-workflow-payload-encryption`: `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET`
+  (mounted only by workflows-service)
 - `chronoverse-auth`: `auth.ed`, `auth.ed.pub`
 - `chronoverse-ca`: `ca.crt`
 - `chronoverse-ingress-tls`: `tls.crt`, `tls.key`

@@ -202,6 +202,7 @@ Production Secrets include:
 - `meilisearch-secret`: `MEILISEARCH_MASTER_KEY`, `MEILI_MASTER_KEY`
 - `kafka-tls-secret`: `KAFKA_SSL_KEYSTORE_PASSWORD`, `KAFKA_SSL_TRUSTSTORE_PASSWORD`, `KAFKA_SSL_KEY_PASSWORD`
 - `chronoverse-server-security`: `CRYPTO_SECRET`, `SERVER_CSRF_HMAC_SECRET`
+- `chronoverse-workflow-payload-encryption`: `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` (mounted only by workflows-service)
 - `docker-proxy-auth`: `DOCKER_PROXY_TOKEN`
 - `docker-proxy-ca`: `ca.crt` (mTLS CA for Docker proxy)
 - `docker-proxy-server`: `server.pem` (HAProxy `crt` + `ca-file` for `:2376`)

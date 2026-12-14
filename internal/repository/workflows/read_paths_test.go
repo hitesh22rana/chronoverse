@@ -21,7 +21,7 @@ import (
 func TestMapWorkflowReadErrorReportsEveryOutcome(t *testing.T) {
 	t.Parallel()
 
-	repo := New(&Config{}, nil)
+	repo := New(&Config{}, nil, nil)
 	fault := errors.New("connection lost")
 	for _, tc := range []struct {
 		name, message string

@@ -68,7 +68,7 @@ func workflowLookupRepository(t *testing.T) *Repository {
 	})
 	require.NoError(t, err)
 	t.Cleanup(pg.Close)
-	return New(&Config{FetchLimit: 20}, pg)
+	return New(&Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher())
 }
 
 func TestIntegrationLateFailureLookupCancellationRollsBackIdentity(t *testing.T) {

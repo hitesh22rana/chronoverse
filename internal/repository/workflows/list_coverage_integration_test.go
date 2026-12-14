@@ -196,7 +196,7 @@ func TestIntegrationListWorkflowsPagination(t *testing.T) {
 	slices.Reverse(ids[3:])
 	for _, limit := range []int{1, 2, 5, 6} {
 		t.Run(fmt.Sprintf("limit-%d", limit), func(t *testing.T) {
-			pageRepo := New(&Config{FetchLimit: limit}, pg)
+			pageRepo := New(&Config{FetchLimit: limit}, pg, testkit.WorkflowPayloadCipher())
 			got := make([]string, 0, len(ids))
 			cursor := ""
 			for offset := 0; offset < len(ids); offset += limit {

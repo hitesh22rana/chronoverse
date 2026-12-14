@@ -793,10 +793,10 @@ func verifyDeletedWorkflowDeniesRetainedLogRead(
 	read func(*jobssvc.Service) (*jobsmodel.GetJobLogsResponse, error),
 ) {
 	t.Helper()
-	workflow := workflowsrepo.New(&workflowsrepo.Config{}, first.pg)
+	workflow := workflowsrepo.New(&workflowsrepo.Config{}, first.pg, testkit.WorkflowPayloadCipher())
 	first.svc.Workflows = &storedWorkflowLogsClient{repo: workflow}
 	second := New(first.cfg, first.auth, first.pg, first.rdb, first.ch, first.ms, &Services{
-		Workflows: &storedWorkflowLogsClient{repo: workflowsrepo.New(&workflowsrepo.Config{}, first.pg)},
+		Workflows: &storedWorkflowLogsClient{repo: workflowsrepo.New(&workflowsrepo.Config{}, first.pg, testkit.WorkflowPayloadCipher())},
 	})
 	page, err := read(jobssvc.New(validator.New(), first))
 	if err != nil || page == nil || len(page.JobLogs) == 0 {

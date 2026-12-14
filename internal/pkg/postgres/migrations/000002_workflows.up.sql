@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS workflows (
     id UUID PRIMARY KEY DEFAULT uuidv7(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name VARCHAR(255) NOT NULL,
-    payload JSONB,
+    payload TEXT,
     kind TEXT NOT NULL,
     build_status WORKFLOW_BUILD_STATUS DEFAULT 'QUEUED' NOT NULL,
     interval INTEGER NOT NULL CHECK (interval >= 1), -- (in minutes)

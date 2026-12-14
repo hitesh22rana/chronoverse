@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel"
 	otelcodes "go.opentelemetry.io/otel/codes"
@@ -18,6 +19,7 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/crypto"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/paginate"
@@ -38,21 +40,63 @@ type Config struct {
 
 // Repository provides workflows repository.
 type Repository struct {
-	tp  trace.Tracer
-	cfg *Config
-	pg  *postgres.Postgres
+	tp            trace.Tracer
+	cfg           *Config
+	pg            *postgres.Postgres
+	payloadCipher *crypto.Crypto
 }
 
-// New creates a new workflows repository.
-func New(cfg *Config, pg *postgres.Postgres) *Repository {
+// New creates a new workflows repository. payloadCipher encrypts workflow
+// payloads at rest; it is required on every path that reaches the database.
+func New(cfg *Config, pg *postgres.Postgres, payloadCipher *crypto.Crypto) *Repository {
 	return &Repository{
-		tp:  otel.Tracer(svcpkg.Info().GetName()),
-		cfg: cfg,
-		pg:  pg,
+		tp:            otel.Tracer(svcpkg.Info().GetName()),
+		cfg:           cfg,
+		pg:            pg,
+		payloadCipher: payloadCipher,
 	}
 }
 
+// decryptPayload decrypts a stored payload bound to its workflow ID. Empty
+// carries no data; any non-empty value must be versioned ciphertext.
+func (r *Repository) decryptPayload(payload, workflowID string) (string, error) {
+	if payload == "" {
+		return "", nil
+	}
+	return r.payloadCipher.DecryptAtRest(payload, workflowID)
+}
+
+// collectCreatedWorkflow scans the INSERT ... RETURNING row and decrypts its
+// payload before the plaintext reaches callers or the idempotency ledger.
+func (r *Repository) collectCreatedWorkflow(rows pgx.Rows) (*workflowsmodel.GetWorkflowResponse, error) {
+	res, err := pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[workflowsmodel.GetWorkflowResponse])
+	if err != nil {
+		return nil, err
+	}
+
+	res.Payload, err = r.decryptPayload(res.Payload, res.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	return res, nil
+}
+
+// decryptWorkflowPayloads decrypts every stored payload in place.
+func (r *Repository) decryptWorkflowPayloads(rows []*workflowsmodel.WorkflowByUserIDResponse) error {
+	for i := range rows {
+		payload, err := r.decryptPayload(rows[i].Payload, rows[i].ID)
+		if err != nil {
+			return err
+		}
+		rows[i].Payload = payload
+	}
+	return nil
+}
+
 // CreateWorkflow creates a new workflow.
+//
+//nolint:gocyclo // Reservation, hashing, encryption, insert, and outbox are one transaction.
 func (r *Repository) CreateWorkflow(
 	ctx context.Context,
 	userID,
@@ -75,6 +119,13 @@ func (r *Repository) CreateWorkflow(
 	userID, err = commandidempotency.CanonicalUUID(userID, "user ID")
 	if err != nil {
 		return nil, err
+	}
+
+	// The ID is generated here (not by the database) so it can bind the
+	// payload ciphertext as AEAD additional data before the INSERT.
+	newWorkflowID, err := uuid.NewV7()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to generate workflow ID: %v", err)
 	}
 
 	tx, err := r.pg.BeginTx(ctx)
@@ -116,9 +167,15 @@ func (r *Repository) CreateWorkflow(
 		buildHashArg = buildHash
 	}
 
+	encryptedPayload, err := r.payloadCipher.EncryptAtRest(payload, newWorkflowID.String())
+	if err != nil {
+		return nil, err
+	}
+
 	query := fmt.Sprintf(`
 		INSERT INTO
 			%s (
+				id,
 				user_id,
 				name,
 				payload,
@@ -129,7 +186,7 @@ func (r *Repository) CreateWorkflow(
 				build_hash
 			)
 		VALUES
-			($1, $2, $3, $4, $5, $6, $7, $8)
+			($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING
 			id,
 			name,
@@ -148,11 +205,11 @@ func (r *Repository) CreateWorkflow(
 			resolved_image_ref,
 			resolved_image_digest;
 	`, postgres.TableWorkflows)
-	args := []any{userID, name, payload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
+	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
 
 	rows, err := tx.Query(ctx, query, args...)
 	if err == nil {
-		res, err = pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[workflowsmodel.GetWorkflowResponse])
+		res, err = r.collectCreatedWorkflow(rows)
 	}
 	if err != nil {
 		return nil, mapWorkflowWriteError(err, "failed to insert workflow")
@@ -164,6 +221,12 @@ func (r *Repository) CreateWorkflow(
 		return nil, insertErr
 	}
 
+	// The replay response stores the payload exactly as persisted
+	// (ciphertext); replayCreatedWorkflow decrypts it before returning, so
+	// the idempotency ledger never holds a plaintext copy.
+	storedResponse := *res
+	storedResponse.Payload = encryptedPayload
+
 	completeErr := commandidempotency.Complete(
 		ctx,
 		tx,
@@ -172,7 +235,7 @@ func (r *Repository) CreateWorkflow(
 		idempotencyKey,
 		requestHash,
 		res.ID,
-		res,
+		&storedResponse,
 		commandidempotency.ClientCommandRetention,
 	)
 	if completeErr != nil {
@@ -199,6 +262,13 @@ func (r *Repository) replayCreatedWorkflow(
 	if err := json.Unmarshal(reservation.Response, res); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to decode workflow replay: %v", err)
 	}
+
+	payload, err := r.decryptPayload(res.Payload, res.ID)
+	if err != nil {
+		return nil, err
+	}
+	res.Payload = payload
+
 	return res, nil
 }
 
@@ -274,6 +344,12 @@ func (r *Repository) UpdateWorkflow(
 	newBuildHash, _ := idempotency.WorkflowBuildHash(current.kind, payload)
 
 	newBuildHashValid := newBuildHash != ""
+
+	encryptedPayload, encErr := r.payloadCipher.EncryptAtRest(payload, workflowID)
+	if encErr != nil {
+		return encErr
+	}
+
 	decision := decideWorkflowUpdateAction(
 		current.buildHash,
 		current.generation,
@@ -317,7 +393,7 @@ func (r *Repository) UpdateWorkflow(
 			id = $7
 			AND user_id = $8;
 	`, postgres.TableWorkflows, buildStatus, boolSQL(decision.buildRequired), boolSQL(decision.buildRequired))
-	ct, err := tx.Exec(ctx, query, name, payload, interval, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
+	ct, err := tx.Exec(ctx, query, name, encryptedPayload, interval, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
 	if err != nil {
 		return mapWorkflowWriteError(err, "failed to update workflow")
 	}
@@ -528,6 +604,11 @@ func (r *Repository) GetWorkflow(ctx context.Context, workflowID, userID string)
 		return nil, r.mapWorkflowReadError(err, "workflow not found or not owned by user")
 	}
 
+	res.Payload, err = r.decryptPayload(res.Payload, res.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	return res, nil
 }
 
@@ -578,6 +659,11 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 	}
 	if err != nil {
 		return nil, r.mapWorkflowReadError(err, "workflow not found")
+	}
+
+	res.Payload, err = r.decryptPayload(res.Payload, res.ID)
+	if err != nil {
+		return nil, err
 	}
 
 	return res, nil
@@ -1085,6 +1171,8 @@ func (r *Repository) DeleteWorkflow(ctx context.Context, workflowID, userID stri
 }
 
 // ListWorkflows returns workflows by user ID.
+//
+//nolint:gocyclo // The filter matrix and payload decryption share one query build.
 func (r *Repository) ListWorkflows(
 	ctx context.Context,
 	userID,
@@ -1193,6 +1281,10 @@ func (r *Repository) ListWorkflows(
 		}
 
 		err = status.Errorf(codes.Internal, "failed to list all workflows: %v", err)
+		return nil, err
+	}
+
+	if err := r.decryptWorkflowPayloads(data); err != nil {
 		return nil, err
 	}
 

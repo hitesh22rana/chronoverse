@@ -441,10 +441,19 @@ func seedDurableClaim(
 	})
 
 	const interval = 5
-	var workflowID string
-	if err := pg.QueryRow(ctx, `
+	seededID, err := uuid.NewV7()
+	if err != nil {
+		t.Fatalf("generate workflow id: %v", err)
+	}
+	workflowID := seededID.String()
+	encryptedPayload, err := testkit.WorkflowPayloadCipher().EncryptAtRest(durableHeartbeatPayload, workflowID)
+	if err != nil {
+		t.Fatalf("encrypt seed payload: %v", err)
+	}
+	if scanErr := pg.QueryRow(ctx, `
 		INSERT INTO
 			workflows (
+				id,
 				user_id,
 				name,
 				payload,
@@ -455,11 +464,11 @@ func seedDurableClaim(
 				log_retention
 			)
 		VALUES
-			($1, $2, $3::jsonb, 'HEARTBEAT', $4, $5, $6, FALSE)
+			($1, $2, $3, $4, 'HEARTBEAT', $5, $6, $7, FALSE)
 		RETURNING
 			id
-	`, userID, "cv-durable-"+tag, durableHeartbeatPayload, buildStatus, interval, generation).Scan(&workflowID); err != nil {
-		t.Fatalf("seed workflow: %v", err)
+	`, workflowID, userID, "cv-durable-"+tag, encryptedPayload, buildStatus, interval, generation).Scan(&workflowID); scanErr != nil {
+		t.Fatalf("seed workflow: %v", scanErr)
 	}
 
 	lastScheduledAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
@@ -572,7 +581,7 @@ func newDurableRepositories(pg *postgres.Postgres) (jobs *jobsrepo.Repository, w
 		RuntimeLostAfter:    5 * time.Minute,
 	}, fakeAuth{}, pg, nil, nil, nil, &jobsrepo.Services{})
 
-	return jobs, workflowsrepo.New(&workflowsrepo.Config{FetchLimit: 20}, pg)
+	return jobs, workflowsrepo.New(&workflowsrepo.Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher())
 }
 
 // readDurableJobState reads the durable jobs row a claimed run must converge to.

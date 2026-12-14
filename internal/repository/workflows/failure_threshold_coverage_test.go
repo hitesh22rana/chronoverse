@@ -26,7 +26,7 @@ func TestIncrementFailureRejectsInvalidIdentities(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			reached, err := New(&Config{}, nil).IncrementWorkflowConsecutiveJobFailuresCount(context.Background(), tc.workflow, tc.user, tc.job)
+			reached, err := New(&Config{}, nil, nil).IncrementWorkflowConsecutiveJobFailuresCount(context.Background(), tc.workflow, tc.user, tc.job)
 			if reached || status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), tc.message) {
 				t.Fatalf("increment = (%v, %v), want InvalidArgument naming %s", reached, err, tc.message)
 			}
@@ -45,7 +45,7 @@ func TestResetRejectsInvalidIdentities(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := New(&Config{}, nil).ResetWorkflowConsecutiveJobFailuresCount(context.Background(), tc.workflow, tc.user, tc.job)
+			err := New(&Config{}, nil, nil).ResetWorkflowConsecutiveJobFailuresCount(context.Background(), tc.workflow, tc.user, tc.job)
 			if status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), tc.message) {
 				t.Fatalf("reset = %v, want InvalidArgument naming %s", err, tc.message)
 			}

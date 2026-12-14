@@ -59,6 +59,7 @@ func initializerEnvironment(t *testing.T) {
 		"GRPC_PORT": "50051", "KAFKA_BROKERS": "broker-a:9092,broker-b:9092",
 		"MEILISEARCH_MASTER_KEY": "test-key", "CRYPTO_SECRET": strings.Repeat("a", 32),
 		"SERVER_CSRF_HMAC_SECRET": strings.Repeat("b", 32), "NODE_NAME": "test-node",
+		"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET":  strings.Repeat("c", 32),
 		"COMMAND_IDEMPOTENCY_EVENT_RETENTION": "336h",
 	} {
 		t.Setenv(key, value)
@@ -211,6 +212,15 @@ func TestInitializersEnforceValidation(t *testing.T) {
 		t.Setenv("CRYPTO_SECRET", "short")
 		cfg, err = config.InitServerConfig()
 		require.ErrorContains(t, err, "CRYPTO_SECRET must be 32 bytes")
+		require.Nil(t, cfg)
+	})
+	t.Run("workflows payload encryption secret", func(t *testing.T) {
+		cfg, err := config.InitWorkflowsServiceConfig()
+		require.NoError(t, err)
+		require.Equal(t, strings.Repeat("c", 32), cfg.WorkflowPayloadEncryption.Secret)
+		t.Setenv("WORKFLOW_PAYLOAD_ENCRYPTION_SECRET", "short")
+		cfg, err = config.InitWorkflowsServiceConfig()
+		require.ErrorContains(t, err, "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be 32 bytes")
 		require.Nil(t, cfg)
 	})
 	for _, tc := range []struct {

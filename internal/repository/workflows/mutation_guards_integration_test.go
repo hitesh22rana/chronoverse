@@ -105,6 +105,13 @@ func readWorkflowMutationState(ctx context.Context, t *testing.T, pg *postgres.P
 	); err != nil {
 		t.Fatalf("read workflow mutation state for %q: %v", workflowID, err)
 	}
+	// Payloads are stored encrypted with a random nonce, so ciphertext bytes
+	// legitimately change on re-encryption; compare the logical plaintext.
+	plainPayload, err := testkit.WorkflowPayloadCipher().DecryptAtRest(state.Payload, workflowID)
+	if err != nil {
+		t.Fatalf("decrypt workflow mutation state payload for %q: %v", workflowID, err)
+	}
+	state.Payload = plainPayload
 	return state
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -24,7 +25,65 @@ func TestMain(m *testing.M) {
 // container.
 func newTestRepository(t *testing.T) *Repository {
 	t.Helper()
-	return New(&Config{FetchLimit: 20}, testkit.Postgres(t))
+	return New(&Config{FetchLimit: 20}, testkit.Postgres(t), testkit.WorkflowPayloadCipher())
+}
+
+func TestIntegrationWorkflowPayloadEncryptedAtRest(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	payload := `{"image":"alpine:3.24.2","env":{"API_KEY":"super-secret-value"}}`
+	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", 60, 3, true, "payload-encryption-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+	if created.Payload != payload {
+		t.Fatalf("created payload = %q, want plaintext %q", created.Payload, payload)
+	}
+
+	selectPayload := func(id string) string {
+		t.Helper()
+		var stored string
+		if scanErr := pg.QueryRow(ctx, fmt.Sprintf("SELECT payload FROM %s WHERE id = $1", postgres.TableWorkflows), id).Scan(&stored); scanErr != nil {
+			t.Fatalf("select stored payload: %v", scanErr)
+		}
+		return stored
+	}
+
+	stored := selectPayload(created.ID)
+	if !strings.HasPrefix(stored, "v1:") || strings.Contains(stored, "super-secret-value") || strings.Contains(stored, "alpine") {
+		t.Fatalf("stored payload = %q, want versioned ciphertext without plaintext", stored)
+	}
+
+	got, err := repo.GetWorkflow(ctx, created.ID, userID)
+	if err != nil {
+		t.Fatalf("GetWorkflow: %v", err)
+	}
+	if got.Payload != payload {
+		t.Fatalf("fetched payload = %q, want %q", got.Payload, payload)
+	}
+
+	// Ciphertext transplanted from another workflow must not decrypt here.
+	other, err := repo.CreateWorkflow(ctx, userID, "other-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-encryption-other-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow (other): %v", err)
+	}
+	if _, err := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), selectPayload(other.ID), created.ID); err != nil {
+		t.Fatalf("transplant payload: %v", err)
+	}
+	if _, err := repo.GetWorkflow(ctx, created.ID, userID); status.Code(err) != codes.Internal {
+		t.Fatalf("GetWorkflow after transplant code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
+
+	// Plaintext stored directly must fail closed, never pass through.
+	if _, err := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), payload, created.ID); err != nil {
+		t.Fatalf("inject plaintext payload: %v", err)
+	}
+	if _, err := repo.GetWorkflow(ctx, created.ID, userID); status.Code(err) != codes.Internal {
+		t.Fatalf("GetWorkflow with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
 }
 
 //nolint:gocyclo // The lifecycle test exercises the full workflow state machine in one flow.

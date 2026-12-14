@@ -234,7 +234,7 @@ func TestValidateWorkflowPayloadKind(t *testing.T) {
 
 func TestUpdateWorkflowBuildStatusRejectsMalformedUUIDsBeforeDatabase(t *testing.T) {
 	t.Parallel()
-	repo := New(&Config{FetchLimit: 20}, nil)
+	repo := New(&Config{FetchLimit: 20}, nil, nil)
 	for _, tc := range []struct {
 		name, workflowID, userID string
 	}{

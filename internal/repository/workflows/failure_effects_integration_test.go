@@ -254,7 +254,7 @@ func seedFixtureNode(ctx context.Context, t *testing.T, pg *postgres.Postgres, r
 	// Keep spare occupancy backed by independent live allocations; reconciliation
 	// must never preserve an arbitrary counter with no owning job.
 	for range runningJobs - 1 {
-		other := seedWorkflowFixture(ctx, t, pg, New(&Config{FetchLimit: 20}, pg), 3)
+		other := seedWorkflowFixture(ctx, t, pg, New(&Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher()), 3)
 		seedFixtureRunningJob(ctx, t, pg, other, nodeID, "tcp://127.0.0.1:2375")
 	}
 

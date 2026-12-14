@@ -116,7 +116,7 @@ func TestMapWorkflowWriteErrorKeepsCallerOutcome(t *testing.T) {
 func TestUpdateWorkflowBuildStatusRefusesGenerationsItCannotApply(t *testing.T) {
 	t.Parallel()
 
-	repo := New(&Config{}, nil)
+	repo := New(&Config{}, nil, nil)
 
 	for _, generation := range []int64{0, -1, -1000} {
 		err := repo.UpdateWorkflowBuildStatus(

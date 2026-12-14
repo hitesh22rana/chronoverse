@@ -16,6 +16,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/app/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/config"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/crypto"
 	grpcserverpkg "github.com/hitesh22rana/chronoverse/internal/pkg/grpcserver"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
@@ -56,9 +57,15 @@ func run() int {
 	}
 	defer pdb.Close()
 
+	payloadCipher, err := crypto.New(cfg.WorkflowPayloadEncryption.Secret)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitError
+	}
+
 	repo := workflowsrepo.New(&workflowsrepo.Config{
 		FetchLimit: cfg.WorkflowsServiceConfig.FetchLimit,
-	}, pdb)
+	}, pdb, payloadCipher)
 
 	validator := validator.New()
 

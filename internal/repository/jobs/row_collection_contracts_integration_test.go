@@ -295,7 +295,7 @@ func TestIntegrationDatabaseOperationsPreserveRowCollectionDeadline(t *testing.T
 				<-release
 				return true
 			})
-			workflows := workflowsrepo.New(&workflowsrepo.Config{FetchLimit: 2}, faulty.pg)
+			workflows := workflowsrepo.New(&workflowsrepo.Config{FetchLimit: 2}, faulty.pg, testkit.WorkflowPayloadCipher())
 			armed.Store(true)
 			caller, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()

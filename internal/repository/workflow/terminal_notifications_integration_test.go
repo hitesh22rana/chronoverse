@@ -412,7 +412,7 @@ func durableTerminalRepository(pg *postgres.Postgres, client notificationspb.Not
 		auth: testAuth{},
 		svc: &Services{
 			Workflows: durableTerminalWorkflowsClient{
-				repo: workflows.New(&workflows.Config{FetchLimit: 20}, pg),
+				repo: workflows.New(&workflows.Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher()),
 			},
 			Notifications: client,
 		},
@@ -446,7 +446,7 @@ func durableTerminalSeed(t *testing.T, maxConsecutiveFailures int32) *durableTer
 	tag := durableTerminalTag()
 	userID := testkit.SeedUser(ctx, t, pg, "durable-terminal-"+tag+"@chronoverse.test")
 
-	workflowsRepo := workflows.New(&workflows.Config{FetchLimit: 20}, pg)
+	workflowsRepo := workflows.New(&workflows.Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher())
 	name := "durable-terminal-" + tag
 	created, err := workflowsRepo.CreateWorkflow(
 		ctx, userID, name, `{"image":"alpine:3.24.2"}`,

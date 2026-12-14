@@ -34,6 +34,8 @@ const populated = {
     total_joblogs: 30,
     total_job_execution_duration_ms: 3600000,
     total_logged_jobs: 10,
+    total_terminal_duration_ms: 1200000,
+    total_terminal_logs: 20,
     workflow_kinds: [
         {
             kind: "CONTAINER",
@@ -63,6 +65,8 @@ const empty = {
     total_joblogs: 0,
     total_job_execution_duration_ms: 0,
     total_logged_jobs: 0,
+    total_terminal_duration_ms: 0,
+    total_terminal_logs: 0,
     workflow_kinds: [],
     top_workflows: [],
 }
@@ -218,8 +222,8 @@ it("reports the account totals once the drawer has them", async () => {
     // The four headline totals come straight from the response.
     expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow · lifetime incl. deleted" })
     expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "Completed, failed, or canceled after starting" })
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
-    expect(metric("Execution time")).toEqual({ value: "1h", helper: "All attempts incl. retries" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~2 logs per logged job (final attempt)" })
+    expect(metric("Execution time")).toEqual({ value: "1h", helper: "All attempts incl. retries · 1m 40s avg terminal runtime (final attempt)" })
     // The single workflow kind in the payload is labeled inside its slice
     // and repeated in the legend below the disc.
     expect(Array.from(document.querySelectorAll("textPath")).map((node) => node.textContent)).toContain("Container")
@@ -301,7 +305,7 @@ it("explains an empty account instead of drawing empty charts", async () => {
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
     // With no jobs the workflows card says so instead of a rate.
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
-    expect(screen.getByText("No logs captured")).toBeTruthy()
+    expect(screen.getByText("No logged jobs yet")).toBeTruthy()
     // The section titles stay put so the drawer keeps its shape.
     expect(screen.getByText("Workload mix")).toBeTruthy()
     expect(screen.getByText("Most active workflows")).toBeTruthy()

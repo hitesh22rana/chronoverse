@@ -1,3 +1,5 @@
+import { formatMilliseconds } from "@/lib/utils"
+
 const integerFormatter = new Intl.NumberFormat("en-US")
 
 export function formatInteger(value = 0) {
@@ -6,6 +8,22 @@ export function formatInteger(value = 0) {
 
 export function formatJobsPerWorkflow(totalJobs: number, totalWorkflows: number) {
     return formatApproximateRate(totalJobs, totalWorkflows, "job", "jobs", "workflow")
+}
+
+// Final-attempt duration summed over terminal jobs only, divided by the
+// same terminal population: retry attempts of unfinished jobs never enter
+// either side.
+export function formatAverageTerminalRuntime(totalTerminalDurationMs: number, totalJobs: number) {
+    if (!Number.isFinite(totalTerminalDurationMs) || !Number.isFinite(totalJobs) || totalTerminalDurationMs < 0 || totalJobs <= 0) {
+        return null
+    }
+    return formatMilliseconds(totalTerminalDurationMs / totalJobs)
+}
+
+// Final-attempt lines summed over logged terminal jobs, divided by that
+// same logged population.
+export function formatTerminalLogsPerLoggedJob(totalTerminalLogs: number, totalLoggedJobs: number) {
+    return formatApproximateRate(totalTerminalLogs, totalLoggedJobs, "log", "logs", "logged job")
 }
 
 function formatApproximateRate(

@@ -40,8 +40,10 @@ import {
 
 import { AnalyticsMetricCard } from "@/features/analytics/analytics-metric-card"
 import {
+    formatAverageTerminalRuntime,
     formatInteger,
     formatJobsPerWorkflow,
+    formatTerminalLogsPerLoggedJob,
     formatWorkflowKind,
     withTerminalJobActivity,
 } from "@/features/analytics/analytics-utils"
@@ -87,7 +89,12 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
     const workloadTotal = workloadData.reduce((sum, item) => sum + item.total_jobs, 0)
     const jobsPerWorkflow = formatJobsPerWorkflow(analytics.total_jobs, analytics.total_workflows)
     const workflowsHelper = jobsPerWorkflow ? `${jobsPerWorkflow} · lifetime incl. deleted` : "No terminal jobs recorded"
-    const logsHelper = analytics.total_joblogs === 0 ? "No logs captured" : "All attempts incl. retries"
+    const averageTerminalRuntime = formatAverageTerminalRuntime(analytics.total_terminal_duration_ms, analytics.total_jobs)
+    const executionHelper = averageTerminalRuntime
+        ? `All attempts incl. retries · ${averageTerminalRuntime} avg terminal runtime (final attempt)`
+        : "No terminal jobs yet"
+    const logsPerLoggedJob = formatTerminalLogsPerLoggedJob(analytics.total_terminal_logs, analytics.total_logged_jobs)
+    const logsHelper = logsPerLoggedJob ? `${logsPerLoggedJob} (final attempt)` : "No logged jobs yet"
     const discRef = useRef<HTMLDivElement>(null)
 
     // The disc animates as one piece on arrival; recharts' own sweep stays
@@ -134,7 +141,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                 <AnalyticsMetricCard
                     label="Execution time"
                     value={formatMilliseconds(analytics.total_job_execution_duration_ms)}
-                    helper={analytics.total_job_execution_duration_ms > 0 ? "All attempts incl. retries" : "No execution time recorded"}
+                    helper={executionHelper}
                     icon={Clock3}
                 />
             </div>

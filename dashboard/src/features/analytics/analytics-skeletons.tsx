@@ -17,6 +17,7 @@ const userMetricSkeletons = [
 const workflowMetricSkeletons = [
     { id: "jobs", valueWidth: "w-20" },
     { id: "runtime", valueWidth: "w-24" },
+    { id: "average", valueWidth: "w-16" },
     { id: "logs", valueWidth: "w-20" },
 ] as const
 
@@ -74,10 +75,14 @@ export function UserAnalyticsOverviewSkeleton() {
     )
 }
 
-export function WorkflowAnalyticsCardsSkeleton() {
+export function WorkflowAnalyticsCardsSkeleton({ workflowKind }: { workflowKind?: string } = {}) {
+    // Heartbeat workflows have no captured-logs card to placeholder.
+    const skeletons = workflowMetricSkeletons.filter(
+        ({ id }) => id !== "logs" || workflowKind === "CONTAINER" || workflowKind === undefined,
+    )
     return (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {workflowMetricSkeletons.map(({ id, valueWidth }) => (
+        <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-2", workflowKind === "HEARTBEAT" ? "xl:grid-cols-3" : "xl:grid-cols-4")}>
+            {skeletons.map(({ id, valueWidth }) => (
                 <Card key={id} className="gap-4 py-4">
                     <CardHeader className="grid grid-cols-[1fr_auto] px-4">
                         <Skeleton className="h-5 w-28" />

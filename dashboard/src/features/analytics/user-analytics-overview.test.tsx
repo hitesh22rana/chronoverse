@@ -63,6 +63,8 @@ const analytics: UserAnalytics = {
     total_joblogs: 30,
     total_job_execution_duration_ms: 3660000,
     total_logged_jobs: 10,
+    total_terminal_duration_ms: 1200000,
+    total_terminal_logs: 20,
     workflow_kinds: [
         {
             kind: "CONTAINER",
@@ -71,6 +73,8 @@ const analytics: UserAnalytics = {
             total_joblogs: 20,
             total_job_execution_duration_ms: 2400000,
             total_logged_jobs: 6,
+            total_terminal_duration_ms: 800000,
+            total_terminal_logs: 12,
         },
         {
             kind: "HEARTBEAT",
@@ -79,6 +83,8 @@ const analytics: UserAnalytics = {
             total_joblogs: 10,
             total_job_execution_duration_ms: 1260000,
             total_logged_jobs: 4,
+            total_terminal_duration_ms: 400000,
+            total_terminal_logs: 8,
         },
     ],
     top_workflows: [
@@ -90,6 +96,8 @@ const analytics: UserAnalytics = {
             total_joblogs: 20,
             total_job_execution_duration_ms: 2400000,
             total_logged_jobs: 6,
+            total_terminal_duration_ms: 800000,
+            total_terminal_logs: 12,
         },
         {
             workflow_id: "w2",
@@ -99,6 +107,8 @@ const analytics: UserAnalytics = {
             total_joblogs: 10,
             total_job_execution_duration_ms: 1260000,
             total_logged_jobs: 4,
+            total_terminal_duration_ms: 400000,
+            total_terminal_logs: 8,
         },
     ],
 }
@@ -139,37 +149,50 @@ it("states the account totals and the rates derived from them", () => {
 
     expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow · lifetime incl. deleted" })
     expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "Completed, failed, or canceled after starting" })
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~2 logs per logged job (final attempt)" })
     expect(metric("Execution time")).toEqual({
         value: "1h 1m",
-        helper: "All attempts incl. retries",
+        helper: "All attempts incl. retries · 1m 40s avg terminal runtime (final attempt)",
     })
 })
 
-it("attributes captured logs to all attempts when logs exist but no logged jobs are recorded", () => {
-    renderOverview({ ...analytics, total_logged_jobs: 0 })
+it("shows no logged jobs yet when logs exist but no final attempt captured any", () => {
+    renderOverview({ ...analytics, total_logged_jobs: 0, total_terminal_logs: 0 })
 
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "No logged jobs yet" })
 })
 
-it("attributes mixed terminal and retry activity to all attempts, not terminal jobs", () => {
-    renderOverview({ ...analytics, total_jobs: 2, total_joblogs: 100 })
+it("scopes the derived rates to final attempts amid retry activity", () => {
+    // One completed 1s job (1 final log) beside an unfinished job whose
+    // settled retry contributed 60s and 100 lines to the all-attempts totals.
+    renderOverview({
+        ...analytics,
+        total_jobs: 1,
+        total_joblogs: 101,
+        total_job_execution_duration_ms: 61000,
+        total_logged_jobs: 1,
+        total_terminal_duration_ms: 1000,
+        total_terminal_logs: 1,
+    })
 
-    expect(metric("Captured logs")).toEqual({ value: "100", helper: "All attempts incl. retries" })
-    expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "All attempts incl. retries" })
+    expect(metric("Captured logs")).toEqual({ value: "101", helper: "~1 log per logged job (final attempt)" })
+    expect(metric("Execution time")).toEqual({
+        value: "1m 1s",
+        helper: "All attempts incl. retries · 1s avg terminal runtime (final attempt)",
+    })
 })
 
 it("shows no terminal jobs yet when only retry-attempt duration has settled", () => {
     renderOverview({ ...analytics, total_jobs: 0 })
 
     expect(metric("Terminal jobs")).toEqual({ value: "0", helper: "No terminal jobs yet" })
-    expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "All attempts incl. retries" })
+    expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "No terminal jobs yet" })
 })
 
-it("attributes retry-only logs to all attempts, not terminal jobs", () => {
-    renderOverview({ ...analytics, total_jobs: 0, total_logged_jobs: 0 })
+it("shows no logged jobs yet when only retry-attempt logs have settled", () => {
+    renderOverview({ ...analytics, total_jobs: 0, total_logged_jobs: 0, total_terminal_logs: 0 })
 
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "No logged jobs yet" })
 })
 
 it("labels a workload kind that arrived without a name", () => {
@@ -286,6 +309,8 @@ it("keeps only the ten busiest workflows on the ranking chart", () => {
         total_joblogs: index,
         total_job_execution_duration_ms: index,
         total_logged_jobs: index,
+        total_terminal_duration_ms: index,
+        total_terminal_logs: index,
     }))
     const { container } = renderOverview({ ...analytics, top_workflows: ranked })
 
@@ -313,6 +338,8 @@ it("says so instead of averaging nothing when no job has run", () => {
         total_joblogs: 0,
         total_job_execution_duration_ms: 0,
         total_logged_jobs: 0,
+        total_terminal_duration_ms: 0,
+        total_terminal_logs: 0,
         workflow_kinds: [],
         top_workflows: [],
     })
@@ -320,7 +347,6 @@ it("says so instead of averaging nothing when no job has run", () => {
     expect(screen.getByText("No terminal job activity yet")).toBeTruthy()
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
-    expect(screen.getByText("No logs captured")).toBeTruthy()
-    expect(screen.getByText("No execution time recorded")).toBeTruthy()
-    expect(screen.getByText("0s")).toBeTruthy()
+    expect(screen.getByText("No logged jobs yet")).toBeTruthy()
+    expect(metric("Execution time")).toEqual({ value: "0s", helper: "No terminal jobs yet" })
 })

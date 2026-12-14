@@ -261,6 +261,13 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(jobListUrls()).toHaveLength(0)
 })
 
+it("falls back to terminal jobs when logs exist but no logged jobs are recorded", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration_ms: 125000, total_logged_jobs: 0 }
+    renderPage()
+
+    expect(await screen.findByText("Across 3 terminal jobs")).toBeTruthy()
+})
+
 it("shows the heartbeat variant of the same summary", async () => {
     mocks.workflow = heartbeatWorkflow({ consecutive_job_failures_count: 4 })
     renderPage()

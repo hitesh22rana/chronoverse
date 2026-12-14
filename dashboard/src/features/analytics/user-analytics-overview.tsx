@@ -264,7 +264,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                                                 <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.fill }} />
                                                 <span className="truncate">{item.display_kind}</span>
                                                 <span className="ml-auto font-mono tabular-nums">
-                                                    {formatInteger(item.total_jobs)} · {workloadTotal > 0 ? Math.round((item.total_jobs / workloadTotal) * 100) : 0}%
+                                                    {formatInteger(item.total_jobs)} · {Math.round((item.total_jobs / workloadTotal) * 100)}%
                                                 </span>
                                             </li>
                                         ))}

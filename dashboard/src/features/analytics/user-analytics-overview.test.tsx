@@ -146,6 +146,21 @@ it("states the account totals and the rates derived from them", () => {
     })
 })
 
+it("falls back to terminal jobs when logs exist but no logged jobs are recorded", () => {
+    renderOverview({ ...analytics, total_logged_jobs: 0 })
+
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "Across 12 terminal jobs" })
+})
+
+it("labels a workload kind that arrived without a name", () => {
+    renderOverview({
+        ...analytics,
+        workflow_kinds: [{ ...analytics.workflow_kinds[0], kind: "" }],
+    })
+
+    expect(screen.getAllByText("Unknown kind").length).toBeGreaterThan(0)
+})
+
 it("draws the workload mix with a total in the middle and a kind per slice", () => {
     const { container } = renderOverview(analytics)
 

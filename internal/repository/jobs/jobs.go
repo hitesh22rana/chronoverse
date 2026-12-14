@@ -514,10 +514,11 @@ func (r *Repository) CancelJob(
 			WHERE
 				id = $1
 			RETURNING
-				user_id, workflow_id, attempts, OLD.pending_captured_logs;
+				id, workflow_id, user_id, attempts, OLD.started_at,
+				completed_at, OLD.pending_captured_logs, last_attempt_logs_count;
 		`, postgres.TableJobs)
 		row := tx.QueryRow(ctx, query, jobID, terminalReasonCode)
-		if err = r.settleAttemptLogs(ctx, tx, row, jobID, "cancel job", 0); err != nil {
+		if err = r.settleJobCancellation(ctx, tx, row, jobID, snapshot.PreviousStatus, snapshot.Attempt); err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to cancel job: %v", err)
 		}
 	}

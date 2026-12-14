@@ -225,7 +225,11 @@ func TestIntegrationCancelReplayCommitCancellationPreservesSnapshot(t *testing.T
 	if err != nil || !reflect.DeepEqual(retry, first) {
 		t.Fatalf("retry=%+v error=%v, want %+v", retry, err, first)
 	}
-	assertNoOutboxEffect(t.Context(), t, pg, fixture)
+	// Canceling the running job once emitted no event; it now emits exactly
+	// one terminal analytics event, and the replay above added none.
+	if got := countJobScopedOutboxEvents(t.Context(), t, pg, fixture.JobID, fixture.WorkflowID); got != 1 {
+		t.Fatalf("outbox events naming job %q or workflow %q = %d, want 1 terminal analytics event", fixture.JobID, fixture.WorkflowID, got)
+	}
 }
 
 // Operation and SQL are both required: command reservation and recovery each

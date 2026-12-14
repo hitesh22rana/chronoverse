@@ -58,7 +58,7 @@ const mocks = vi.hoisted(() => {
         toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
         workflow: null as unknown,
         jobsResponse: null as unknown,
-        analytics: { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration: 125 },
+        analytics: { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration_ms: 125000, total_logged_jobs: 3 },
         analyticsError: null as null | string,
         holdDetail: false,
         releaseDetail: null as null | (() => void),
@@ -177,7 +177,7 @@ beforeEach(() => {
     mocks.workflowId = "w1"
     mocks.workflow = containerWorkflow()
     mocks.jobsResponse = jobsPage
-    mocks.analytics = { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration: 125 }
+    mocks.analytics = { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration_ms: 125000, total_logged_jobs: 3 }
     mocks.analyticsError = null
     mocks.holdDetail = false
     mocks.releaseDetail = null
@@ -252,13 +252,44 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(parseFloat(failureBar().style.width)).toBeCloseTo(66.6667, 4)
 
     expect(screen.getByText("Captured logs")).toBeTruthy()
-    // 9 logs over 3 recorded job executions.
-    expect(screen.getByText("~3 logs per job")).toBeTruthy()
+    // 9 logs captured across all attempts (runtime and logs helpers).
+    expect(screen.getAllByText("All attempts incl. retries")).toHaveLength(2)
     expect(screen.getByText("2m 5s")).toBeTruthy()
     expect(screen.getByText(/^Last updated/)).toBeTruthy()
 
     // The details tab never asks for the job list.
     expect(jobListUrls()).toHaveLength(0)
+})
+
+it("attributes captured logs to all attempts when no logged jobs are recorded", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration_ms: 125000, total_logged_jobs: 0 }
+    renderPage()
+
+    expect((await screen.findAllByText("All attempts incl. retries")).length).toBe(2)
+})
+
+it("attributes mixed terminal and retry activity to all attempts, not terminal jobs", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 2, total_joblogs: 100, total_job_execution_duration_ms: 125000, total_logged_jobs: 2 }
+    renderPage()
+
+    expect((await screen.findAllByText("All attempts incl. retries")).length).toBe(2)
+    expect(screen.queryByText("Across 2 terminal jobs")).toBeNull()
+})
+
+it("does not present an average runtime before any terminal job exists", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 125000, total_logged_jobs: 0 }
+    renderPage()
+
+    expect(await screen.findByText("Job executions")).toBeTruthy()
+    expect(screen.queryByText("Average runtime")).toBeNull()
+})
+
+it("attributes retry-only logs to all attempts, not terminal jobs", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 9, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }
+    renderPage()
+
+    // The logs helper attributes the lines to attempts; no terminal job exists yet.
+    expect((await screen.findAllByText("All attempts incl. retries")).length).toBe(1)
 })
 
 it("shows the heartbeat variant of the same summary", async () => {
@@ -342,11 +373,12 @@ it("blocks duplicate analytics retries while a retained-data refetch is pending"
 })
 
 it("explains that a workflow with no recorded executions has no retained logs", async () => {
-    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration: 0 }
+    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }
     renderPage()
 
     expect(await screen.findByText("Job executions")).toBeTruthy()
     expect(screen.getByText("No logs captured")).toBeTruthy()
+    expect(screen.getByText("No execution time recorded")).toBeTruthy()
 })
 
 it("holds the details card back while loading but still offers editing", async () => {

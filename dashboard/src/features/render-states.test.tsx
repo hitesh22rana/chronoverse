@@ -26,7 +26,7 @@ it.each([
     [{ isLoading: true, error: new Error("offline") }, 'data-slot="skeleton"'],
     [{ error: new Error("offline") }, "Analytics unavailable"],
     [{}, "No analytics yet"],
-    [{ analytics: { workflow_id: "w", total_jobs: 2, total_joblogs: 8, total_job_execution_duration: 10 } }, "Job executions"],
+    [{ analytics: { workflow_id: "w", total_jobs: 2, total_joblogs: 8, total_job_execution_duration_ms: 10000, total_logged_jobs: 2 } }, "Job executions"],
 ])("preserves analytics state priority for %j", (state, text) => {
     const html = renderToStaticMarkup(<WorkflowAnalyticsPanel isLoading={false} logRetention={false} workflowKind="CONTAINER" onRetry={() => {}} {...state} />)
     expect(html).toContain(text)

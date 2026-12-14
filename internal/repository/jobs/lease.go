@@ -36,6 +36,7 @@ type terminalJobSnapshot struct {
 	StartedAt           sql.NullTime
 	CompletedAt         time.Time
 	PendingCapturedLogs uint64
+	LastAttemptLogs     uint64
 }
 
 // ClaimJob atomically claims a queued job for execution.
@@ -237,6 +238,7 @@ func claimJobQuery() string {
 					lease_expires_at = (now() AT TIME ZONE 'utc') + ($5::int * interval '1 second'),
 					last_heartbeat_at = now() AT TIME ZONE 'utc',
 					started_at = now() AT TIME ZONE 'utc',
+					last_attempt_logs_count = 0,
 					completed_at = NULL,
 					terminal_reason_code = NULL,
 					failure_kind = NULL,
@@ -862,10 +864,12 @@ func (r *Repository) CancelClaimedJob(ctx context.Context, jobID, leaseToken, te
 			AND lease_token = $2
 			AND status = 'RUNNING'
 		RETURNING
-			user_id, workflow_id, attempts, OLD.pending_captured_logs;
+			id, workflow_id, user_id, attempts, OLD.started_at,
+			completed_at, OLD.pending_captured_logs, last_attempt_logs_count;
 	`, postgres.TableJobs)
 	row := tx.QueryRow(ctx, query, jobID, leaseToken, terminalReasonCode)
-	if logErr := r.settleAttemptLogs(ctx, tx, row, jobID, "cancel claimed job", 0); logErr != nil {
+	// The job started, so cancellation finishes a counted terminal job.
+	if logErr := r.settleTerminalAttempt(ctx, tx, row, "cancel claimed job", 0, false); logErr != nil {
 		return logErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobCancelClaimed, commandID, requestHash); completeErr != nil {
@@ -941,9 +945,9 @@ func (r *Repository) ReleaseJobForRetry(
 		row = tx.QueryRow(ctx, cancelTerminatedReleaseQuery(), jobID, leaseToken, capturedLogs > 0)
 	} else {
 		row = tx.QueryRow(ctx, releaseJobForRetryQuery(), jobID, leaseToken, nextAttemptAtTime,
-			jobsmodel.FailureKindSystem.ToString(), errorCode, truncateJobError(errorMessage))
+			jobsmodel.FailureKindSystem.ToString(), errorCode, truncateJobError(errorMessage), capturedLogs)
 	}
-	if logErr := r.settleAttemptLogs(ctx, tx, row, jobID, "release job for retry", capturedLogs); logErr != nil {
+	if logErr := r.settleReleaseAttempt(ctx, tx, row, jobID, terminated, capturedLogs); logErr != nil {
 		return logErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobReleaseForRetry, commandID, requestHash); completeErr != nil {
@@ -1107,6 +1111,7 @@ func releaseJobForRetryQuery() string {
 		SET
 			status = 'PENDING',
 			pending_captured_logs = 0,
+			last_attempt_logs_count = GREATEST($7, pending_captured_logs),
 			queued_at = NULL,
 			container_id = NULL,
 			runtime_node_id = NULL,
@@ -1128,7 +1133,8 @@ func releaseJobForRetryQuery() string {
 			AND lease_token = $2
 			AND status = 'RUNNING'
 		RETURNING
-			user_id, workflow_id, attempts, OLD.pending_captured_logs;
+			id, workflow_id, user_id, attempts, OLD.started_at,
+			(now() AT TIME ZONE 'utc'), OLD.pending_captured_logs, last_attempt_logs_count;
 	`, postgres.TableJobs)
 }
 
@@ -1179,7 +1185,8 @@ func cancelTerminatedReleaseQuery() string {
 			AND lease_token = $2
 			AND status = 'RUNNING'
 		RETURNING
-			user_id, workflow_id, attempts, OLD.pending_captured_logs;
+			id, workflow_id, user_id, attempts, OLD.started_at,
+			completed_at, OLD.pending_captured_logs, last_attempt_logs_count;
 	`, postgres.TableJobs)
 }
 
@@ -1367,8 +1374,7 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 	errorCode,
 	errorMessage string,
 ) error {
-	data := analyticsmodel.EventTypeJobsData{JobExecutionDuration: job.executionDurationSeconds(), LogsCount: max(capturedLogs, job.PendingCapturedLogs)}
-	if err := insertJobAnalytics(ctx, tx, idempotency.JobCompletedAnalyticsEventKey(job.ID), job.UserID, job.WorkflowID, data); err != nil {
+	if err := insertTerminalJobAnalytics(ctx, tx, job, capturedLogs, false); err != nil {
 		return err
 	}
 
@@ -1390,6 +1396,19 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 	})
 }
 
+// insertTerminalJobAnalytics records the single terminal analytics event for
+// a job: completion, failure, or cancellation after it started running.
+// creditLoggedJob marks a between-attempts cancellation whose final released
+// attempt captured logs that were settled earlier without logged-job credit.
+func insertTerminalJobAnalytics(ctx context.Context, tx pgx.Tx, job *terminalJobSnapshot, capturedLogs uint64, creditLoggedJob bool) error {
+	data := analyticsmodel.EventTypeJobsData{
+		JobExecutionDurationMs: job.executionDurationMs(),
+		LogsCount:              max(capturedLogs, job.PendingCapturedLogs),
+		CountLoggedJob:         creditLoggedJob,
+	}
+	return insertJobAnalytics(ctx, tx, idempotency.JobCompletedAnalyticsEventKey(job.ID), job.UserID, job.WorkflowID, data)
+}
+
 func insertJobAnalytics(ctx context.Context, tx pgx.Tx, key, userID, workflowID string, data analyticsmodel.EventTypeJobsData) error {
 	return outbox.InsertTx(ctx, tx, &outbox.Event{
 		Topic: kafka.TopicAnalytics, KafkaKey: workflowID, EventKey: key,
@@ -1405,37 +1424,100 @@ type attemptAnalytics struct {
 	Number     int32
 }
 
-// Both sources describe the same stream. Keep the larger observation if the
-// cleanup replay and the direct report saw different prefixes.
-func (r *Repository) settleAttemptLogs(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID, operation string, capturedLogs uint64) error {
+// scanJobSettlement scans the shared settlement RETURNING shape: job,
+// workflow, user, attempts, started_at, ended_at, pending captured logs,
+// last released attempt's settled logs.
+func scanJobSettlement(row pgx.Row) (*terminalJobSnapshot, attemptAnalytics, error) {
+	snapshot := &terminalJobSnapshot{}
 	var attempt attemptAnalytics
-	var pending uint64
-	err := row.Scan(&attempt.UserID, &attempt.WorkflowID, &attempt.Number, &pending)
+	if err := row.Scan(
+		&snapshot.ID, &snapshot.WorkflowID, &snapshot.UserID, &attempt.Number, &snapshot.StartedAt,
+		&snapshot.CompletedAt, &snapshot.PendingCapturedLogs, &snapshot.LastAttemptLogs,
+	); err != nil {
+		return nil, attemptAnalytics{}, err
+	}
+	attempt.UserID = snapshot.UserID
+	attempt.WorkflowID = snapshot.WorkflowID
+	return snapshot, attempt, nil
+}
+
+// settleTerminalAttempt records the terminal analytics event for a job that
+// started and then finished without completing or failing (cancellation).
+func (r *Repository) settleTerminalAttempt(ctx context.Context, tx pgx.Tx, row pgx.Row, operation string, capturedLogs uint64, creditLastAttemptLogs bool) error {
+	snapshot, _, err := scanJobSettlement(row)
 	if r.pg.IsNoRows(err) {
 		return status.Errorf(grpccodes.FailedPrecondition, "%s: job lease not held", operation)
 	}
 	if err != nil {
 		return r.mapJobLeaseWriteError(err, operation)
 	}
-	return attempt.insertLogs(ctx, tx, jobID, max(capturedLogs, pending))
+	return insertTerminalJobAnalytics(ctx, tx, snapshot, capturedLogs, creditLastAttemptLogs && snapshot.LastAttemptLogs > 0)
+}
+
+// settleReleaseAttempt settles a retry release: a terminated workflow turns
+// the release into a terminal cancellation, otherwise the finished attempt
+// settles logs-only and the job stays countable by its later terminal event.
+func (r *Repository) settleReleaseAttempt(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID string, terminated bool, capturedLogs uint64) error {
+	if terminated {
+		return r.settleTerminalAttempt(ctx, tx, row, "release job for retry", capturedLogs, false)
+	}
+	return r.settleAttemptLogs(ctx, tx, row, jobID, "release job for retry", capturedLogs)
+}
+
+// settleJobCancellation settles analytics for a canceled job: one that
+// started finishes as a counted terminal job, whether it is canceled while
+// running or between attempts (PENDING/QUEUED after a retry release, where
+// attempts > 0 but started_at was cleared, so the terminal event settles no
+// duration twice — the released attempt already settled it logs-only). One
+// canceled before starting settles logs-only (its pending count, if any).
+func (r *Repository) settleJobCancellation(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID, previousStatus string, attempts int32) error {
+	if previousStatus == jobsmodel.JobStatusRunning.ToString() {
+		return r.settleTerminalAttempt(ctx, tx, row, "cancel job", 0, false)
+	}
+	if attempts > 0 {
+		// Between attempts: the final released attempt's logs already settled
+		// without credit, so credit them on this terminal event (no recount).
+		return r.settleTerminalAttempt(ctx, tx, row, "cancel job", 0, true)
+	}
+	return r.settleAttemptLogs(ctx, tx, row, jobID, "cancel job", 0)
+}
+
+// Both sources describe the same stream. Keep the larger observation if the
+// cleanup replay and the direct report saw different prefixes.
+func (r *Repository) settleAttemptLogs(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID, operation string, capturedLogs uint64) error {
+	snapshot, attempt, err := scanJobSettlement(row)
+	if r.pg.IsNoRows(err) {
+		return status.Errorf(grpccodes.FailedPrecondition, "%s: job lease not held", operation)
+	}
+	if err != nil {
+		return r.mapJobLeaseWriteError(err, operation)
+	}
+	return attempt.insertLogs(ctx, tx, jobID, max(capturedLogs, snapshot.PendingCapturedLogs), snapshot.executionDurationMs(), false)
 }
 
 // A retry may never reach a terminal job event. Use one key per attempt
-// across release and cancellation without incrementing jobs_count.
-func (a attemptAnalytics) insertLogs(ctx context.Context, tx pgx.Tx, jobID string, count uint64) error {
-	if count == 0 {
+// across release and cancellation without incrementing jobs_count; logs and
+// the attempt duration still accumulate so execution time covers all attempts.
+func (a attemptAnalytics) insertLogs(ctx context.Context, tx pgx.Tx, jobID string, count, durationMs uint64, creditLoggedJob bool) error {
+	if count == 0 && durationMs == 0 {
 		return nil
 	}
 	key := idempotency.JobAttemptLogsEventKey(jobID, a.Number)
-	return insertJobAnalytics(ctx, tx, key, a.UserID, a.WorkflowID, analyticsmodel.EventTypeJobsData{LogsCount: count, LogsOnly: true})
+	data := analyticsmodel.EventTypeJobsData{
+		LogsCount: count, LogsOnly: true, CountLoggedJob: creditLoggedJob, JobExecutionDurationMs: durationMs,
+	}
+	return insertJobAnalytics(ctx, tx, key, a.UserID, a.WorkflowID, data)
 }
 
-func (j *terminalJobSnapshot) executionDurationSeconds() uint64 {
-	if j == nil || !j.StartedAt.Valid || j.CompletedAt.Before(j.StartedAt.Time) {
+func (j *terminalJobSnapshot) executionDurationMs() uint64 {
+	if j == nil || !j.StartedAt.Valid {
 		return 0
 	}
-
-	return uint64(j.CompletedAt.Sub(j.StartedAt.Time).Seconds())
+	milliseconds := j.CompletedAt.Sub(j.StartedAt.Time).Milliseconds()
+	if milliseconds < 0 {
+		return 0
+	}
+	return uint64(milliseconds)
 }
 
 func (r *Repository) mapJobLeaseReadError(err error, operation string) error {

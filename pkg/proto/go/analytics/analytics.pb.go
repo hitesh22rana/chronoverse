@@ -68,14 +68,15 @@ func (x *GetUserAnalyticsRequest) GetUserId() string {
 
 // WorkflowKindAnalytics groups durable activity by workflow kind.
 type WorkflowKindAnalytics struct {
-	state                     protoimpl.MessageState `protogen:"open.v1"`
-	Kind                      string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                 // Workflow kind, for example CONTAINER or HEARTBEAT
-	TotalWorkflows            uint32                 `protobuf:"varint,2,opt,name=total_workflows,json=totalWorkflows,proto3" json:"total_workflows,omitempty"`                                      // Number of workflows of this kind
-	TotalJobs                 uint64                 `protobuf:"varint,3,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                     // Total terminal jobs recorded for this kind
-	TotalJoblogs              uint64                 `protobuf:"varint,4,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                            // Lines captured on retention-enabled attempts, including retries and publication failures.
-	TotalJobExecutionDuration uint64                 `protobuf:"varint,5,opt,name=total_job_execution_duration,json=totalJobExecutionDuration,proto3" json:"total_job_execution_duration,omitempty"` // Total execution duration in seconds for this kind
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	Kind                        string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                         // Workflow kind, for example CONTAINER or HEARTBEAT
+	TotalWorkflows              uint32                 `protobuf:"varint,2,opt,name=total_workflows,json=totalWorkflows,proto3" json:"total_workflows,omitempty"`                                              // Number of workflows of this kind ever created, including deleted
+	TotalJobs                   uint64                 `protobuf:"varint,3,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                             // Terminal jobs (completed, failed, or canceled after starting) for this kind
+	TotalJoblogs                uint64                 `protobuf:"varint,4,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                                    // Lines captured on retention-enabled attempts, including retries and publication failures.
+	TotalJobExecutionDurationMs uint64                 `protobuf:"varint,5,opt,name=total_job_execution_duration_ms,json=totalJobExecutionDurationMs,proto3" json:"total_job_execution_duration_ms,omitempty"` // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
+	TotalLoggedJobs             uint64                 `protobuf:"varint,6,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *WorkflowKindAnalytics) Reset() {
@@ -136,24 +137,32 @@ func (x *WorkflowKindAnalytics) GetTotalJoblogs() uint64 {
 	return 0
 }
 
-func (x *WorkflowKindAnalytics) GetTotalJobExecutionDuration() uint64 {
+func (x *WorkflowKindAnalytics) GetTotalJobExecutionDurationMs() uint64 {
 	if x != nil {
-		return x.TotalJobExecutionDuration
+		return x.TotalJobExecutionDurationMs
+	}
+	return 0
+}
+
+func (x *WorkflowKindAnalytics) GetTotalLoggedJobs() uint64 {
+	if x != nil {
+		return x.TotalLoggedJobs
 	}
 	return 0
 }
 
 // WorkflowAnalyticsSummary contains the durable activity for one workflow.
 type WorkflowAnalyticsSummary struct {
-	state                     protoimpl.MessageState `protogen:"open.v1"`
-	WorkflowId                string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`                                                   // ID of the workflow
-	WorkflowName              string                 `protobuf:"bytes,2,opt,name=workflow_name,json=workflowName,proto3" json:"workflow_name,omitempty"`                                             // Current workflow name, or a deleted-workflow label
-	Kind                      string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                 // Workflow kind
-	TotalJobs                 uint64                 `protobuf:"varint,4,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                     // Total terminal jobs recorded for the workflow
-	TotalJoblogs              uint64                 `protobuf:"varint,5,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                            // Lines captured on retention-enabled attempts, including retries and publication failures.
-	TotalJobExecutionDuration uint64                 `protobuf:"varint,6,opt,name=total_job_execution_duration,json=totalJobExecutionDuration,proto3" json:"total_job_execution_duration,omitempty"` // Total execution duration in seconds for the workflow
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId                  string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`                                                           // ID of the workflow
+	WorkflowName                string                 `protobuf:"bytes,2,opt,name=workflow_name,json=workflowName,proto3" json:"workflow_name,omitempty"`                                                     // Current workflow name, or a deleted-workflow label
+	Kind                        string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                         // Workflow kind
+	TotalJobs                   uint64                 `protobuf:"varint,4,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                             // Terminal jobs (completed, failed, or canceled after starting) for the workflow
+	TotalJoblogs                uint64                 `protobuf:"varint,5,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                                    // Lines captured on retention-enabled attempts, including retries and publication failures.
+	TotalJobExecutionDurationMs uint64                 `protobuf:"varint,6,opt,name=total_job_execution_duration_ms,json=totalJobExecutionDurationMs,proto3" json:"total_job_execution_duration_ms,omitempty"` // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
+	TotalLoggedJobs             uint64                 `protobuf:"varint,7,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *WorkflowAnalyticsSummary) Reset() {
@@ -221,24 +230,32 @@ func (x *WorkflowAnalyticsSummary) GetTotalJoblogs() uint64 {
 	return 0
 }
 
-func (x *WorkflowAnalyticsSummary) GetTotalJobExecutionDuration() uint64 {
+func (x *WorkflowAnalyticsSummary) GetTotalJobExecutionDurationMs() uint64 {
 	if x != nil {
-		return x.TotalJobExecutionDuration
+		return x.TotalJobExecutionDurationMs
+	}
+	return 0
+}
+
+func (x *WorkflowAnalyticsSummary) GetTotalLoggedJobs() uint64 {
+	if x != nil {
+		return x.TotalLoggedJobs
 	}
 	return 0
 }
 
 // GetUserAnalyticsResponse contains the activity details of a user.
 type GetUserAnalyticsResponse struct {
-	state                     protoimpl.MessageState      `protogen:"open.v1"`
-	TotalWorkflows            uint32                      `protobuf:"varint,1,opt,name=total_workflows,json=totalWorkflows,proto3" json:"total_workflows,omitempty"`                                      // Total workflows ever created by the user (including active, terminated and deleted)
-	TotalJobs                 uint64                      `protobuf:"varint,2,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                     // Total jobs ever created by the user's workflows (including active, terminated and deleted)
-	TotalJoblogs              uint64                      `protobuf:"varint,3,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                            // Lines captured on retention-enabled attempts, including retries and publication failures.
-	TotalJobExecutionDuration uint64                      `protobuf:"varint,4,opt,name=total_job_execution_duration,json=totalJobExecutionDuration,proto3" json:"total_job_execution_duration,omitempty"` // Sum of job execution durations for all jobs
-	WorkflowKinds             []*WorkflowKindAnalytics    `protobuf:"bytes,5,rep,name=workflow_kinds,json=workflowKinds,proto3" json:"workflow_kinds,omitempty"`                                          // Activity grouped by workflow kind
-	TopWorkflows              []*WorkflowAnalyticsSummary `protobuf:"bytes,6,rep,name=top_workflows,json=topWorkflows,proto3" json:"top_workflows,omitempty"`                                             // Most active workflows ranked by terminal jobs
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                       protoimpl.MessageState      `protogen:"open.v1"`
+	TotalWorkflows              uint32                      `protobuf:"varint,1,opt,name=total_workflows,json=totalWorkflows,proto3" json:"total_workflows,omitempty"`                                              // Workflows ever created by the user, including deleted
+	TotalJobs                   uint64                      `protobuf:"varint,2,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                             // Terminal jobs (completed, failed, or canceled after starting) across the user's workflows, including deleted workflows
+	TotalJoblogs                uint64                      `protobuf:"varint,3,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                                    // Lines captured on retention-enabled attempts, including retries and publication failures.
+	TotalJobExecutionDurationMs uint64                      `protobuf:"varint,4,opt,name=total_job_execution_duration_ms,json=totalJobExecutionDurationMs,proto3" json:"total_job_execution_duration_ms,omitempty"` // Sum of execution durations across all attempts in milliseconds, including retries. Jobs canceled after starting contribute their attempt duration.
+	WorkflowKinds               []*WorkflowKindAnalytics    `protobuf:"bytes,5,rep,name=workflow_kinds,json=workflowKinds,proto3" json:"workflow_kinds,omitempty"`                                                  // Activity grouped by workflow kind
+	TopWorkflows                []*WorkflowAnalyticsSummary `protobuf:"bytes,6,rep,name=top_workflows,json=topWorkflows,proto3" json:"top_workflows,omitempty"`                                                     // Most active workflows ranked by terminal jobs
+	TotalLoggedJobs             uint64                      `protobuf:"varint,7,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *GetUserAnalyticsResponse) Reset() {
@@ -292,9 +309,9 @@ func (x *GetUserAnalyticsResponse) GetTotalJoblogs() uint64 {
 	return 0
 }
 
-func (x *GetUserAnalyticsResponse) GetTotalJobExecutionDuration() uint64 {
+func (x *GetUserAnalyticsResponse) GetTotalJobExecutionDurationMs() uint64 {
 	if x != nil {
-		return x.TotalJobExecutionDuration
+		return x.TotalJobExecutionDurationMs
 	}
 	return 0
 }
@@ -311,6 +328,13 @@ func (x *GetUserAnalyticsResponse) GetTopWorkflows() []*WorkflowAnalyticsSummary
 		return x.TopWorkflows
 	}
 	return nil
+}
+
+func (x *GetUserAnalyticsResponse) GetTotalLoggedJobs() uint64 {
+	if x != nil {
+		return x.TotalLoggedJobs
+	}
+	return 0
 }
 
 // GetWorkflowAnalyticsRequest contains the ID of the workflow whose activity is to be retrieved.
@@ -368,13 +392,14 @@ func (x *GetWorkflowAnalyticsRequest) GetWorkflowId() string {
 
 // GetWorkflowAnalyticsResponse contains the activity details of a workflow.
 type GetWorkflowAnalyticsResponse struct {
-	state                     protoimpl.MessageState `protogen:"open.v1"`
-	WorkflowId                string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`                                                   // ID of the workflow
-	TotalJobExecutionDuration uint64                 `protobuf:"varint,2,opt,name=total_job_execution_duration,json=totalJobExecutionDuration,proto3" json:"total_job_execution_duration,omitempty"` // Total job execution duration in seconds
-	TotalJobs                 uint32                 `protobuf:"varint,3,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                     // Total jobs ever created by the workflow
-	TotalJoblogs              uint64                 `protobuf:"varint,4,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                            // Lines captured on retention-enabled attempts, including retries and publication failures.
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId                  string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`                                                           // ID of the workflow
+	TotalJobExecutionDurationMs uint64                 `protobuf:"varint,2,opt,name=total_job_execution_duration_ms,json=totalJobExecutionDurationMs,proto3" json:"total_job_execution_duration_ms,omitempty"` // Sum of execution durations across all attempts in milliseconds, including retries
+	TotalJobs                   uint64                 `protobuf:"varint,3,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                             // Terminal jobs (completed, failed, or canceled after starting) for the workflow
+	TotalJoblogs                uint64                 `protobuf:"varint,4,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                                    // Lines captured on retention-enabled attempts, including retries and publication failures.
+	TotalLoggedJobs             uint64                 `protobuf:"varint,5,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *GetWorkflowAnalyticsResponse) Reset() {
@@ -414,14 +439,14 @@ func (x *GetWorkflowAnalyticsResponse) GetWorkflowId() string {
 	return ""
 }
 
-func (x *GetWorkflowAnalyticsResponse) GetTotalJobExecutionDuration() uint64 {
+func (x *GetWorkflowAnalyticsResponse) GetTotalJobExecutionDurationMs() uint64 {
 	if x != nil {
-		return x.TotalJobExecutionDuration
+		return x.TotalJobExecutionDurationMs
 	}
 	return 0
 }
 
-func (x *GetWorkflowAnalyticsResponse) GetTotalJobs() uint32 {
+func (x *GetWorkflowAnalyticsResponse) GetTotalJobs() uint64 {
 	if x != nil {
 		return x.TotalJobs
 	}
@@ -435,20 +460,28 @@ func (x *GetWorkflowAnalyticsResponse) GetTotalJoblogs() uint64 {
 	return 0
 }
 
+func (x *GetWorkflowAnalyticsResponse) GetTotalLoggedJobs() uint64 {
+	if x != nil {
+		return x.TotalLoggedJobs
+	}
+	return 0
+}
+
 var File_analytics_analytics_proto protoreflect.FileDescriptor
 
 const file_analytics_analytics_proto_rawDesc = "" +
 	"\n" +
 	"\x19analytics/analytics.proto\x12\tanalytics\"2\n" +
 	"\x17GetUserAnalyticsRequest\x12\x17\n" +
-	"\auser_id\x18\x01 \x01(\tR\x06userId\"\xd9\x01\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\"\x8a\x02\n" +
 	"\x15WorkflowKindAnalytics\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12'\n" +
 	"\x0ftotal_workflows\x18\x02 \x01(\rR\x0etotalWorkflows\x12\x1d\n" +
 	"\n" +
 	"total_jobs\x18\x03 \x01(\x04R\ttotalJobs\x12#\n" +
-	"\rtotal_joblogs\x18\x04 \x01(\x04R\ftotalJoblogs\x12?\n" +
-	"\x1ctotal_job_execution_duration\x18\x05 \x01(\x04R\x19totalJobExecutionDuration\"\xf9\x01\n" +
+	"\rtotal_joblogs\x18\x04 \x01(\x04R\ftotalJoblogs\x12D\n" +
+	"\x1ftotal_job_execution_duration_ms\x18\x05 \x01(\x04R\x1btotalJobExecutionDurationMs\x12*\n" +
+	"\x11total_logged_jobs\x18\x06 \x01(\x04R\x0ftotalLoggedJobs\"\xaa\x02\n" +
 	"\x18WorkflowAnalyticsSummary\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12#\n" +
@@ -456,27 +489,30 @@ const file_analytics_analytics_proto_rawDesc = "" +
 	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +
 	"total_jobs\x18\x04 \x01(\x04R\ttotalJobs\x12#\n" +
-	"\rtotal_joblogs\x18\x05 \x01(\x04R\ftotalJoblogs\x12?\n" +
-	"\x1ctotal_job_execution_duration\x18\x06 \x01(\x04R\x19totalJobExecutionDuration\"\xdb\x02\n" +
+	"\rtotal_joblogs\x18\x05 \x01(\x04R\ftotalJoblogs\x12D\n" +
+	"\x1ftotal_job_execution_duration_ms\x18\x06 \x01(\x04R\x1btotalJobExecutionDurationMs\x12*\n" +
+	"\x11total_logged_jobs\x18\a \x01(\x04R\x0ftotalLoggedJobs\"\x8c\x03\n" +
 	"\x18GetUserAnalyticsResponse\x12'\n" +
 	"\x0ftotal_workflows\x18\x01 \x01(\rR\x0etotalWorkflows\x12\x1d\n" +
 	"\n" +
 	"total_jobs\x18\x02 \x01(\x04R\ttotalJobs\x12#\n" +
-	"\rtotal_joblogs\x18\x03 \x01(\x04R\ftotalJoblogs\x12?\n" +
-	"\x1ctotal_job_execution_duration\x18\x04 \x01(\x04R\x19totalJobExecutionDuration\x12G\n" +
+	"\rtotal_joblogs\x18\x03 \x01(\x04R\ftotalJoblogs\x12D\n" +
+	"\x1ftotal_job_execution_duration_ms\x18\x04 \x01(\x04R\x1btotalJobExecutionDurationMs\x12G\n" +
 	"\x0eworkflow_kinds\x18\x05 \x03(\v2 .analytics.WorkflowKindAnalyticsR\rworkflowKinds\x12H\n" +
-	"\rtop_workflows\x18\x06 \x03(\v2#.analytics.WorkflowAnalyticsSummaryR\ftopWorkflows\"W\n" +
+	"\rtop_workflows\x18\x06 \x03(\v2#.analytics.WorkflowAnalyticsSummaryR\ftopWorkflows\x12*\n" +
+	"\x11total_logged_jobs\x18\a \x01(\x04R\x0ftotalLoggedJobs\"W\n" +
 	"\x1bGetWorkflowAnalyticsRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
 	"\vworkflow_id\x18\x02 \x01(\tR\n" +
-	"workflowId\"\xc4\x01\n" +
+	"workflowId\"\xf5\x01\n" +
 	"\x1cGetWorkflowAnalyticsResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
-	"workflowId\x12?\n" +
-	"\x1ctotal_job_execution_duration\x18\x02 \x01(\x04R\x19totalJobExecutionDuration\x12\x1d\n" +
+	"workflowId\x12D\n" +
+	"\x1ftotal_job_execution_duration_ms\x18\x02 \x01(\x04R\x1btotalJobExecutionDurationMs\x12\x1d\n" +
 	"\n" +
-	"total_jobs\x18\x03 \x01(\rR\ttotalJobs\x12#\n" +
-	"\rtotal_joblogs\x18\x04 \x01(\x04R\ftotalJoblogs2\xdc\x01\n" +
+	"total_jobs\x18\x03 \x01(\x04R\ttotalJobs\x12#\n" +
+	"\rtotal_joblogs\x18\x04 \x01(\x04R\ftotalJoblogs\x12*\n" +
+	"\x11total_logged_jobs\x18\x05 \x01(\x04R\x0ftotalLoggedJobs2\xdc\x01\n" +
 	"\x10AnalyticsService\x12]\n" +
 	"\x10GetUserAnalytics\x12\".analytics.GetUserAnalyticsRequest\x1a#.analytics.GetUserAnalyticsResponse\"\x00\x12i\n" +
 	"\x14GetWorkflowAnalytics\x12&.analytics.GetWorkflowAnalyticsRequest\x1a'.analytics.GetWorkflowAnalyticsResponse\"\x00BFZDgithub.com/hitesh22rana/chronoverse/pkg/proto/go/analytics;analyticsb\x06proto3"

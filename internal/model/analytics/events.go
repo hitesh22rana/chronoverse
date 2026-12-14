@@ -24,9 +24,10 @@ type EventTypeWorkflowsData struct {
 
 // EventTypeJobsData represents the data structure for jobs analytics events.
 type EventTypeJobsData struct {
-	LogsCount            uint64 `json:"logs_count"`
-	LogsOnly             bool   `json:"logs_only,omitempty"`    // Retry and cancellation do not finish a counted job.
-	JobExecutionDuration uint64 `json:"job_execution_duration"` // Job execution duration in seconds
+	LogsCount              uint64 `json:"logs_count"`
+	LogsOnly               bool   `json:"logs_only,omitempty"`        // Retry attempts do not finish a counted job; their logs and duration still accumulate.
+	CountLoggedJob         bool   `json:"count_logged_job,omitempty"` // Lines settled on an earlier event (cleanup recovery or final released attempt) credit this job as logged.
+	JobExecutionDurationMs uint64 `json:"job_execution_duration_ms"`  // Attempt execution duration in milliseconds
 }
 
 // Envelope carries a typed payload until the outbox serializes the entire event.

@@ -100,12 +100,29 @@ func TestIntegrationCleanupPreservesCapturedLogs(t *testing.T) {
 					}
 				}
 			}
+			if outcome == "cancel before cleanup" {
+				// Cancellation settled the terminal event before the cleanup
+				// receipt recovered the lines: two events, logs only on the
+				// attempt event, which credits the job as logged.
+				var terminal, attempt analyticsmodel.Envelope[analyticsmodel.EventTypeJobsData]
+				require.NoError(t, pg.QueryRow(ctx, "SELECT payload FROM outbox_events WHERE event_key = $1", terminalKey).Scan(&terminal))
+				require.NoError(t, pg.QueryRow(ctx, "SELECT payload FROM outbox_events WHERE event_key = $1", attemptKey).Scan(&attempt))
+				require.Equal(t, terminalKey, terminal.EventKey)
+				require.False(t, terminal.Data.LogsOnly)
+				require.Zero(t, terminal.Data.LogsCount)
+				require.Equal(t, attemptKey, attempt.EventKey)
+				require.True(t, attempt.Data.LogsOnly)
+				require.True(t, attempt.Data.CountLoggedJob)
+				require.Equal(t, uint64(2), attempt.Data.LogsCount)
+				return
+			}
 			var event analyticsmodel.Envelope[analyticsmodel.EventTypeJobsData]
 			var count int
 			require.NoError(t, pg.QueryRow(ctx, "SELECT payload, count(*) OVER ()"+events, attemptKey, terminalKey).Scan(&event, &count))
 			require.Equal(t, 1, count)
 			require.Equal(t, uint64(2), event.Data.LogsCount)
-			require.Equal(t, outcome != "recover failure", event.Data.LogsOnly)
+			require.Equal(t, outcome == "recover retry", event.Data.LogsOnly)
+			require.False(t, event.Data.CountLoggedJob)
 			if event.Data.LogsOnly {
 				require.Equal(t, attemptKey, event.EventKey)
 			} else {
@@ -152,6 +169,7 @@ func TestIntegrationExecutorReportsLogsAfterEmptyReceipt(t *testing.T) {
 			var event analyticsmodel.Envelope[analyticsmodel.EventTypeJobsData]
 			require.NoError(t, pg.QueryRow(ctx, "SELECT payload FROM outbox_events WHERE event_key = $1", key).Scan(&event))
 			require.True(t, event.Data.LogsOnly)
+			require.True(t, event.Data.CountLoggedJob, "logs recovered after cancellation credit the started job as logged")
 			require.Equal(t, uint64(2), event.Data.LogsCount)
 		})
 	}

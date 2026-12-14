@@ -1,8 +1,9 @@
 export type WorkflowAnalytics = {
     workflow_id: string
-    total_job_execution_duration: number
+    total_job_execution_duration_ms: number
     total_jobs: number
     total_joblogs: number
+    total_logged_jobs: number
 }
 
 export type WorkflowKindAnalytics = {
@@ -10,7 +11,8 @@ export type WorkflowKindAnalytics = {
     total_workflows: number
     total_jobs: number
     total_joblogs: number
-    total_job_execution_duration: number
+    total_job_execution_duration_ms: number
+    total_logged_jobs: number
 }
 
 export type WorkflowAnalyticsSummary = {
@@ -19,14 +21,16 @@ export type WorkflowAnalyticsSummary = {
     kind: string
     total_jobs: number
     total_joblogs: number
-    total_job_execution_duration: number
+    total_job_execution_duration_ms: number
+    total_logged_jobs: number
 }
 
 export type UserAnalytics = {
     total_workflows: number
     total_jobs: number
     total_joblogs: number
-    total_job_execution_duration: number
+    total_job_execution_duration_ms: number
+    total_logged_jobs: number
     workflow_kinds: WorkflowKindAnalytics[]
     top_workflows: WorkflowAnalyticsSummary[]
 }

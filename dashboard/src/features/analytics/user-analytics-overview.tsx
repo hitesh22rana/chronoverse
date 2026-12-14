@@ -40,16 +40,14 @@ import {
 
 import { AnalyticsMetricCard } from "@/features/analytics/analytics-metric-card"
 import {
-    divide,
     formatInteger,
     formatJobsPerWorkflow,
-    formatLogsPerJob,
     formatWorkflowKind,
     withTerminalJobActivity,
 } from "@/features/analytics/analytics-utils"
 
 import type { UserAnalytics } from "@/features/analytics/types"
-import { formatSeconds } from "@/lib/utils"
+import { formatMilliseconds } from "@/lib/utils"
 import { prefersReducedMotion } from "@/lib/motion"
 
 gsap.registerPlugin(useGSAP)
@@ -80,7 +78,7 @@ type UserAnalyticsOverviewProps = {
 export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps) {
     const workloadData = withTerminalJobActivity(analytics.workflow_kinds).map((item) => ({
         ...item,
-        display_kind: formatWorkflowKind(item.kind),
+        display_kind: formatWorkflowKind(item.kind) || "Unknown kind",
         fill: kindBarStyle(item.kind).fill,
     }))
     const topWorkflows = withTerminalJobActivity(analytics.top_workflows)
@@ -88,8 +86,8 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
     const maxTopJobs = topWorkflows.reduce((max, item) => Math.max(max, item.total_jobs), 0)
     const workloadTotal = workloadData.reduce((sum, item) => sum + item.total_jobs, 0)
     const jobsPerWorkflow = formatJobsPerWorkflow(analytics.total_jobs, analytics.total_workflows)
-    const secondsPerJob = divide(analytics.total_job_execution_duration, analytics.total_jobs)
-    const logsPerJob = formatLogsPerJob(analytics.total_joblogs, analytics.total_jobs)
+    const workflowsHelper = jobsPerWorkflow ? `${jobsPerWorkflow} · lifetime incl. deleted` : "No terminal jobs recorded"
+    const logsHelper = analytics.total_joblogs === 0 ? "No logs captured" : "All attempts incl. retries"
     const discRef = useRef<HTMLDivElement>(null)
 
     // The disc animates as one piece on arrival; recharts' own sweep stays
@@ -118,25 +116,25 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                 <AnalyticsMetricCard
                     label="Workflows"
                     value={formatInteger(analytics.total_workflows)}
-                    helper={jobsPerWorkflow ?? "No terminal jobs recorded"}
+                    helper={workflowsHelper}
                     icon={Workflow}
                 />
                 <AnalyticsMetricCard
                     label="Terminal jobs"
                     value={formatInteger(analytics.total_jobs)}
-                    helper={`${formatSeconds(Math.round(secondsPerJob))} average runtime`}
+                    helper={analytics.total_jobs > 0 ? "Completed, failed, or canceled after starting" : "No terminal jobs yet"}
                     icon={Activity}
                 />
                 <AnalyticsMetricCard
                     label="Captured logs"
                     value={formatInteger(analytics.total_joblogs)}
-                    helper={logsPerJob ?? "No logs captured"}
+                    helper={logsHelper}
                     icon={ScrollText}
                 />
                 <AnalyticsMetricCard
                     label="Execution time"
-                    value={formatSeconds(analytics.total_job_execution_duration)}
-                    helper={`Across ${formatInteger(analytics.total_jobs)} terminal jobs`}
+                    value={formatMilliseconds(analytics.total_job_execution_duration_ms)}
+                    helper={analytics.total_job_execution_duration_ms > 0 ? "All attempts incl. retries" : "No execution time recorded"}
                     icon={Clock3}
                 />
             </div>
@@ -256,6 +254,17 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                                         </PieChart>
                                     </ChartContainer>
                                     </div>
+                                    <ul className="mx-auto flex w-full max-w-56 flex-col gap-1 pt-4" aria-label="Terminal jobs by workflow kind">
+                                        {workloadData.map((item) => (
+                                            <li key={item.kind} className="flex items-center gap-2 text-xs">
+                                                <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.fill }} />
+                                                <span className="truncate">{item.display_kind}</span>
+                                                <span className="ml-auto font-mono tabular-nums">
+                                                    {formatInteger(item.total_jobs)} · {Math.round((item.total_jobs / workloadTotal) * 100)}%
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
                                 </>
                             ) : (
                                 <Empty className="min-h-64 border-0 p-4 md:p-6">

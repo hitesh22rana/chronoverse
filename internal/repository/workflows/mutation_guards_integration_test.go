@@ -4,6 +4,7 @@ package workflows
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	analyticsmodel "github.com/hitesh22rana/chronoverse/internal/model/analytics"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
@@ -242,10 +244,17 @@ func lockJobsTableRead(*workflowFixture) interruptionLock {
 	return lockWholeTable(postgres.TableJobs, "%SELECT id%FROM "+postgres.TableJobs+"%")
 }
 
-// lockWorkflowDelete stops a deletion at the delete itself, after both guards
-// have passed and the command is committed to removing the row.
+// lockWorkflowDelete stops a deletion while its locking guard read waits on
+// the workflow row, before either guard has passed.
 func lockWorkflowDelete(fixture *workflowFixture) interruptionLock {
-	return lockWorkflowRow(fixture.WorkflowID, "%DELETE FROM "+postgres.TableWorkflows+"%")
+	return lockWorkflowRow(fixture.WorkflowID, "%SELECT id::text, user_id::text, terminated_at%")
+}
+
+// lockDeleteStatement stops a deletion at its settlement/delete statement
+// itself, after both guards have passed: the statement's outbox insert waits
+// on the outbox table, so it has committed to removing the row.
+func lockDeleteStatement(*workflowFixture) interruptionLock {
+	return lockWholeTable(postgres.TableOutboxEvents, "%INSERT INTO "+postgres.TableOutboxEvents+"%")
 }
 
 // lockDeletePublishIntent stops a deletion at its last statement before the
@@ -274,7 +283,8 @@ func seedDeleteFixture(ctx context.Context, t *testing.T, pg *postgres.Postgres,
 }
 
 // assertWorkflowSurvivedDeletion proves an interrupted deletion applied none of
-// itself: the row, its queued job and the publish intent are all still there.
+// itself: the row and its queued job are all still there, and no delete
+// publish intent was recorded.
 func assertWorkflowSurvivedDeletion(
 	ctx context.Context,
 	t *testing.T,
@@ -854,6 +864,57 @@ func TestIntegrationUpdateWorkflowDoesNotMutateWhenPublishIntentCannotBeRecorded
 	}
 }
 
+// TestIntegrationDeleteWorkflowSettlesPreviouslyStartedJobs proves deletion
+// preserves terminal analytics that the cascade would otherwise destroy: a
+// job released between attempts (attempts survives, its logs and duration
+// already settled logs-only at release) still counts terminal exactly once
+// with logged-job credit, while a never-started job settles nothing.
+func TestIntegrationDeleteWorkflowSettlesPreviouslyStartedJobs(t *testing.T) {
+	for _, status := range []string{"PENDING", "QUEUED"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := context.Background()
+			pg := testkit.Postgres(t)
+			repo := newTestRepository(t)
+
+			fixture := seedWorkflowFixture(ctx, t, pg, repo, 3)
+			if err := repo.TerminateWorkflow(ctx, fixture.WorkflowID, fixture.UserID); err != nil {
+				t.Fatalf("TerminateWorkflow: %v", err)
+			}
+			startedJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+			if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1, last_attempt_logs_count = 7, status = $2 WHERE id = $1`, startedJobID, status); err != nil {
+				t.Fatalf("mark fixture job previously started: %v", err)
+			}
+			neverStartedJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 1)
+
+			if err := repo.DeleteWorkflow(ctx, fixture.WorkflowID, fixture.UserID); err != nil {
+				t.Fatalf("DeleteWorkflow: %v", err)
+			}
+			if count := countWorkflowJobs(ctx, t, pg, fixture.WorkflowID); count != 0 {
+				t.Fatalf("jobs after deletion = %d, want cascade to remove all", count)
+			}
+
+			var payload []byte
+			if err := pg.QueryRow(ctx, `SELECT payload FROM outbox_events WHERE event_key = $1`, idempotency.JobCompletedAnalyticsEventKey(startedJobID)).Scan(&payload); err != nil {
+				t.Fatalf("previously started job terminal analytics event: %v", err)
+			}
+			var event analyticsmodel.Envelope[analyticsmodel.EventTypeJobsData]
+			if err := json.Unmarshal(payload, &event); err != nil {
+				t.Fatalf("decode terminal analytics event: %v", err)
+			}
+			if event.Data.LogsOnly || event.Data.LogsCount != 0 || event.Data.JobExecutionDurationMs != 0 || !event.Data.CountLoggedJob {
+				t.Fatalf("terminal analytics data = %+v, want logged terminal credit with nothing settled twice", event.Data)
+			}
+			var neverStartedEvents int
+			if err := pg.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE event_key = $1`, idempotency.JobCompletedAnalyticsEventKey(neverStartedJobID)).Scan(&neverStartedEvents); err != nil {
+				t.Fatalf("count never-started analytics events: %v", err)
+			}
+			if neverStartedEvents != 0 {
+				t.Fatalf("never-started job analytics events = %d, want 0", neverStartedEvents)
+			}
+		})
+	}
+}
+
 // TestIntegrationDeleteWorkflowRefusesActiveWorkflow proves the guard that keeps a
 // live workflow out of the delete path: an unterminated workflow is refused before
 // its jobs are inspected, so a running job on an active workflow still reports the
@@ -947,8 +1008,8 @@ func TestIntegrationDeleteWorkflowInterruptionLeavesNothingBehind(t *testing.T) 
 		{"WhileReadingTheWorkflowOnDeadline", true, lockWorkflowTableRead, codes.DeadlineExceeded},
 		{"WhileReadingRunningJobs", false, lockJobsTableRead, codes.Canceled},
 		{"WhileReadingRunningJobsOnDeadline", true, lockJobsTableRead, codes.DeadlineExceeded},
-		{"WhileDeleting", false, lockWorkflowDelete, codes.Canceled},
-		{"WhileDeletingOnDeadline", true, lockWorkflowDelete, codes.DeadlineExceeded},
+		{"WhileDeleting", false, lockDeleteStatement, codes.Canceled},
+		{"WhileDeletingOnDeadline", true, lockDeleteStatement, codes.DeadlineExceeded},
 		// The outbox insert wraps any error, a cancellation included, as
 		// codes.Internal, so an interruption here is reported as an internal
 		// failure rather than as the cancellation it is. The point of these cases
@@ -1016,9 +1077,9 @@ func TestIntegrationDeleteWorkflowInterruptionLeavesNothingBehind(t *testing.T) 
 
 // TestIntegrationDeleteWorkflowRefusesWorkflowReactivatedUnderIt proves the
 // deletion guard and the deletion itself agree about one workflow. A workflow
-// reactivated by a concurrent update after the guard read it is not deleted and
-// publishes nothing, because the delete re-checks its own condition once the row
-// lock it waits for is granted.
+// reactivated by a concurrent update while the guard waits for the row lock
+// is not deleted and publishes nothing, because the locking guard re-reads
+// terminated_at once the lock it waits for is granted.
 func TestIntegrationDeleteWorkflowRefusesWorkflowReactivatedUnderIt(t *testing.T) {
 	ctx := context.Background()
 	pg := testkit.Postgres(t)
@@ -1060,7 +1121,10 @@ func TestIntegrationDeleteWorkflowRefusesWorkflowReactivatedUnderIt(t *testing.T
 			return repo.DeleteWorkflow(commandCtx, fixture.WorkflowID, fixture.UserID)
 		},
 	)
-	assertCode(t, "DeleteWorkflow (workflow reactivated under it)", err, codes.NotFound)
+	// The locking guard reads the reactivated state once the fixture commits,
+	// so the refusal is now the active-workflow guard rather than the delete's
+	// terminated_at recheck.
+	assertCode(t, "DeleteWorkflow (workflow reactivated under it)", err, codes.FailedPrecondition)
 
 	reactivated := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
 	if reactivated.Terminated() {

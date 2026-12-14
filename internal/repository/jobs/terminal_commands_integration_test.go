@@ -690,8 +690,12 @@ func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) 
 	if decodedAnalytics.UserID != fixture.UserID || decodedAnalytics.WorkflowID != fixture.WorkflowID {
 		t.Fatalf("analytics user/workflow = %q/%q, want %q/%q", decodedAnalytics.UserID, decodedAnalytics.WorkflowID, fixture.UserID, fixture.WorkflowID)
 	}
-	if want := uint64(state.CompletedAt.Time.Sub(state.StartedAt.Time).Seconds()); duration.JobExecutionDuration != want {
-		t.Fatalf("analytics job_execution_duration = %d, want %d derived from the durable row", duration.JobExecutionDuration, want)
+	wantMs := state.CompletedAt.Time.Sub(state.StartedAt.Time).Milliseconds()
+	if wantMs < 0 {
+		wantMs = 0
+	}
+	if uint64(wantMs) != duration.JobExecutionDurationMs {
+		t.Fatalf("analytics job_execution_duration_ms = %d, want %d derived from the durable row", duration.JobExecutionDurationMs, wantMs)
 	}
 
 	workflowEvent := readJobOutboxEvent(ctx, t, pg, idempotency.JobWorkflowEventKey(fixture.JobID, workflowsmodel.ActionJobFailed.ToString()))
@@ -1027,7 +1031,8 @@ func conflictingTerminalPayloads(operation string) []conflictingTerminalPayload 
 // terminalOutboxEventKeys returns the deterministic outbox event keys a terminal
 // command owns. Completion and failure each publish an analytics plus a workflow
 // event, the workflow event under its own action; claimed-job cancellation
-// deliberately publishes neither and owns no key at all.
+// publishes only the analytics event, so the job counts as a terminal job
+// without notifying the workflow of a completion or failure.
 func terminalOutboxEventKeys(operation, jobID string) []string {
 	var action workflowsmodel.Action
 	switch operation {
@@ -1035,6 +1040,8 @@ func terminalOutboxEventKeys(operation, jobID string) []string {
 		action = workflowsmodel.ActionJobCompleted
 	case commandidempotency.OperationJobFail:
 		action = workflowsmodel.ActionJobFailed
+	case commandidempotency.OperationJobCancelClaimed:
+		return []string{idempotency.JobCompletedAnalyticsEventKey(jobID)}
 	default:
 		return nil
 	}
@@ -1203,10 +1210,22 @@ func TestIntegrationCancelClaimedJobPersistsTerminalCancellation(t *testing.T) {
 		t.Fatalf("runtime running_jobs = %d, want %d after releasing exactly one slot", got, occupied-1)
 	}
 
-	// Claimed-job cancellation deliberately publishes no workflow or analytics
-	// event. Assert the job-scoped zero explicitly instead of assuming it, and
-	// use the payload-scoped counter so an unexpected event of any shape fails.
-	assertNoOutboxEffect(ctx, t, pg, fixture)
+	// Claimed-job cancellation publishes exactly the terminal analytics event
+	// (no workflow event): the canceled-after-start job counts as a terminal
+	// job with its attempt duration, without signaling completion or failure.
+	assertOutboxEffectCount(ctx, t, pg, fixture, commandidempotency.OperationJobCancelClaimed)
+	analyticsEvent := readJobOutboxEvent(ctx, t, pg, idempotency.JobCompletedAnalyticsEventKey(fixture.JobID))
+	_, cancelDuration := decodeAnalyticsEvent(t, analyticsEvent.Payload)
+	if cancelDuration.LogsOnly {
+		t.Fatalf("canceled analytics event = %+v, want a terminal (not logs-only) event", cancelDuration)
+	}
+	wantMs := state.CompletedAt.Time.Sub(state.StartedAt.Time).Milliseconds()
+	if wantMs < 0 {
+		wantMs = 0
+	}
+	if uint64(wantMs) != cancelDuration.JobExecutionDurationMs {
+		t.Fatalf("canceled analytics duration = %dms, want %dms derived from the durable row", cancelDuration.JobExecutionDurationMs, wantMs)
+	}
 
 	command, ok := readJobCommand(ctx, t, pg, fixture.JobID, commandidempotency.OperationJobCancelClaimed, commandID)
 	if !ok {
@@ -1235,6 +1254,59 @@ func TestIntegrationTerminalCommandsRejectMalformedJobIdentity(t *testing.T) {
 					t.Fatalf("command ledger holds %d %s rows for the malformed job id %q", count, operation.Operation, jobID)
 				}
 			}
+		})
+	}
+}
+
+func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       string
+		releasedLogs uint64
+		wantCredit   bool
+	}{
+		{"pending with logs", "PENDING", 7, true},
+		{"queued with logs", "QUEUED", 7, true},
+		{"pending without logs", "PENDING", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.status
+			ctx := context.Background()
+			pg := testkit.Postgres(t)
+			repo := newTestRepository(t)
+			fixture := seedClaimedJob(ctx, t, pg, repo)
+			// Backdate the claim so the released attempt settles a nonzero
+			// duration deterministically instead of depending on wall time.
+			_, err := pg.Exec(ctx, `UPDATE jobs SET started_at = started_at - interval '5 seconds' WHERE id = $1`, fixture.JobID)
+			require.NoError(t, err)
+
+			next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+			require.NoError(t, repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry", uuid.NewString(), tc.releasedLogs))
+			if status == "QUEUED" {
+				// The scheduler dispatching the released job is the only writer
+				// of QUEUED; mirror its persisted effect (attempts preserved).
+				_, err = pg.Exec(ctx, `UPDATE jobs SET status = 'QUEUED' WHERE id = $1`, fixture.JobID)
+				require.NoError(t, err)
+			}
+
+			// The released attempt already settled its logs and duration.
+			attemptKey := idempotency.JobAttemptLogsEventKey(fixture.JobID, 1)
+			_, attempt := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, pg, attemptKey).Payload)
+			require.True(t, attempt.LogsOnly)
+			require.Equal(t, tc.releasedLogs, attempt.LogsCount)
+			require.Positive(t, attempt.JobExecutionDurationMs)
+
+			_, err = repo.CancelJob(ctx, fixture.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
+			require.NoError(t, err)
+
+			// The job started once, so cancellation counts it terminal without
+			// settling its duration a second time.
+			terminalKey := idempotency.JobCompletedAnalyticsEventKey(fixture.JobID)
+			_, terminal := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, pg, terminalKey).Payload)
+			require.False(t, terminal.LogsOnly)
+			require.Zero(t, terminal.LogsCount)
+			require.Zero(t, terminal.JobExecutionDurationMs)
+			require.Equal(t, tc.wantCredit, terminal.CountLoggedJob, "cancellation credits the job as logged exactly when its final released attempt captured logs")
 		})
 	}
 }
@@ -1385,6 +1457,7 @@ func TestIntegrationCleanupLogsWaitForSettlement(t *testing.T) {
 	_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, repo.pg, key).Payload)
 	require.Equal(t, uint64(5), data.LogsCount)
 	require.True(t, data.LogsOnly)
+	require.Positive(t, data.JobExecutionDurationMs, "retry settlement carries the finished attempt duration")
 }
 
 // The same command must still succeed after a failed aggregate write. In
@@ -1422,6 +1495,12 @@ func TestIntegrationCanceledLogsSurviveOutboxPruning(t *testing.T) {
 			req := seedIntentFailureFixture(t, repo)
 			identity := attachLogContainer(t, repo, req)
 			key := idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+			if path != "late count" {
+				// Paths that settle a count before cancellation now carry the
+				// logs in the terminal analytics event instead of a logs-only
+				// attempt event.
+				key = idempotency.JobCompletedAnalyticsEventKey(req.JobID)
+			}
 			report := func(count uint64) error {
 				return repo.RecordContainerCleanupReceipt(ctx, identity, count)
 			}
@@ -1453,7 +1532,8 @@ func TestIntegrationCanceledLogsSurviveOutboxPruning(t *testing.T) {
 			require.NoError(t, report(11))
 			_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, repo.pg, key).Payload)
 			require.Equal(t, uint64(7), data.LogsCount)
-			require.True(t, data.LogsOnly)
+			require.Equal(t, path == "late count", data.LogsOnly)
+			require.Equal(t, path == "late count", data.CountLoggedJob)
 
 			// Once the outbox row is pruned, its unique key no longer protects
 			// against a new insert. The job must remember the committed count.

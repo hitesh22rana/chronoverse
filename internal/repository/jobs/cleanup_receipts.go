@@ -52,7 +52,7 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Rollback is a no-op after commit.
-	currentAttempt, canceled, err := r.lockCleanupAttempt(ctx, tx, identity, capturedLogs)
+	currentAttempt, canceled, started, err := r.lockCleanupAttempt(ctx, tx, identity, capturedLogs)
 	if err != nil {
 		return err
 	}
@@ -105,7 +105,9 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 	// A competing worker may have confirmed absence without seeing any logs.
 	// Accept its proof and the executor's count in either order.
 	if retained && currentAttempt == attempt.Number {
-		if logErr := attempt.recordCleanupLogs(ctx, tx, identity.JobID, canceled, capturedLogs); logErr != nil {
+		// Logs recovered after a started job was canceled credit it as a
+		// logged job; the terminal event already settled without them.
+		if logErr := attempt.recordCleanupLogs(ctx, tx, identity.JobID, canceled, started, capturedLogs); logErr != nil {
 			return logErr
 		}
 	}
@@ -157,14 +159,15 @@ func (r *Repository) lockCleanupAttempt(
 	tx pgx.Tx,
 	identity jobsmodel.CleanupIdentity,
 	count uint64,
-) (number int32, canceled bool, err error) {
+) (number int32, canceled, started bool, err error) {
 	if count == 0 {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT
 			attempts,
-			status = 'CANCELED'
+			status = 'CANCELED',
+			started_at IS NOT NULL
 		FROM
 			jobs
 		WHERE
@@ -173,18 +176,18 @@ func (r *Repository) lockCleanupAttempt(
 			AND status IN ('RUNNING', 'CANCELED')
 			AND NOT canceled_logs_reported
 		FOR UPDATE
-	`, identity.JobID, identity.ContainerID).Scan(&number, &canceled)
+	`, identity.JobID, identity.ContainerID).Scan(&number, &canceled, &started)
 	if r.pg.IsNoRows(err) {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
-	return number, canceled, r.mapJobLeaseReadError(err, "lock cleanup attempt")
+	return number, canceled, started, r.mapJobLeaseReadError(err, "lock cleanup attempt")
 }
 
 // Cancellation already settled the job. Otherwise keep the count until an
 // authorized transition consumes it, even if a new lease must finish recovery.
-func (a attemptAnalytics) recordCleanupLogs(ctx context.Context, tx pgx.Tx, jobID string, canceled bool, count uint64) error {
+func (a attemptAnalytics) recordCleanupLogs(ctx context.Context, tx pgx.Tx, jobID string, canceled, started bool, count uint64) error {
 	if canceled {
-		if err := a.insertLogs(ctx, tx, jobID, count); err != nil {
+		if err := a.insertLogs(ctx, tx, jobID, count, 0, started); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "UPDATE jobs SET canceled_logs_reported = TRUE WHERE id = $1", jobID)

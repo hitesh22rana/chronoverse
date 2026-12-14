@@ -32,15 +32,13 @@ const normalizeWorkflowKind = (
 ): WorkflowKindAnalytics | null => {
     if (!item) return null
 
-    const kind = nonEmptyString(item.kind)
-    if (!kind) return null
-
     return {
-        kind,
+        kind: nonEmptyString(item.kind, "UNKNOWN"),
         total_workflows: nonNegativeNumber(item.total_workflows),
         total_jobs: nonNegativeNumber(item.total_jobs),
         total_joblogs: nonNegativeNumber(item.total_joblogs),
-        total_job_execution_duration: nonNegativeNumber(item.total_job_execution_duration),
+        total_job_execution_duration_ms: nonNegativeNumber(item.total_job_execution_duration_ms),
+        total_logged_jobs: nonNegativeNumber(item.total_logged_jobs),
     }
 }
 
@@ -58,7 +56,8 @@ const normalizeWorkflowSummary = (
         kind: nonEmptyString(item.kind, "UNKNOWN"),
         total_jobs: nonNegativeNumber(item.total_jobs),
         total_joblogs: nonNegativeNumber(item.total_joblogs),
-        total_job_execution_duration: nonNegativeNumber(item.total_job_execution_duration),
+        total_job_execution_duration_ms: nonNegativeNumber(item.total_job_execution_duration_ms),
+        total_logged_jobs: nonNegativeNumber(item.total_logged_jobs),
     }
 }
 
@@ -67,7 +66,8 @@ export function normalizeUserAnalytics(payload?: UserAnalyticsPayload | null): U
         total_workflows: nonNegativeNumber(payload?.total_workflows),
         total_jobs: nonNegativeNumber(payload?.total_jobs),
         total_joblogs: nonNegativeNumber(payload?.total_joblogs),
-        total_job_execution_duration: nonNegativeNumber(payload?.total_job_execution_duration),
+        total_job_execution_duration_ms: nonNegativeNumber(payload?.total_job_execution_duration_ms),
+        total_logged_jobs: nonNegativeNumber(payload?.total_logged_jobs),
         workflow_kinds: (payload?.workflow_kinds ?? [])
             .map(normalizeWorkflowKind)
             .filter((item): item is WorkflowKindAnalytics => item !== null),
@@ -85,6 +85,7 @@ export function normalizeWorkflowAnalytics(
         workflow_id: nonEmptyString(payload?.workflow_id, workflowId),
         total_jobs: nonNegativeNumber(payload?.total_jobs),
         total_joblogs: nonNegativeNumber(payload?.total_joblogs),
-        total_job_execution_duration: nonNegativeNumber(payload?.total_job_execution_duration),
+        total_job_execution_duration_ms: nonNegativeNumber(payload?.total_job_execution_duration_ms),
+        total_logged_jobs: nonNegativeNumber(payload?.total_logged_jobs),
     }
 }

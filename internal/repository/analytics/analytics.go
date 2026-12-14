@@ -62,7 +62,8 @@ func (r *Repository) GetUserAnalytics(ctx context.Context, userID string) (res *
 			COUNT(DISTINCT workflow_id) AS total_workflows,
 			COALESCE(SUM(jobs_count), 0) AS total_jobs,
 			COALESCE(SUM(logs_count), 0) AS total_joblogs,
-			COALESCE(SUM(total_job_execution_duration), 0) AS total_job_execution_duration
+			COALESCE(SUM(total_job_execution_duration_ms), 0) AS total_job_execution_duration_ms,
+			COALESCE(SUM(logged_jobs_count), 0) AS total_logged_jobs
 		FROM
 			%s
 		WHERE
@@ -85,23 +86,29 @@ func (r *Repository) GetUserAnalytics(ctx context.Context, userID string) (res *
 		return nil, err
 	}
 
+	// Fall back to the workflow's kind when the analytics row has none yet,
+	// so a job event processed before the workflow-created event cannot
+	// strand the row in the empty-kind bucket.
 	workflowKindsQuery := fmt.Sprintf(`
 		SELECT
-			COALESCE(kind, '') AS kind,
+			COALESCE(NULLIF(a.kind, ''), w.kind, '') AS kind,
 			COUNT(*) AS total_workflows,
-			COALESCE(SUM(jobs_count), 0) AS total_jobs,
-			COALESCE(SUM(logs_count), 0) AS total_joblogs,
-			COALESCE(SUM(total_job_execution_duration), 0) AS total_job_execution_duration
+			COALESCE(SUM(a.jobs_count), 0) AS total_jobs,
+			COALESCE(SUM(a.logs_count), 0) AS total_joblogs,
+			COALESCE(SUM(a.total_job_execution_duration_ms), 0) AS total_job_execution_duration_ms,
+			COALESCE(SUM(a.logged_jobs_count), 0) AS total_logged_jobs
 		FROM
-			%s
+			%s a
+			LEFT JOIN %s w ON w.id = a.workflow_id
+			AND w.user_id = a.user_id
 		WHERE
-			user_id = $1
+			a.user_id = $1
 		GROUP BY
-			COALESCE(kind, '')
+			COALESCE(NULLIF(a.kind, ''), w.kind, '')
 		ORDER BY
 			total_jobs DESC,
-			COALESCE(kind, '') ASC
-	`, postgres.TableAnalytics)
+			COALESCE(NULLIF(a.kind, ''), w.kind, '') ASC
+	`, postgres.TableAnalytics, postgres.TableWorkflows)
 
 	workflowKindRows, err := tx.Query(ctx, workflowKindsQuery, userID)
 	if err != nil {
@@ -120,10 +127,11 @@ func (r *Repository) GetUserAnalytics(ctx context.Context, userID string) (res *
 		SELECT
 			a.workflow_id,
 			COALESCE(w.name, 'Deleted workflow') AS workflow_name,
-			COALESCE(a.kind, '') AS kind,
+			COALESCE(NULLIF(a.kind, ''), w.kind, '') AS kind,
 			a.jobs_count AS total_jobs,
 			a.logs_count AS total_joblogs,
-			a.total_job_execution_duration
+			a.total_job_execution_duration_ms,
+			a.logged_jobs_count AS total_logged_jobs
 		FROM
 			%s a
 			LEFT JOIN %s w ON w.id = a.workflow_id
@@ -193,7 +201,8 @@ func (r *Repository) GetWorkflowAnalytics(
 			workflow_id,
 			jobs_count AS total_jobs,
 			logs_count AS total_joblogs,
-			total_job_execution_duration
+			total_job_execution_duration_ms,
+			logged_jobs_count AS total_logged_jobs
 		FROM
 			%s
 		WHERE

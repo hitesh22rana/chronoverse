@@ -1,20 +1,11 @@
 const integerFormatter = new Intl.NumberFormat("en-US")
 
-export function divide(numerator = 0, denominator = 0) {
-    return denominator > 0 ? numerator / denominator : 0
-}
-
 export function formatInteger(value = 0) {
     return integerFormatter.format(Number.isFinite(value) ? value : 0)
 }
 
 export function formatJobsPerWorkflow(totalJobs: number, totalWorkflows: number) {
     return formatApproximateRate(totalJobs, totalWorkflows, "job", "jobs", "workflow")
-}
-
-export function formatLogsPerJob(totalLogs: number, totalJobs: number) {
-    if (totalLogs > 0 && totalJobs === 0) return "No terminal jobs yet"
-    return formatApproximateRate(totalLogs, totalJobs, "log", "logs", "job")
 }
 
 function formatApproximateRate(

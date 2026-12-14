@@ -61,21 +61,24 @@ const analytics: UserAnalytics = {
     total_workflows: 4,
     total_jobs: 12,
     total_joblogs: 30,
-    total_job_execution_duration: 3660,
+    total_job_execution_duration_ms: 3660000,
+    total_logged_jobs: 10,
     workflow_kinds: [
         {
             kind: "CONTAINER",
             total_workflows: 2,
             total_jobs: 8,
             total_joblogs: 20,
-            total_job_execution_duration: 2400,
+            total_job_execution_duration_ms: 2400000,
+            total_logged_jobs: 6,
         },
         {
             kind: "HEARTBEAT",
             total_workflows: 2,
             total_jobs: 4,
             total_joblogs: 10,
-            total_job_execution_duration: 1260,
+            total_job_execution_duration_ms: 1260000,
+            total_logged_jobs: 4,
         },
     ],
     top_workflows: [
@@ -85,7 +88,8 @@ const analytics: UserAnalytics = {
             kind: "CONTAINER",
             total_jobs: 8,
             total_joblogs: 20,
-            total_job_execution_duration: 2400,
+            total_job_execution_duration_ms: 2400000,
+            total_logged_jobs: 6,
         },
         {
             workflow_id: "w2",
@@ -93,7 +97,8 @@ const analytics: UserAnalytics = {
             kind: "HEARTBEAT",
             total_jobs: 4,
             total_joblogs: 10,
-            total_job_execution_duration: 1260,
+            total_job_execution_duration_ms: 1260000,
+            total_logged_jobs: 4,
         },
     ],
 }
@@ -132,13 +137,48 @@ afterEach(() => {
 it("states the account totals and the rates derived from them", () => {
     renderOverview(analytics)
 
-    expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow" })
-    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m 5s average runtime" })
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~3 logs per job" })
+    expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow · lifetime incl. deleted" })
+    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "Completed, failed, or canceled after starting" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
     expect(metric("Execution time")).toEqual({
         value: "1h 1m",
-        helper: "Across 12 terminal jobs",
+        helper: "All attempts incl. retries",
     })
+})
+
+it("attributes captured logs to all attempts when logs exist but no logged jobs are recorded", () => {
+    renderOverview({ ...analytics, total_logged_jobs: 0 })
+
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
+})
+
+it("attributes mixed terminal and retry activity to all attempts, not terminal jobs", () => {
+    renderOverview({ ...analytics, total_jobs: 2, total_joblogs: 100 })
+
+    expect(metric("Captured logs")).toEqual({ value: "100", helper: "All attempts incl. retries" })
+    expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "All attempts incl. retries" })
+})
+
+it("shows no terminal jobs yet when only retry-attempt duration has settled", () => {
+    renderOverview({ ...analytics, total_jobs: 0 })
+
+    expect(metric("Terminal jobs")).toEqual({ value: "0", helper: "No terminal jobs yet" })
+    expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "All attempts incl. retries" })
+})
+
+it("attributes retry-only logs to all attempts, not terminal jobs", () => {
+    renderOverview({ ...analytics, total_jobs: 0, total_logged_jobs: 0 })
+
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
+})
+
+it("labels a workload kind that arrived without a name", () => {
+    renderOverview({
+        ...analytics,
+        workflow_kinds: [{ ...analytics.workflow_kinds[0], kind: "" }],
+    })
+
+    expect(screen.getAllByText("Unknown kind").length).toBeGreaterThan(0)
 })
 
 it("draws the workload mix with a total in the middle and a kind per slice", () => {
@@ -244,7 +284,8 @@ it("keeps only the ten busiest workflows on the ranking chart", () => {
         kind: "CONTAINER",
         total_jobs: 12 - index,
         total_joblogs: index,
-        total_job_execution_duration: index,
+        total_job_execution_duration_ms: index,
+        total_logged_jobs: index,
     }))
     const { container } = renderOverview({ ...analytics, top_workflows: ranked })
 
@@ -270,7 +311,8 @@ it("says so instead of averaging nothing when no job has run", () => {
         total_workflows: 0,
         total_jobs: 0,
         total_joblogs: 0,
-        total_job_execution_duration: 0,
+        total_job_execution_duration_ms: 0,
+        total_logged_jobs: 0,
         workflow_kinds: [],
         top_workflows: [],
     })
@@ -279,5 +321,6 @@ it("says so instead of averaging nothing when no job has run", () => {
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
     expect(screen.getByText("No logs captured")).toBeTruthy()
+    expect(screen.getByText("No execution time recorded")).toBeTruthy()
     expect(screen.getByText("0s")).toBeTruthy()
 })

@@ -17,7 +17,12 @@ func TestAnalyticEventWireFormat(t *testing.T) {
 		payload   string
 	}{
 		{"WORKFLOWS", analyticsmodel.EventTypeWorkflows, analyticsmodel.EventTypeWorkflowsData{Kind: "HEARTBEAT"}, `{"kind":"HEARTBEAT"}`},
-		{"JOBS", analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{LogsCount: 7, JobExecutionDuration: 9007199254740993}, `{"logs_count":7,"job_execution_duration":9007199254740993}`},
+		{"JOBS", analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{LogsCount: 7, JobExecutionDurationMs: 9007199254740993}, `{"logs_count":7,"job_execution_duration_ms":9007199254740993}`},
+		{
+			"JOBS", analyticsmodel.EventTypeJobs,
+			analyticsmodel.EventTypeJobsData{LogsCount: 3, LogsOnly: true, CountLoggedJob: true, JobExecutionDurationMs: 5},
+			`{"logs_count":3,"logs_only":true,"count_logged_job":true,"job_execution_duration_ms":5}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.name, tc.eventType.ToString())

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	analyticsmodel "github.com/hitesh22rana/chronoverse/internal/model/analytics"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
@@ -1396,6 +1397,15 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	// a status. Manual work is seeded untouched for the contrast asserted later.
 	automaticJobID := seedFixtureStaleLeasedQueuedJob(ctx, t, pg, fixture, 0)
 	manualJobID := seedFixturePendingJob(ctx, t, pg, fixture, "MANUAL", 1)
+	// A previously started automatic job released between attempts: attempts
+	// survives, started_at stays NULL, its attempt already settled logs-only
+	// when it was released (last_attempt_logs_count = 7), and pending logs
+	// are 0. Seeding the settled count pins that the SQL payload carries the
+	// logged-job credit under the exact count_logged_job key.
+	startedJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 2)
+	if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1, last_attempt_logs_count = 7 WHERE id = $1`, startedJobID); err != nil {
+		t.Fatalf("mark fixture job previously started: %v", err)
+	}
 
 	// Read the seeded ownership before the command runs. These assertions are
 	// what make the post-update clearing assertions live rather than vacuous:
@@ -1473,6 +1483,59 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	assertNullString(t, "automatic job lease_process_instance_id", canceled.LeaseProcessInstanceID)
 	assertNullTime(t, "automatic job lease_expires_at", canceled.LeaseExpiresAt)
 	assertNullTime(t, "automatic job last_heartbeat_at", canceled.LastHeartbeatAt)
+
+	// The previously started job counts terminal exactly once, with no
+	// duration settled a second time; the never-started automatic job above
+	// settles no analytics event at all.
+	startedCanceled, ok := readFixtureJobState(ctx, t, pg, startedJobID)
+	if !ok {
+		t.Fatal("previously started job disappeared after the reschedule")
+	}
+	if startedCanceled.Status != "CANCELED" {
+		t.Fatalf("previously started job status = %q, want CANCELED", startedCanceled.Status)
+	}
+	var payload []byte
+	if err = pg.QueryRow(ctx, `SELECT payload FROM outbox_events WHERE event_key = $1`, idempotency.JobCompletedAnalyticsEventKey(startedJobID)).Scan(&payload); err != nil {
+		t.Fatalf("previously started job terminal analytics event: %v", err)
+	}
+	var analyticsEvent analyticsmodel.Envelope[analyticsmodel.EventTypeJobsData]
+	if err = json.Unmarshal(payload, &analyticsEvent); err != nil {
+		t.Fatalf("decode terminal analytics event: %v", err)
+	}
+	if analyticsEvent.EventKey != idempotency.JobCompletedAnalyticsEventKey(startedJobID) ||
+		analyticsEvent.UserID != fixture.UserID || analyticsEvent.WorkflowID != fixture.WorkflowID ||
+		analyticsEvent.EventType != analyticsmodel.EventTypeJobs {
+		t.Fatalf("terminal analytics event identity = %+v", analyticsEvent)
+	}
+	if analyticsEvent.Data.LogsOnly || analyticsEvent.Data.LogsCount != 0 || analyticsEvent.Data.JobExecutionDurationMs != 0 || !analyticsEvent.Data.CountLoggedJob {
+		t.Fatalf("terminal analytics data = %+v, want terminal event crediting the released attempt's logs with nothing settled twice", analyticsEvent.Data)
+	}
+	// Pin the exact wire keys: a typo'd SQL key would decode to zero values
+	// above and pass silently, so the raw payload must carry every field.
+	var rawEnvelope map[string]json.RawMessage
+	if err = json.Unmarshal(payload, &rawEnvelope); err != nil {
+		t.Fatalf("decode raw terminal analytics payload: %v", err)
+	}
+	var rawData map[string]any
+	if err = json.Unmarshal(rawEnvelope["Data"], &rawData); err != nil {
+		t.Fatalf("decode raw terminal analytics data: %v", err)
+	}
+	if logsCount, present := rawData["logs_count"].(float64); !present || logsCount != 0 {
+		t.Fatalf("raw payload logs_count = %v, want present and 0", rawData["logs_count"])
+	}
+	if credit, present := rawData["count_logged_job"].(bool); !present || !credit {
+		t.Fatalf("raw payload count_logged_job = %v, want present and true", rawData["count_logged_job"])
+	}
+	if durationMs, present := rawData["job_execution_duration_ms"].(float64); !present || durationMs != 0 {
+		t.Fatalf("raw payload job_execution_duration_ms = %v, want present and 0", rawData["job_execution_duration_ms"])
+	}
+	var neverStartedEvents int
+	if err = pg.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE event_key = $1`, idempotency.JobCompletedAnalyticsEventKey(automaticJobID)).Scan(&neverStartedEvents); err != nil {
+		t.Fatalf("count never-started analytics events: %v", err)
+	}
+	if neverStartedEvents != 0 {
+		t.Fatalf("never-started job analytics events = %d, want 0", neverStartedEvents)
+	}
 
 	// Manual work is user-requested and must survive a reschedule untouched.
 	preserved, ok := readFixtureJobState(ctx, t, pg, manualJobID)

@@ -32,14 +32,16 @@ const populated = {
     total_workflows: 4,
     total_jobs: 12,
     total_joblogs: 30,
-    total_job_execution_duration: 3600,
+    total_job_execution_duration_ms: 3600000,
+    total_logged_jobs: 10,
     workflow_kinds: [
         {
             kind: "CONTAINER",
             total_workflows: 2,
             total_jobs: 8,
             total_joblogs: 20,
-            total_job_execution_duration: 2400,
+            total_job_execution_duration_ms: 2400000,
+            total_logged_jobs: 10,
         },
     ],
     top_workflows: [
@@ -49,7 +51,8 @@ const populated = {
             kind: "CONTAINER",
             total_jobs: 8,
             total_joblogs: 20,
-            total_job_execution_duration: 2400,
+            total_job_execution_duration_ms: 2400000,
+            total_logged_jobs: 8,
         },
     ],
 }
@@ -58,7 +61,8 @@ const empty = {
     total_workflows: 0,
     total_jobs: 0,
     total_joblogs: 0,
-    total_job_execution_duration: 0,
+    total_job_execution_duration_ms: 0,
+    total_logged_jobs: 0,
     workflow_kinds: [],
     top_workflows: [],
 }
@@ -212,12 +216,14 @@ it("reports the account totals once the drawer has them", async () => {
     expect(await screen.findByText("Workload mix")).toBeTruthy()
     expect(screen.getByText("Most active workflows")).toBeTruthy()
     // The four headline totals come straight from the response.
-    expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow" })
-    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m average runtime" })
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~3 logs per job" })
-    expect(metric("Execution time")).toEqual({ value: "1h", helper: "Across 12 terminal jobs" })
-    // The single workflow kind in the payload is labeled inside its slice.
-    expect(await screen.findByText("Container")).toBeTruthy()
+    expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow · lifetime incl. deleted" })
+    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "Completed, failed, or canceled after starting" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
+    expect(metric("Execution time")).toEqual({ value: "1h", helper: "All attempts incl. retries" })
+    // The single workflow kind in the payload is labeled inside its slice
+    // and repeated in the legend below the disc.
+    expect(Array.from(document.querySelectorAll("textPath")).map((node) => node.textContent)).toContain("Container")
+    expect((await screen.findAllByText("Container")).length).toBeGreaterThan(0)
 })
 
 it("shows a placeholder while the first analytics load is in flight", async () => {
@@ -293,7 +299,7 @@ it("explains an empty account instead of drawing empty charts", async () => {
     expect(await screen.findByText("No terminal job activity yet")).toBeTruthy()
     expect(screen.getByText("Run a workflow to see terminal jobs grouped by workflow kind.")).toBeTruthy()
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
-    // With no jobs there is nothing to average, and the card says so.
+    // With no jobs the workflows card says so instead of a rate.
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
     expect(screen.getByText("No logs captured")).toBeTruthy()
     // The section titles stay put so the drawer keeps its shape.

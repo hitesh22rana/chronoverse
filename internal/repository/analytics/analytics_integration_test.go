@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	analyticsmodel "github.com/hitesh22rana/chronoverse/internal/model/analytics"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/testkit"
 )
@@ -27,35 +28,37 @@ func seedAnalytics(ctx context.Context, t *testing.T, pg *postgres.Postgres) (us
 	workflowA := testkit.SeedWorkflow(ctx, t, pg, userID, fmt.Sprintf("wf-%s-0", t.Name()))
 	workflowB := testkit.SeedWorkflow(ctx, t, pg, userID, fmt.Sprintf("wf-%s-1", t.Name()))
 
-	// workflowA: 3 jobs, 10 logs, 60s duration.
+	// workflowA: 3 jobs, 10 logs, 60ms duration.
 	if _, err := pg.Exec(ctx, `
 		INSERT INTO
 			analytics (
 				user_id,
 				workflow_id,
 				kind,
-				total_job_execution_duration,
+				total_job_execution_duration_ms,
 				jobs_count,
-				logs_count
+				logs_count,
+				logged_jobs_count
 			)
 		VALUES
-			($1, $2, 'CONTAINER', 60, 3, 10)
+			($1, $2, 'CONTAINER', 60, 3, 10, 2)
 	`, userID, workflowA); err != nil {
 		t.Fatalf("seed analytics A: %v", err)
 	}
-	// workflowB: 1 job, 4 logs, 30s duration.
+	// workflowB: 1 job, 4 logs, 30ms duration.
 	if _, err := pg.Exec(ctx, `
 		INSERT INTO
 			analytics (
 				user_id,
 				workflow_id,
 				kind,
-				total_job_execution_duration,
+				total_job_execution_duration_ms,
 				jobs_count,
-				logs_count
+				logs_count,
+				logged_jobs_count
 			)
 		VALUES
-			($1, $2, 'HEARTBEAT', 30, 1, 4)
+			($1, $2, 'HEARTBEAT', 30, 1, 4, 1)
 	`, userID, workflowB); err != nil {
 		t.Fatalf("seed analytics B: %v", err)
 	}
@@ -83,9 +86,13 @@ func TestIntegrationGetUserAnalytics(t *testing.T) {
 	if res.TotalJoblogs != 14 {
 		t.Fatalf("total_joblogs = %d, want 14", res.TotalJoblogs)
 	}
-	if res.TotalJobExecutionDuration != 90 {
-		t.Fatalf("total_job_execution_duration = %d, want 90", res.TotalJobExecutionDuration)
+	if res.TotalJobExecutionDurationMs != 90 {
+		t.Fatalf("total_job_execution_duration_ms = %d, want 90", res.TotalJobExecutionDurationMs)
 	}
+	if res.TotalLoggedJobs != 3 {
+		t.Fatalf("total_logged_jobs = %d, want 3", res.TotalLoggedJobs)
+	}
+	assertKindLoggedJobs(t, res.WorkflowKinds)
 
 	if len(res.WorkflowKinds) != 2 {
 		t.Fatalf("workflow_kinds = %d entries, want 2", len(res.WorkflowKinds))
@@ -99,6 +106,9 @@ func TestIntegrationGetUserAnalytics(t *testing.T) {
 	}
 	if res.TopWorkflows[0].WorkflowName == "" {
 		t.Fatal("top workflow[0] name is empty, want the joined workflow name")
+	}
+	if res.TopWorkflows[0].TotalLoggedJobs != 2 {
+		t.Fatalf("top workflow[0] total_logged_jobs = %d, want 2", res.TopWorkflows[0].TotalLoggedJobs)
 	}
 
 	// A user without analytics gets zeroed aggregates (COUNT over no rows).
@@ -128,12 +138,25 @@ func TestIntegrationGetWorkflowAnalytics(t *testing.T) {
 	if res.TotalJoblogs != 4 {
 		t.Fatalf("total_joblogs = %d, want 4", res.TotalJoblogs)
 	}
-	if res.TotalJobExecutionDuration != 30 {
-		t.Fatalf("total_job_execution_duration = %d, want 30", res.TotalJobExecutionDuration)
+	if res.TotalJobExecutionDurationMs != 30 {
+		t.Fatalf("total_job_execution_duration_ms = %d, want 30", res.TotalJobExecutionDurationMs)
+	}
+	if res.TotalLoggedJobs != 1 {
+		t.Fatalf("total_logged_jobs = %d, want 1", res.TotalLoggedJobs)
 	}
 
 	// Unknown workflow is not found.
 	if _, err := repo.GetWorkflowAnalytics(ctx, userID, "00000000-0000-0000-0000-0000000000aa"); status.Code(err) != codes.NotFound {
 		t.Fatalf("GetWorkflowAnalytics(unknown) code = %v, want %v (err: %v)", status.Code(err), codes.NotFound, err)
+	}
+}
+
+func assertKindLoggedJobs(t *testing.T, kinds []*analyticsmodel.WorkflowKindAnalytics) {
+	t.Helper()
+	want := map[string]uint64{"CONTAINER": 2, "HEARTBEAT": 1}
+	for _, kind := range kinds {
+		if kind.TotalLoggedJobs != want[kind.Kind] {
+			t.Fatalf("kind %s total_logged_jobs = %d, want %d", kind.Kind, kind.TotalLoggedJobs, want[kind.Kind])
+		}
 	}
 }

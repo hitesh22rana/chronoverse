@@ -3,18 +3,13 @@
 import {
     Activity,
     Clock3,
-    Gauge,
     RefreshCw,
     ScrollText,
 } from "lucide-react"
 
 import { AnalyticsMetricCard } from "@/features/analytics/analytics-metric-card"
 import { WorkflowAnalyticsCardsSkeleton } from "@/features/analytics/analytics-skeletons"
-import {
-    divide,
-    formatInteger,
-    formatLogsPerJob,
-} from "@/features/analytics/analytics-utils"
+import { formatInteger } from "@/features/analytics/analytics-utils"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -28,7 +23,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 
 import type { WorkflowAnalytics } from "@/features/analytics/types"
-import { cn, formatSeconds } from "@/lib/utils"
+import { cn, formatMilliseconds } from "@/lib/utils"
 
 type WorkflowAnalyticsPanelProps = {
     analytics?: WorkflowAnalytics
@@ -72,12 +67,14 @@ export function WorkflowAnalyticsPanel({
     )
 }
 
-function getLogHelper(logRetention: boolean, totalLogs: number, totalJobs: number) {
+function getLogHelper(logRetention: boolean, totalLogs: number) {
     if (!logRetention) {
         return "Retention disabled"
     }
-
-    return formatLogsPerJob(totalLogs, totalJobs) ?? "No logs captured"
+    if (totalLogs === 0) {
+        return "No logs captured"
+    }
+    return "All attempts incl. retries"
 }
 
 function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, logRetention, onRetry, workflowKind }: WorkflowAnalyticsPanelProps) {
@@ -108,35 +105,28 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
     )
     const totalJobs = analytics.total_jobs
     const totalLogs = analytics.total_joblogs
-    const totalRuntime = analytics.total_job_execution_duration
-    const averageRuntime = divide(totalRuntime, totalJobs)
+    const totalRuntime = analytics.total_job_execution_duration_ms
 
     return (
         <>
-            <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-2", workflowKind === "CONTAINER" ? "xl:grid-cols-4" : "xl:grid-cols-3")}>
+            <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-2", workflowKind === "CONTAINER" ? "xl:grid-cols-3" : "xl:grid-cols-2")}>
                 <AnalyticsMetricCard
                     label="Job executions"
                     value={formatInteger(totalJobs)}
-                    helper="Recorded after reaching a final state"
+                    helper="Completed, failed, or canceled after starting"
                     icon={Activity}
                 />
                 <AnalyticsMetricCard
                     label="Total runtime"
-                    value={formatSeconds(totalRuntime)}
-                    helper="Combined execution time"
+                    value={formatMilliseconds(totalRuntime)}
+                    helper={totalRuntime > 0 ? "All attempts incl. retries" : "No execution time recorded"}
                     icon={Clock3}
-                />
-                <AnalyticsMetricCard
-                    label="Average runtime"
-                    value={formatSeconds(Math.round(averageRuntime))}
-                    helper="Per recorded job execution"
-                    icon={Gauge}
                 />
                 {workflowKind === "CONTAINER" && (
                     <AnalyticsMetricCard
                         label="Captured logs"
                         value={formatInteger(totalLogs)}
-                        helper={getLogHelper(logRetention, totalLogs, totalJobs)}
+                        helper={getLogHelper(logRetention, totalLogs)}
                         icon={ScrollText}
                     />
                 )}

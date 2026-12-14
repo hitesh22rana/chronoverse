@@ -11,31 +11,34 @@ message GetUserAnalyticsRequest {
 
 // WorkflowKindAnalytics groups durable activity by workflow kind.
 message WorkflowKindAnalytics {
-  string kind                         = 1; // Workflow kind, for example CONTAINER or HEARTBEAT
-  uint32 total_workflows              = 2; // Number of workflows of this kind
-  uint64 total_jobs                   = 3; // Total terminal jobs recorded for this kind
-  uint64 total_joblogs                = 4; // Lines captured on retention-enabled attempts, including retries and publication failures.
-  uint64 total_job_execution_duration = 5; // Total execution duration in seconds for this kind
+  string kind                            = 1; // Workflow kind, for example CONTAINER or HEARTBEAT
+  uint32 total_workflows                 = 2; // Number of workflows of this kind ever created, including deleted
+  uint64 total_jobs                      = 3; // Terminal jobs (completed, failed, or canceled after starting) for this kind
+  uint64 total_joblogs                   = 4; // Lines captured on retention-enabled attempts, including retries and publication failures.
+  uint64 total_job_execution_duration_ms = 5; // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
+  uint64 total_logged_jobs               = 6; // Terminal jobs whose final attempt captured at least one log line
 }
 
 // WorkflowAnalyticsSummary contains the durable activity for one workflow.
 message WorkflowAnalyticsSummary {
-  string workflow_id                  = 1; // ID of the workflow
-  string workflow_name                = 2; // Current workflow name, or a deleted-workflow label
-  string kind                         = 3; // Workflow kind
-  uint64 total_jobs                   = 4; // Total terminal jobs recorded for the workflow
-  uint64 total_joblogs                = 5; // Lines captured on retention-enabled attempts, including retries and publication failures.
-  uint64 total_job_execution_duration = 6; // Total execution duration in seconds for the workflow
+  string workflow_id                     = 1; // ID of the workflow
+  string workflow_name                   = 2; // Current workflow name, or a deleted-workflow label
+  string kind                            = 3; // Workflow kind
+  uint64 total_jobs                      = 4; // Terminal jobs (completed, failed, or canceled after starting) for the workflow
+  uint64 total_joblogs                   = 5; // Lines captured on retention-enabled attempts, including retries and publication failures.
+  uint64 total_job_execution_duration_ms = 6; // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
+  uint64 total_logged_jobs               = 7; // Terminal jobs whose final attempt captured at least one log line
 }
 
 // GetUserAnalyticsResponse contains the activity details of a user.
 message GetUserAnalyticsResponse {
-  uint32                            total_workflows              = 1; // Total workflows ever created by the user (including active, terminated and deleted)
-  uint64                            total_jobs                   = 2; // Total jobs ever created by the user's workflows (including active, terminated and deleted)
-  uint64                            total_joblogs                = 3; // Lines captured on retention-enabled attempts, including retries and publication failures.
-  uint64                            total_job_execution_duration = 4; // Sum of job execution durations for all jobs
-  repeated WorkflowKindAnalytics    workflow_kinds               = 5; // Activity grouped by workflow kind
-  repeated WorkflowAnalyticsSummary top_workflows                = 6; // Most active workflows ranked by terminal jobs
+  uint32                            total_workflows                 = 1; // Workflows ever created by the user, including deleted
+  uint64                            total_jobs                      = 2; // Terminal jobs (completed, failed, or canceled after starting) across the user's workflows, including deleted workflows
+  uint64                            total_joblogs                   = 3; // Lines captured on retention-enabled attempts, including retries and publication failures.
+  uint64                            total_job_execution_duration_ms = 4; // Sum of execution durations across all attempts in milliseconds, including retries. Jobs canceled after starting contribute their attempt duration.
+  repeated WorkflowKindAnalytics    workflow_kinds                  = 5; // Activity grouped by workflow kind
+  repeated WorkflowAnalyticsSummary top_workflows                   = 6; // Most active workflows ranked by terminal jobs
+  uint64                            total_logged_jobs               = 7; // Terminal jobs whose final attempt captured at least one log line
 }
 
 // GetWorkflowAnalyticsRequest contains the ID of the workflow whose activity is to be retrieved.
@@ -46,10 +49,11 @@ message GetWorkflowAnalyticsRequest {
 
 // GetWorkflowAnalyticsResponse contains the activity details of a workflow.
 message GetWorkflowAnalyticsResponse {
-  string workflow_id                  = 1; // ID of the workflow
-  uint64 total_job_execution_duration = 2; // Total job execution duration in seconds
-  uint32 total_jobs                   = 3; // Total jobs ever created by the workflow
-  uint64 total_joblogs                = 4; // Lines captured on retention-enabled attempts, including retries and publication failures.
+  string workflow_id                     = 1; // ID of the workflow
+  uint64 total_job_execution_duration_ms = 2; // Sum of execution durations across all attempts in milliseconds, including retries
+  uint64 total_jobs                      = 3; // Terminal jobs (completed, failed, or canceled after starting) for the workflow
+  uint64 total_joblogs                   = 4; // Lines captured on retention-enabled attempts, including retries and publication failures.
+  uint64 total_logged_jobs               = 5; // Terminal jobs whose final attempt captured at least one log line
 }
 
 // AnalyticsService handles analytics related operations.
@@ -57,6 +61,6 @@ service AnalyticsService {
     // GetUserAnalytics retrieves the analytics of a user based on their ID.
   rpc GetUserAnalytics(GetUserAnalyticsRequest) returns (GetUserAnalyticsResponse) {}
 
-    // GetWorkflowAnalytics retrieves the analytics of a workflow based on its ID.
+    // GetWorkflowAnalytics retrieves the analytics of a workflow based on their ID.
   rpc GetWorkflowAnalytics(GetWorkflowAnalyticsRequest) returns (GetWorkflowAnalyticsResponse) {}
 }

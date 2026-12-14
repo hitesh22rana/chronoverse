@@ -31,10 +31,19 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 		return status.Error(codes.InvalidArgument, "analytics event key is required")
 	}
 
+	// Logs-only events are finished attempts (retries, post-cancel cleanup):
+	// their logs and duration accumulate, but they do not finish a job.
+	// CountLoggedJob credits a logged job whose lines settled on an earlier
+	// event (cleanup recovery after the terminal event, or the final
+	// released attempt of a job canceled between attempts), exactly once
+	// per deterministic event key.
 	jobs := 1
+	loggedJobs := 0
 	if data.LogsOnly {
 		jobs = 0
-		data.JobExecutionDuration = 0
+	}
+	if data.CountLoggedJob || (data.LogsCount > 0 && !data.LogsOnly) {
+		loggedJobs = 1
 	}
 
 	query := fmt.Sprintf(`
@@ -54,14 +63,16 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 				workflow_id,
 				jobs_count,
 				logs_count,
-				total_job_execution_duration
+				total_job_execution_duration_ms,
+				logged_jobs_count
 			)
 		SELECT
 			$3,
 			$4,
 			$5,
 			$6,
-			$7
+			$7,
+			$8
 		WHERE
 			EXISTS (
 				SELECT
@@ -73,11 +84,12 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 		SET
 			jobs_count = %s.jobs_count + EXCLUDED.jobs_count,
 			logs_count = %s.logs_count + EXCLUDED.logs_count,
-			total_job_execution_duration = %s.total_job_execution_duration
-				+ EXCLUDED.total_job_execution_duration
-	`, postgres.TableProcessedEvents, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics)
+			total_job_execution_duration_ms = %s.total_job_execution_duration_ms
+				+ EXCLUDED.total_job_execution_duration_ms,
+			logged_jobs_count = %s.logged_jobs_count + EXCLUDED.logged_jobs_count
+	`, postgres.TableProcessedEvents, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics)
 
-	_, err := r.pg.Exec(ctx, query, "analytics-processor", event.EventKey, event.UserID, event.WorkflowID, jobs, data.LogsCount, data.JobExecutionDuration)
+	_, err := r.pg.Exec(ctx, query, "analytics-processor", event.EventKey, event.UserID, event.WorkflowID, jobs, data.LogsCount, data.JobExecutionDurationMs, loggedJobs)
 	if err != nil {
 		return status.Error(codes.Internal, "failed to insert/update jobs analytics")
 	}
@@ -86,7 +98,8 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 		zap.String("user_id", event.UserID),
 		zap.String("workflow_id", event.WorkflowID),
 		zap.Uint64("logs_count", data.LogsCount),
-		zap.Uint64("job_execution_duration", data.JobExecutionDuration),
+		zap.Uint64("job_execution_duration_ms", data.JobExecutionDurationMs),
+		zap.Int("logged_jobs", loggedJobs),
 	)
 
 	return nil

@@ -39,11 +39,11 @@ func TestTerminalExecutionDurationHandlesIncompleteAndReversedTimes(t *testing.T
 		{name: "missing snapshot"},
 		{name: "never started", snapshot: &terminalJobSnapshot{CompletedAt: start}},
 		{name: "completion precedes start", snapshot: &terminalJobSnapshot{StartedAt: sql.NullTime{Time: start, Valid: true}, CompletedAt: start.Add(-time.Second)}},
-		{name: "subsecond duration", snapshot: &terminalJobSnapshot{StartedAt: sql.NullTime{Time: start, Valid: true}, CompletedAt: start.Add(999 * time.Millisecond)}},
-		{name: "whole seconds", snapshot: &terminalJobSnapshot{StartedAt: sql.NullTime{Time: start, Valid: true}, CompletedAt: start.Add(2500 * time.Millisecond)}, want: 2},
+		{name: "subsecond duration", snapshot: &terminalJobSnapshot{StartedAt: sql.NullTime{Time: start, Valid: true}, CompletedAt: start.Add(999 * time.Millisecond)}, want: 999},
+		{name: "fractional seconds", snapshot: &terminalJobSnapshot{StartedAt: sql.NullTime{Time: start, Valid: true}, CompletedAt: start.Add(2500 * time.Millisecond)}, want: 2500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.snapshot.executionDurationSeconds(); got != tc.want {
+			if got := tc.snapshot.executionDurationMs(); got != tc.want {
 				t.Fatalf("duration=%d, want %d", got, tc.want)
 			}
 		})

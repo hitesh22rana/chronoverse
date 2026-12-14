@@ -91,7 +91,9 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
     const workflowsHelper = jobsPerWorkflow ? `${jobsPerWorkflow} · lifetime incl. deleted` : "No terminal jobs recorded"
     const msPerJob = divide(analytics.total_job_execution_duration_ms, analytics.total_jobs)
     const logsPerLoggedJob = formatLogsPerLoggedJob(analytics.total_joblogs, analytics.total_logged_jobs)
-    const logsHelper = logsPerLoggedJob ?? (analytics.total_joblogs > 0 ? `Across ${formatInteger(analytics.total_jobs)} terminal jobs` : "No logs captured")
+    const logsHelper = logsPerLoggedJob ?? (analytics.total_joblogs > 0
+        ? (analytics.total_jobs > 0 ? `Across ${formatInteger(analytics.total_jobs)} terminal jobs` : "No terminal jobs yet")
+        : "No logs captured")
     const discRef = useRef<HTMLDivElement>(null)
 
     // The disc animates as one piece on arrival; recharts' own sweep stays

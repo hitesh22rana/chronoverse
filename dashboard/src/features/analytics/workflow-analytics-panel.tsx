@@ -78,7 +78,9 @@ function getLogHelper(logRetention: boolean, totalLogs: number, totalLoggedJobs:
     }
 
     return formatLogsPerLoggedJob(totalLogs, totalLoggedJobs)
-        ?? (totalLogs > 0 ? `Across ${formatInteger(totalJobs)} terminal jobs` : "No logs captured")
+        ?? (totalLogs > 0
+            ? (totalJobs > 0 ? `Across ${formatInteger(totalJobs)} terminal jobs` : "No terminal jobs yet")
+            : "No logs captured")
 }
 
 function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, logRetention, onRetry, workflowKind }: WorkflowAnalyticsPanelProps) {

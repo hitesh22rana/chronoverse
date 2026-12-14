@@ -268,6 +268,13 @@ it("falls back to terminal jobs when logs exist but no logged jobs are recorded"
     expect(await screen.findByText("Across 3 terminal jobs")).toBeTruthy()
 })
 
+it("says no terminal jobs yet when only retry-attempt logs have settled", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 9, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }
+    renderPage()
+
+    expect(await screen.findByText("No terminal jobs yet")).toBeTruthy()
+})
+
 it("shows the heartbeat variant of the same summary", async () => {
     mocks.workflow = heartbeatWorkflow({ consecutive_job_failures_count: 4 })
     renderPage()

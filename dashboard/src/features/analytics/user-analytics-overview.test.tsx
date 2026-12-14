@@ -152,6 +152,12 @@ it("falls back to terminal jobs when logs exist but no logged jobs are recorded"
     expect(metric("Captured logs")).toEqual({ value: "30", helper: "Across 12 terminal jobs" })
 })
 
+it("says no terminal jobs yet when only retry-attempt logs have settled", () => {
+    renderOverview({ ...analytics, total_jobs: 0, total_logged_jobs: 0 })
+
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "No terminal jobs yet" })
+})
+
 it("labels a workload kind that arrived without a name", () => {
     renderOverview({
         ...analytics,

@@ -59,7 +59,7 @@ describe("analytics response normalization", () => {
         ).toEqual([{ workflow_id: "w1", workflow_name: "Deleted workflow", kind: "UNKNOWN", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }])
     })
 
-    it("drops unusable collection entries and clamps invalid counters to zero", () => {
+    it("drops null entries, labels kind-less buckets UNKNOWN, and clamps invalid counters to zero", () => {
         expect(normalizeUserAnalytics({
             total_jobs: Number.NaN,
             total_joblogs: -1,
@@ -71,7 +71,14 @@ describe("analytics response normalization", () => {
             total_joblogs: 0,
             total_job_execution_duration_ms: 0,
             total_logged_jobs: 0,
-            workflow_kinds: [],
+            workflow_kinds: [{
+                kind: "UNKNOWN",
+                total_workflows: 0,
+                total_jobs: 1,
+                total_joblogs: 0,
+                total_job_execution_duration_ms: 0,
+                total_logged_jobs: 0,
+            }],
             top_workflows: [],
         })
     })

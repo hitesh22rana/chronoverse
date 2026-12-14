@@ -32,11 +32,8 @@ const normalizeWorkflowKind = (
 ): WorkflowKindAnalytics | null => {
     if (!item) return null
 
-    const kind = nonEmptyString(item.kind)
-    if (!kind) return null
-
     return {
-        kind,
+        kind: nonEmptyString(item.kind, "UNKNOWN"),
         total_workflows: nonNegativeNumber(item.total_workflows),
         total_jobs: nonNegativeNumber(item.total_jobs),
         total_joblogs: nonNegativeNumber(item.total_joblogs),

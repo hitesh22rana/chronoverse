@@ -19,6 +19,7 @@ import (
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/paginate"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
@@ -1200,6 +1201,9 @@ func (r *Repository) mapWorkflowReadError(err error, notFound string) error {
 }
 
 // cancelStaleWorkflowJobs invalidates queued work in the same transaction as the workflow update.
+// Jobs canceled here were PENDING/QUEUED, so a previously started job (attempts > 0, released
+// between attempts with its duration already settled logs-only) settling here counts terminal
+// with zero additional duration in the same statement; never-started jobs settle nothing.
 func cancelStaleWorkflowJobs(ctx context.Context, tx pgx.Tx, workflowID, userID string, automaticOnly bool) error {
 	cancelJobsArgs := []any{
 		jobsmodel.JobStatusCanceled.ToString(),
@@ -1215,22 +1219,58 @@ func cancelStaleWorkflowJobs(ctx context.Context, tx pgx.Tx, workflowID, userID 
 		cancelJobsArgs = append(cancelJobsArgs, jobsmodel.JobTriggerAutomatic.ToString())
 	}
 
+	// Keep the event key format aligned with idempotency.JobCompletedAnalyticsEventKey.
 	cancelJobsQuery := fmt.Sprintf(`
-		UPDATE %s
-		SET
-			status = $1,
-			completed_at = now() AT TIME ZONE 'utc',
-			lease_token = NULL,
-			leased_by = NULL,
-			lease_process_instance_id = NULL,
-			lease_expires_at = NULL,
-			last_heartbeat_at = NULL,
-			terminal_reason_code = $6
-		WHERE
-			workflow_id = $2
-			AND user_id = $3
-			AND status IN ($4, $5) %s;
-	`, postgres.TableJobs, triggerFilter)
+		WITH
+			canceled AS (
+				UPDATE
+					%s
+				SET
+					status = $1,
+					completed_at = now() AT TIME ZONE 'utc',
+					lease_token = NULL,
+					leased_by = NULL,
+					lease_process_instance_id = NULL,
+					lease_expires_at = NULL,
+					last_heartbeat_at = NULL,
+					terminal_reason_code = $6
+				WHERE
+					workflow_id = $2
+					AND user_id = $3
+					AND status IN ($4, $5) %s
+				RETURNING
+					id, user_id, workflow_id, attempts, pending_captured_logs
+			),
+			settled AS (
+				INSERT INTO
+					%s (topic, kafka_key, event_key, payload)
+				SELECT
+					'%s',
+					workflow_id::text,
+					'analytics:job:' || id::text || ':completed',
+					jsonb_build_object(
+						'EventKey', 'analytics:job:' || id::text || ':completed',
+						'UserID', user_id::text,
+						'WorkflowID', workflow_id::text,
+						'EventType', 'JOBS',
+						'Data', jsonb_build_object(
+							'logs_count', pending_captured_logs,
+							'job_execution_duration_ms', 0
+						)
+					)
+				FROM
+					canceled
+				WHERE
+					attempts > 0
+				ON CONFLICT (topic, event_key) DO NOTHING
+				RETURNING
+					event_key
+			)
+		SELECT
+			count(*)
+		FROM
+			canceled;
+	`, postgres.TableJobs, triggerFilter, postgres.TableOutboxEvents, kafka.TopicAnalytics)
 	if _, err := tx.Exec(ctx, cancelJobsQuery, cancelJobsArgs...); err != nil {
 		return status.Errorf(codes.Internal, "failed to cancel stale workflow jobs: %v", err)
 	}

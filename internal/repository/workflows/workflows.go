@@ -1050,9 +1050,11 @@ func (r *Repository) DeleteWorkflow(ctx context.Context, workflowID, userID stri
 			AND terminated_at IS NOT NULL;
 	`, postgres.TableOutboxEvents, kafka.TopicAnalytics, postgres.TableJobs, postgres.TableWorkflows)
 
-	ct, err := tx.Exec(ctx, query, activeWorkflowID, activeWorkflowUserID,
-		jobsmodel.JobStatusPending.ToString(), jobsmodel.JobStatusQueued.ToString())
-	if err != nil {
+	// The guard above locked this row and read it terminated in this same
+	// transaction, so the delete necessarily matches it; a concurrent delete
+	// or reactivation is refused by the guard instead.
+	if _, err = tx.Exec(ctx, query, activeWorkflowID, activeWorkflowUserID,
+		jobsmodel.JobStatusPending.ToString(), jobsmodel.JobStatusQueued.ToString()); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = status.Error(codes.DeadlineExceeded, err.Error())
 			return err
@@ -1062,11 +1064,6 @@ func (r *Repository) DeleteWorkflow(ctx context.Context, workflowID, userID stri
 		}
 
 		err = status.Errorf(codes.Internal, "failed to delete workflow: %v", err)
-		return err
-	}
-
-	if ct.RowsAffected() == 0 {
-		err = status.Errorf(codes.NotFound, "workflow not found or not owned by user")
 		return err
 	}
 

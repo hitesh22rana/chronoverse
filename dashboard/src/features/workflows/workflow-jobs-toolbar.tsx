@@ -65,12 +65,12 @@ export function WorkflowJobsToolbar({
                 <Button
                     variant="default"
                     size="sm"
-                    className="cursor-pointer shrink-0 sm:max-w-[140px] w-full h-9"
+                    className="cursor-pointer shrink-0 sm:max-w-35 w-full h-9"
                     onClick={() => onManualRun()}
                     disabled={isManualRunPending}
                 >
                     {isManualRunPending ? (
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
                         <Play className="h-4 w-4" />
                     )}

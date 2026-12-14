@@ -121,7 +121,7 @@ export function ProfileDrawer({ open, onClose }: ProfileDrawerProps) {
                         <Card>
                             <CardHeader className="px-4 -my-2">
                                 <CardTitle className="flex items-center text-base">
-                                    <Bell className="h-4 w-4 mr-2" />
+                                    <Bell className="h-4 w-4" />
                                     Notification Settings
                                 </CardTitle>
                                 <CardDescription>

@@ -161,39 +161,39 @@ function UpdateWorkflowForm({
                                 </div>
                                 <div className="min-h-0 overflow-y-auto px-6 pb-6">
                                     <fieldset disabled={isUpdating} className="min-w-0">
-                                    <legend className="sr-only">Workflow settings</legend>
-                                    <TabsContent value="configuration" forceMount className="data-[state=inactive]:hidden">
-                                        <div className="flex flex-col gap-6">
-                                            <FormField
-                                                control={form.control}
-                                                name="name"
-                                                render={({ field }) => (
-                                                    <FormItem>
-                                                        <FormLabel>Name</FormLabel>
-                                                        <FormControl>
-                                                            <Input placeholder="Workflow Name" {...field} />
-                                                        </FormControl>
-                                                        <FormMessage />
-                                                    </FormItem>
-                                                )}
-                                            />
+                                        <legend className="sr-only">Workflow settings</legend>
+                                        <TabsContent value="configuration" forceMount className="data-[state=inactive]:hidden">
+                                            <div className="flex flex-col gap-6">
+                                                <FormField
+                                                    control={form.control}
+                                                    name="name"
+                                                    render={({ field }) => (
+                                                        <FormItem>
+                                                            <FormLabel>Name</FormLabel>
+                                                            <FormControl>
+                                                                <Input placeholder="Workflow Name" {...field} />
+                                                            </FormControl>
+                                                            <FormMessage />
+                                                        </FormItem>
+                                                    )}
+                                                />
 
-                                            <WorkflowConfigurationFields kind={workflow.kind} />
+                                                <WorkflowConfigurationFields kind={workflow.kind} />
 
-                                        </div>
-                                    </TabsContent>
-                                    <TabsContent value="schedule" forceMount className="data-[state=inactive]:hidden">
-                                        <div className="flex flex-col gap-6">
-                                    <div className="flex flex-col gap-1">
-                                        <h3 className="font-semibold">Schedule & failure handling</h3>
-                                        <p className="text-sm text-muted-foreground">Choose how often this workflow runs and when to pause after failures.</p>
-                                    </div>
-                                            <WorkflowNumberField name="interval" />
+                                            </div>
+                                        </TabsContent>
+                                        <TabsContent value="schedule" forceMount className="data-[state=inactive]:hidden">
+                                            <div className="flex flex-col gap-6">
+                                                <div className="flex flex-col gap-1">
+                                                    <h3 className="font-semibold">Schedule & failure handling</h3>
+                                                    <p className="text-sm text-muted-foreground">Choose how often this workflow runs and when to pause after failures.</p>
+                                                </div>
+                                                <WorkflowNumberField name="interval" />
 
-                                            <WorkflowNumberField name="maxConsecutiveJobFailuresAllowed" />
+                                                <WorkflowNumberField name="maxConsecutiveJobFailuresAllowed" />
 
-                                        </div>
-                                    </TabsContent>
+                                            </div>
+                                        </TabsContent>
                                     </fieldset>
                                 </div>
                             </Tabs>
@@ -213,7 +213,7 @@ function UpdateWorkflowForm({
                                     disabled={isUpdating}
                                     className="w-full"
                                 >
-                                    {isUpdating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                    {isUpdating && <Loader2 className="h-4 w-4 animate-spin" />}
                                     {isUpdating ? "Saving…" : "Save changes"}
                                 </Button>
                             </DialogFooter>
@@ -231,10 +231,10 @@ function initializeWorkflowForm(workflow: Workflow, form: UseFormReturn<UpdateWo
     if (workflow.kind === "HEARTBEAT") {
         const headers = parsedPayload.headers
             ? Object.entries(parsedPayload.headers).map(([key, value]) => ({
-                  id: crypto.randomUUID(),
-                  key,
-                  value,
-              }))
+                id: crypto.randomUUID(),
+                key,
+                value,
+            }))
             : []
 
         form.setValue("heartbeatPayload", {
@@ -265,13 +265,13 @@ function initializeWorkflowForm(workflow: Workflow, form: UseFormReturn<UpdateWo
         maxConsecutiveJobFailuresAllowed: workflow.max_consecutive_job_failures_allowed,
         ...(workflow.kind === "HEARTBEAT"
             ? {
-                  heartbeatPayload: form.getValues("heartbeatPayload"),
-              }
+                heartbeatPayload: form.getValues("heartbeatPayload"),
+            }
             : {}),
         ...(workflow.kind === "CONTAINER"
             ? {
-                  containerPayload: form.getValues("containerPayload"),
-              }
+                containerPayload: form.getValues("containerPayload"),
+            }
             : {}),
     })
 }

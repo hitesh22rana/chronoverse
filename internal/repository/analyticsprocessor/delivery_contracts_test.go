@@ -231,6 +231,19 @@ func TestIntegrationCapturedLogsReplayWindow(t *testing.T) {
 		}
 	}
 	assertAnalyticsState(t, repo, user, workflow, "", 1, 100022, 14, 2, true)
+	// A between-attempts cancellation credits the final released attempt's
+	// logged job on its terminal event, whose own logs and duration are 0
+	// because both already settled at release (replay deduped by key).
+	terminalCreditEvent := &analyticsmodel.AnalyticEvent{
+		EventKey: uuid.NewString(), UserID: user, WorkflowID: workflow, EventType: analyticsmodel.EventTypeJobs,
+		Data: json.RawMessage(`{"logs_count":0,"count_logged_job":true,"job_execution_duration_ms":0}`),
+	}
+	for range 2 {
+		if err := repo.processJobsEvent(ctx, terminalCreditEvent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAnalyticsState(t, repo, user, workflow, "", 2, 100022, 14, 3, true)
 	if _, err := repo.pg.Exec(ctx, `UPDATE processed_events SET created_at=now()-interval '15 days' WHERE event_key=$1`, event.EventKey); err != nil {
 		t.Fatal(err)
 	}
@@ -240,5 +253,5 @@ func TestIntegrationCapturedLogsReplayWindow(t *testing.T) {
 	if err := repo.processJobsEvent(ctx, event); err != nil {
 		t.Fatal(err)
 	}
-	assertAnalyticsState(t, repo, user, workflow, "", 1, 100039, 14, 2, true)
+	assertAnalyticsState(t, repo, user, workflow, "", 2, 100039, 14, 3, true)
 }

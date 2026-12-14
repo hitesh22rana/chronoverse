@@ -420,7 +420,7 @@ func TestIntegrationUpdateWorkflowCommitRefusedRollsBackTheUpdate(t *testing.T) 
 	assertMutationUndone(ctx, t, pg, fixture, before, eventsBefore, queuedJobID, updateKey, "commit refused")
 }
 
-// TestIntegrationDeleteWorkflowQueryFailureIsNotAMissingWorkflow proves the three
+// TestIntegrationDeleteWorkflowQueryFailureIsNotAMissingWorkflow proves both
 // guards and the delete itself distinguish a database failure from the refusals
 // the same command legitimately returns. Canceling each statement inside
 // PostgreSQL is what reaches the internal-failure arm: a caller-side cancellation
@@ -435,7 +435,7 @@ func TestIntegrationDeleteWorkflowQueryFailureIsNotAMissingWorkflow(t *testing.T
 	}{
 		{name: "WhileReadingTheWorkflow", lock: lockWorkflowTableRead},
 		{name: "WhileReadingRunningJobs", lock: lockJobsTableRead},
-		{name: "WhileDeleting", lock: lockWorkflowDelete},
+		{name: "WhileDeleting", lock: lockDeleteStatement},
 	}
 
 	for _, tc := range cases {

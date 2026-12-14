@@ -32,15 +32,17 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 	}
 
 	// Logs-only events are finished attempts (retries, post-cancel cleanup):
-	// their logs and duration accumulate, but they do not finish a job. A
-	// logs-only event credits a logged job only when cleanup recovered the
-	// logs after the terminal event already settled without them.
+	// their logs and duration accumulate, but they do not finish a job.
+	// CountLoggedJob credits a logged job whose lines settled on an earlier
+	// event (cleanup recovery after the terminal event, or the final
+	// released attempt of a job canceled between attempts), exactly once
+	// per deterministic event key.
 	jobs := 1
 	loggedJobs := 0
 	if data.LogsOnly {
 		jobs = 0
 	}
-	if data.LogsCount > 0 && (!data.LogsOnly || data.CountLoggedJob) {
+	if data.CountLoggedJob || (data.LogsCount > 0 && !data.LogsOnly) {
 		loggedJobs = 1
 	}
 

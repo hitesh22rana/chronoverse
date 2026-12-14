@@ -515,7 +515,7 @@ func (r *Repository) CancelJob(
 				id = $1
 			RETURNING
 				id, workflow_id, user_id, attempts, OLD.started_at,
-				completed_at, OLD.pending_captured_logs;
+				completed_at, OLD.pending_captured_logs, last_attempt_logs_count;
 		`, postgres.TableJobs)
 		row := tx.QueryRow(ctx, query, jobID, terminalReasonCode)
 		if err = r.settleJobCancellation(ctx, tx, row, jobID, snapshot.PreviousStatus, snapshot.Attempt); err != nil {

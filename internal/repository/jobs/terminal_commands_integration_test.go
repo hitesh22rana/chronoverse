@@ -1259,8 +1259,18 @@ func TestIntegrationTerminalCommandsRejectMalformedJobIdentity(t *testing.T) {
 }
 
 func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
-	for _, status := range []string{"PENDING", "QUEUED"} {
-		t.Run(status, func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       string
+		releasedLogs uint64
+		wantCredit   bool
+	}{
+		{"pending with logs", "PENDING", 7, true},
+		{"queued with logs", "QUEUED", 7, true},
+		{"pending without logs", "PENDING", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.status
 			ctx := context.Background()
 			pg := testkit.Postgres(t)
 			repo := newTestRepository(t)
@@ -1271,7 +1281,7 @@ func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
 			require.NoError(t, err)
 
 			next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
-			require.NoError(t, repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry", uuid.NewString(), 7))
+			require.NoError(t, repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry", uuid.NewString(), tc.releasedLogs))
 			if status == "QUEUED" {
 				// The scheduler dispatching the released job is the only writer
 				// of QUEUED; mirror its persisted effect (attempts preserved).
@@ -1283,7 +1293,7 @@ func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
 			attemptKey := idempotency.JobAttemptLogsEventKey(fixture.JobID, 1)
 			_, attempt := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, pg, attemptKey).Payload)
 			require.True(t, attempt.LogsOnly)
-			require.Equal(t, uint64(7), attempt.LogsCount)
+			require.Equal(t, tc.releasedLogs, attempt.LogsCount)
 			require.Positive(t, attempt.JobExecutionDurationMs)
 
 			_, err = repo.CancelJob(ctx, fixture.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
@@ -1296,6 +1306,7 @@ func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
 			require.False(t, terminal.LogsOnly)
 			require.Zero(t, terminal.LogsCount)
 			require.Zero(t, terminal.JobExecutionDurationMs)
+			require.Equal(t, tc.wantCredit, terminal.CountLoggedJob, "cancellation credits the job as logged exactly when its final released attempt captured logs")
 		})
 	}
 }

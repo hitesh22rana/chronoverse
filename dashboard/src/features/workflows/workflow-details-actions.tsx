@@ -39,7 +39,7 @@ export function WorkflowDetailsActions({
                 Edit workflow
             </Button>
             {workflow === undefined ? (
-                <Skeleton className="h-9 sm:max-w-[180px] w-full rounded-md" />
+                <Skeleton className="h-9 sm:max-w-[180px] w-full rounded-full" />
             ) : workflow?.terminated_at ? (
                 <Button
                     variant="destructive"

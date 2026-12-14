@@ -57,7 +57,7 @@ export default function RootLayout({
             <ViewTransition>
               {children}
             </ViewTransition>
-            <Toaster position="top-right" />
+            <Toaster position="top-right" toastOptions={{ style: { borderRadius: "1rem" } }} />
           </ReactQueryProvider>
         </ThemeProvider>
       </body>

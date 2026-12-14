@@ -88,7 +88,7 @@ export function WorkflowDetailsCard({
                 <div className="space-y-2">
                     <span className="text-sm font-medium">Configuration</span>
                     <div className="text-sm text-muted-foreground">
-                        <pre className="bg-muted p-3 rounded-md overflow-auto text-xs">
+                        <pre className="bg-muted p-3 rounded-xl overflow-auto text-xs">
                             {workflow.payload
                                 ? JSON.stringify(JSON.parse(workflow.payload), null, 2)
                                 : "No configuration available"}

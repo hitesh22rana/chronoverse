@@ -51,7 +51,7 @@ export default function SignupPage() {
             <Button type="submit" size="lg" className="mt-1 h-11 w-full rounded-full active:scale-[0.98]" disabled={isLoading}>
               {isLoading ? (
                 <Fragment>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                   Creating account...
                 </Fragment>
               ) : (

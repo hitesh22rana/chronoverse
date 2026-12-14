@@ -611,9 +611,9 @@ function LogsViewerView({ model }: { model: any }) {
                                     disabled={disableLogInteractions || isDownloadLogsMutationLoading || logs.length === 0 || jobStatus === "RUNNING"}
                                 >
                                     {isDownloadLogsMutationLoading ? (
-                                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                        <Loader2 className="h-4 w-4 animate-spin" />
                                     ) : (
-                                        <Download className="h-4 w-4 mr-2" />
+                                        <Download className="h-4 w-4" />
                                     )}
                                     Download
                                 </Button>
@@ -668,9 +668,9 @@ function LogsViewerView({ model }: { model: any }) {
                                     className="w-full"
                                 >
                                     {isDownloadLogsMutationLoading ? (
-                                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                        <Loader2 className="h-4 w-4 animate-spin" />
                                     ) : (
-                                        <Download className="h-4 w-4 mr-2" />
+                                        <Download className="h-4 w-4" />
                                     )}
                                     Download
                                 </Button>
@@ -684,7 +684,7 @@ function LogsViewerView({ model }: { model: any }) {
                 <LogResults model={model} />
                 {isFetchingNextPage && (
                     <div className="flex items-center justify-center py-4">
-                        <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                        <Loader2 className="h-4 w-4 animate-spin" />
                         <span className="text-sm text-muted-foreground">Loading older logs...</span>
                     </div>
                 )}

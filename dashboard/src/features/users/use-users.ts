@@ -43,7 +43,7 @@ export function useUsers() {
             }))
         },
         onSuccess: (applied, { session, account }) => {
-            if (applied && !session.aborted && accountIsCurrent(account)) toast.success("user updated successfully")
+            if (applied && !session.aborted && accountIsCurrent(account)) toast.success("Preferences updated")
         },
         onError: (error, { session, account }) => {
             if (!session.aborted && accountIsCurrent(account)) toast.error(error.message)

@@ -78,7 +78,7 @@ export function WorkflowActionDialog({ workflow, open, onOpenChange, onConfirm, 
                 </DialogHeader>
 
                 <div className="py-2">
-                    <div className="rounded-md bg-destructive/10 p-4 mb-4">
+                    <div className="rounded-xl bg-destructive/10 p-4 mb-4">
                         <p className="grow sm:text-sm text-xs text-destructive">
                             {warning}
                         </p>
@@ -120,7 +120,7 @@ export function WorkflowActionDialog({ workflow, open, onOpenChange, onConfirm, 
                                 >
                                     {isPending ? (
                                         <Fragment>
-                                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                            <Loader2 className="h-4 w-4 animate-spin" />
                                             {pendingLabel}
                                         </Fragment>
                                     ) : (

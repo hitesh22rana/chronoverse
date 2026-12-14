@@ -165,7 +165,7 @@ it.each([
         expect.objectContaining({ method: "PUT", body: JSON.stringify({ notification_preference: preference }) }),
     ])
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm Changes" })).toBeNull())
-    expect(mocks.toast.success).toHaveBeenCalledWith("user updated successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Preferences updated")
     // Confirmed changes refresh the account and notification list.
     await waitFor(() => {
         expect(readsOf("/users")).toBeGreaterThan(userReads)

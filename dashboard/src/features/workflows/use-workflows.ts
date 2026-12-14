@@ -241,7 +241,7 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
                 params.delete("cursor")
                 router.push(`?${params.toString()}`)
             }
-            toast.success("workflow created successfully")
+            toast.success("Workflow created")
         },
         onError: (error, command) => {
             if (command.eligible()) toast.error(error.message)

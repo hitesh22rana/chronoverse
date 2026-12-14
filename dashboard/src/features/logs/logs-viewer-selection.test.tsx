@@ -1220,7 +1220,7 @@ it("downloads the retained logs from the download popover", async () => {
         { signal: expect.any(AbortSignal) },
     ))
     expect((mocks.anchorClick.mock.instances.at(-1) as HTMLAnchorElement).download).toBe("run-42.jsonl")
-    expect(mocks.toast.success).toHaveBeenCalledWith("Logs downloaded successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Logs downloaded")
 })
 
 it("reports a download in flight in both the trigger and the action", async () => {
@@ -1264,7 +1264,7 @@ it("reports a download in flight in both the trigger and the action", async () =
     await act(async () => {
         releaseDownload?.()
     })
-    await waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith("Logs downloaded successfully"))
+    await waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith("Logs downloaded"))
     await waitFor(() => expect(screen.queryByLabelText("File name")).toBeNull())
     expect((mocks.anchorClick.mock.instances.at(-1) as HTMLAnchorElement).download).toBe("slow.txt")
 })

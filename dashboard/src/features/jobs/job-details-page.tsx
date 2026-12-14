@@ -134,8 +134,8 @@ export default function JobDetailsAndLogsPage() {
                                 </div>
                             ) : (
                                 <div className="flex shrink-0 flex-col items-end gap-2 sm:flex-row sm:items-center">
-                                    <Skeleton className="h-6 w-24 rounded-md" />
-                                    <Skeleton className="h-6 w-24 rounded-md" />
+                                    <Skeleton className="h-6 w-24 rounded-full" />
+                                    <Skeleton className="h-6 w-24 rounded-full" />
                                 </div>
                             )}
                         </div>

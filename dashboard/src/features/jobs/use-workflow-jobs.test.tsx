@@ -209,7 +209,7 @@ it.each([true, false])("ignores late scheduling and saved list actions after del
     })
     await waitFor(() => expect(result.current.jobs.isManualRunJobPending).toBe(false))
     expect(listRequests()).toHaveLength(requests)
-    expect(mocks.toast.success).not.toHaveBeenCalledWith("Job scheduled successfully")
+    expect(mocks.toast.success).not.toHaveBeenCalledWith("Job scheduled")
     expect(mocks.toast.error).not.toHaveBeenCalled()
     expect(mocks.push).not.toHaveBeenCalled()
     expect(mocks.back).not.toHaveBeenCalled()

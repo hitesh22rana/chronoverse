@@ -252,7 +252,7 @@ function CreateWorkflowForm({ open, onOpenChange }: CreateWorkflowDialogProps) {
                                                 control={form.control}
                                                 name="retainLogs"
                                                 render={({ field }) => (
-                                                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                                                    <FormItem className="flex flex-row items-center justify-between rounded-xl border p-4">
                                                         <div className="flex flex-col gap-0.5">
                                                             <div className="flex items-center gap-2">
                                                                 <Database className="h-4 w-4" />

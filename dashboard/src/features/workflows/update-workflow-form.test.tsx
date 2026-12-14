@@ -309,7 +309,7 @@ it("submits the edited payload with an idempotency key and closes on success", a
         max_consecutive_job_failures_allowed: 4,
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
-    expect(mocks.toast.success).toHaveBeenCalledWith("workflow updated successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
 })
 
 it("fills a heartbeat workflow whose stored payload carries no fields from blank defaults", async () => {

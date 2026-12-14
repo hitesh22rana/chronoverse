@@ -70,7 +70,7 @@ export function useDeleteWorkflow(scope: WorkflowScope) {
         onSuccess: (_, scope) => {
             if (!scope.isCurrent()) return
             discardWorkflowReads(scope, true)
-            toast.success("workflow deleted successfully")
+            toast.success("Workflow deleted")
         },
         onError: async (error, scope) => {
             if (!scope.isCurrent()) return
@@ -84,15 +84,15 @@ export function useDeleteWorkflow(scope: WorkflowScope) {
             if (!scope.isCurrent()) return
             if (outcome === "unavailable") {
                 discardWorkflowReads(scope, false)
-                toast.error("Could not confirm deletion because the workflow is unavailable.")
+                toast.error("Deletion unconfirmed: workflow unavailable.")
                 return
             }
             if (outcome === "available") {
                 void refreshQueries(queryClient, { queryKey: queryKeys.workflow.detail(scope.id), exact: true }, scope.isCurrent)
             }
             toast.error(outcome === "available"
-                ? "The workflow was still present when checked. The delete outcome is unconfirmed."
-                : "Could not confirm whether the workflow was deleted")
+                ? "Workflow still present. Deletion unconfirmed."
+                : "Could not confirm deletion.")
         },
     })
     return {

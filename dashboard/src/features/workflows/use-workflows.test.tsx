@@ -339,7 +339,7 @@ it("creates a workflow, refreshes the list and reports it", async () => {
     })
 
     await waitFor(() => expect(result.current.isCreating).toBe(false))
-    expect(mocks.toast.success).toHaveBeenCalledWith("workflow created successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow created")
     expect(onCreated).toHaveBeenCalledTimes(1)
     // A new workflow belongs on the first page, so the cursor is dropped.
     expect(lastPush()).toBe("?")
@@ -524,7 +524,7 @@ it("ignores a DELETE acknowledgment submitted by the previous session", async ()
         client: queryClient, queryKey: key, signal: new AbortController().signal, meta: undefined,
     })).rejects.toThrow("Workflow is unavailable")
     expect(result.current.details.isWorkflowAvailable).toBe(true)
-    expect(mocks.toast.success).not.toHaveBeenCalledWith("workflow deleted successfully")
+    expect(mocks.toast.success).not.toHaveBeenCalledWith("Workflow deleted")
 })
 
 it.each([true, false])("drops old list and create completions after sign-in (create succeeded=%s)", async (succeeded) => {

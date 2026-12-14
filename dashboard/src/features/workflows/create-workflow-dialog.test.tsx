@@ -589,7 +589,7 @@ it("sends the heartbeat request the API expects and closes on success", async ()
     })
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
-    expect(mocks.toast.success).toHaveBeenCalledWith("workflow created successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow created")
 })
 
 it("refuses to create with an emptied interval instead of sending none", async () => {
@@ -742,7 +742,7 @@ it("keeps the dialog and its values when the create is rejected, and retries on 
         max_consecutive_job_failures_allowed: 4,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
-    expect(mocks.toast.success).toHaveBeenCalledWith("workflow created successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow created")
 })
 
 it("closes without creating when the first step is cancelled", async () => {

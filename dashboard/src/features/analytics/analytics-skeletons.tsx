@@ -29,7 +29,7 @@ export function UserAnalyticsOverviewSkeleton() {
                     <Card key={id} className="gap-4 py-4">
                         <CardHeader className="grid grid-cols-[1fr_auto] px-4">
                             <Skeleton className="h-5 w-24" />
-                            <Skeleton className="size-8 rounded-md" />
+                            <Skeleton className="size-8 rounded-full" />
                         </CardHeader>
                         <CardContent className="flex flex-col gap-1 px-4">
                             <Skeleton className={cn("h-8", valueWidth)} />
@@ -86,7 +86,7 @@ export function WorkflowAnalyticsCardsSkeleton({ workflowKind }: { workflowKind?
                 <Card key={id} className="gap-4 py-4">
                     <CardHeader className="grid grid-cols-[1fr_auto] px-4">
                         <Skeleton className="h-5 w-28" />
-                        <Skeleton className="size-8 rounded-md" />
+                        <Skeleton className="size-8 rounded-full" />
                     </CardHeader>
                     <CardContent className="flex flex-col gap-1 px-4">
                         <Skeleton className={cn("h-7", valueWidth)} />

@@ -362,7 +362,7 @@ it.each([[400, false], [408, true], [503, true]] as const)(
     act(() => result.current.markAsRead(["unread"]))
     await waitFor(() => expect(mocks.error).toHaveBeenCalledOnce())
     expect(result.current.markUncertain).toBe(unknown)
-    expect(mocks.error.mock.calls[0][0]).toContain(unknown ? "may have been marked" : "Could not mark")
+    expect(mocks.error.mock.calls[0][0]).toContain(unknown ? "may already be marked" : "Could not mark")
     act(() => notificationStore(client).reset())
   },
 )
@@ -516,7 +516,7 @@ it.each([true, false])("reports a rejected or skipped mark-read after a list res
     if (dispatched) writes[1].reject(Object.assign(new Error("rejected"), { status: 400 }))
     else writes[1].resolve()
   })
-  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("Could not mark all selected notifications as read."))
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith("Could not mark all as read."))
 })
 
 it.each(["retry", "close"] as const)("preserves a failed cursor while open, then resumes polling on %s", async (action) => {
@@ -676,7 +676,7 @@ it.each(["valid", "expired", "retired"])("shares bulk CSRF while checking the ac
     await waitFor(() => expect(client.getMutationCache().getAll()[0]?.state.status).toBe("success"))
     expect(writes.flat()).toEqual(outcome === "valid" ? ids : [])
     expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/auth/csrf"))).toHaveLength(1)
-    if (outcome === "expired") expect(mocks.error).toHaveBeenCalledWith("Could not mark all selected notifications as read.")
+    if (outcome === "expired") expect(mocks.error).toHaveBeenCalledWith("Could not mark all as read.")
     else expect(mocks.error).not.toHaveBeenCalled()
   } finally {
     coordinator.leaveAccountView()

@@ -37,12 +37,24 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 	// event (cleanup recovery after the terminal event, or the final
 	// released attempt of a job canceled between attempts), exactly once
 	// per deterministic event key.
+	//
+	// Terminal-scoped aggregates only ever add a job's final attempt: a
+	// terminal event carries those values in its terminal fields, cleanup
+	// recovery after the terminal event adds its late lines as terminal
+	// logs, and a plain retry logs-only event adds nothing (its attempt
+	// joins the aggregates only if a later terminal event carries it).
 	jobs := 1
 	loggedJobs := 0
+	var terminalDurationMs, terminalLogsCount uint64
 	if data.LogsOnly {
 		jobs = 0
+		if data.CountLoggedJob {
+			terminalLogsCount = data.LogsCount
+		}
+	} else {
+		terminalDurationMs, terminalLogsCount = data.TerminalDurationMs, data.TerminalLogsCount
 	}
-	if data.CountLoggedJob || (data.LogsCount > 0 && !data.LogsOnly) {
+	if data.CountLoggedJob || (!data.LogsOnly && (data.LogsCount > 0 || data.TerminalLogsCount > 0)) {
 		loggedJobs = 1
 	}
 
@@ -64,7 +76,9 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 				jobs_count,
 				logs_count,
 				total_job_execution_duration_ms,
-				logged_jobs_count
+				logged_jobs_count,
+				terminal_duration_ms,
+				terminal_logs_count
 			)
 		SELECT
 			$3,
@@ -72,7 +86,9 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 			$5,
 			$6,
 			$7,
-			$8
+			$8,
+			$9,
+			$10
 		WHERE
 			EXISTS (
 				SELECT
@@ -86,10 +102,19 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 			logs_count = %s.logs_count + EXCLUDED.logs_count,
 			total_job_execution_duration_ms = %s.total_job_execution_duration_ms
 				+ EXCLUDED.total_job_execution_duration_ms,
-			logged_jobs_count = %s.logged_jobs_count + EXCLUDED.logged_jobs_count
-	`, postgres.TableProcessedEvents, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics)
+			logged_jobs_count = %s.logged_jobs_count + EXCLUDED.logged_jobs_count,
+			terminal_duration_ms = %s.terminal_duration_ms + EXCLUDED.terminal_duration_ms,
+			terminal_logs_count = %s.terminal_logs_count + EXCLUDED.terminal_logs_count
+	`,
+		postgres.TableProcessedEvents,
+		postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics,
+		postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics,
+	)
 
-	_, err := r.pg.Exec(ctx, query, "analytics-processor", event.EventKey, event.UserID, event.WorkflowID, jobs, data.LogsCount, data.JobExecutionDurationMs, loggedJobs)
+	_, err := r.pg.Exec(ctx, query,
+		"analytics-processor", event.EventKey, event.UserID, event.WorkflowID,
+		jobs, data.LogsCount, data.JobExecutionDurationMs, loggedJobs, terminalDurationMs, terminalLogsCount,
+	)
 	if err != nil {
 		return status.Error(codes.Internal, "failed to insert/update jobs analytics")
 	}

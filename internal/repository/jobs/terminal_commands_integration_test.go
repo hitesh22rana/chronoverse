@@ -697,6 +697,9 @@ func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) 
 	if uint64(wantMs) != duration.JobExecutionDurationMs {
 		t.Fatalf("analytics job_execution_duration_ms = %d, want %d derived from the durable row", duration.JobExecutionDurationMs, wantMs)
 	}
+	if duration.TerminalDurationMs != duration.JobExecutionDurationMs || duration.TerminalLogsCount != duration.LogsCount {
+		t.Fatalf("analytics terminal fields = %dms/%d logs, want the final attempt's %dms/%d", duration.TerminalDurationMs, duration.TerminalLogsCount, duration.JobExecutionDurationMs, duration.LogsCount)
+	}
 
 	workflowEvent := readJobOutboxEvent(ctx, t, pg, idempotency.JobWorkflowEventKey(fixture.JobID, workflowsmodel.ActionJobFailed.ToString()))
 	if workflowEvent.Topic != "workflows" || workflowEvent.KafkaKey != fixture.WorkflowID {
@@ -1226,6 +1229,10 @@ func TestIntegrationCancelClaimedJobPersistsTerminalCancellation(t *testing.T) {
 	if uint64(wantMs) != cancelDuration.JobExecutionDurationMs {
 		t.Fatalf("canceled analytics duration = %dms, want %dms derived from the durable row", cancelDuration.JobExecutionDurationMs, wantMs)
 	}
+	if cancelDuration.TerminalDurationMs != cancelDuration.JobExecutionDurationMs || cancelDuration.TerminalLogsCount != cancelDuration.LogsCount {
+		t.Fatalf("canceled analytics terminal fields = %dms/%d logs, want the final attempt's %dms/%d",
+			cancelDuration.TerminalDurationMs, cancelDuration.TerminalLogsCount, cancelDuration.JobExecutionDurationMs, cancelDuration.LogsCount)
+	}
 
 	command, ok := readJobCommand(ctx, t, pg, fixture.JobID, commandidempotency.OperationJobCancelClaimed, commandID)
 	if !ok {
@@ -1295,6 +1302,11 @@ func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
 			require.True(t, attempt.LogsOnly)
 			require.Equal(t, tc.releasedLogs, attempt.LogsCount)
 			require.Positive(t, attempt.JobExecutionDurationMs)
+			// The release persists the attempt window for a later
+			// between-attempts terminal settlement.
+			var persistedDuration uint64
+			require.NoError(t, pg.QueryRow(ctx, `SELECT last_attempt_duration_ms FROM jobs WHERE id = $1`, fixture.JobID).Scan(&persistedDuration))
+			require.Equal(t, attempt.JobExecutionDurationMs, persistedDuration)
 
 			_, err = repo.CancelJob(ctx, fixture.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
 			require.NoError(t, err)
@@ -1307,6 +1319,8 @@ func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
 			require.Zero(t, terminal.LogsCount)
 			require.Zero(t, terminal.JobExecutionDurationMs)
 			require.Equal(t, tc.wantCredit, terminal.CountLoggedJob, "cancellation credits the job as logged exactly when its final released attempt captured logs")
+			require.Equal(t, attempt.JobExecutionDurationMs, terminal.TerminalDurationMs, "terminal duration carries the final released attempt exactly once")
+			require.Equal(t, tc.releasedLogs, terminal.TerminalLogsCount, "terminal logs carry the final released attempt exactly once")
 		})
 	}
 }
@@ -1371,7 +1385,17 @@ func TestIntegrationCapturedLogsFollowAttemptAuthority(t *testing.T) {
 			if event.EventKey != key || data.LogsCount != lines || data.LogsOnly != (outcome == "retry" || outcome == "cancel") {
 				t.Fatalf("unexpected analytics event %s", row.Payload)
 			}
+			assertTerminalFieldsCarryAttempt(t, outcome, data, row.Payload)
 		})
+	}
+}
+
+func assertTerminalFieldsCarryAttempt(t *testing.T, outcome string, data analyticsmodel.EventTypeJobsData, payload []byte) {
+	t.Helper()
+
+	if (outcome == "complete" || outcome == "fail") &&
+		(data.TerminalDurationMs != data.JobExecutionDurationMs || data.TerminalLogsCount != data.LogsCount) {
+		t.Fatalf("terminal analytics event %s does not carry the final attempt terminally", payload)
 	}
 }
 
@@ -1534,6 +1558,12 @@ func TestIntegrationCanceledLogsSurviveOutboxPruning(t *testing.T) {
 			require.Equal(t, uint64(7), data.LogsCount)
 			require.Equal(t, path == "late count", data.LogsOnly)
 			require.Equal(t, path == "late count", data.CountLoggedJob)
+			if path != "late count" {
+				require.Equal(t, data.JobExecutionDurationMs, data.TerminalDurationMs,
+					"terminal settlement carries the final attempt duration terminally")
+				require.Equal(t, data.LogsCount, data.TerminalLogsCount,
+					"terminal settlement carries the final attempt logs terminally")
+			}
 
 			// Once the outbox row is pruned, its unique key no longer protects
 			// against a new insert. The job must remember the committed count.

@@ -881,7 +881,7 @@ func TestIntegrationDeleteWorkflowSettlesPreviouslyStartedJobs(t *testing.T) {
 				t.Fatalf("TerminateWorkflow: %v", err)
 			}
 			startedJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
-			if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1, last_attempt_logs_count = 7, status = $2 WHERE id = $1`, startedJobID, status); err != nil {
+			if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1, last_attempt_logs_count = 7, last_attempt_duration_ms = 30000, status = $2 WHERE id = $1`, startedJobID, status); err != nil {
 				t.Fatalf("mark fixture job previously started: %v", err)
 			}
 			neverStartedJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 1)
@@ -901,9 +901,7 @@ func TestIntegrationDeleteWorkflowSettlesPreviouslyStartedJobs(t *testing.T) {
 			if err := json.Unmarshal(payload, &event); err != nil {
 				t.Fatalf("decode terminal analytics event: %v", err)
 			}
-			if event.Data.LogsOnly || event.Data.LogsCount != 0 || event.Data.JobExecutionDurationMs != 0 || !event.Data.CountLoggedJob {
-				t.Fatalf("terminal analytics data = %+v, want logged terminal credit with nothing settled twice", event.Data)
-			}
+			assertDeleteSettlementData(t, event.Data)
 			var neverStartedEvents int
 			if err := pg.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE event_key = $1`, idempotency.JobCompletedAnalyticsEventKey(neverStartedJobID)).Scan(&neverStartedEvents); err != nil {
 				t.Fatalf("count never-started analytics events: %v", err)
@@ -912,6 +910,17 @@ func TestIntegrationDeleteWorkflowSettlesPreviouslyStartedJobs(t *testing.T) {
 				t.Fatalf("never-started job analytics events = %d, want 0", neverStartedEvents)
 			}
 		})
+	}
+}
+
+func assertDeleteSettlementData(t *testing.T, data analyticsmodel.EventTypeJobsData) {
+	t.Helper()
+
+	if data.LogsOnly || data.LogsCount != 0 || data.JobExecutionDurationMs != 0 || !data.CountLoggedJob {
+		t.Fatalf("terminal analytics data = %+v, want logged terminal credit with nothing settled twice", data)
+	}
+	if data.TerminalDurationMs != 30000 || data.TerminalLogsCount != 7 {
+		t.Fatalf("terminal analytics fields = %dms/%d logs, want the final released attempt's 30000/7", data.TerminalDurationMs, data.TerminalLogsCount)
 	}
 }
 

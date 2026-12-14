@@ -23,6 +23,11 @@ func TestAnalyticEventWireFormat(t *testing.T) {
 			analyticsmodel.EventTypeJobsData{LogsCount: 3, LogsOnly: true, CountLoggedJob: true, JobExecutionDurationMs: 5},
 			`{"logs_count":3,"logs_only":true,"count_logged_job":true,"job_execution_duration_ms":5}`,
 		},
+		{
+			"JOBS", analyticsmodel.EventTypeJobs,
+			analyticsmodel.EventTypeJobsData{LogsCount: 0, CountLoggedJob: true, TerminalDurationMs: 30000, TerminalLogsCount: 7},
+			`{"logs_count":0,"count_logged_job":true,"job_execution_duration_ms":0,"terminal_duration_ms":30000,"terminal_logs_count":7}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.name, tc.eventType.ToString())

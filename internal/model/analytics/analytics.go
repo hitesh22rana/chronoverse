@@ -11,6 +11,8 @@ type GetUserAnalyticsResponse struct {
 	TotalJoblogs                uint64                      `db:"total_joblogs"`
 	TotalJobExecutionDurationMs uint64                      `db:"total_job_execution_duration_ms"`
 	TotalLoggedJobs             uint64                      `db:"total_logged_jobs"`
+	TotalTerminalDurationMs     uint64                      `db:"total_terminal_duration_ms"`
+	TotalTerminalLogs           uint64                      `db:"total_terminal_logs"`
 	WorkflowKinds               []*WorkflowKindAnalytics    `db:"-"`
 	TopWorkflows                []*WorkflowAnalyticsSummary `db:"-"`
 }
@@ -23,6 +25,8 @@ type WorkflowKindAnalytics struct {
 	TotalJoblogs                uint64 `db:"total_joblogs"`
 	TotalJobExecutionDurationMs uint64 `db:"total_job_execution_duration_ms"`
 	TotalLoggedJobs             uint64 `db:"total_logged_jobs"`
+	TotalTerminalDurationMs     uint64 `db:"total_terminal_duration_ms"`
+	TotalTerminalLogs           uint64 `db:"total_terminal_logs"`
 }
 
 // WorkflowAnalyticsSummary represents durable analytics for a single workflow.
@@ -34,6 +38,8 @@ type WorkflowAnalyticsSummary struct {
 	TotalJoblogs                uint64 `db:"total_joblogs"`
 	TotalJobExecutionDurationMs uint64 `db:"total_job_execution_duration_ms"`
 	TotalLoggedJobs             uint64 `db:"total_logged_jobs"`
+	TotalTerminalDurationMs     uint64 `db:"total_terminal_duration_ms"`
+	TotalTerminalLogs           uint64 `db:"total_terminal_logs"`
 }
 
 // ToProto converts GetUserAnalyticsResponse to its protobuf representation.
@@ -47,6 +53,8 @@ func (r *GetUserAnalyticsResponse) ToProto() *analyticspb.GetUserAnalyticsRespon
 			TotalJoblogs:                item.TotalJoblogs,
 			TotalJobExecutionDurationMs: item.TotalJobExecutionDurationMs,
 			TotalLoggedJobs:             item.TotalLoggedJobs,
+			TotalTerminalDurationMs:     item.TotalTerminalDurationMs,
+			TotalTerminalLogs:           item.TotalTerminalLogs,
 		})
 	}
 
@@ -60,6 +68,8 @@ func (r *GetUserAnalyticsResponse) ToProto() *analyticspb.GetUserAnalyticsRespon
 			TotalJoblogs:                item.TotalJoblogs,
 			TotalJobExecutionDurationMs: item.TotalJobExecutionDurationMs,
 			TotalLoggedJobs:             item.TotalLoggedJobs,
+			TotalTerminalDurationMs:     item.TotalTerminalDurationMs,
+			TotalTerminalLogs:           item.TotalTerminalLogs,
 		})
 	}
 
@@ -69,6 +79,8 @@ func (r *GetUserAnalyticsResponse) ToProto() *analyticspb.GetUserAnalyticsRespon
 		TotalJoblogs:                r.TotalJoblogs,
 		TotalJobExecutionDurationMs: r.TotalJobExecutionDurationMs,
 		TotalLoggedJobs:             r.TotalLoggedJobs,
+		TotalTerminalDurationMs:     r.TotalTerminalDurationMs,
+		TotalTerminalLogs:           r.TotalTerminalLogs,
 		WorkflowKinds:               workflowKinds,
 		TopWorkflows:                topWorkflows,
 	}
@@ -81,6 +93,8 @@ type GetWorkflowAnalyticsResponse struct {
 	TotalJobs                   uint64 `db:"total_jobs"`
 	TotalJoblogs                uint64 `db:"total_joblogs"`
 	TotalLoggedJobs             uint64 `db:"total_logged_jobs"`
+	TotalTerminalDurationMs     uint64 `db:"total_terminal_duration_ms"`
+	TotalTerminalLogs           uint64 `db:"total_terminal_logs"`
 }
 
 // ToProto converts GetWorkflowAnalyticsResponse to its protobuf representation.
@@ -91,5 +105,7 @@ func (r *GetWorkflowAnalyticsResponse) ToProto() *analyticspb.GetWorkflowAnalyti
 		TotalJobs:                   r.TotalJobs,
 		TotalJoblogs:                r.TotalJoblogs,
 		TotalLoggedJobs:             r.TotalLoggedJobs,
+		TotalTerminalDurationMs:     r.TotalTerminalDurationMs,
+		TotalTerminalLogs:           r.TotalTerminalLogs,
 	}
 }

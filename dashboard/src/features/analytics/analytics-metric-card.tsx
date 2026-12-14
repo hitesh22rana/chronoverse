@@ -31,7 +31,7 @@ export function AnalyticsMetricCard({
             </CardHeader>
             <CardContent className="flex min-w-0 flex-col gap-1 px-4">
                 <p className="text-2xl font-semibold tracking-tight tabular-nums">{value}</p>
-                <p className="truncate text-xs text-muted-foreground">{helper}</p>
+                <p className="text-xs text-muted-foreground">{helper}</p>
             </CardContent>
         </Card>
     )

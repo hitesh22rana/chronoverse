@@ -2605,10 +2605,10 @@ components:
       type: object
       required: [total_workflows, total_jobs, total_joblogs, total_job_execution_duration_ms, total_logged_jobs, workflow_kinds, top_workflows]
       properties:
-        total_workflows: {type: integer, minimum: 0, description: Workflows ever created, including deleted}
-        total_jobs: {type: integer, minimum: 0, description: Terminal jobs (completed, failed, or canceled after starting)}
+        total_workflows: {type: integer, minimum: 0, description: 'Workflows ever created, including deleted'}
+        total_jobs: {type: integer, minimum: 0, description: 'Terminal jobs (completed, failed, or canceled after starting)'}
         total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
-        total_job_execution_duration_ms: {type: integer, minimum: 0, description: Sum of execution durations across all attempts in milliseconds, including retries}
+        total_job_execution_duration_ms: {type: integer, minimum: 0, description: 'Sum of execution durations across all attempts in milliseconds, including retries'}
         total_logged_jobs: {type: integer, minimum: 0, description: Terminal jobs whose final attempt captured at least one log line}
         workflow_kinds: {type: array, items: {$ref: '#/components/schemas/WorkflowKindAnalytics'}}
         top_workflows: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/WorkflowAnalyticsSummary'}}
@@ -2617,10 +2617,10 @@ components:
       required: [kind, total_workflows, total_jobs, total_joblogs, total_job_execution_duration_ms, total_logged_jobs]
       properties:
         kind: {type: string}
-        total_workflows: {type: integer, minimum: 0, description: Workflows of this kind ever created, including deleted}
-        total_jobs: {type: integer, minimum: 0, description: Terminal jobs (completed, failed, or canceled after starting)}
+        total_workflows: {type: integer, minimum: 0, description: 'Workflows of this kind ever created, including deleted'}
+        total_jobs: {type: integer, minimum: 0, description: 'Terminal jobs (completed, failed, or canceled after starting)'}
         total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
-        total_job_execution_duration_ms: {type: integer, minimum: 0, description: Sum of execution durations across all attempts in milliseconds, including retries}
+        total_job_execution_duration_ms: {type: integer, minimum: 0, description: 'Sum of execution durations across all attempts in milliseconds, including retries'}
         total_logged_jobs: {type: integer, minimum: 0, description: Terminal jobs whose final attempt captured at least one log line}
     WorkflowAnalyticsSummary:
       type: object
@@ -2629,17 +2629,17 @@ components:
         workflow_id: {type: string, format: uuid}
         workflow_name: {type: string, description: Current workflow name or Deleted workflow when only durable history remains}
         kind: {type: string}
-        total_jobs: {type: integer, minimum: 0, description: Terminal jobs (completed, failed, or canceled after starting)}
+        total_jobs: {type: integer, minimum: 0, description: 'Terminal jobs (completed, failed, or canceled after starting)'}
         total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
-        total_job_execution_duration_ms: {type: integer, minimum: 0, description: Sum of execution durations across all attempts in milliseconds, including retries}
+        total_job_execution_duration_ms: {type: integer, minimum: 0, description: 'Sum of execution durations across all attempts in milliseconds, including retries'}
         total_logged_jobs: {type: integer, minimum: 0, description: Terminal jobs whose final attempt captured at least one log line}
     WorkflowAnalytics:
       type: object
       required: [workflow_id, total_job_execution_duration_ms, total_jobs, total_joblogs, total_logged_jobs]
       properties:
         workflow_id: {type: string, format: uuid}
-        total_job_execution_duration_ms: {type: integer, minimum: 0, description: Sum of execution durations across all attempts in milliseconds, including retries}
-        total_jobs: {type: integer, minimum: 0, description: Terminal jobs (completed, failed, or canceled after starting)}
+        total_job_execution_duration_ms: {type: integer, minimum: 0, description: 'Sum of execution durations across all attempts in milliseconds, including retries'}
+        total_jobs: {type: integer, minimum: 0, description: 'Terminal jobs (completed, failed, or canceled after starting)'}
         total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
         total_logged_jobs: {type: integer, minimum: 0, description: Terminal jobs whose final attempt captured at least one log line}
 ```

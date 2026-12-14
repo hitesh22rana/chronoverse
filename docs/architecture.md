@@ -179,8 +179,9 @@ workers are deployed together on the user's Kubernetes infrastructure.
   event, counting one terminal job. Retry release can emit a logs-only
   aggregate keyed by job and attempt carrying that attempt's logs and
   duration without counting a job, so duration totals cover all attempts
-  while job counts only terminal jobs. Logs a cleanup receipt recovers
-  after cancellation credit the job as logged without counting it again. A
+  while job counts only terminal jobs. Lines settled before cancellation —
+  recovered by a cleanup receipt or captured by the final released attempt —
+  credit the job as logged without counting it again. A
   removal receipt can arrive before a
   worker reports its captured lines. A running job keeps the largest count
   for the attempt until settlement consumes and clears it atomically. A

@@ -1142,7 +1142,7 @@ If no ranked workflows are available, the dashboard explains that activity will 
 
 ## Workflow aggregates
 
-`GET /analytics/{workflow_id}` returns job count, captured log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
+`GET /analytics/{workflow_id}` returns job count, captured log count, and total execution duration for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
 
 The dashboard shows `total_joblogs` as **Captured logs**. Workers count stdout and stderr lines before publication. A line can count even if storage or search indexing fails. Totals update after an attempt settles. Recovery and cancellation depend on output still available from the container, so missing output can leave the count incomplete. Jobs with retention disabled still contribute to job counts and execution duration. They add no log events and leave earlier totals intact.
 
@@ -2747,7 +2747,7 @@ Kafka events connect the durable state owned by services with the asynchronous w
 - `workflows`: build, reschedule, termination, deletion, workflow terminal effects, and immutable container-cleanup snapshots.
 - `jobs`: dispatch and container execution work.
 - `job_logs`: deterministic retained stdout and stderr events.
-- `analytics`: workflow and job aggregate inputs. A `JOBS` payload includes `logs_count` and `job_execution_duration_ms` for that attempt. When `logs_only` is true, the line total and attempt duration advance without counting a job; cleanup recovery after a terminal event sets `count_logged_job` so the job also counts as logged.
+- `analytics`: workflow and job aggregate inputs. A `JOBS` payload includes `logs_count` and `job_execution_duration_ms` for that attempt. When `logs_only` is true, the line total and attempt duration advance without counting a job; `count_logged_job` credits the job as logged when its lines settled on an earlier event — cleanup recovery after the terminal event, or cancellation after its final released attempt captured lines.
 
 ## Event identity
 

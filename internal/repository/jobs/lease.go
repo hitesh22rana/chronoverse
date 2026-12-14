@@ -1451,11 +1451,14 @@ func (r *Repository) settleReleaseAttempt(ctx context.Context, tx pgx.Tx, row pg
 	return r.settleAttemptLogs(ctx, tx, row, jobID, "release job for retry", capturedLogs)
 }
 
-// settleJobCancellation settles analytics for a canceled job: one canceled
-// after starting finishes as a counted terminal job, one canceled before
-// starting settles logs-only (its pending attempt count, if any).
-func (r *Repository) settleJobCancellation(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID, previousStatus string) error {
-	if previousStatus == jobsmodel.JobStatusRunning.ToString() {
+// settleJobCancellation settles analytics for a canceled job: one that
+// started finishes as a counted terminal job, whether it is canceled while
+// running or between attempts (PENDING/QUEUED after a retry release, where
+// attempts > 0 but started_at was cleared, so the terminal event settles no
+// duration twice — the released attempt already settled it logs-only). One
+// canceled before starting settles logs-only (its pending count, if any).
+func (r *Repository) settleJobCancellation(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID, previousStatus string, attempts int32) error {
+	if previousStatus == jobsmodel.JobStatusRunning.ToString() || attempts > 0 {
 		return r.settleTerminalAttempt(ctx, tx, row, "cancel job", 0)
 	}
 	return r.settleAttemptLogs(ctx, tx, row, jobID, "cancel job", 0)

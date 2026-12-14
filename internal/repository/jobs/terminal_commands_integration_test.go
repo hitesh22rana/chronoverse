@@ -1258,6 +1258,48 @@ func TestIntegrationTerminalCommandsRejectMalformedJobIdentity(t *testing.T) {
 	}
 }
 
+func TestIntegrationCancelPreviouslyStartedJobCountsAsTerminal(t *testing.T) {
+	for _, status := range []string{"PENDING", "QUEUED"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := context.Background()
+			pg := testkit.Postgres(t)
+			repo := newTestRepository(t)
+			fixture := seedClaimedJob(ctx, t, pg, repo)
+			// Backdate the claim so the released attempt settles a nonzero
+			// duration deterministically instead of depending on wall time.
+			_, err := pg.Exec(ctx, `UPDATE jobs SET started_at = started_at - interval '5 seconds' WHERE id = $1`, fixture.JobID)
+			require.NoError(t, err)
+
+			next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+			require.NoError(t, repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry", uuid.NewString(), 7))
+			if status == "QUEUED" {
+				// The scheduler dispatching the released job is the only writer
+				// of QUEUED; mirror its persisted effect (attempts preserved).
+				_, err = pg.Exec(ctx, `UPDATE jobs SET status = 'QUEUED' WHERE id = $1`, fixture.JobID)
+				require.NoError(t, err)
+			}
+
+			// The released attempt already settled its logs and duration.
+			attemptKey := idempotency.JobAttemptLogsEventKey(fixture.JobID, 1)
+			_, attempt := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, pg, attemptKey).Payload)
+			require.True(t, attempt.LogsOnly)
+			require.Equal(t, uint64(7), attempt.LogsCount)
+			require.Positive(t, attempt.JobExecutionDurationMs)
+
+			_, err = repo.CancelJob(ctx, fixture.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
+			require.NoError(t, err)
+
+			// The job started once, so cancellation counts it terminal without
+			// settling its duration a second time.
+			terminalKey := idempotency.JobCompletedAnalyticsEventKey(fixture.JobID)
+			_, terminal := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, pg, terminalKey).Payload)
+			require.False(t, terminal.LogsOnly)
+			require.Zero(t, terminal.LogsCount)
+			require.Zero(t, terminal.JobExecutionDurationMs)
+		})
+	}
+}
+
 // assertOutboxEffectCount asserts both the deterministic terminal keys and the
 // job-scoped payload total, so an extra event of an unexpected shape fails too.
 // The wanted count comes from the command rather than from the caller, so the two

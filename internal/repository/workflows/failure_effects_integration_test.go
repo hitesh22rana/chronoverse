@@ -1399,9 +1399,11 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	manualJobID := seedFixturePendingJob(ctx, t, pg, fixture, "MANUAL", 1)
 	// A previously started automatic job released between attempts: attempts
 	// survives, started_at stays NULL, and its attempt already settled
-	// logs-only when it was released.
+	// logs-only when it was released. Pending logs are invariantly 0 in this
+	// state in production; seeding a nonzero count pins that the SQL payload
+	// carries the column under the exact logs_count key the processor reads.
 	startedJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 2)
-	if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1 WHERE id = $1`, startedJobID); err != nil {
+	if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1, pending_captured_logs = 7 WHERE id = $1`, startedJobID); err != nil {
 		t.Fatalf("mark fixture job previously started: %v", err)
 	}
 
@@ -1505,8 +1507,24 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 		analyticsEvent.EventType != analyticsmodel.EventTypeJobs {
 		t.Fatalf("terminal analytics event identity = %+v", analyticsEvent)
 	}
-	if analyticsEvent.Data.LogsOnly || analyticsEvent.Data.LogsCount != 0 || analyticsEvent.Data.JobExecutionDurationMs != 0 {
-		t.Fatalf("terminal analytics data = %+v, want terminal event with no logs or duration settled twice", analyticsEvent.Data)
+	if analyticsEvent.Data.LogsOnly || analyticsEvent.Data.LogsCount != 7 || analyticsEvent.Data.JobExecutionDurationMs != 0 {
+		t.Fatalf("terminal analytics data = %+v, want terminal event carrying pending logs with no duration settled twice", analyticsEvent.Data)
+	}
+	// Pin the exact wire keys: a typo'd SQL key would decode to zero values
+	// above and pass silently, so the raw payload must carry both fields.
+	var rawEnvelope map[string]json.RawMessage
+	if err = json.Unmarshal(payload, &rawEnvelope); err != nil {
+		t.Fatalf("decode raw terminal analytics payload: %v", err)
+	}
+	var rawData map[string]any
+	if err = json.Unmarshal(rawEnvelope["Data"], &rawData); err != nil {
+		t.Fatalf("decode raw terminal analytics data: %v", err)
+	}
+	if logsCount, present := rawData["logs_count"].(float64); !present || logsCount != 7 {
+		t.Fatalf("raw payload logs_count = %v, want 7", rawData["logs_count"])
+	}
+	if durationMs, present := rawData["job_execution_duration_ms"].(float64); !present || durationMs != 0 {
+		t.Fatalf("raw payload job_execution_duration_ms = %v, want present and 0", rawData["job_execution_duration_ms"])
 	}
 	var neverStartedEvents int
 	if err = pg.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE event_key = $1`, idempotency.JobCompletedAnalyticsEventKey(automaticJobID)).Scan(&neverStartedEvents); err != nil {

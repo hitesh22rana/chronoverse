@@ -75,22 +75,23 @@ func TestIntegrationProcessesAnalyticsEvents(t *testing.T) {
 	// The analytics row aggregates the three events.
 	testkit.Eventually(t, 20*time.Second, 200*time.Millisecond, func() bool {
 		var kind string
-		var jobs, logs, duration int64
+		var jobs, logs, duration, loggedJobs int64
 		if err := pg.QueryRow(ctx, `
 			SELECT
 				kind,
 				jobs_count,
 				logs_count,
-				total_job_execution_duration_ms
+				total_job_execution_duration_ms,
+				logged_jobs_count
 			FROM
 				analytics
 			WHERE
 				user_id = $1
 				AND workflow_id = $2
-		`, userID, workflowID).Scan(&kind, &jobs, &logs, &duration); err != nil {
+		`, userID, workflowID).Scan(&kind, &jobs, &logs, &duration, &loggedJobs); err != nil {
 			return false
 		}
-		return kind == "CONTAINER" && jobs == 1 && logs == 7 && duration == 42
+		return kind == "CONTAINER" && jobs == 1 && logs == 7 && duration == 42 && loggedJobs == 1
 	})
 
 	cancel()

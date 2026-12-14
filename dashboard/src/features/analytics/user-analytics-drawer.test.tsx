@@ -217,9 +217,9 @@ it("reports the account totals once the drawer has them", async () => {
     expect(screen.getByText("Most active workflows")).toBeTruthy()
     // The four headline totals come straight from the response.
     expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow · lifetime incl. deleted" })
-    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m average incl. retries" })
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~3 logs per logged job" })
-    expect(metric("Execution time")).toEqual({ value: "1h", helper: "Across 12 terminal jobs incl. retries" })
+    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "Completed, failed, or canceled after starting" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
+    expect(metric("Execution time")).toEqual({ value: "1h", helper: "All attempts incl. retries" })
     // The single workflow kind in the payload is labeled inside its slice
     // and repeated in the legend below the disc.
     expect(Array.from(document.querySelectorAll("textPath")).map((node) => node.textContent)).toContain("Container")
@@ -299,7 +299,7 @@ it("explains an empty account instead of drawing empty charts", async () => {
     expect(await screen.findByText("No terminal job activity yet")).toBeTruthy()
     expect(screen.getByText("Run a workflow to see terminal jobs grouped by workflow kind.")).toBeTruthy()
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
-    // With no jobs there is nothing to average, and the card says so.
+    // With no jobs the workflows card says so instead of a rate.
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
     expect(screen.getByText("No logs captured")).toBeTruthy()
     // The section titles stay put so the drawer keeps its shape.

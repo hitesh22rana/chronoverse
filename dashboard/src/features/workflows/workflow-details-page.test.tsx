@@ -252,8 +252,8 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(parseFloat(failureBar().style.width)).toBeCloseTo(66.6667, 4)
 
     expect(screen.getByText("Captured logs")).toBeTruthy()
-    // 9 logs over 3 logged job executions.
-    expect(screen.getByText("~3 logs per logged job")).toBeTruthy()
+    // 9 logs captured across all attempts (runtime and logs helpers).
+    expect(screen.getAllByText("All attempts incl. retries")).toHaveLength(2)
     expect(screen.getByText("2m 5s")).toBeTruthy()
     expect(screen.getByText(/^Last updated/)).toBeTruthy()
 
@@ -261,27 +261,35 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(jobListUrls()).toHaveLength(0)
 })
 
-it("falls back to terminal jobs when logs exist but no logged jobs are recorded", async () => {
+it("attributes captured logs to all attempts when no logged jobs are recorded", async () => {
     mocks.analytics = { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration_ms: 125000, total_logged_jobs: 0 }
     renderPage()
 
-    expect(await screen.findByText("Across 3 terminal jobs")).toBeTruthy()
+    expect((await screen.findAllByText("All attempts incl. retries")).length).toBe(2)
 })
 
-it("shows no average runtime before any terminal job exists", async () => {
+it("attributes mixed terminal and retry activity to all attempts, not terminal jobs", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 2, total_joblogs: 100, total_job_execution_duration_ms: 125000, total_logged_jobs: 2 }
+    renderPage()
+
+    expect((await screen.findAllByText("All attempts incl. retries")).length).toBe(2)
+    expect(screen.queryByText("Across 2 terminal jobs")).toBeNull()
+})
+
+it("does not present an average runtime before any terminal job exists", async () => {
     mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 125000, total_logged_jobs: 0 }
     renderPage()
 
-    expect(await screen.findByText("—")).toBeTruthy()
-    expect(screen.getByText("No terminal jobs yet")).toBeTruthy()
+    expect(await screen.findByText("Job executions")).toBeTruthy()
+    expect(screen.queryByText("Average runtime")).toBeNull()
 })
 
-it("says no terminal jobs yet when only retry-attempt logs have settled", async () => {
+it("attributes retry-only logs to all attempts, not terminal jobs", async () => {
     mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 9, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }
     renderPage()
 
-    // Both the logs helper and the (unavailable) average helper say this.
-    expect((await screen.findAllByText("No terminal jobs yet")).length).toBeGreaterThan(0)
+    // The logs helper attributes the lines to attempts; no terminal job exists yet.
+    expect((await screen.findAllByText("All attempts incl. retries")).length).toBe(1)
 })
 
 it("shows the heartbeat variant of the same summary", async () => {

@@ -138,31 +138,38 @@ it("states the account totals and the rates derived from them", () => {
     renderOverview(analytics)
 
     expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow · lifetime incl. deleted" })
-    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m 5s average incl. retries" })
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~3 logs per logged job" })
+    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "Completed, failed, or canceled after starting" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
     expect(metric("Execution time")).toEqual({
         value: "1h 1m",
-        helper: "Across 12 terminal jobs incl. retries",
+        helper: "All attempts incl. retries",
     })
 })
 
-it("falls back to terminal jobs when logs exist but no logged jobs are recorded", () => {
+it("attributes captured logs to all attempts when logs exist but no logged jobs are recorded", () => {
     renderOverview({ ...analytics, total_logged_jobs: 0 })
 
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "Across 12 terminal jobs" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
 })
 
-it("shows no average when only retry-attempt duration has settled", () => {
+it("attributes mixed terminal and retry activity to all attempts, not terminal jobs", () => {
+    renderOverview({ ...analytics, total_jobs: 2, total_joblogs: 100 })
+
+    expect(metric("Captured logs")).toEqual({ value: "100", helper: "All attempts incl. retries" })
+    expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "All attempts incl. retries" })
+})
+
+it("shows no terminal jobs yet when only retry-attempt duration has settled", () => {
     renderOverview({ ...analytics, total_jobs: 0 })
 
     expect(metric("Terminal jobs")).toEqual({ value: "0", helper: "No terminal jobs yet" })
     expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "All attempts incl. retries" })
 })
 
-it("says no terminal jobs yet when only retry-attempt logs have settled", () => {
+it("attributes retry-only logs to all attempts, not terminal jobs", () => {
     renderOverview({ ...analytics, total_jobs: 0, total_logged_jobs: 0 })
 
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "No terminal jobs yet" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "All attempts incl. retries" })
 })
 
 it("labels a workload kind that arrived without a name", () => {

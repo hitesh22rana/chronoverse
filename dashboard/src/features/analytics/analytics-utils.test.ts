@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
-    divide,
     formatJobsPerWorkflow,
-    formatLogsPerLoggedJob,
     formatWorkflowKind,
     truncateWorkflowLabel,
     formatInteger,
@@ -11,11 +9,6 @@ import {
 } from "./analytics-utils"
 
 describe("analytics utilities", () => {
-    it("divides aggregate values without returning an invalid number", () => {
-        expect(divide(15, 3)).toBe(5)
-        expect(divide(15, 0)).toBe(0)
-        expect(divide()).toBe(0)
-    })
 
     it("formats omitted or invalid counters as zero", () => {
         expect(formatInteger()).toBe("0")
@@ -39,15 +32,6 @@ describe("analytics utilities", () => {
             { kind: "CONTAINER", total_jobs: 2 },
         ])
         expect(withTerminalJobActivity([{ kind: "HEARTBEAT", total_jobs: 0 }])).toEqual([])
-    })
-
-    it("formats retained log rates per logged job as safe whole-number approximations", () => {
-        expect(formatLogsPerLoggedJob(26056, 286)).toBe("~91 logs per logged job")
-        expect(formatLogsPerLoggedJob(1, 10)).toBe("<1 log per logged job")
-        expect(formatLogsPerLoggedJob(1, 1)).toBe("~1 log per logged job")
-        expect(formatLogsPerLoggedJob(0, 10)).toBeNull()
-        expect(formatLogsPerLoggedJob(10, 0)).toBeNull()
-        expect(formatLogsPerLoggedJob(Number.NaN, 10)).toBeNull()
     })
 
     it("formats jobs per workflow as a safe whole-number approximation", () => {

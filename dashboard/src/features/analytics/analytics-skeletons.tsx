@@ -17,7 +17,6 @@ const userMetricSkeletons = [
 const workflowMetricSkeletons = [
     { id: "jobs", valueWidth: "w-20" },
     { id: "runtime", valueWidth: "w-24" },
-    { id: "average", valueWidth: "w-16" },
     { id: "logs", valueWidth: "w-20" },
 ] as const
 
@@ -77,7 +76,7 @@ export function UserAnalyticsOverviewSkeleton() {
 
 export function WorkflowAnalyticsCardsSkeleton() {
     return (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {workflowMetricSkeletons.map(({ id, valueWidth }) => (
                 <Card key={id} className="gap-4 py-4">
                     <CardHeader className="grid grid-cols-[1fr_auto] px-4">

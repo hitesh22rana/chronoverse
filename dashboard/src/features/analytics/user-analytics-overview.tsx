@@ -40,10 +40,8 @@ import {
 
 import { AnalyticsMetricCard } from "@/features/analytics/analytics-metric-card"
 import {
-    divide,
     formatInteger,
     formatJobsPerWorkflow,
-    formatLogsPerLoggedJob,
     formatWorkflowKind,
     withTerminalJobActivity,
 } from "@/features/analytics/analytics-utils"
@@ -89,11 +87,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
     const workloadTotal = workloadData.reduce((sum, item) => sum + item.total_jobs, 0)
     const jobsPerWorkflow = formatJobsPerWorkflow(analytics.total_jobs, analytics.total_workflows)
     const workflowsHelper = jobsPerWorkflow ? `${jobsPerWorkflow} · lifetime incl. deleted` : "No terminal jobs recorded"
-    const msPerJob = divide(analytics.total_job_execution_duration_ms, analytics.total_jobs)
-    const logsPerLoggedJob = formatLogsPerLoggedJob(analytics.total_joblogs, analytics.total_logged_jobs)
-    const logsHelper = logsPerLoggedJob ?? (analytics.total_joblogs > 0
-        ? (analytics.total_jobs > 0 ? `Across ${formatInteger(analytics.total_jobs)} terminal jobs` : "No terminal jobs yet")
-        : "No logs captured")
+    const logsHelper = analytics.total_joblogs === 0 ? "No logs captured" : "All attempts incl. retries"
     const discRef = useRef<HTMLDivElement>(null)
 
     // The disc animates as one piece on arrival; recharts' own sweep stays
@@ -128,7 +122,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                 <AnalyticsMetricCard
                     label="Terminal jobs"
                     value={formatInteger(analytics.total_jobs)}
-                    helper={analytics.total_jobs > 0 ? `${formatMilliseconds(Math.round(msPerJob))} average incl. retries` : "No terminal jobs yet"}
+                    helper={analytics.total_jobs > 0 ? "Completed, failed, or canceled after starting" : "No terminal jobs yet"}
                     icon={Activity}
                 />
                 <AnalyticsMetricCard
@@ -140,9 +134,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                 <AnalyticsMetricCard
                     label="Execution time"
                     value={formatMilliseconds(analytics.total_job_execution_duration_ms)}
-                    helper={analytics.total_jobs > 0
-                        ? `Across ${formatInteger(analytics.total_jobs)} terminal jobs incl. retries`
-                        : (analytics.total_job_execution_duration_ms > 0 ? "All attempts incl. retries" : "No execution time recorded")}
+                    helper={analytics.total_job_execution_duration_ms > 0 ? "All attempts incl. retries" : "No execution time recorded"}
                     icon={Clock3}
                 />
             </div>

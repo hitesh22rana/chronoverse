@@ -13,7 +13,7 @@ import { WorkflowAnalyticsCardsSkeleton } from "@/features/analytics/analytics-s
 import {
     divide,
     formatInteger,
-    formatLogsPerJob,
+    formatLogsPerLoggedJob,
 } from "@/features/analytics/analytics-utils"
 
 import { Badge } from "@/components/ui/badge"
@@ -28,7 +28,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 
 import type { WorkflowAnalytics } from "@/features/analytics/types"
-import { cn, formatSeconds } from "@/lib/utils"
+import { cn, formatMilliseconds } from "@/lib/utils"
 
 type WorkflowAnalyticsPanelProps = {
     analytics?: WorkflowAnalytics
@@ -72,12 +72,13 @@ export function WorkflowAnalyticsPanel({
     )
 }
 
-function getLogHelper(logRetention: boolean, totalLogs: number, totalJobs: number) {
+function getLogHelper(logRetention: boolean, totalLogs: number, totalLoggedJobs: number, totalJobs: number) {
     if (!logRetention) {
         return "Retention disabled"
     }
 
-    return formatLogsPerJob(totalLogs, totalJobs) ?? "No logs captured"
+    return formatLogsPerLoggedJob(totalLogs, totalLoggedJobs)
+        ?? (totalLogs > 0 ? `Across ${formatInteger(totalJobs)} terminal jobs` : "No logs captured")
 }
 
 function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, logRetention, onRetry, workflowKind }: WorkflowAnalyticsPanelProps) {
@@ -108,8 +109,8 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
     )
     const totalJobs = analytics.total_jobs
     const totalLogs = analytics.total_joblogs
-    const totalRuntime = analytics.total_job_execution_duration
-    const averageRuntime = divide(totalRuntime, totalJobs)
+    const totalRuntime = analytics.total_job_execution_duration_ms
+    const averageRuntimeMs = divide(totalRuntime, totalJobs)
 
     return (
         <>
@@ -117,26 +118,26 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
                 <AnalyticsMetricCard
                     label="Job executions"
                     value={formatInteger(totalJobs)}
-                    helper="Recorded after reaching a final state"
+                    helper="Completed, failed, or canceled after starting"
                     icon={Activity}
                 />
                 <AnalyticsMetricCard
                     label="Total runtime"
-                    value={formatSeconds(totalRuntime)}
-                    helper="Combined execution time"
+                    value={formatMilliseconds(totalRuntime)}
+                    helper="All attempts incl. retries"
                     icon={Clock3}
                 />
                 <AnalyticsMetricCard
                     label="Average runtime"
-                    value={formatSeconds(Math.round(averageRuntime))}
-                    helper="Per recorded job execution"
+                    value={formatMilliseconds(Math.round(averageRuntimeMs))}
+                    helper="Per terminal job, incl. retries"
                     icon={Gauge}
                 />
                 {workflowKind === "CONTAINER" && (
                     <AnalyticsMetricCard
                         label="Captured logs"
                         value={formatInteger(totalLogs)}
-                        helper={getLogHelper(logRetention, totalLogs, totalJobs)}
+                        helper={getLogHelper(logRetention, totalLogs, analytics.total_logged_jobs, totalJobs)}
                         icon={ScrollText}
                     />
                 )}

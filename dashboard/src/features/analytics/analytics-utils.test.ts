@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
     divide,
     formatJobsPerWorkflow,
-    formatLogsPerJob,
+    formatLogsPerLoggedJob,
     formatWorkflowKind,
     truncateWorkflowLabel,
     formatInteger,
@@ -41,13 +41,13 @@ describe("analytics utilities", () => {
         expect(withTerminalJobActivity([{ kind: "HEARTBEAT", total_jobs: 0 }])).toEqual([])
     })
 
-    it("formats retained log rates as safe whole-number approximations", () => {
-        expect(formatLogsPerJob(26056, 286)).toBe("~91 logs per job")
-        expect(formatLogsPerJob(1, 10)).toBe("<1 log per job")
-        expect(formatLogsPerJob(1, 1)).toBe("~1 log per job")
-        expect(formatLogsPerJob(0, 10)).toBeNull()
-        expect(formatLogsPerJob(10, 0)).toBe("No terminal jobs yet")
-        expect(formatLogsPerJob(Number.NaN, 10)).toBeNull()
+    it("formats retained log rates per logged job as safe whole-number approximations", () => {
+        expect(formatLogsPerLoggedJob(26056, 286)).toBe("~91 logs per logged job")
+        expect(formatLogsPerLoggedJob(1, 10)).toBe("<1 log per logged job")
+        expect(formatLogsPerLoggedJob(1, 1)).toBe("~1 log per logged job")
+        expect(formatLogsPerLoggedJob(0, 10)).toBeNull()
+        expect(formatLogsPerLoggedJob(10, 0)).toBeNull()
+        expect(formatLogsPerLoggedJob(Number.NaN, 10)).toBeNull()
     })
 
     it("formats jobs per workflow as a safe whole-number approximation", () => {

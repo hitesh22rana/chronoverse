@@ -61,21 +61,24 @@ const analytics: UserAnalytics = {
     total_workflows: 4,
     total_jobs: 12,
     total_joblogs: 30,
-    total_job_execution_duration: 3660,
+    total_job_execution_duration_ms: 3660000,
+    total_logged_jobs: 10,
     workflow_kinds: [
         {
             kind: "CONTAINER",
             total_workflows: 2,
             total_jobs: 8,
             total_joblogs: 20,
-            total_job_execution_duration: 2400,
+            total_job_execution_duration_ms: 2400000,
+            total_logged_jobs: 6,
         },
         {
             kind: "HEARTBEAT",
             total_workflows: 2,
             total_jobs: 4,
             total_joblogs: 10,
-            total_job_execution_duration: 1260,
+            total_job_execution_duration_ms: 1260000,
+            total_logged_jobs: 4,
         },
     ],
     top_workflows: [
@@ -85,7 +88,8 @@ const analytics: UserAnalytics = {
             kind: "CONTAINER",
             total_jobs: 8,
             total_joblogs: 20,
-            total_job_execution_duration: 2400,
+            total_job_execution_duration_ms: 2400000,
+            total_logged_jobs: 6,
         },
         {
             workflow_id: "w2",
@@ -93,7 +97,8 @@ const analytics: UserAnalytics = {
             kind: "HEARTBEAT",
             total_jobs: 4,
             total_joblogs: 10,
-            total_job_execution_duration: 1260,
+            total_job_execution_duration_ms: 1260000,
+            total_logged_jobs: 4,
         },
     ],
 }
@@ -132,12 +137,12 @@ afterEach(() => {
 it("states the account totals and the rates derived from them", () => {
     renderOverview(analytics)
 
-    expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow" })
-    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m 5s average runtime" })
-    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~3 logs per job" })
+    expect(metric("Workflows")).toEqual({ value: "4", helper: "~3 jobs per workflow · lifetime incl. deleted" })
+    expect(metric("Terminal jobs")).toEqual({ value: "12", helper: "5m 5s average incl. retries" })
+    expect(metric("Captured logs")).toEqual({ value: "30", helper: "~3 logs per logged job" })
     expect(metric("Execution time")).toEqual({
         value: "1h 1m",
-        helper: "Across 12 terminal jobs",
+        helper: "Across 12 terminal jobs incl. retries",
     })
 })
 
@@ -244,7 +249,8 @@ it("keeps only the ten busiest workflows on the ranking chart", () => {
         kind: "CONTAINER",
         total_jobs: 12 - index,
         total_joblogs: index,
-        total_job_execution_duration: index,
+        total_job_execution_duration_ms: index,
+        total_logged_jobs: index,
     }))
     const { container } = renderOverview({ ...analytics, top_workflows: ranked })
 
@@ -270,7 +276,8 @@ it("says so instead of averaging nothing when no job has run", () => {
         total_workflows: 0,
         total_jobs: 0,
         total_joblogs: 0,
-        total_job_execution_duration: 0,
+        total_job_execution_duration_ms: 0,
+        total_logged_jobs: 0,
         workflow_kinds: [],
         top_workflows: [],
     })

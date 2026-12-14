@@ -58,7 +58,7 @@ const mocks = vi.hoisted(() => {
         toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
         workflow: null as unknown,
         jobsResponse: null as unknown,
-        analytics: { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration: 125 },
+        analytics: { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration_ms: 125000, total_logged_jobs: 3 },
         analyticsError: null as null | string,
         holdDetail: false,
         releaseDetail: null as null | (() => void),
@@ -177,7 +177,7 @@ beforeEach(() => {
     mocks.workflowId = "w1"
     mocks.workflow = containerWorkflow()
     mocks.jobsResponse = jobsPage
-    mocks.analytics = { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration: 125 }
+    mocks.analytics = { workflow_id: "w1", total_jobs: 3, total_joblogs: 9, total_job_execution_duration_ms: 125000, total_logged_jobs: 3 }
     mocks.analyticsError = null
     mocks.holdDetail = false
     mocks.releaseDetail = null
@@ -252,8 +252,8 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(parseFloat(failureBar().style.width)).toBeCloseTo(66.6667, 4)
 
     expect(screen.getByText("Captured logs")).toBeTruthy()
-    // 9 logs over 3 recorded job executions.
-    expect(screen.getByText("~3 logs per job")).toBeTruthy()
+    // 9 logs over 3 logged job executions.
+    expect(screen.getByText("~3 logs per logged job")).toBeTruthy()
     expect(screen.getByText("2m 5s")).toBeTruthy()
     expect(screen.getByText(/^Last updated/)).toBeTruthy()
 
@@ -342,7 +342,7 @@ it("blocks duplicate analytics retries while a retained-data refetch is pending"
 })
 
 it("explains that a workflow with no recorded executions has no retained logs", async () => {
-    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration: 0 }
+    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }
     renderPage()
 
     expect(await screen.findByText("Job executions")).toBeTruthy()

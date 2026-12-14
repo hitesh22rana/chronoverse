@@ -156,6 +156,7 @@ it("shows no average when only retry-attempt duration has settled", () => {
     renderOverview({ ...analytics, total_jobs: 0 })
 
     expect(metric("Terminal jobs")).toEqual({ value: "0", helper: "No terminal jobs yet" })
+    expect(metric("Execution time")).toEqual({ value: "1h 1m", helper: "All attempts incl. retries" })
 })
 
 it("says no terminal jobs yet when only retry-attempt logs have settled", () => {

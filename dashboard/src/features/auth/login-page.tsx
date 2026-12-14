@@ -52,7 +52,7 @@ export default function LoginPage({ reconnect = false }: { reconnect?: boolean }
             try { token = captureAccountIntent() } catch { return }
             void retryAccountLogout((startedToken) => { token = startedToken }).catch((error: unknown) => {
               if (error instanceof DOMException && error.name === "AbortError") return
-              if (mounted.current && accountIntentIsCurrent(token)) toast.error("Could not confirm server sign-out. Reconnect to continue.")
+              if (mounted.current && accountIntentIsCurrent(token)) toast.error("Sign-out not confirmed. Please reconnect.")
             })
           }}>Retry sign-out</Button>
         )}
@@ -66,7 +66,7 @@ export default function LoginPage({ reconnect = false }: { reconnect?: boolean }
             <Button type="submit" size="lg" className="mt-1 h-11 w-full rounded-full active:scale-[0.98]" disabled={isLoading}>
               {isLoading ? (
                 <Fragment>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                   Signing in...
                 </Fragment>
               ) : (

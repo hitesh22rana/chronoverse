@@ -98,7 +98,7 @@ it.each([
         await user.click(screen.getByRole("button", { name: "Retry sign-out" }))
         expect(retry).toHaveBeenCalledTimes(1)
         expect(current).toHaveBeenCalledWith("retry")
-        expect(mocks.toastError).toHaveBeenCalledWith("Could not confirm server sign-out. Reconnect to continue.")
+        expect(mocks.toastError).toHaveBeenCalledWith("Sign-out not confirmed. Please reconnect.")
     } else {
         expect(screen.queryByRole("button", { name: "Retry sign-out" })).toBeNull()
         expect(retry).not.toHaveBeenCalled()

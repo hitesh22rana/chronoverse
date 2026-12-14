@@ -70,7 +70,7 @@ export function useWorkflowDetails(
             const scope = submitted.scope
             if (!scope.isCurrent()) return
             void refreshWorkflowEdit(queryClient, scope.id, true, scope.isCurrent)
-            toast.success("workflow updated successfully")
+            toast.success("Workflow updated")
         },
         onError: (error, submitted) => {
             const scope = submitted.scope
@@ -89,7 +89,7 @@ export function useWorkflowDetails(
         onSuccess: (_, scope) => {
             if (!scope.isCurrent()) return
             void refreshWorkflowEdit(queryClient, scope.id, false, scope.isCurrent)
-            toast.success("workflow terminated successfully")
+            toast.success("Workflow terminated")
         },
         onError: (error, scope) => {
             if (scope.isCurrent()) toast.error(error.message)

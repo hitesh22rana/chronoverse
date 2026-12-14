@@ -359,7 +359,7 @@ function useLogDownload(
             })
         },
         onSuccess: (_, { scope }) => {
-            if (scope.isCurrent()) toast.success("Logs downloaded successfully")
+            if (scope.isCurrent()) toast.success("Logs downloaded")
         },
         onError: (error, { scope }) => {
             if (scope.isCurrent()) toast.error(error.message)
@@ -442,7 +442,7 @@ function subscribeToJobLogs(sseURL: string, append: (_log: JobLog) => void) {
     }
 
     const handleError = () => {
-        if (!closed && accountIsCurrent(account)) toast.error("Log streaming error occurred")
+        if (!closed && accountIsCurrent(account)) toast.error("Log stream error")
     }
 
     eventSource.addEventListener("log", handleLog)

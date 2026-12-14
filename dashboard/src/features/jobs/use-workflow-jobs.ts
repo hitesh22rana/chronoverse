@@ -160,7 +160,7 @@ export function useWorkflowJobs(
         onSuccess: (_, { scope }) => {
             if (!scope.isCurrent()) return
             void refreshQueries(queryClient, { queryKey: ["workflow-jobs", scope.id] }, scope.isCurrent)
-            toast.success("Job scheduled successfully")
+            toast.success("Job scheduled")
         },
         onError: (error, { scope }) => {
             if (scope.isCurrent()) toast.error(error.message)

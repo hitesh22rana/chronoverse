@@ -490,7 +490,7 @@ it("terminates a running workflow only after its name is confirmed", async () =>
     const [url, , init] = recordedWrite()
     expect(url).toBe("/workflows/w1")
     expect(init.method).toBe("PATCH")
-    expect(mocks.toast.success).toHaveBeenCalledWith("workflow terminated successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow terminated")
     // Terminating stays on the page; only deleting navigates away.
     expect(mocks.push).not.toHaveBeenCalled()
 })
@@ -514,7 +514,7 @@ it("deletes a terminated workflow and returns to the workflow list", async () =>
     const [url, , init] = recordedWrite()
     expect(url).toBe(`/workflows/${routeWorkflowId}`)
     expect(init.method).toBe("DELETE")
-    expect(mocks.toast.success).toHaveBeenCalledWith("workflow deleted successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow deleted")
     expect(mocks.replace).toHaveBeenCalledWith("/")
 })
 
@@ -683,7 +683,7 @@ it("schedules a manual run with an idempotency key and blocks a second click", a
     })
 
     await waitFor(() => expect(manualRunButton()).toHaveProperty("disabled", false))
-    expect(mocks.toast.success).toHaveBeenCalledWith("Job scheduled successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Job scheduled")
     // A scheduled run refreshes the list it landed in.
     await waitFor(() => expect(jobListUrls().length).toBeGreaterThan(1))
 })

@@ -389,7 +389,7 @@ it("reports stream failures and stays silent for a normal close", async () => {
     await act(async () => {
         source.emitStreamError()
     })
-    expect(mocks.toast.error).toHaveBeenCalledWith("Log streaming error occurred")
+    expect(mocks.toast.error).toHaveBeenCalledWith("Log stream error")
 
     mocks.toast.error.mockClear()
     source.readyState = FakeEventSource.CONNECTING
@@ -462,7 +462,7 @@ it("downloads the retained logs under a normalized file name and releases the ob
     expect(anchor.href).toBe("blob:http://localhost/1")
     expect(mocks.revoked).toEqual(["blob:http://localhost/1"])
     expect(document.querySelector("a[download]")).toBeNull()
-    expect(mocks.toast.success).toHaveBeenCalledWith("Logs downloaded successfully")
+    expect(mocks.toast.success).toHaveBeenCalledWith("Logs downloaded")
     await waitFor(() => expect(screen.getByTestId("downloading").textContent).toBe("false"))
 })
 
@@ -572,7 +572,7 @@ it("closes the live stream and prevents a pending export from saving after workf
     })
     expect(mocks.downloads).toHaveLength(0)
     expect(mocks.objectUrls).toHaveLength(0)
-    expect(mocks.toast.success).not.toHaveBeenCalledWith("Logs downloaded successfully")
+    expect(mocks.toast.success).not.toHaveBeenCalledWith("Logs downloaded")
 })
 
 it("resumes paging with the fresh cursor without canceling refresh", async () => {
@@ -621,9 +621,9 @@ it("drops download feedback and dialog completion after workflow retirement", as
     act(() => screen.getByText("download json").click())
     await waitFor(() => expect(mocks.downloads).toHaveLength(1))
     act(() => screen.getByText("delete workflow").click())
-    await waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith("workflow deleted successfully"))
+    await waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith("Workflow deleted"))
     await act(async () => { feedback.resolve() })
-    expect(mocks.toast.success).not.toHaveBeenCalledWith("Logs downloaded successfully")
+    expect(mocks.toast.success).not.toHaveBeenCalledWith("Logs downloaded")
     expect(mocks.downloadComplete).not.toHaveBeenCalled()
     expect(mocks.downloads).toHaveLength(1)
 })

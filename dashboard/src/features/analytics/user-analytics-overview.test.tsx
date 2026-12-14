@@ -314,5 +314,6 @@ it("says so instead of averaging nothing when no job has run", () => {
     expect(screen.getByText("No workflow activity yet")).toBeTruthy()
     expect(screen.getByText("No terminal jobs recorded")).toBeTruthy()
     expect(screen.getByText("No logs captured")).toBeTruthy()
+    expect(screen.getByText("No execution time recorded")).toBeTruthy()
     expect(screen.getByText("0s")).toBeTruthy()
 })

@@ -126,7 +126,7 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
                 <AnalyticsMetricCard
                     label="Total runtime"
                     value={formatMilliseconds(totalRuntime)}
-                    helper="All attempts incl. retries"
+                    helper={totalRuntime > 0 ? "All attempts incl. retries" : "No execution time recorded"}
                     icon={Clock3}
                 />
                 <AnalyticsMetricCard

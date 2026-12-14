@@ -140,7 +140,9 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                 <AnalyticsMetricCard
                     label="Execution time"
                     value={formatMilliseconds(analytics.total_job_execution_duration_ms)}
-                    helper={analytics.total_jobs > 0 ? `Across ${formatInteger(analytics.total_jobs)} terminal jobs incl. retries` : "All attempts incl. retries"}
+                    helper={analytics.total_jobs > 0
+                        ? `Across ${formatInteger(analytics.total_jobs)} terminal jobs incl. retries`
+                        : (analytics.total_job_execution_duration_ms > 0 ? "All attempts incl. retries" : "No execution time recorded")}
                     icon={Clock3}
                 />
             </div>

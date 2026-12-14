@@ -370,6 +370,7 @@ it("explains that a workflow with no recorded executions has no retained logs", 
 
     expect(await screen.findByText("Job executions")).toBeTruthy()
     expect(screen.getByText("No logs captured")).toBeTruthy()
+    expect(screen.getByText("No execution time recorded")).toBeTruthy()
 })
 
 it("holds the details card back while loading but still offers editing", async () => {

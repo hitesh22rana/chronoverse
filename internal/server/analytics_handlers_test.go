@@ -87,7 +87,7 @@ func TestHandleGetUserAnalyticsContracts(t *testing.T) {
 			}
 			switch tc.wantStatus {
 			case http.StatusOK:
-				want := `{"total_workflows":7,"total_jobs":0,"total_joblogs":0,"total_job_execution_duration":0,"workflow_kinds":[],"top_workflows":[]}` + "\n"
+				want := `{"total_workflows":7,"total_jobs":0,"total_joblogs":0,"total_job_execution_duration_ms":0,"total_logged_jobs":0,"workflow_kinds":[],"top_workflows":[]}` + "\n"
 				if response.Body.String() != want || response.Header().Get("Content-Type") != testJSONContentType {
 					t.Fatalf("response headers=%v body=%q", response.Header(), response.Body.String())
 				}
@@ -162,7 +162,7 @@ func TestUserAnalyticsHTTPResponseEmitsZeroValues(t *testing.T) {
 		t.Fatalf("marshal response: %v", err)
 	}
 
-	want := `{"total_workflows":0,"total_jobs":0,"total_joblogs":0,"total_job_execution_duration":0,"workflow_kinds":[],"top_workflows":[]}`
+	want := `{"total_workflows":0,"total_jobs":0,"total_joblogs":0,"total_job_execution_duration_ms":0,"total_logged_jobs":0,"workflow_kinds":[],"top_workflows":[]}`
 	if string(encoded) != want {
 		t.Fatalf("got %s, want %s", encoded, want)
 	}
@@ -185,11 +185,11 @@ func TestUserAnalyticsHTTPResponseEmitsNestedZeroValues(t *testing.T) {
 		t.Fatalf("marshal response: %v", err)
 	}
 
-	want := `{"total_workflows":0,"total_jobs":0,"total_joblogs":0,"total_job_execution_duration":0,` +
+	want := `{"total_workflows":0,"total_jobs":0,"total_joblogs":0,"total_job_execution_duration_ms":0,"total_logged_jobs":0,` +
 		`"workflow_kinds":[{"kind":"CONTAINER","total_workflows":0,"total_jobs":0,"total_joblogs":0,` +
-		`"total_job_execution_duration":0}],"top_workflows":[{"workflow_id":"workflow-id",` +
+		`"total_job_execution_duration_ms":0,"total_logged_jobs":0}],"top_workflows":[{"workflow_id":"workflow-id",` +
 		`"workflow_name":"Example","kind":"CONTAINER","total_jobs":0,"total_joblogs":0,` +
-		`"total_job_execution_duration":0}]}`
+		`"total_job_execution_duration_ms":0,"total_logged_jobs":0}]}`
 	if string(encoded) != want {
 		t.Fatalf("got %s, want %s", encoded, want)
 	}
@@ -205,7 +205,7 @@ func TestWorkflowAnalyticsHTTPResponseEmitsZeroValues(t *testing.T) {
 		t.Fatalf("marshal response: %v", err)
 	}
 
-	want := `{"workflow_id":"workflow-id","total_job_execution_duration":0,"total_jobs":0,"total_joblogs":0}`
+	want := `{"workflow_id":"workflow-id","total_job_execution_duration_ms":0,"total_logged_jobs":0,"total_jobs":0,"total_joblogs":0}`
 	if string(encoded) != want {
 		t.Fatalf("got %s, want %s", encoded, want)
 	}

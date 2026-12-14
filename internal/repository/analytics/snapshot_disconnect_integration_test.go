@@ -102,7 +102,7 @@ func TestIntegrationAnalyticsSnapshotConsistency(t *testing.T) {
 	defer cancel()
 	userID := testkit.SeedUser(ctx, t, pg, "snapshot-"+uuid.NewString()+"@chronoverse.test")
 	workflowID := testkit.SeedWorkflow(ctx, t, pg, userID, "before update")
-	if _, err := pg.Exec(ctx, `INSERT INTO analytics(user_id,workflow_id,kind,jobs_count,logs_count,total_job_execution_duration)
+	if _, err := pg.Exec(ctx, `INSERT INTO analytics(user_id,workflow_id,kind,jobs_count,logs_count,total_job_execution_duration_ms)
 VALUES($1,$2,'HEARTBEAT',1,2,3)`, userID, workflowID); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ VALUES($1,$2,'HEARTBEAT',1,2,3)`, userID, workflowID); err != nil {
 			kind = 'CONTAINER',
 			jobs_count = 9,
 			logs_count = 12,
-			total_job_execution_duration = 15
+			total_job_execution_duration_ms = 15
 		WHERE
 			user_id = $1
 			AND workflow_id = $2
@@ -151,13 +151,13 @@ VALUES($1,$2,'HEARTBEAT',1,2,3)`, userID, workflowID); err != nil {
 	close(resume)
 
 	want := &analyticsmodel.GetUserAnalyticsResponse{
-		TotalWorkflows: 1, TotalJobs: 1, TotalJoblogs: 2, TotalJobExecutionDuration: 3,
+		TotalWorkflows: 1, TotalJobs: 1, TotalJoblogs: 2, TotalJobExecutionDurationMs: 3,
 		WorkflowKinds: []*analyticsmodel.WorkflowKindAnalytics{{
-			Kind: "HEARTBEAT", TotalWorkflows: 1, TotalJobs: 1, TotalJoblogs: 2, TotalJobExecutionDuration: 3,
+			Kind: "HEARTBEAT", TotalWorkflows: 1, TotalJobs: 1, TotalJoblogs: 2, TotalJobExecutionDurationMs: 3,
 		}},
 		TopWorkflows: []*analyticsmodel.WorkflowAnalyticsSummary{{
 			WorkflowID: workflowID, WorkflowName: "before update", Kind: "HEARTBEAT",
-			TotalJobs: 1, TotalJoblogs: 2, TotalJobExecutionDuration: 3,
+			TotalJobs: 1, TotalJoblogs: 2, TotalJobExecutionDurationMs: 3,
 		}},
 	}
 	select {
@@ -172,13 +172,13 @@ VALUES($1,$2,'HEARTBEAT',1,2,3)`, userID, workflowID); err != nil {
 		t.Fatal(err)
 	}
 	updated := &analyticsmodel.GetUserAnalyticsResponse{
-		TotalWorkflows: 1, TotalJobs: 9, TotalJoblogs: 12, TotalJobExecutionDuration: 15,
+		TotalWorkflows: 1, TotalJobs: 9, TotalJoblogs: 12, TotalJobExecutionDurationMs: 15,
 		WorkflowKinds: []*analyticsmodel.WorkflowKindAnalytics{{
-			Kind: "CONTAINER", TotalWorkflows: 1, TotalJobs: 9, TotalJoblogs: 12, TotalJobExecutionDuration: 15,
+			Kind: "CONTAINER", TotalWorkflows: 1, TotalJobs: 9, TotalJoblogs: 12, TotalJobExecutionDurationMs: 15,
 		}},
 		TopWorkflows: []*analyticsmodel.WorkflowAnalyticsSummary{{
 			WorkflowID: workflowID, WorkflowName: "after update", Kind: "CONTAINER",
-			TotalJobs: 9, TotalJoblogs: 12, TotalJobExecutionDuration: 15,
+			TotalJobs: 9, TotalJoblogs: 12, TotalJobExecutionDurationMs: 15,
 		}},
 	}
 	require.Equal(t, updated, current)

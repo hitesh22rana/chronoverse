@@ -94,7 +94,12 @@ func TestIntegrationReleaseFaultsRollbackAndPermitSameCommandRetry(t *testing.T)
 					if after := readTerminalJobState(ctx, t, pg, fixture.JobID); !reflect.DeepEqual(after, final) {
 						t.Fatalf("replay changed job: %+v -> %+v", final, after)
 					}
-					assertNoOutboxEffect(ctx, t, pg, fixture)
+					// The successful release settles exactly one analytics
+					// event (attempt logs-only, or terminal when terminated);
+					// the replay above added none.
+					if got := countJobScopedOutboxEvents(ctx, t, pg, fixture.JobID, fixture.WorkflowID); got != 1 {
+						t.Fatalf("outbox events naming job %q or workflow %q = %d, want 1 analytics event", fixture.JobID, fixture.WorkflowID, got)
+					}
 				})
 			}
 		})

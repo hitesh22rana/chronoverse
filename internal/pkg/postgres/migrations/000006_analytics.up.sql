@@ -4,9 +4,10 @@ CREATE TABLE if NOT EXISTS analytics (
     workflow_id UUID NOT NULL, -- No foreign key constraint, allows orphaned analytics
     -- This allows analytics to remain even if the workflow is deleted.
     kind TEXT DEFAULT '', -- Workflow kind (e.g., 'HEARTBEAT', 'CONTAINER', etc.) (default empty)
-    total_job_execution_duration BIGINT NOT NULL DEFAULT 0, -- Total job execution duration in seconds
+    total_job_execution_duration_ms BIGINT NOT NULL DEFAULT 0, -- Total job execution duration in milliseconds
     jobs_count INT NOT NULL DEFAULT 0, -- Count of jobs for the workflow
     logs_count BIGINT NOT NULL DEFAULT 0, -- Lines captured on retention-enabled attempts
+    logged_jobs_count INT NOT NULL DEFAULT 0, -- Terminal jobs whose final attempt captured at least one log line
     updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT (now() AT TIME ZONE 'utc') NOT NULL
 );
 

@@ -84,7 +84,11 @@ func TestIntegrationReleaseTerminationQueryCancellationRollsBackReservation(t *t
 	if got := readRuntimeRunningJobs(t.Context(), t, pg, before.RuntimeNodeID.String); got != slots-1 {
 		t.Fatalf("retry slots=%d, want %d", got, slots-1)
 	}
-	assertNoOutboxEffect(t.Context(), t, pg, fixture)
+	// The released attempt settles one logs-only analytics event carrying its
+	// duration, even though it captured no lines.
+	if got := countJobScopedOutboxEvents(t.Context(), t, pg, fixture.JobID, fixture.WorkflowID); got != 1 {
+		t.Fatalf("outbox events naming job %q or workflow %q = %d, want 1 attempt analytics event", fixture.JobID, fixture.WorkflowID, got)
+	}
 }
 
 func TestIntegrationRenewRecoveryQueryCancellationPreservesAuthority(t *testing.T) {
@@ -177,5 +181,8 @@ func TestIntegrationCancelSnapshotQueryFailureRollsBackReservation(t *testing.T)
 	if got := readRuntimeRunningJobs(t.Context(), t, pg, before.RuntimeNodeID.String); got != slots-1 {
 		t.Fatalf("retry slots=%d, want %d", got, slots-1)
 	}
-	assertNoOutboxEffect(t.Context(), t, pg, fixture)
+	// Canceling the running job emits exactly one terminal analytics event.
+	if got := countJobScopedOutboxEvents(t.Context(), t, pg, fixture.JobID, fixture.WorkflowID); got != 1 {
+		t.Fatalf("outbox events naming job %q or workflow %q = %d, want 1 terminal analytics event", fixture.JobID, fixture.WorkflowID, got)
+	}
 }

@@ -72,7 +72,7 @@ func TestIntegrationAnalyticsReadTenantIsolation(t *testing.T) {
 	repo := New(nil, pg)
 	userID, workflowID := seedAnalytics(ctx, t, pg)
 	otherUser := testkit.SeedUser(ctx, t, pg, uuid.NewString()+"@chronoverse.test")
-	if _, err := pg.Exec(ctx, `INSERT INTO analytics(user_id,workflow_id,kind,jobs_count,logs_count,total_job_execution_duration)
+	if _, err := pg.Exec(ctx, `INSERT INTO analytics(user_id,workflow_id,kind,jobs_count,logs_count,total_job_execution_duration_ms)
 VALUES($1,$2,'HEARTBEAT',99,999,9999)`, otherUser, workflowID); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ VALUES($1,$2,'HEARTBEAT',99,999,9999)`, otherUser, workflowID); err != nil {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (analyticsmodel.GetWorkflowAnalyticsResponse{WorkflowID: workflowID, TotalJobs: 99, TotalJoblogs: 999, TotalJobExecutionDuration: 9999}); *detail != want {
+	if want := (analyticsmodel.GetWorkflowAnalyticsResponse{WorkflowID: workflowID, TotalJobs: 99, TotalJoblogs: 999, TotalJobExecutionDurationMs: 9999}); *detail != want {
 		t.Fatalf("other tenant detail = %+v, %v", detail, err)
 	}
 	detail, err = repo.GetWorkflowAnalytics(ctx, userID, workflowID)
@@ -178,7 +178,7 @@ func TestIntegrationAnalyticsReadTopLimitAndTieOrder(t *testing.T) {
 					kind,
 					jobs_count,
 					logs_count,
-					total_job_execution_duration
+					total_job_execution_duration_ms
 				)
 			VALUES
 				($1, $2, 'CONTAINER', 2, $3, 6)
@@ -195,7 +195,7 @@ func TestIntegrationAnalyticsReadTopLimitAndTieOrder(t *testing.T) {
 		t.Fatalf("limited analytics = %+v", got)
 	}
 	wantKinds := []*analyticsmodel.WorkflowKindAnalytics{
-		{Kind: "CONTAINER", TotalWorkflows: 12, TotalJobs: 24, TotalJoblogs: 50, TotalJobExecutionDuration: 72},
+		{Kind: "CONTAINER", TotalWorkflows: 12, TotalJobs: 24, TotalJoblogs: 50, TotalJobExecutionDurationMs: 72},
 		{Kind: "HEARTBEAT", TotalWorkflows: 1, TotalJoblogs: 100},
 	}
 	if !reflect.DeepEqual(got.WorkflowKinds, wantKinds) {
@@ -287,7 +287,7 @@ func TestIntegrationAnalyticsReadNullableStoredKind(t *testing.T) {
 	userID := testkit.SeedUser(ctx, t, pg, uuid.NewString()+"@chronoverse.test")
 	workflowID := uuid.NewString()
 	// The analytics schema permits a null kind; it reads as the empty kind.
-	if _, err := pg.Exec(ctx, `INSERT INTO analytics(user_id,workflow_id,kind,jobs_count,logs_count,total_job_execution_duration)
+	if _, err := pg.Exec(ctx, `INSERT INTO analytics(user_id,workflow_id,kind,jobs_count,logs_count,total_job_execution_duration_ms)
 VALUES($1,$2,NULL,1,2,3),($1,$3,'',4,5,6)`, userID, workflowID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ VALUES($1,$2,NULL,1,2,3),($1,$3,'',4,5,6)`, userID, workflowID, uuid.NewString()
 	}
 	assertAnalyticsTotals(t, got, [4]uint64{2, 5, 7, 9})
 	wantKinds := []*analyticsmodel.WorkflowKindAnalytics{{
-		Kind: "", TotalWorkflows: 2, TotalJobs: 5, TotalJoblogs: 7, TotalJobExecutionDuration: 9,
+		Kind: "", TotalWorkflows: 2, TotalJobs: 5, TotalJoblogs: 7, TotalJobExecutionDurationMs: 9,
 	}}
 	if !reflect.DeepEqual(got.WorkflowKinds, wantKinds) {
 		t.Fatalf("null kind grouping = %+v", got.WorkflowKinds)
@@ -319,7 +319,7 @@ func assertAnalyticsTotals(t *testing.T, got *analyticsmodel.GetUserAnalyticsRes
 	if got == nil {
 		t.Fatal("analytics response is nil")
 	}
-	totals := [4]uint64{uint64(got.TotalWorkflows), got.TotalJobs, got.TotalJoblogs, got.TotalJobExecutionDuration}
+	totals := [4]uint64{uint64(got.TotalWorkflows), got.TotalJobs, got.TotalJoblogs, got.TotalJobExecutionDurationMs}
 	if totals != want {
 		t.Fatalf("analytics totals = %v, want %v", totals, want)
 	}

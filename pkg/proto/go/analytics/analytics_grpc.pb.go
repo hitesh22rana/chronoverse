@@ -31,7 +31,7 @@ const (
 type AnalyticsServiceClient interface {
 	// GetUserAnalytics retrieves the analytics of a user based on their ID.
 	GetUserAnalytics(ctx context.Context, in *GetUserAnalyticsRequest, opts ...grpc.CallOption) (*GetUserAnalyticsResponse, error)
-	// GetWorkflowAnalytics retrieves the analytics of a workflow based on its ID.
+	// GetWorkflowAnalytics retrieves the analytics of a workflow based on their ID.
 	GetWorkflowAnalytics(ctx context.Context, in *GetWorkflowAnalyticsRequest, opts ...grpc.CallOption) (*GetWorkflowAnalyticsResponse, error)
 }
 
@@ -71,7 +71,7 @@ func (c *analyticsServiceClient) GetWorkflowAnalytics(ctx context.Context, in *G
 type AnalyticsServiceServer interface {
 	// GetUserAnalytics retrieves the analytics of a user based on their ID.
 	GetUserAnalytics(context.Context, *GetUserAnalyticsRequest) (*GetUserAnalyticsResponse, error)
-	// GetWorkflowAnalytics retrieves the analytics of a workflow based on its ID.
+	// GetWorkflowAnalytics retrieves the analytics of a workflow based on their ID.
 	GetWorkflowAnalytics(context.Context, *GetWorkflowAnalyticsRequest) (*GetWorkflowAnalyticsResponse, error)
 }
 

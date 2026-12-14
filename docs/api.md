@@ -470,6 +470,8 @@ Returns current-user lifetime aggregates:
 - `total_joblogs`
 - `total_job_execution_duration_ms`
 - `total_logged_jobs`
+- `total_terminal_duration_ms`
+- `total_terminal_logs`
 - `workflow_kinds`: the same durable counters grouped by workflow kind
 - `top_workflows`: up to 10 workflows ranked by terminal job count; deleted
   workflows retain their aggregate history and use the fallback name
@@ -489,13 +491,20 @@ Returns workflow aggregate totals:
 - `total_jobs`
 - `total_joblogs`
 - `total_logged_jobs`
+- `total_terminal_duration_ms`
+- `total_terminal_logs`
 
 These counters are lifetime aggregates. `total_jobs` counts terminal jobs:
 completed, failed, or canceled after starting (jobs canceled before they
 started are excluded). `total_job_execution_duration_ms` sums every attempt's
 duration in milliseconds, so retries and canceled-after-start attempts count
 toward it. `total_logged_jobs` counts terminal jobs whose final attempt
-captured at least one log line. `total_joblogs` counts lines captured
+captured at least one log line. `total_terminal_duration_ms` sums only each
+terminal job's final-attempt duration, so dividing it by `total_jobs` gives
+the average terminal runtime without retry attempts of unfinished jobs.
+`total_terminal_logs` sums the final-attempt lines of exactly the
+`total_logged_jobs` population, so dividing it by `total_logged_jobs` gives
+logs per logged job. `total_joblogs` counts lines captured
 on retention-enabled attempts, including retries and recoverable canceled output.
 Totals update asynchronously after settlement and may include lines that
 failed publication. Workflows with log retention disabled behave like `HEARTBEAT`

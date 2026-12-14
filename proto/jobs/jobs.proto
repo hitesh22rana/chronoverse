@@ -24,7 +24,7 @@ message CancelJobRequest {
   string id                   = 1;
   string command_id           = 2;
   string terminal_reason_code = 3;
-  int64 workflow_generation   = 4; // Required for workflow update and termination cancellations.
+  int64  workflow_generation  = 4; // Required for workflow update and termination cancellations.
 }
 
 // CancelJobResponse is the persisted pre-cancellation cleanup snapshot.
@@ -110,9 +110,10 @@ message AttachJobContainerResponse {}
 
 // CompleteJobRequest contains the details needed to complete a claimed job.
 message CompleteJobRequest {
-  string id          = 1; // ID of the job
-  string lease_token = 2; // Current lease token
-  string command_id  = 3; // Logical completion command
+  string id            = 1; // ID of the job
+  string lease_token   = 2; // Current lease token
+  string command_id    = 3; // Logical completion command
+  uint64 captured_logs = 4; // Lines captured during this attempt, including publication failures.
 }
 
 // CompleteJobResponse contains the result of completing a job.
@@ -127,6 +128,7 @@ message FailJobRequest {
   string error_message        = 5; // Error message
   string terminal_reason_code = 6; // Normalized failure reason
   string command_id           = 7; // Logical failure command
+  uint64 captured_logs        = 8; // Lines captured during this attempt, including publication failures.
 }
 
 // FailJobResponse contains the result of failing a job.
@@ -151,6 +153,7 @@ message ReleaseJobForRetryRequest {
   string error_code      = 4; // Error code
   string error_message   = 5; // Error message
   string command_id      = 6; // Logical release command
+  uint64 captured_logs   = 7; // Lines captured during this attempt, including publication failures.
 }
 
 // ReleaseJobForRetryResponse contains the result of releasing a job for retry.
@@ -350,6 +353,7 @@ message ContainerCleanupReceiptRequest {
   string container_id     = 2;
   string runtime_instance = 3;
   string intent_id        = 4;
+  uint64 captured_logs    = 5; // Lines captured before removal, supplied only when recording cleanup.
 }
 
 message GetContainerCleanupReceiptResponse {

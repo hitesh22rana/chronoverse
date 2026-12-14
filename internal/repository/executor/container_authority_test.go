@@ -28,7 +28,7 @@ func (c *previouslyExecutedContainer) Inspect(ctx context.Context, id string) (*
 func TestContainerWithoutStartAuthorityCannotBeRunAgain(t *testing.T) {
 	runtime := &previouslyExecutedContainer{}
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{}, nil, runtime)
-	_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow())
+	_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow(), new(uint64))
 	if status.Code(err) != codes.Unavailable || runtime.executionCount() != 0 {
 		t.Fatalf("unauthorized prior execution was rerun: starts=%d error=%v", runtime.executionCount(), err)
 	}
@@ -68,7 +68,7 @@ func TestExecutionFailureSurvivesIntentReportFailure(t *testing.T) {
 			fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{}, nil, runtime)
 			reporting := &failingIntentReportClient{JobsServiceClient: jobs}
 			fixture.repo.svc.Jobs = reporting
-			_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow())
+			_, err := fixture.repo.executeContainerWorkflow(t.Context(), runtime, claimedJobID, claimedLeaseToken, "runtime-1", 1, containerWorkflow(), new(uint64))
 			failure := classifyExecutionFailure(err)
 			if reporting.reports != 1 || failure.Kind != tc.kind || failure.ReasonCode != tc.reason.String() || status.Code(err) != tc.code || status.Convert(err).Message() != "original operation diagnostic" {
 				t.Fatalf("auxiliary report changed operation outcome: reports=%d failure=%+v error=%v", reporting.reports, failure, err)

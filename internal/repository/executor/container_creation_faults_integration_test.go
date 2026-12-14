@@ -207,7 +207,7 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 	} else {
 		_, runErr = repo.executeContainerIntent(ctx, runtime, fixture.JobID, fixture.LeaseToken, node, 1, workflow, containerpkg.CreateRequest{
 			Image: "alpine:3.24.2", Cmd: []string{"true"}, Timeout: 5 * time.Second,
-		})
+		}, new(uint64))
 	}
 
 	wantSuccess := mode == "success" || mode == "Create reply lost"
@@ -244,9 +244,9 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 		}
 		err = repo.recoverExpiredLease(ctx, recovered[0].ToProto())
 	case wantSuccess:
-		err = jobs.CompleteJob(ctx, fixture.JobID, fixture.LeaseToken, uuid.NewString())
+		err = jobs.CompleteJob(ctx, fixture.JobID, fixture.LeaseToken, uuid.NewString(), 0)
 	default:
-		err = jobs.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "fault recovery", uuid.NewString())
+		err = jobs.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "Unavailable", "fault recovery", uuid.NewString(), 0)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +306,7 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 		}
 	}
 	// Use the production cleanup path, including the original-instance receipt.
-	if err = repo.cleanupContainer(ctx, runtime, fixture.JobID, runtime.id); err != nil {
+	if err = repo.cleanupContainer(ctx, runtime, fixture.JobID, runtime.id, 0); err != nil {
 		t.Fatal(err)
 	}
 	completed, err := jobs.GetContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
@@ -354,7 +354,7 @@ func TestContainerCreationCrashChild(t *testing.T) {
 	workflow.Id, workflow.Generation = fixture.WorkflowID, 1
 	_, err = repo.executeContainerIntent(ctx, runtime, fixture.JobID, fixture.LeaseToken, os.Getenv("CV015_CRASH_NODE"), 1, workflow, containerpkg.CreateRequest{
 		Image: "alpine:3.24.2", Cmd: []string{"true"}, Timeout: 5 * time.Second,
-	})
+	}, new(uint64))
 	t.Fatalf("child survived the crash boundary: %v", err)
 }
 

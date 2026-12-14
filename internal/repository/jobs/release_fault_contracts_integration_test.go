@@ -56,7 +56,7 @@ func TestIntegrationReleaseFaultsRollbackAndPermitSameCommandRetry(t *testing.T)
 					remove := scopedJobFaultTrigger(ctx, t, pg, fault.table, fault.event, fault.deferred, fields)
 					next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
 					invoke := func() error {
-						return repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry after fault", command)
+						return repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry after fault", command, 0)
 					}
 					if err := invoke(); status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "job contract fault") {
 						t.Fatalf("fault error=%v", err)
@@ -110,7 +110,7 @@ func TestIntegrationTerminatedReleaseRejectsStaleLeaseWithoutEffects(t *testing.
 	}
 	before := readTerminalJobState(t.Context(), t, pg, fixture.JobID)
 	command := "terminated-stale-" + fixtureTag()
-	err := repo.ReleaseJobForRetry(t.Context(), fixture.JobID, "stale-lease", time.Now().UTC().Format(time.RFC3339Nano), "Unavailable", "retry", command)
+	err := repo.ReleaseJobForRetry(t.Context(), fixture.JobID, "stale-lease", time.Now().UTC().Format(time.RFC3339Nano), "Unavailable", "retry", command, 0)
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("error=%v, want stale lease rejection", err)
 	}
@@ -131,7 +131,7 @@ func TestIntegrationReleaseCanceledBeforeBeginPreservesAuthority(t *testing.T) {
 	command := "release-before-begin-" + fixtureTag()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, time.Now().UTC().Format(time.RFC3339Nano), "Unavailable", "retry", command)
+	err := repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, time.Now().UTC().Format(time.RFC3339Nano), "Unavailable", "retry", command, 0)
 	if status.Code(err) != codes.Canceled {
 		t.Fatalf("error=%v, want canceled caller", err)
 	}

@@ -225,7 +225,7 @@ func TestProcessContainerExecutionReturnsExecutionErrorAfterLogDrain(t *testing.
 
 	done := make(chan error, 1)
 	go func() {
-		done <- repo.processContainerExecution(context.Background(), "job-1", 1, workflow, logs, errs)
+		done <- repo.processContainerExecution(context.Background(), "job-1", 1, workflow, logs, errs, new(uint64))
 	}()
 
 	go func() {
@@ -283,7 +283,7 @@ func TestProcessContainerExecutionDrainsExecutionErrorsUntilClosed(t *testing.T)
 			errs := make(chan error)
 			repo := &Repository{cfg: defaultConfig()}
 			done := make(chan error, 1)
-			go func() { done <- repo.processContainerExecution(t.Context(), "job-1", 1, nil, logs, errs) }()
+			go func() { done <- repo.processContainerExecution(t.Context(), "job-1", 1, nil, logs, errs, new(uint64)) }()
 			go func() {
 				errs <- nil
 				errs <- tc.primary
@@ -327,7 +327,7 @@ func TestExecuteContainerWorkflowEnsuresResolvedImageBeforeExecute(t *testing.T)
 		LogRetention:        true,
 	}
 
-	containerID, err := repo.executeContainerWorkflow(t.Context(), csvc, "job-1", "lease-1", "runtime-1", 1, workflow)
+	containerID, err := repo.executeContainerWorkflow(t.Context(), csvc, "job-1", "lease-1", "runtime-1", 1, workflow, new(uint64))
 	if err != nil {
 		t.Fatalf("executeContainerWorkflow() error = %v", err)
 	}
@@ -576,7 +576,7 @@ func TestReleaseClaimForSystemRetryExhaustionReachesTerminalFailure(t *testing.T
 		svc:  &Services{Jobs: jobsClient},
 	}
 	claim := &jobspb.ClaimJobResponse{Id: "job-1", WorkflowId: "workflow-1", LeaseToken: "lease-1", Attempts: 3}
-	if err := repo.releaseClaimForSystemRetry(context.Background(), claim, status.Error(codes.Unavailable, "docker down")); err == nil {
+	if err := repo.releaseClaimForSystemRetry(context.Background(), claim, status.Error(codes.Unavailable, "docker down"), 0); err == nil {
 		t.Fatal("releaseClaimForSystemRetry() error = nil, want terminal failure")
 	}
 	if got := jobsClient.fails.Load(); got != 1 {
@@ -597,7 +597,7 @@ func TestReleaseClaimForSystemRetryUsesBoundedBackoff(t *testing.T) {
 		svc:  &Services{Jobs: jobsClient},
 	}
 	claim := &jobspb.ClaimJobResponse{Id: "job-1", WorkflowId: "workflow-1", LeaseToken: "lease-1", Attempts: 2}
-	if err := repo.releaseClaimForSystemRetry(context.Background(), claim, status.Error(codes.Unavailable, "docker down")); err != nil {
+	if err := repo.releaseClaimForSystemRetry(context.Background(), claim, status.Error(codes.Unavailable, "docker down"), 0); err != nil {
 		t.Fatalf("releaseClaimForSystemRetry() error = %v", err)
 	}
 	if got := jobsClient.releases.Load(); got != 1 {
@@ -945,7 +945,7 @@ func executionFailureFromStream(t *testing.T, failures ...error) error {
 		errs <- err
 	}
 	close(errs)
-	err := (&Repository{cfg: defaultConfig()}).processContainerExecution(t.Context(), "job-1", 1, nil, logs, errs)
+	err := (&Repository{cfg: defaultConfig()}).processContainerExecution(t.Context(), "job-1", 1, nil, logs, errs, new(uint64))
 	if len(errs) != 0 {
 		t.Fatal("bounded rendering abandoned execution error records")
 	}

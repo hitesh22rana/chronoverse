@@ -46,7 +46,7 @@ describe("analytics utilities", () => {
         expect(formatLogsPerJob(1, 10)).toBe("<1 log per job")
         expect(formatLogsPerJob(1, 1)).toBe("~1 log per job")
         expect(formatLogsPerJob(0, 10)).toBeNull()
-        expect(formatLogsPerJob(10, 0)).toBeNull()
+        expect(formatLogsPerJob(10, 0)).toBe("No terminal jobs yet")
         expect(formatLogsPerJob(Number.NaN, 10)).toBeNull()
     })
 

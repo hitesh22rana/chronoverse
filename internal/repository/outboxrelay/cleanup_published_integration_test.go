@@ -837,7 +837,7 @@ func TestIntegrationPruningReceiptWriterAndMarkerInvariant(t *testing.T) {
 	_, err = lock.Exec(ctx, "SELECT id FROM outbox_events WHERE id=$1 FOR UPDATE", id)
 	require.NoError(t, err)
 	written := make(chan error, 1)
-	go func() { written <- writer.RecordContainerCleanupReceipt(ctx, identity) }()
+	go func() { written <- writer.RecordContainerCleanupReceipt(ctx, identity, 0) }()
 	// While the writer cannot publish COMPLETED, pruning cannot treat READY as proof.
 	n, err := repo.CleanupPublishedEvents(ctx, time.Hour, 1)
 	require.NoError(t, err)
@@ -856,11 +856,11 @@ func TestIntegrationPruningReceiptWriterAndMarkerInvariant(t *testing.T) {
 	// Restore injected marker corruption before exercising the real completion writer.
 	_, err = repo.pg.Exec(ctx, "UPDATE outbox_events SET cleanup_state='READY' WHERE id=$1", id)
 	require.NoError(t, err)
-	require.NoError(t, writer.RecordContainerCleanupReceipt(ctx, identity))
+	require.NoError(t, writer.RecordContainerCleanupReceipt(ctx, identity, 0))
 	n, err = repo.CleanupPublishedEvents(ctx, time.Hour, 1)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, n)
-	require.NoError(t, writer.RecordContainerCleanupReceipt(ctx, identity), "duplicate receipt after prune remains valid")
+	require.NoError(t, writer.RecordContainerCleanupReceipt(ctx, identity, 0), "duplicate receipt after prune remains valid")
 }
 
 func TestIntegrationPruningReservationHasIndependentDeadline(t *testing.T) {

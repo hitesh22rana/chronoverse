@@ -154,7 +154,7 @@ func TestIntegrationCancelJobPreservesAuthorityOverEarlierClaims(t *testing.T) {
 				release := func(jobID, lease string) {
 					t.Helper()
 					next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
-					require.NoError(t, repo.ReleaseJobForRetry(ctx, jobID, lease, next, "Unavailable", "runtime down", "release"))
+					require.NoError(t, repo.ReleaseJobForRetry(ctx, jobID, lease, next, "Unavailable", "runtime down", "release", 0))
 				}
 
 				old, oldLease := claim("old", 1)

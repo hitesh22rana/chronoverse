@@ -46,5 +46,5 @@ func (s *Service) RecordContainerCleanupReceipt(ctx context.Context, req *jobspb
 		ContainerID:     req.GetContainerId(),
 		RuntimeInstance: req.GetRuntimeInstance(),
 		IntentID:        req.GetIntentId(),
-	})
+	}, req.GetCapturedLogs())
 }

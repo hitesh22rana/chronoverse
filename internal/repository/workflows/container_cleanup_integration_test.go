@@ -154,7 +154,7 @@ func TestIntegrationCleanupReceiptSurvivesPruningAndDeletion(t *testing.T) {
 			ContainerID:     "receipt-container",
 			RuntimeInstance: identity.RuntimeInstance,
 			IntentID:        identity.ID,
-		}); err != nil {
+		}, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,7 +230,7 @@ func assertCleanupReceiptPersistence(t *testing.T, receipts *jobsrepo.Repository
 		ContainerID:     "late-confirmed-container",
 		RuntimeInstance: identity.RuntimeInstance,
 		IntentID:        identity.ID,
-	}); err != nil {
+	}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if completed, err := receipts.GetContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{

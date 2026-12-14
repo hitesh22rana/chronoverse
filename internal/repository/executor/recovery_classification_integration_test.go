@@ -216,7 +216,7 @@ func configureDurableRecoveryRuntime(
 			ContainerID:     expired.GetContainerId(),
 			RuntimeInstance: fixture.RuntimeInstance,
 			IntentID:        fixture.IntentID,
-		}); err != nil {
+		}, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

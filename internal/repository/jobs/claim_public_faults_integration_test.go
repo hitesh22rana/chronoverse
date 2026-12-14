@@ -148,7 +148,7 @@ func TestIntegrationClaimJobFaultsRollBackAndAllowRetry(t *testing.T) {
 				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 				defer cancel()
 				if releaseErr := repo.ReleaseJobForRetry(cleanupCtx, jobID, leaseToken,
-					time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), "Unavailable", "fixture cleanup", "claim-cleanup-"+fixtureTag()); releaseErr != nil {
+					time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), "Unavailable", "fixture cleanup", "claim-cleanup-"+fixtureTag(), 0); releaseErr != nil {
 					t.Errorf("release claimed runtime slot: %v", releaseErr)
 				}
 			})

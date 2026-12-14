@@ -211,7 +211,7 @@ func TestContainerIntentIdentityRefusalsDoNotNeedDatabaseMutation(t *testing.T) 
 		if _, err := (&Repository{}).GetContainerCleanupReceipt(context.Background(), identity); status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("incomplete receipt read accepted: %v", err)
 		}
-		if err := (&Repository{}).RecordContainerCleanupReceipt(context.Background(), identity); status.Code(err) != codes.InvalidArgument {
+		if err := (&Repository{}).RecordContainerCleanupReceipt(context.Background(), identity, 0); status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("incomplete receipt write accepted: %v", err)
 		}
 	}

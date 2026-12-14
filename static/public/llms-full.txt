@@ -359,7 +359,7 @@ Workers own asynchronous background processing. Kafka partitions provide distrib
 | Workflow worker | Validates container payloads, resolves image digests, and updates build state |
 | Execution worker | Claims jobs, routes containers to the assigned runtime endpoint, renews leases, and recovers abandoned work |
 | Runtime agent | Registers a Docker-capable runtime node and heartbeats endpoint capacity |
-| Job logs processor | Stores retained logs in ClickHouse, indexes them in Meilisearch, and counts unique log events in PostgreSQL |
+| Job logs processor | Stores retained logs in ClickHouse and indexes them in Meilisearch |
 | Analytics processor | Updates workflow and job aggregates from analytics events |
 | Outbox relay | Publishes committed outbox rows to Kafka |
 | Database migration | Applies PostgreSQL and ClickHouse migrations and Meilisearch setup |
@@ -575,7 +575,7 @@ Start-reserved ID is unresolved.
 
 ## Logs and analytics
 
-With retention enabled, the execution worker publishes live output through Redis pub/sub and sends log events to Kafka. The job logs processor stores them in ClickHouse, indexes them in Meilisearch, and counts unique events in PostgreSQL. Workflow and job analytics continue when retention is disabled.
+With retention enabled, the execution worker publishes live output through Redis pub/sub and sends log events to Kafka. The job logs processor stores them in ClickHouse and indexes them in Meilisearch. The execution worker counts captured lines locally and reports the attempt total through the jobs service. Workflow and job analytics continue when retention is disabled.
 
 ## Failure path
 
@@ -751,6 +751,12 @@ Internal workers check a jobs-service completion receipt before contacting Docke
 
 Expired-container recovery checks receipts before resolving the runtime and records confirmed absence or successful removal before lease settlement. Lease-owned recovery has a three-minute attempt deadline and preserves caller/lease cancellation; receipt I/O and removal use ten-second budgets. Cleanup after an accepted terminal settlement retains its detached ten-second budget.
 
+A completed receipt confirms physical removal. A worker that finds the container missing can record a zero count while another worker still has captured output. The second worker skips removal and submits its count against the same job, attempt, intent and runtime identity.
+
+For retained output, a running job keeps the largest reported count. Settlement takes the larger of the saved and directly reported counts because both describe the same stream. It clears the saved count in the same transaction as the analytics outbox write. A new lease holder can finish settlement without reopening the container.
+
+Cancellation emits any saved count. If no count was available, the first matching nonzero report can still emit it. The canceled job records that the aggregate was emitted, so duplicate receipts cannot recreate it after outbox pruning. If removal succeeds and no worker persists its count, recovery may have no output left to replay.
+
 Receipts have no automatic expiry. Published cleanup events remain in the outbox until a matching receipt exists; ordinary published-event retention does not discard unfinished cleanup snapshots. Outbox publication alone is not evidence of removal, and outbox retention must not delete completion evidence. A crash after Docker removal but before receipt commit can still require another confirmation; cleanup is not an exactly-once external operation. Cleanup quarantine/redrive is a separate policy from completion evidence.
 
 ## Split-brain prevention
@@ -847,7 +853,7 @@ When workflow retention is enabled, the worker also publishes deterministic log 
 
 ## Replay handling
 
-Log event IDs remain stable across retries. ClickHouse storage and analytics processing use those identifiers to avoid duplicate retained output and counts.
+Log event IDs remain stable across retries. ClickHouse and Meilisearch use those identifiers to deduplicate retained output. Analytics uses job aggregates, so replaying log batches cannot increase the counter.
 
 ## Query behavior
 
@@ -1124,11 +1130,11 @@ The current product exposes notifications in the dashboard. The notifications se
 <doc title="Analytics" path="./docs/features/analytics/">
 # Analytics
 
-Chronoverse maintains user and workflow aggregates from workflow, job, and retained log events.
+Chronoverse maintains user and workflow aggregates from workflow and job events.
 
 ## User aggregates
 
-`GET /analytics` returns lifetime totals across the authenticated user's workflows, including workflow count, terminal job count, retained log count, and total execution duration. It also returns workload totals grouped by workflow kind and up to 10 workflows ranked by terminal job count. The Top 10 limit is enforced by the analytics service, so response size does not grow with every workflow owned by the user.
+`GET /analytics` returns lifetime totals across the authenticated user's workflows, including workflow count, terminal job count, captured log count, and total execution duration. It also returns workload totals grouped by workflow kind and up to 10 workflows ranked by terminal job count. The Top 10 limit is enforced by the analytics service, so response size does not grow with every workflow owned by the user.
 
 The dashboard loads this overview only when the Analytics drawer opens. The result remains fresh for five minutes and is not polled from the landing page. The overview presents the lifetime counters, workload mix, and most active workflows without querying raw job-log storage.
 
@@ -1136,9 +1142,9 @@ If no ranked workflows are available, the dashboard explains that activity will 
 
 ## Workflow aggregates
 
-`GET /analytics/{workflow_id}` returns job count, retained log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
+`GET /analytics/{workflow_id}` returns job count, captured log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
 
-The dashboard shows `total_joblogs` as **Retained logs**. This lifetime counter counts each retained log event once, even if the processor replays it. Jobs with retention disabled still contribute to job counts and execution duration. They add no log events and leave earlier totals intact.
+The dashboard shows `total_joblogs` as **Captured logs**. Workers count stdout and stderr lines before publication. A line can count even if storage or search indexing fails. Totals update after an attempt settles. Recovery and cancellation depend on output still available from the container, so missing output can leave the count incomplete. Jobs with retention disabled still contribute to job counts and execution duration. They add no log events and leave earlier totals intact.
 
 ## Request timeout
 
@@ -1147,11 +1153,11 @@ Both analytics routes can return `504 Gateway Timeout`. The analytics service's
 
 ## Processing model
 
-The analytics processor consumes Kafka events and updates PostgreSQL aggregates. Processed-event records deduplicate replayed events.
+The analytics processor consumes Kafka events and updates PostgreSQL aggregates. Completion and failure include the captured line count in the terminal job event. Retry release and cancellation report nonzero counts by job and attempt without adding a job or execution time. PostgreSQL records aggregate event keys and updates counters in one statement. Replaying individual log lines has no effect on analytics.
 
 ## Cleanup
 
-Processed event IDs are retained for a configurable window and removed in bounded cleanup batches. The retention period should exceed the longest replay window operators expect to tolerate.
+Processed event IDs are retained for a configurable window and removed in bounded cleanup batches. The default `ANALYTICS_PROCESSED_EVENTS_RETENTION` is 336 hours (14 days). Once cleanup removes a key, replaying that aggregate can count it again. The retention period should exceed the longest replay window operators expect to tolerate.
 
 ## Storage distinction
 
@@ -2601,7 +2607,7 @@ components:
       properties:
         total_workflows: {type: integer, minimum: 0}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded across the user's workflows; no new events accumulate while retention is disabled and existing totals are preserved}
+        total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
         workflow_kinds: {type: array, items: {$ref: '#/components/schemas/WorkflowKindAnalytics'}}
         top_workflows: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/WorkflowAnalyticsSummary'}}
@@ -2612,7 +2618,7 @@ components:
         kind: {type: string}
         total_workflows: {type: integer, minimum: 0}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for this workflow kind; no new events accumulate while retention is disabled and existing totals are preserved}
+        total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
     WorkflowAnalyticsSummary:
       type: object
@@ -2622,7 +2628,7 @@ components:
         workflow_name: {type: string, description: Current workflow name or Deleted workflow when only durable history remains}
         kind: {type: string}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; no new events accumulate while retention is disabled and existing totals are preserved}
+        total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
     WorkflowAnalytics:
       type: object
@@ -2631,7 +2637,7 @@ components:
         workflow_id: {type: string, format: uuid}
         total_job_execution_duration: {type: integer, minimum: 0, description: Combined terminal-job execution duration in seconds}
         total_jobs: {type: integer, minimum: 0}
-        total_joblogs: {type: integer, minimum: 0, description: Retained log events recorded for the workflow; no new events accumulate while retention is disabled and existing totals are preserved}
+        total_joblogs: {type: integer, minimum: 0, description: Lines captured on retention-enabled attempts including retries. Totals update after settlement and may include lines that failed publication.}
 ```
 </doc>
 
@@ -2653,6 +2659,8 @@ Workflow CRUD, build status, list filters, failure counters, termination, deleti
 ## Jobs service
 
 Scheduling, reads, status updates, lease claim and renewal, container attachment, completion, failure, cancellation, retry release, expired-lease recovery, logs, search, live streaming, and job listing.
+
+`CompleteJob`, `FailJob` and `ReleaseJobForRetry` carry the attempt’s `captured_logs` total. Reusing a command ID requires the same count. `RecordContainerCleanupReceipt` accepts streamed or replayed lines for the same retained attempt even after another worker confirmed removal. A worker with a nonzero count still reports it when `GetContainerCleanupReceipt` returns completed and skips removal. A running job keeps the largest report until settlement. A canceled job emits the first nonzero count once.
 
 `ScheduleJob` accepts `MANUAL` from a user JWT for a workflow owned by the token subject.
 `AUTOMATIC` requires an internal admin JWT valid for jobs-service and a positive
@@ -2735,7 +2743,7 @@ Kafka events connect the durable state owned by services with the asynchronous w
 - `workflows`: build, reschedule, termination, deletion, workflow terminal effects, and immutable container-cleanup snapshots.
 - `jobs`: dispatch and container execution work.
 - `job_logs`: deterministic retained stdout and stderr events.
-- `analytics`: workflow and job aggregate inputs. The consumer also accepts `LOGS` aggregates, but the job logs processor updates log counts directly from `job_logs` without publishing a separate analytics event.
+- `analytics`: workflow and job aggregate inputs. A `JOBS` payload includes `logs_count` for that attempt. When `logs_only` is true, only the captured line total advances.
 
 ## Event identity
 

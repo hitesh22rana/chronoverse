@@ -36,6 +36,7 @@ func (r *Repository) executeContainerIntent(
 	attempt int32,
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	request container.CreateRequest,
+	capturedLogs *uint64,
 ) (containerID string, resultErr error) {
 	authCtx, err := r.withAuthorization(ctx)
 	if err != nil {
@@ -91,7 +92,7 @@ func (r *Repository) executeContainerIntent(
 		return containerID, err
 	}
 	stage = "EXECUTION"
-	return containerID, r.processContainerExecution(ctx, jobID, attempt, workflow, logs, errs)
+	return containerID, r.processContainerExecution(ctx, jobID, attempt, workflow, logs, errs, capturedLogs)
 }
 
 func containerInstance(ctx context.Context, csvc ContainerSvc) (string, error) {

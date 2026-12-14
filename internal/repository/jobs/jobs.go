@@ -61,6 +61,7 @@ const (
 	jobLogsMessageField        = "message"
 	terminalReasonCodeField    = "terminal_reason_code"
 	leaseTokenField            = "lease_token"
+	capturedLogsField          = "captured_logs"
 	claimResultField           = "claimed"
 	claimReasonField           = "reason"
 	jobLogsEventIDField        = "event_id"
@@ -501,6 +502,8 @@ func (r *Repository) CancelJob(
 			UPDATE %s
 			SET
 				status = 'CANCELED',
+				canceled_logs_reported = pending_captured_logs > 0,
+				pending_captured_logs = 0,
 				completed_at = clock_timestamp() AT TIME ZONE 'utc',
 				lease_token = NULL,
 				leased_by = NULL,
@@ -509,9 +512,12 @@ func (r *Repository) CancelJob(
 				last_heartbeat_at = NULL,
 				terminal_reason_code = $2
 			WHERE
-				id = $1;
+				id = $1
+			RETURNING
+				user_id, workflow_id, attempts, OLD.pending_captured_logs;
 		`, postgres.TableJobs)
-		if _, err = tx.Exec(ctx, query, jobID, terminalReasonCode); err != nil {
+		row := tx.QueryRow(ctx, query, jobID, terminalReasonCode)
+		if err = r.settleAttemptLogs(ctx, tx, row, jobID, "cancel job", 0); err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to cancel job: %v", err)
 		}
 	}

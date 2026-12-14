@@ -55,7 +55,7 @@ func TestIntegrationContainerIntentGrantsClosureAndCapacity(t *testing.T) {
 	if err != nil || repeated.Granted {
 		t.Fatalf("start replay %+v %v", repeated, err)
 	}
-	if err = repo.FailJob(ctx, job, lease, "SYSTEM", "Unavailable", "runtime unknown", "SYSTEM_ERROR", uuid.NewString()); err != nil {
+	if err = repo.FailJob(ctx, job, lease, "SYSTEM", "Unavailable", "runtime unknown", "SYSTEM_ERROR", uuid.NewString(), 0); err != nil {
 		t.Fatal(err)
 	}
 	// Registration/heartbeat execute this same locked fresh-view reconciliation.
@@ -88,7 +88,7 @@ func TestIntegrationContainerIntentGrantsClosureAndCapacity(t *testing.T) {
 		ContainerID:     command.ContainerID,
 		RuntimeInstance: "wrong-daemon",
 		IntentID:        command.IntentID,
-	}); err == nil {
+	}, 0); err == nil {
 		t.Fatal("wrong runtime proof accepted")
 	}
 	for range 2 {
@@ -97,7 +97,7 @@ func TestIntegrationContainerIntentGrantsClosureAndCapacity(t *testing.T) {
 			ContainerID:     command.ContainerID,
 			RuntimeInstance: command.RuntimeInstance,
 			IntentID:        command.IntentID,
-		}); err != nil {
+		}, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -278,7 +278,7 @@ func TestIntegrationRemovedContainerCannotAcquireStart(t *testing.T) {
 		ContainerID:     command.ContainerID,
 		RuntimeInstance: command.RuntimeInstance,
 		IntentID:        command.IntentID,
-	}); err != nil {
+	}, 0); err != nil {
 		t.Fatal(err)
 	}
 	granted, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationReserveStart, command)
@@ -418,7 +418,7 @@ func TestIntegrationRemovalReceiptSerializesWithStartReservation(t *testing.T) {
 		ContainerID:     id,
 		RuntimeInstance: identity.RuntimeInstance,
 		IntentID:        identity.IntentID,
-	})
+	}, 0)
 	cancel()
 	if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("receipt bypassed the Start authority row lock: %v", err)
@@ -448,7 +448,7 @@ func TestIntegrationRemovalReceiptSerializesWithStartReservation(t *testing.T) {
 		ContainerID:     id,
 		RuntimeInstance: identity.RuntimeInstance,
 		IntentID:        identity.IntentID,
-	}); err != nil {
+	}, 0); err != nil {
 		t.Fatal(err)
 	}
 	var held int
@@ -696,7 +696,7 @@ func TestIntegrationDiscoveryMarkerTracksNewEvidence(t *testing.T) {
 	if err := repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
 		JobID: command.JobID, ContainerID: command.ContainerID,
 		RuntimeInstance: command.RuntimeInstance, IntentID: command.IntentID,
-	}); err != nil {
+	}, 0); err != nil {
 		t.Fatal(err)
 	}
 	report(jobsmodel.ContainerInspectionAbsent)
@@ -873,7 +873,7 @@ func TestIntegrationDiscoveryReportAndObservationSerialize(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
 				JobID: fixture.JobID, ContainerID: fixture.ContainerID, RuntimeInstance: fixture.Instance, IntentID: fixture.IntentID,
-			}))
+			}, 0))
 			claimed, err := repo.ListContainerIntents(ctx, &jobsmodel.ContainerIntentCommand{BatchSize: 1}, true)
 			require.NoError(t, err)
 			require.Len(t, claimed, 1)
@@ -963,7 +963,7 @@ func TestIntegrationDiscoveryDowngradeRequiresEveryPhysicalReceipt(t *testing.T)
 		if container != "" {
 			require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, jobsmodel.CleanupIdentity{
 				JobID: fixture.JobID, ContainerID: container, RuntimeInstance: fixture.Instance, IntentID: fixture.IntentID,
-			}))
+			}, 0))
 		}
 		_, err = repo.pg.Exec(ctx, `
 			UPDATE container_creation_intents

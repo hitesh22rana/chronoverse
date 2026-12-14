@@ -116,17 +116,6 @@ func TestIntegrationProcessesJobLogsEndToEnd(t *testing.T) {
 		return res.EstimatedTotalHits >= 1
 	})
 
-	// Durable analytics counters are updated in PostgreSQL.
-	testkit.Eventually(t, 30*time.Second, 500*time.Millisecond, func() bool {
-		var logs int64
-		if err := pg.QueryRow(ctx, `
-			SELECT logs_count FROM analytics WHERE user_id = $1 AND workflow_id = $2
-		`, userID, workflowID).Scan(&logs); err != nil {
-			return false
-		}
-		return logs == 3
-	})
-
 	cancel()
 	<-runDone
 }

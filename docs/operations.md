@@ -1539,8 +1539,9 @@ duplicate Kafka event as data corruption:
 - Workflow generation mismatch errors usually mean a stale event was ignored.
 - Job lease precondition failures usually mean another worker owns the job or
   the lease expired.
-- Analytics and log processors dedupe deterministic event IDs and processed
-  event records.
+- The analytics processor deduplicates job and workflow aggregates in
+  PostgreSQL. Replaying log batches only affects storage and search. Check
+  attempt settlement and the analytics outbox for delayed captured log totals.
 
 ### Dashboard Cannot Reach API
 

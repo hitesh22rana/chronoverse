@@ -62,7 +62,7 @@ func TestInlineCleanupNeverRecordsProofAcrossRuntimeFailure(t *testing.T) {
 			}
 			f := newClaimedRunFixture(jobs.scriptedJobsClient, &scriptedWorkflowsClient{}, nil, runtime)
 			f.repo.svc.Jobs = jobs
-			err := f.repo.cleanupContainer(t.Context(), runtime, claimedJobID, "container-1")
+			err := f.repo.cleanupContainer(t.Context(), runtime, claimedJobID, "container-1", 0)
 			if status.Code(err) != codes.Unavailable || receipts != 0 {
 				t.Fatalf("unproven cleanup acknowledged: receipts=%d error=%v", receipts, err)
 			}

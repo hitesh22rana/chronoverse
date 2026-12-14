@@ -10,7 +10,6 @@ type EventType string
 const (
 	EventTypeWorkflows EventType = "WORKFLOWS"
 	EventTypeJobs      EventType = "JOBS"
-	EventTypeLogs      EventType = "LOGS"
 )
 
 // ToString converts the EventType to its string representation.
@@ -25,36 +24,30 @@ type EventTypeWorkflowsData struct {
 
 // EventTypeJobsData represents the data structure for jobs analytics events.
 type EventTypeJobsData struct {
+	LogsCount            uint64 `json:"logs_count"`
+	LogsOnly             bool   `json:"logs_only,omitempty"`    // Retry and cancellation do not finish a counted job.
 	JobExecutionDuration uint64 `json:"job_execution_duration"` // Job execution duration in seconds
 }
 
-// EventTypeLogsData represents the data structure for logs analytics events.
-type EventTypeLogsData struct {
-	Count uint64 `json:"count"`
-}
-
-// AnalyticEvent represents a generic analytic event, which is used to track various types of events in the system.
-// The EventType field indicates the type of event, and Data holds the event-specific data.
-type AnalyticEvent struct {
+// Envelope carries a typed payload until the outbox serializes the entire event.
+type Envelope[T any] struct {
 	EventKey   string
 	UserID     string
 	WorkflowID string
 	EventType  EventType
-	Data       json.RawMessage
+	Data       T
 }
 
-// NewAnalyticEventBytesWithKey creates a new AnalyticEvent with an event key and marshals it to bytes.
-func NewAnalyticEventBytesWithKey(eventKey, userID, workflowID string, eventType EventType, data any) ([]byte, error) {
-	dataBytes, err := json.Marshal(data)
-	if err != nil {
-		return nil, err
-	}
+// AnalyticEvent defers decoding the payload until the consumer knows its event type.
+type AnalyticEvent = Envelope[json.RawMessage]
 
-	return json.Marshal(&AnalyticEvent{
+// NewAnalyticEventBytesWithKey encodes a keyed event for direct publication.
+func NewAnalyticEventBytesWithKey(eventKey, userID, workflowID string, eventType EventType, data any) ([]byte, error) {
+	return json.Marshal(&Envelope[any]{
 		EventKey:   eventKey,
 		UserID:     userID,
 		WorkflowID: workflowID,
 		EventType:  eventType,
-		Data:       dataBytes,
+		Data:       data,
 	})
 }

@@ -19,6 +19,7 @@ func (r *Repository) replayContainerLogs(
 	claim *jobspb.ClaimJobResponse,
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	containerID string,
+	capturedLogs *uint64,
 ) error {
 	if containerID == "" || workflow == nil || !workflow.GetLogRetention() {
 		// Recovery only replays exited or terminated containers, so skipping
@@ -44,7 +45,10 @@ func (r *Repository) replayContainerLogs(
 				logs = nil
 				continue
 			}
-			r.publishRecoveredContainerLog(ctx, claim, workflow, log)
+			if log != nil {
+				*capturedLogs++
+				r.publishRecoveredContainerLog(ctx, claim, workflow, log)
+			}
 		case err, ok := <-errs:
 			if !ok {
 				errs = nil
@@ -68,22 +72,11 @@ func (r *Repository) publishRecoveredContainerLog(
 	workflow *workflowspb.GetWorkflowByIDResponse,
 	log *jobsmodel.JobLog,
 ) {
-	if log == nil {
-		return
-	}
-
-	workflowID := claim.GetWorkflowId()
-	userID := claim.GetUserId()
-	if workflow != nil {
-		workflowID = workflow.GetId()
-		userID = workflow.GetUserId()
-	}
-
 	event := &jobsmodel.JobLogEvent{
 		EventKey:    idempotency.LogEventKey(claim.GetId(), log.Stream, log.SequenceNum, claim.GetAttempts()),
 		JobID:       claim.GetId(),
-		WorkflowID:  workflowID,
-		UserID:      userID,
+		WorkflowID:  workflow.GetId(),
+		UserID:      workflow.GetUserId(),
 		Message:     log.Message,
 		TimeStamp:   recoveredLogTimestamp(log),
 		SequenceNum: log.SequenceNum,

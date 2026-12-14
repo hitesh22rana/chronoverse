@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -130,7 +131,7 @@ var terminalCommandOperations = []terminalCommandOperation{
 // completeJobTerminal invokes CompleteJob with the arguments the executor uses
 // to report a workload that ran to a successful finish.
 func completeJobTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, commandID string) error {
-	return repo.CompleteJob(ctx, jobID, leaseToken, commandID)
+	return repo.CompleteJob(ctx, jobID, leaseToken, commandID, 0)
 }
 
 // failJobTerminal invokes FailJob with the arguments the executor uses for a
@@ -139,7 +140,7 @@ func failJobTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, c
 	return repo.FailJob(
 		ctx, jobID, leaseToken,
 		jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, terminalFailureMessage,
-		terminalreason.NonZeroExit.String(), commandID,
+		terminalreason.NonZeroExit.String(), commandID, 0,
 	)
 }
 
@@ -762,7 +763,7 @@ func TestIntegrationFailJobStoresBoundedValidUTF8FailureMessage(t *testing.T) {
 			if err := repo.FailJob(
 				ctx, fixture.JobID, fixture.LeaseToken,
 				jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, testCase.message,
-				terminalreason.ExecutionFailed.String(), commandID,
+				terminalreason.ExecutionFailed.String(), commandID, 0,
 			); err != nil {
 				t.Fatalf("FailJob: %v", err)
 			}
@@ -789,7 +790,7 @@ func TestIntegrationFailJobStoresBoundedValidUTF8FailureMessage(t *testing.T) {
 			if err := repo.FailJob(
 				ctx, fixture.JobID, fixture.LeaseToken,
 				jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, testCase.message,
-				terminalreason.ExecutionFailed.String(), commandID,
+				terminalreason.ExecutionFailed.String(), commandID, 0,
 			); err != nil {
 				t.Fatalf("FailJob (replay of the same oversized message): %v", err)
 			}
@@ -992,7 +993,7 @@ func conflictingTerminalPayloads(operation string) []conflictingTerminalPayload 
 	}
 	fail := func(kind, errorCode, message, reason string) func(context.Context, *Repository, claimedFixture, string) error {
 		return func(ctx context.Context, repo *Repository, fixture claimedFixture, commandID string) error {
-			return repo.FailJob(ctx, fixture.JobID, fixture.LeaseToken, kind, errorCode, message, reason, commandID)
+			return repo.FailJob(ctx, fixture.JobID, fixture.LeaseToken, kind, errorCode, message, reason, commandID, 0)
 		}
 	}
 	if operation == commandidempotency.OperationJobCancelClaimed {
@@ -1009,7 +1010,7 @@ func conflictingTerminalPayloads(operation string) []conflictingTerminalPayload 
 		return []conflictingTerminalPayload{{
 			name: "different lease token",
 			invoke: func(ctx context.Context, repo *Repository, fixture claimedFixture, commandID string) error {
-				return repo.CompleteJob(ctx, fixture.JobID, staleLeaseToken(fixture.LeaseToken), commandID)
+				return repo.CompleteJob(ctx, fixture.JobID, staleLeaseToken(fixture.LeaseToken), commandID, 0)
 			},
 		}}
 	}
@@ -1254,5 +1255,214 @@ func assertOutboxEffectCount(ctx context.Context, t *testing.T, pg *postgres.Pos
 	}
 	if got := countJobScopedOutboxEvents(ctx, t, pg, fixture.JobID, fixture.WorkflowID); got != want {
 		t.Fatalf("job scoped outbox events for job %q = %d, want %d", fixture.JobID, got, want)
+	}
+}
+
+func TestIntegrationCapturedLogsFollowAttemptAuthority(t *testing.T) {
+	for _, outcome := range []string{"complete", "fail", "retry", "cancel"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			repo := isolatedContainerIntentRepository(t)
+			req := seedIntentFailureFixture(t, repo)
+			key := idempotency.JobCompletedAnalyticsEventKey(req.JobID)
+			command := uuid.NewString()
+			next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+			const lines = 100_000
+			var submit func(uint64) error
+			switch outcome {
+			case "complete":
+				submit = func(n uint64) error { return repo.CompleteJob(ctx, req.JobID, req.LeaseToken, command, n) }
+			case "fail":
+				submit = func(n uint64) error {
+					return repo.FailJob(ctx, req.JobID, req.LeaseToken, "USER", "Aborted", "exit", "NON_ZERO_EXIT", command, n)
+				}
+			case "retry":
+				key = idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+				submit = func(n uint64) error {
+					return repo.ReleaseJobForRetry(ctx, req.JobID, req.LeaseToken, next, "Unavailable", "retry", command, n)
+				}
+			case "cancel":
+				key = idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+				submit = canceledLogReceipt(t, repo, req, command)
+			}
+			assertLogOutboxRollback(t, repo, req.JobID, key, func() error { return submit(lines) })
+			for range 2 {
+				if err := submit(lines); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if outcome != "cancel" && submit(lines+1) == nil {
+				t.Fatal("accepted a changed count under the same command")
+			}
+			row := readJobOutboxEvent(ctx, t, repo.pg, key)
+			event, data := decodeAnalyticsEvent(t, row.Payload)
+			if event.EventKey != key || data.LogsCount != lines || data.LogsOnly != (outcome == "retry" || outcome == "cancel") {
+				t.Fatalf("unexpected analytics event %s", row.Payload)
+			}
+		})
+	}
+}
+
+func canceledLogReceipt(t *testing.T, repo *Repository, req *jobsmodel.ContainerIntentCommand, command string) func(uint64) error {
+	t.Helper()
+	ctx := t.Context()
+	identity := attachLogContainer(t, repo, req)
+	if err := repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", command); err != nil {
+		t.Fatal(err)
+	}
+	return func(n uint64) error {
+		return repo.RecordContainerCleanupReceipt(ctx, identity, n)
+	}
+}
+
+func attachLogContainer(t *testing.T, repo *Repository, req *jobsmodel.ContainerIntentCommand) jobsmodel.CleanupIdentity {
+	t.Helper()
+	ctx := t.Context()
+	grant, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationReserveCreate, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContainerID = strings.Repeat("a", 64)
+	if _, err := repo.UpdateContainerIntent(ctx, jobsmodel.ContainerIntentOperationObserve, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AttachJobContainer(ctx, req.JobID, req.LeaseToken, req.ContainerID, grant.Intent.RuntimeNodeID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	return jobsmodel.CleanupIdentity{
+		JobID: req.JobID, ContainerID: req.ContainerID, RuntimeInstance: req.RuntimeInstance, IntentID: req.IntentID,
+	}
+}
+
+func TestIntegrationCleanupLogsWaitForSettlement(t *testing.T) {
+	ctx := t.Context()
+	repo := isolatedContainerIntentRepository(t)
+	req := seedIntentFailureFixture(t, repo)
+	identity := attachLogContainer(t, repo, req)
+	key := idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+
+	invalid := identity
+	invalid.JobID = "invalid"
+	require.Equal(t, codes.InvalidArgument, status.Code(repo.RecordContainerCleanupReceipt(ctx, invalid, 2)))
+	wrong := identity
+	wrong.RuntimeInstance = "different-daemon"
+	require.Error(t, repo.RecordContainerCleanupReceipt(ctx, wrong, 2))
+
+	// Physical proof and the saved count must commit together.
+	remove := scopedJobFaultTrigger(ctx, t, repo.pg, "jobs", "UPDATE", false, map[string]string{"id": req.JobID})
+	require.Error(t, repo.RecordContainerCleanupReceipt(ctx, identity, 2))
+	remove()
+	completed, err := repo.GetContainerCleanupReceipt(ctx, identity)
+	require.NoError(t, err)
+	require.False(t, completed)
+	// A verified absence can arrive first. Observations of the same stream
+	// can then arrive in any order without replacing a larger count.
+	for _, count := range []uint64{0, 2, 5, 3, 0} {
+		require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, count))
+	}
+
+	command := uuid.NewString()
+	next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+	release := func() error {
+		return repo.ReleaseJobForRetry(ctx, req.JobID, req.LeaseToken, next, "Unavailable", "retry", command, 2)
+	}
+	pending := func() uint64 {
+		var count uint64
+		require.NoError(t, repo.pg.QueryRow(ctx, "SELECT pending_captured_logs FROM jobs WHERE id = $1", req.JobID).Scan(&count))
+		return count
+	}
+	remove = scopedJobFaultTrigger(ctx, t, repo.pg, "jobs", "UPDATE", false, map[string]string{"id": req.JobID})
+	require.ErrorContains(t, release(), "job contract fault")
+	remove()
+	remove = scopedJobFaultTrigger(ctx, t, repo.pg, "outbox_events", "INSERT", false, map[string]string{"event_key": key})
+	require.ErrorContains(t, release(), "job contract fault")
+	remove()
+	require.Equal(t, uint64(5), pending())
+	require.NoError(t, release())
+	require.NoError(t, release())
+	require.NoError(t, repo.RecordContainerCleanupReceipt(ctx, identity, 99), "late proof after release")
+	require.Zero(t, pending(), "next attempt must start with no saved count")
+	_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, repo.pg, key).Payload)
+	require.Equal(t, uint64(5), data.LogsCount)
+	require.True(t, data.LogsOnly)
+}
+
+// The same command must still succeed after a failed aggregate write. In
+// particular, a committed receipt would cause the next attempt to skip counting.
+func assertLogOutboxRollback(t *testing.T, repo *Repository, jobID, key string, submit func() error) {
+	t.Helper()
+	ctx := t.Context()
+	before := readTerminalJobState(ctx, t, repo.pg, jobID)
+	remove := scopedJobFaultTrigger(ctx, t, repo.pg, "outbox_events", "INSERT", false, map[string]string{"event_key": key})
+	if err := submit(); status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "job contract fault") {
+		t.Fatalf("expected analytics outbox failure, got %v", err)
+	}
+	remove()
+	if after := readTerminalJobState(ctx, t, repo.pg, jobID); *after != *before {
+		t.Fatalf("failed aggregate changed job state: %+v -> %+v", before, after)
+	}
+	var persisted bool
+	if err := repo.pg.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM outbox_events WHERE event_key = $1)
+			OR EXISTS (SELECT 1 FROM container_cleanup_receipts WHERE job_id = $2)
+	`, key, jobID).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted {
+		t.Fatal("failed aggregate left an event or cleanup receipt behind")
+	}
+}
+
+func TestIntegrationCanceledLogsSurviveOutboxPruning(t *testing.T) {
+	for _, path := range []string{"late count", "cancel", "cancel claimed", "terminated release"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			repo := isolatedContainerIntentRepository(t)
+			req := seedIntentFailureFixture(t, repo)
+			identity := attachLogContainer(t, repo, req)
+			key := idempotency.JobAttemptLogsEventKey(req.JobID, req.Attempt)
+			report := func(count uint64) error {
+				return repo.RecordContainerCleanupReceipt(ctx, identity, count)
+			}
+			require.NoError(t, report(0))
+			if path == "cancel" || path == "cancel claimed" {
+				require.NoError(t, report(7))
+			}
+			switch path {
+			case "cancel claimed":
+				require.NoError(t, repo.CancelClaimedJob(ctx, req.JobID, req.LeaseToken, "WORKFLOW_TERMINATED", uuid.NewString()))
+			case "terminated release":
+				_, err := repo.pg.Exec(ctx, `
+					UPDATE workflows SET terminated_at = now() AT TIME ZONE 'utc'
+					WHERE id = (SELECT workflow_id FROM jobs WHERE id = $1)
+				`, req.JobID)
+				require.NoError(t, err)
+				next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+				require.NoError(t, repo.ReleaseJobForRetry(ctx, req.JobID, req.LeaseToken, next, "Unavailable", "retry", uuid.NewString(), 7))
+			default:
+				_, err := repo.CancelJob(ctx, req.JobID, uuid.NewString(), "OPERATOR_REQUEST", 0)
+				require.NoError(t, err)
+			}
+			if path == "late count" {
+				remove := scopedJobFaultTrigger(ctx, t, repo.pg, "outbox_events", "INSERT", false, map[string]string{"event_key": key})
+				require.ErrorContains(t, report(7), "job contract fault")
+				remove()
+				require.NoError(t, report(7))
+			}
+			require.NoError(t, report(11))
+			_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, repo.pg, key).Payload)
+			require.Equal(t, uint64(7), data.LogsCount)
+			require.True(t, data.LogsOnly)
+
+			// Once the outbox row is pruned, its unique key no longer protects
+			// against a new insert. The job must remember the committed count.
+			_, err := repo.pg.Exec(ctx, "DELETE FROM outbox_events WHERE event_key = $1", key)
+			require.NoError(t, err)
+			require.NoError(t, report(19))
+			var emitted bool
+			require.NoError(t, repo.pg.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM outbox_events WHERE event_key = $1)", key).Scan(&emitted))
+			require.False(t, emitted)
+		})
 	}
 }

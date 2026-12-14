@@ -31,6 +31,12 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 		return status.Error(codes.InvalidArgument, "analytics event key is required")
 	}
 
+	jobs := 1
+	if data.LogsOnly {
+		jobs = 0
+		data.JobExecutionDuration = 0
+	}
+
 	query := fmt.Sprintf(`
 		WITH
 			processed AS (
@@ -47,13 +53,15 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 				user_id,
 				workflow_id,
 				jobs_count,
+				logs_count,
 				total_job_execution_duration
 			)
 		SELECT
 			$3,
 			$4,
 			$5,
-			$6
+			$6,
+			$7
 		WHERE
 			EXISTS (
 				SELECT
@@ -64,11 +72,12 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 		ON CONFLICT (user_id, workflow_id) DO UPDATE
 		SET
 			jobs_count = %s.jobs_count + EXCLUDED.jobs_count,
+			logs_count = %s.logs_count + EXCLUDED.logs_count,
 			total_job_execution_duration = %s.total_job_execution_duration
 				+ EXCLUDED.total_job_execution_duration
-	`, postgres.TableProcessedEvents, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics)
+	`, postgres.TableProcessedEvents, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics, postgres.TableAnalytics)
 
-	_, err := r.pg.Exec(ctx, query, "analytics-processor", event.EventKey, event.UserID, event.WorkflowID, 1, data.JobExecutionDuration)
+	_, err := r.pg.Exec(ctx, query, "analytics-processor", event.EventKey, event.UserID, event.WorkflowID, jobs, data.LogsCount, data.JobExecutionDuration)
 	if err != nil {
 		return status.Error(codes.Internal, "failed to insert/update jobs analytics")
 	}
@@ -76,6 +85,7 @@ func (r *Repository) processJobsEvent(ctx context.Context, event *analyticsmodel
 	logger.Info("successfully processed jobs event",
 		zap.String("user_id", event.UserID),
 		zap.String("workflow_id", event.WorkflowID),
+		zap.Uint64("logs_count", data.LogsCount),
 		zap.Uint64("job_execution_duration", data.JobExecutionDuration),
 	)
 

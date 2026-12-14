@@ -72,7 +72,7 @@ func TestContainerEndpointRejectsMissingConfiguration(t *testing.T) {
 			t.Fatalf("endpoint %q=(%v,%v)", tc.endpoint, svc, err)
 		}
 	}
-	if err := repo.cleanupContainer(t.Context(), nil, "job", "container"); status.Code(err) != codes.FailedPrecondition {
+	if err := repo.cleanupContainer(t.Context(), nil, "job", "container", 0); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("cleanup=%v", err)
 	}
 }
@@ -206,7 +206,7 @@ func TestExecutorDetachedCleanupBoundsIO(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		started := time.Now()
-		err := (&Repository{auth: fakeAuth{}, svc: &Services{Jobs: &scriptedJobsClient{}}}).cleanupContainer(context.WithoutCancel(ctx), stalledCleanupContainer{t: t}, "job", "container")
+		err := (&Repository{auth: fakeAuth{}, svc: &Services{Jobs: &scriptedJobsClient{}}}).cleanupContainer(context.WithoutCancel(ctx), stalledCleanupContainer{t: t}, "job", "container", 0)
 		if status.Code(err) != codes.DeadlineExceeded || time.Since(started) != 10*time.Second {
 			t.Fatalf("cleanup elapsed=%v err=%v", time.Since(started), err)
 		}
@@ -255,7 +255,7 @@ func TestExecutorCleanupRecordsOnlyConfirmedRemoval(t *testing.T) {
 				return nil
 			}}
 			repo := &Repository{auth: credentials, svc: &Services{Jobs: jobs}}
-			err := repo.cleanupContainer(t.Context(), container, "job", "container")
+			err := repo.cleanupContainer(t.Context(), container, "job", "container", 0)
 			assertExecutorReceiptEffects(t, phase, removes, writes, err)
 		})
 	}

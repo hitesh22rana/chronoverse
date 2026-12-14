@@ -168,7 +168,7 @@ func TestCanceledLogReplayHandlesChannelFailuresAndDeadline(t *testing.T) {
 				err := repo.replayCanceledJobContainerLogs(parent, container, workflow, &jobspb.JobsResponse{
 					RuntimeInstance: "test-daemon", IntentId: "00000000-0000-4000-8000-000000000015",
 					Id: "job-recovery", ContainerId: "container-recovery",
-				})
+				}, new(uint64))
 				if status.Code(err) != tc.want {
 					t.Fatalf("replay=%v want %v", err, tc.want)
 				}
@@ -634,4 +634,33 @@ func assertReplayDeadline(ctx context.Context, t *testing.T) {
 
 func (recoveryCleanupContainer) RuntimeInstance(context.Context) (string, error) {
 	return "test-daemon", nil
+}
+
+func TestCanceledLogReplaySkipsNilEntries(t *testing.T) {
+	producer := &recoveryProducer{}
+	repo := &Repository{kfk: producer}
+	workflow := buildContractWorkflow()
+	workflow.LogRetention = true
+	job := &jobspb.JobsResponse{Id: "job-recovery", ContainerId: "container-recovery", Attempts: 2}
+	container := recoveryContainer{logs: func(context.Context, string) (<-chan *jobsmodel.JobLog, <-chan error, error) {
+		logs := make(chan *jobsmodel.JobLog, 2)
+		logs <- nil
+		logs <- &jobsmodel.JobLog{Stream: "stderr", Message: "last line", SequenceNum: 5}
+		close(logs)
+		return logs, nil, nil
+	}}
+	var captured uint64
+	if err := repo.replayCanceledJobContainerLogs(t.Context(), container, workflow, job, &captured); err != nil {
+		t.Fatal(err)
+	}
+	if captured != 1 || len(producer.records) != 1 {
+		t.Fatalf("captured=%d published=%d, want one of each", captured, len(producer.records))
+	}
+	var event jobsmodel.JobLogEvent
+	if err := json.Unmarshal(producer.records[0].Value, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.EventKey != idempotency.LogEventKey(job.GetId(), "stderr", 5, 2) || event.Message != "last line" {
+		t.Fatalf("unexpected replayed log: %+v", event)
+	}
 }

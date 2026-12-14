@@ -346,47 +346,48 @@ func (r *Repository) runClaimedWorkflow(
 
 	authCtx, err := r.withAuthorization(ctx)
 	if err != nil {
-		return r.releaseClaimForSystemRetry(ctx, claim, err)
+		return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 	}
 
 	workflow, err := r.svc.Workflows.GetWorkflowByID(authCtx, &workflowspb.GetWorkflowByIDRequest{
 		Id: claim.GetWorkflowId(),
 	})
 	if err != nil {
-		return r.releaseClaimForSystemRetry(ctx, claim, err)
+		return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 	}
 
 	if workflow.GetTerminatedAt() != "" {
 		return r.cancelClaimedJob(ctx, claim)
 	}
 	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"))
+		return r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"), 0)
 	}
 
 	switch claim.GetTrigger() {
 	case jobsmodel.JobTriggerAutomatic.ToString():
 		if err = r.scheduleNextAutomaticJob(authCtx, claim, workflow, lastScheduledAt, workflowGeneration); err != nil {
-			return r.releaseClaimForSystemRetry(ctx, claim, err)
+			return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 		}
 	case jobsmodel.JobTriggerManual.ToString():
 	default:
-		return r.failClaimedJob(ctx, claim, nil, status.Errorf(codes.FailedPrecondition, "unknown job trigger: %s", claim.GetTrigger()), "")
+		return r.failClaimedJob(ctx, claim, nil, status.Errorf(codes.FailedPrecondition, "unknown job trigger: %s", claim.GetTrigger()), "", 0)
 	}
 
 	var csvc ContainerSvc
 	if workflow.GetKind() == workflowsmodel.KindContainer.ToString() {
 		csvc, err = r.containerSvcForClaim(claim)
 		if err != nil {
-			return r.releaseClaimForSystemRetry(ctx, claim, err)
+			return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 		}
 	}
 
-	containerID, executeErr := r.executeWorkflow(ctx, csvc, claim.GetId(), claim.GetLeaseToken(), claim.GetRuntimeNodeId(), claim.GetAttempts(), workflow)
+	var capturedLogs uint64
+	containerID, executeErr := r.executeWorkflow(ctx, csvc, claim.GetId(), claim.GetLeaseToken(), claim.GetRuntimeNodeId(), claim.GetAttempts(), workflow, &capturedLogs)
 	if executeErr != nil {
-		return r.failClaimedJob(ctx, claim, csvc, executeErr, containerID)
+		return r.failClaimedJob(ctx, claim, csvc, executeErr, containerID, capturedLogs)
 	}
 
-	return r.completeClaimedJob(ctx, claim, csvc, containerID)
+	return r.completeClaimedJob(ctx, claim, csvc, containerID, capturedLogs)
 }
 
 func (r *Repository) scheduleNextAutomaticJob(
@@ -522,10 +523,10 @@ func (r *Repository) cancelClaimedJob(ctx context.Context, claim *jobspb.ClaimJo
 	return err
 }
 
-func (r *Repository) releaseClaimForSystemRetry(ctx context.Context, claim *jobspb.ClaimJobResponse, cause error) error {
+func (r *Repository) releaseClaimForSystemRetry(ctx context.Context, claim *jobspb.ClaimJobResponse, cause error, capturedLogs uint64) error {
 	cause = normalizeExecutionError(cause)
 	if int(claim.GetAttempts()) >= r.cfg.SystemRetryLimit {
-		return r.failClaimedJob(ctx, claim, nil, cause, "")
+		return r.failClaimedJob(ctx, claim, nil, cause, "", capturedLogs)
 	}
 
 	authCtx, err := r.withAuthorization(ctx)
@@ -536,6 +537,7 @@ func (r *Repository) releaseClaimForSystemRetry(ctx context.Context, claim *jobs
 	backoff := r.systemRetryBackoff(claim.GetAttempts())
 	nextAttemptAt := time.Now().Add(backoff).Format(time.RFC3339Nano)
 	_, err = r.svc.Jobs.ReleaseJobForRetry(authCtx, &jobspb.ReleaseJobForRetryRequest{
+		CapturedLogs:  capturedLogs,
 		Id:            claim.GetId(),
 		LeaseToken:    claim.GetLeaseToken(),
 		NextAttemptAt: nextAttemptAt,
@@ -564,19 +566,20 @@ func (r *Repository) failClaimedJob(
 	csvc ContainerSvc,
 	executeErr error,
 	containerID string,
+	capturedLogs uint64,
 ) error {
 	executeErr = normalizeExecutionError(executeErr)
 	decision := classifyExecutionFailure(executeErr)
 	if decision.Retryable && int(claim.GetAttempts()) < r.cfg.SystemRetryLimit {
 		retryCtx := context.WithoutCancel(ctx)
-		if cleanupErr := r.cleanupContainer(retryCtx, csvc, claim.GetId(), containerID); cleanupErr != nil {
+		if cleanupErr := r.cleanupContainer(retryCtx, csvc, claim.GetId(), containerID, capturedLogs); cleanupErr != nil {
 			loggerpkg.FromContext(ctx).Warn("failed to cleanup container before retry",
 				zap.String("job_id", claim.GetId()),
 				zap.String("container_id", containerID),
 				zap.Error(cleanupErr),
 			)
 		}
-		return r.releaseClaimForSystemRetry(retryCtx, claim, executeErr)
+		return r.releaseClaimForSystemRetry(retryCtx, claim, executeErr, capturedLogs)
 	}
 
 	authCtx, err := r.withAuthorization(ctx)
@@ -585,6 +588,7 @@ func (r *Repository) failClaimedJob(
 	}
 
 	_, err = r.svc.Jobs.FailJob(authCtx, &jobspb.FailJobRequest{
+		CapturedLogs:       capturedLogs,
 		Id:                 claim.GetId(),
 		LeaseToken:         claim.GetLeaseToken(),
 		FailureKind:        decision.Kind,
@@ -607,7 +611,7 @@ func (r *Repository) failClaimedJob(
 		zap.String("error_code", status.Code(executeErr).String()),
 	)
 
-	if cleanupErr := r.cleanupContainer(context.WithoutCancel(ctx), csvc, claim.GetId(), containerID); cleanupErr != nil {
+	if cleanupErr := r.cleanupContainer(context.WithoutCancel(ctx), csvc, claim.GetId(), containerID, 0); cleanupErr != nil {
 		loggerpkg.FromContext(ctx).Warn("failed to cleanup container after job failure",
 			zap.String("job_id", claim.GetId()),
 			zap.String("container_id", containerID),
@@ -623,6 +627,7 @@ func (r *Repository) completeClaimedJob(
 	claim *jobspb.ClaimJobResponse,
 	csvc ContainerSvc,
 	containerID string,
+	capturedLogs uint64,
 ) error {
 	authCtx, err := r.withAuthorization(ctx)
 	if err != nil {
@@ -630,15 +635,16 @@ func (r *Repository) completeClaimedJob(
 	}
 
 	if _, err = r.svc.Jobs.CompleteJob(authCtx, &jobspb.CompleteJobRequest{
-		Id:         claim.GetId(),
-		LeaseToken: claim.GetLeaseToken(),
-		CommandId:  uuid.NewString(),
+		CapturedLogs: capturedLogs,
+		Id:           claim.GetId(),
+		LeaseToken:   claim.GetLeaseToken(),
+		CommandId:    uuid.NewString(),
 	}); err != nil {
 		return err
 	}
 	r.handoffs.consume(claim.GetId(), claim.GetLeaseToken())
 
-	if cleanupErr := r.cleanupContainer(context.WithoutCancel(ctx), csvc, claim.GetId(), containerID); cleanupErr != nil {
+	if cleanupErr := r.cleanupContainer(context.WithoutCancel(ctx), csvc, claim.GetId(), containerID, 0); cleanupErr != nil {
 		loggerpkg.FromContext(ctx).Warn("failed to cleanup container after job completion",
 			zap.String("job_id", claim.GetId()),
 			zap.String("container_id", containerID),
@@ -649,7 +655,7 @@ func (r *Repository) completeClaimedJob(
 	return nil
 }
 
-func (r *Repository) cleanupContainer(ctx context.Context, csvc ContainerSvc, jobID, containerID string) error {
+func (r *Repository) cleanupContainer(ctx context.Context, csvc ContainerSvc, jobID, containerID string, capturedLogs uint64) error {
 	if containerID == "" {
 		return nil
 	}
@@ -681,21 +687,33 @@ func (r *Repository) cleanupContainer(ctx context.Context, csvc ContainerSvc, jo
 	if err != nil {
 		return normalizeExecutionError(err)
 	}
+	// A receipt proves removal, but the worker that recorded it may have
+	// found an absent container and had no output to report.
 	if receipt.GetCompleted() {
-		return nil
+		if capturedLogs == 0 {
+			return nil
+		}
+	} else if removeErr := removeFromRuntime(cleanupCtx, csvc, containerID, instance); removeErr != nil {
+		return removeErr
 	}
-	if err = csvc.Remove(cleanupCtx, containerID); err != nil {
+	request.CapturedLogs = capturedLogs
+	_, err = r.svc.Jobs.RecordContainerCleanupReceipt(authCtx, request)
+	return normalizeExecutionError(err)
+}
+
+// A removal on a replacement daemon cannot confirm the original container's absence.
+func removeFromRuntime(ctx context.Context, csvc ContainerSvc, containerID, expectedInstance string) error {
+	if err := csvc.Remove(ctx, containerID); err != nil {
 		return normalizeExecutionError(err)
 	}
-	instance, err = containerInstance(cleanupCtx, csvc)
+	instance, err := containerInstance(ctx, csvc)
 	if err != nil {
 		return err
 	}
-	if instance != request.RuntimeInstance {
+	if instance != expectedInstance {
 		return status.Error(codes.Unavailable, "runtime instance changed during cleanup")
 	}
-	_, err = r.svc.Jobs.RecordContainerCleanupReceipt(authCtx, request)
-	return normalizeExecutionError(err)
+	return nil
 }
 
 type executionFailureDecision struct {
@@ -802,12 +820,13 @@ func (r *Repository) executeWorkflow(
 	runtimeNodeID string,
 	attempts int32,
 	workflow *workflowspb.GetWorkflowByIDResponse,
+	capturedLogs *uint64,
 ) (string, error) {
 	switch workflow.GetKind() {
 	case workflowsmodel.KindHeartbeat.ToString():
 		return "", r.executeHeartbeatWorkflow(ctx, workflow)
 	case workflowsmodel.KindContainer.ToString():
-		return r.executeContainerWorkflow(ctx, csvc, jobID, leaseToken, runtimeNodeID, attempts, workflow)
+		return r.executeContainerWorkflow(ctx, csvc, jobID, leaseToken, runtimeNodeID, attempts, workflow, capturedLogs)
 	default:
 		return "", status.Error(codes.InvalidArgument, "invalid workflow kind")
 	}

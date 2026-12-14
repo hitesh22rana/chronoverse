@@ -36,7 +36,7 @@ type Repository interface {
 		redrive jobsmodel.CleanupRedrive,
 	) (*jobsmodel.CleanupAttempt, error)
 	GetContainerCleanupReceipt(ctx context.Context, identity jobsmodel.CleanupIdentity) (bool, error)
-	RecordContainerCleanupReceipt(ctx context.Context, identity jobsmodel.CleanupIdentity) error
+	RecordContainerCleanupReceipt(ctx context.Context, identity jobsmodel.CleanupIdentity, capturedLogs uint64) error
 	ScheduleJob(ctx context.Context, workflowID, userID, scheduledAt, trigger, idempotencyKey string, workflowGeneration int64) (string, error)
 	CancelJob(ctx context.Context, jobID, commandID, terminalReasonCode string, workflowGeneration int64) (*jobsmodel.CancelJobSnapshot, error)
 	ClaimJob(ctx context.Context, jobID, workflowID, workerID, processInstanceID, commandID string, leaseDuration time.Duration, dispatchAttempt int32) (*jobsmodel.ClaimedJob, bool, string, error)
@@ -44,10 +44,10 @@ type Repository interface {
 	ListReadyRuntimeNodes(ctx context.Context) ([]*jobsmodel.RuntimeNode, error)
 	RenewJobLease(ctx context.Context, jobID, leaseToken string, leaseDuration time.Duration) (time.Time, error)
 	AttachJobContainer(ctx context.Context, jobID, leaseToken, containerID, runtimeNodeID, commandID string) error
-	CompleteJob(ctx context.Context, jobID, leaseToken, commandID string) error
-	FailJob(ctx context.Context, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID string) error
+	CompleteJob(ctx context.Context, jobID, leaseToken, commandID string, capturedLogs uint64) error
+	FailJob(ctx context.Context, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID string, capturedLogs uint64) error
 	CancelClaimedJob(ctx context.Context, jobID, leaseToken, terminalReasonCode, commandID string) error
-	ReleaseJobForRetry(ctx context.Context, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID string) error
+	ReleaseJobForRetry(ctx context.Context, jobID, leaseToken, nextAttemptAt, errorCode, errorMessage, commandID string, capturedLogs uint64) error
 	RecoverExpiredJobLeases(ctx context.Context, batchSize int32, workerID, processInstanceID, commandID string, leaseDuration time.Duration) ([]*jobsmodel.ExpiredJobLease, error)
 	GetJob(ctx context.Context, jobID, workflowID, userID string) (*jobsmodel.GetJobResponse, error)
 	GetJobByID(ctx context.Context, jobID string) (*jobsmodel.GetJobByIDResponse, error)
@@ -359,7 +359,7 @@ func (s *Service) CompleteJob(ctx context.Context, req *jobspb.CompleteJobReques
 		return status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
 	}
 
-	return s.repo.CompleteJob(ctx, req.GetId(), req.GetLeaseToken(), req.GetCommandId())
+	return s.repo.CompleteJob(ctx, req.GetId(), req.GetLeaseToken(), req.GetCommandId(), req.GetCapturedLogs())
 }
 
 // FailJobRequest holds the request parameters for failing a claimed job.
@@ -403,7 +403,7 @@ func (s *Service) FailJob(ctx context.Context, req *jobspb.FailJobRequest) (err 
 		return status.Errorf(codes.InvalidArgument, "invalid terminal reason: %v", err)
 	}
 
-	return s.repo.FailJob(ctx, req.GetId(), req.GetLeaseToken(), req.GetFailureKind(), req.GetErrorCode(), req.GetErrorMessage(), req.GetTerminalReasonCode(), req.GetCommandId())
+	return s.repo.FailJob(ctx, req.GetId(), req.GetLeaseToken(), req.GetFailureKind(), req.GetErrorCode(), req.GetErrorMessage(), req.GetTerminalReasonCode(), req.GetCommandId(), req.GetCapturedLogs())
 }
 
 // CancelClaimedJobRequest holds the request parameters for canceling a claimed job.
@@ -473,7 +473,7 @@ func (s *Service) ReleaseJobForRetry(ctx context.Context, req *jobspb.ReleaseJob
 		return err
 	}
 
-	return s.repo.ReleaseJobForRetry(ctx, req.GetId(), req.GetLeaseToken(), req.GetNextAttemptAt(), req.GetErrorCode(), req.GetErrorMessage(), req.GetCommandId())
+	return s.repo.ReleaseJobForRetry(ctx, req.GetId(), req.GetLeaseToken(), req.GetNextAttemptAt(), req.GetErrorCode(), req.GetErrorMessage(), req.GetCommandId(), req.GetCapturedLogs())
 }
 
 // RecoverExpiredJobLeasesRequest holds the request parameters for lease recovery.

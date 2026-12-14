@@ -389,7 +389,7 @@ func TestTerminalReasonValidation(t *testing.T) {
 
 	repo.EXPECT().FailJob(
 		gomock.Any(), "job", "lease", jobsmodel.FailureKindUser.ToString(), "Aborted", "failed",
-		terminalreason.NonZeroExit.String(), "fail-command",
+		terminalreason.NonZeroExit.String(), "fail-command", uint64(0),
 	).Return(nil)
 	if err := s.FailJob(t.Context(), &jobspb.FailJobRequest{
 		Id: "job", LeaseToken: "lease", FailureKind: jobsmodel.FailureKindUser.ToString(),

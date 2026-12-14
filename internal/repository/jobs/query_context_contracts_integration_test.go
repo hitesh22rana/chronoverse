@@ -59,7 +59,7 @@ func TestIntegrationReleaseTerminationQueryCancellationRollsBackReservation(t *t
 	command := "release-query-cancel-" + fixtureTag()
 	next := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
 	ctx, target := cancelAtQueryContext(t, "SELECT", "SELECT w.terminated_at IS NOT NULL")
-	err := repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry after cancellation", command)
+	err := repo.ReleaseJobForRetry(ctx, fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry after cancellation", command, 0)
 	if !target.fired.Load() || ctx.Err() != context.Canceled || status.Code(err) != codes.Canceled {
 		t.Fatalf("target=%t error=%v", target.fired.Load(), err)
 	}
@@ -73,7 +73,7 @@ func TestIntegrationReleaseTerminationQueryCancellationRollsBackReservation(t *t
 		t.Fatalf("lookup cancellation retained reservation: %+v", ledger)
 	}
 	assertNoOutboxEffect(t.Context(), t, pg, fixture)
-	if retryErr := repo.ReleaseJobForRetry(t.Context(), fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry after cancellation", command); retryErr != nil {
+	if retryErr := repo.ReleaseJobForRetry(t.Context(), fixture.JobID, fixture.LeaseToken, next, "Unavailable", "retry after cancellation", command, 0); retryErr != nil {
 		t.Fatalf("retry: %v", retryErr)
 	}
 	after := readTerminalJobState(t.Context(), t, pg, fixture.JobID)

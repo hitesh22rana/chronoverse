@@ -1,10 +1,10 @@
 # Analytics
 
-Chronoverse maintains user and workflow aggregates from workflow, job, and retained log events.
+Chronoverse maintains user and workflow aggregates from workflow and job events.
 
 ## User aggregates
 
-`GET /analytics` returns lifetime totals across the authenticated user's workflows, including workflow count, terminal job count, retained log count, and total execution duration. It also returns workload totals grouped by workflow kind and up to 10 workflows ranked by terminal job count. The Top 10 limit is enforced by the analytics service, so response size does not grow with every workflow owned by the user.
+`GET /analytics` returns lifetime totals across the authenticated user's workflows, including workflow count, terminal job count, captured log count, and total execution duration. It also returns workload totals grouped by workflow kind and up to 10 workflows ranked by terminal job count. The Top 10 limit is enforced by the analytics service, so response size does not grow with every workflow owned by the user.
 
 The dashboard loads this overview only when the Analytics drawer opens. The result remains fresh for five minutes and is not polled from the landing page. The overview presents the lifetime counters, workload mix, and most active workflows without querying raw job-log storage.
 
@@ -12,9 +12,9 @@ If no ranked workflows are available, the dashboard explains that activity will 
 
 ## Workflow aggregates
 
-`GET /analytics/{workflow_id}` returns job count, retained log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
+`GET /analytics/{workflow_id}` returns job count, captured log count, total execution duration, and derived average runtime for one workflow. Workflow-level analytics load with the workflow details view and use the same five-minute freshness window.
 
-The dashboard shows `total_joblogs` as **Retained logs**. This lifetime counter counts each retained log event once, even if the processor replays it. Jobs with retention disabled still contribute to job counts and execution duration. They add no log events and leave earlier totals intact.
+The dashboard shows `total_joblogs` as **Captured logs**. Workers count stdout and stderr lines before publication. A line can count even if storage or search indexing fails. Totals update after an attempt settles. Recovery and cancellation depend on output still available from the container, so missing output can leave the count incomplete. Jobs with retention disabled still contribute to job counts and execution duration. They add no log events and leave earlier totals intact.
 
 ## Request timeout
 
@@ -23,11 +23,11 @@ Both analytics routes can return `504 Gateway Timeout`. The analytics service's
 
 ## Processing model
 
-The analytics processor consumes Kafka events and updates PostgreSQL aggregates. Processed-event records deduplicate replayed events.
+The analytics processor consumes Kafka events and updates PostgreSQL aggregates. Completion and failure include the captured line count in the terminal job event. Retry release and cancellation report nonzero counts by job and attempt without adding a job or execution time. PostgreSQL records aggregate event keys and updates counters in one statement. Replaying individual log lines has no effect on analytics.
 
 ## Cleanup
 
-Processed event IDs are retained for a configurable window and removed in bounded cleanup batches. The retention period should exceed the longest replay window operators expect to tolerate.
+Processed event IDs are retained for a configurable window and removed in bounded cleanup batches. The default `ANALYTICS_PROCESSED_EVENTS_RETENTION` is 336 hours (14 days). Once cleanup removes a key, replaying that aggregate can count it again. The retention period should exceed the longest replay window operators expect to tolerate.
 
 ## Storage distinction
 

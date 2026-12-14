@@ -35,8 +35,12 @@ func TestIntegrationReplayedContainerLogsPreserveDurableIdentity(t *testing.T) {
 				logs := make(chan *jobsmodel.JobLog, 1)
 				logs <- &jobsmodel.JobLog{Message: "not retained", Timestamp: time.Now().UTC(), Stream: "stdout", SequenceNum: 1}
 				container := &replayContractContainer{logs: logs, errs: make(chan error)}
-				if err := repo.replayContainerLogs(ctx, container, claim, workflow, "recovered-container"); err != nil {
+				var captured uint64
+				if err := repo.replayContainerLogs(ctx, container, claim, workflow, "recovered-container", &captured); err != nil {
 					t.Fatalf("non-retained replay: %v", err)
+				}
+				if captured != 0 {
+					t.Fatalf("retention disabled, captured=%d", captured)
 				}
 				if container.logsCalls != 0 {
 					t.Fatalf("non-retained replay opened %d log streams, want 0", container.logsCalls)
@@ -54,8 +58,12 @@ func TestIntegrationReplayedContainerLogsPreserveDurableIdentity(t *testing.T) {
 				close(logs)
 				close(errs)
 				container := &replayContractContainer{logs: logs, errs: errs}
-				if err := repo.replayContainerLogs(ctx, container, claim, workflow, "recovered-container"); err != nil {
+				var captured uint64
+				if err := repo.replayContainerLogs(ctx, container, claim, workflow, "recovered-container", &captured); err != nil {
 					t.Fatalf("replay: %v", err)
+				}
+				if captured != 3 {
+					t.Fatalf("captured=%d, want 3 including the unencodable line", captured)
 				}
 				for _, stream := range []string{"stdout", "stderr"} {
 					record := nextReplayRecord(ctx, t, consumer, claim.GetId())

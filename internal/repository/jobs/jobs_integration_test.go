@@ -313,7 +313,7 @@ func TestIntegrationScheduleAndQueryJob(t *testing.T) {
 	}
 
 	// Completing the job releases the lease and the runtime slot.
-	if completeErr := repo.CompleteJob(ctx, jobID, claimed.LeaseToken, "complete-"+t.Name()); completeErr != nil {
+	if completeErr := repo.CompleteJob(ctx, jobID, claimed.LeaseToken, "complete-"+t.Name(), 0); completeErr != nil {
 		t.Fatalf("CompleteJob: %v", completeErr)
 	}
 	final, err := repo.GetJob(ctx, jobID, workflowID, userID)
@@ -332,7 +332,7 @@ func TestIntegrationScheduleAndQueryJob(t *testing.T) {
 	}
 
 	// Replaying the completion command is a no-op (idempotent terminal effect).
-	if replayCompleteErr := repo.CompleteJob(ctx, jobID, claimed.LeaseToken, "complete-"+t.Name()); replayCompleteErr != nil {
+	if replayCompleteErr := repo.CompleteJob(ctx, jobID, claimed.LeaseToken, "complete-"+t.Name(), 0); replayCompleteErr != nil {
 		t.Fatalf("CompleteJob (idempotent replay): %v", replayCompleteErr)
 	}
 }

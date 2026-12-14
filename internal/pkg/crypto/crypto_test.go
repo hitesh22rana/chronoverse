@@ -133,6 +133,49 @@ func TestNewRejectsInvalidKeyLengths(t *testing.T) {
 	}
 }
 
+func TestEncryptDecryptAtRest(t *testing.T) {
+	c, err := crypto.New("01234567890123456789012345678901")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	encrypted, err := c.EncryptAtRest(`{"env":{"API_KEY":"secret"}}`, "workflow-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if encrypted == "" || encrypted[0] == '{' {
+		t.Fatalf("EncryptAtRest() = %q, want versioned ciphertext", encrypted)
+	}
+
+	decrypted, err := c.DecryptAtRest(encrypted, "workflow-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if decrypted != `{"env":{"API_KEY":"secret"}}` {
+		t.Fatalf("DecryptAtRest() = %q, want original plaintext", decrypted)
+	}
+
+	// Ciphertext transplanted to another owner must not authenticate.
+	if _, err := c.DecryptAtRest(encrypted, "workflow-2"); status.Code(err) != codes.Internal {
+		t.Fatalf("DecryptAtRest() with wrong aad code = %v, want Internal", status.Code(err))
+	}
+}
+
+func TestDecryptAtRestRejectsPlaintextAndUnknownVersions(t *testing.T) {
+	c, err := crypto.New("01234567890123456789012345678901")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, data := range []string{`{"env":{}}`, "v2:AAAA", "", "v1:not-base64!"} {
+		if _, err := c.DecryptAtRest(data, "workflow-1"); status.Code(err) != codes.Internal {
+			t.Fatalf("DecryptAtRest(%q) code = %v, want Internal", data, status.Code(err))
+		}
+	}
+}
+
 func TestZeroValueRejectsEncryptionAndDecryption(t *testing.T) {
 	var c crypto.Crypto
 	encrypted, err := c.Encrypt("private data")

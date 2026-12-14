@@ -4,10 +4,15 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// atRestVersionPrefix versions the at-rest ciphertext format so a future key
+// rotation can add a v2 decryptor instead of guessing formats at read time.
+const atRestVersionPrefix = "v1:"
 
 // Crypto is responsible for encrypting and decrypting data.
 type Crypto struct {
@@ -44,20 +49,18 @@ func newAEAD(secret string) (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
-// Encrypt encrypts data with AES-256-GCM and returns base64 ciphertext.
-func (c *Crypto) Encrypt(data string) (string, error) {
+func (c *Crypto) seal(data string, aad []byte) (string, error) {
 	aead, err := newAEAD(c.secret)
 	if err != nil {
 		return "", status.Errorf(codes.Internal, "failed to create authenticated cipher: %v", err)
 	}
 
 	// Seal authenticates the ciphertext and prepends a random nonce.
-	cipherText := aead.Seal(nil, nil, []byte(data), nil) // #nosec G407 -- NewGCMWithRandomNonce generates the nonce.
+	cipherText := aead.Seal(nil, nil, []byte(data), aad) // #nosec G407 -- NewGCMWithRandomNonce generates the nonce.
 	return c.encode(cipherText), nil
 }
 
-// Decrypt verifies and decrypts base64 AES-256-GCM ciphertext.
-func (c *Crypto) Decrypt(data string) (string, error) {
+func (c *Crypto) open(data string, aad []byte) (string, error) {
 	aead, err := newAEAD(c.secret)
 	if err != nil {
 		return "", status.Errorf(codes.Internal, "failed to create authenticated cipher: %v", err)
@@ -72,10 +75,47 @@ func (c *Crypto) Decrypt(data string) (string, error) {
 		return "", status.Error(codes.InvalidArgument, "ciphertext is too short")
 	}
 
-	plainText, err := aead.Open(nil, nil, decodedBytes, nil)
+	plainText, err := aead.Open(nil, nil, decodedBytes, aad)
 	if err != nil {
 		return "", status.Error(codes.InvalidArgument, "failed to authenticate ciphertext")
 	}
 
 	return string(plainText), nil
+}
+
+// Encrypt encrypts data with AES-256-GCM and returns base64 ciphertext.
+func (c *Crypto) Encrypt(data string) (string, error) {
+	return c.seal(data, nil)
+}
+
+// Decrypt verifies and decrypts base64 AES-256-GCM ciphertext.
+func (c *Crypto) Decrypt(data string) (string, error) {
+	return c.open(data, nil)
+}
+
+// EncryptAtRest encrypts data for storage with AES-256-GCM, binding the
+// ciphertext to aad so it cannot be transplanted to another owner.
+func (c *Crypto) EncryptAtRest(data, aad string) (string, error) {
+	sealed, err := c.seal(data, []byte(aad))
+	if err != nil {
+		return "", err
+	}
+
+	return atRestVersionPrefix + sealed, nil
+}
+
+// DecryptAtRest decrypts EncryptAtRest output. Missing or unsupported
+// versions and authentication failures are Internal: stored ciphertext is
+// server-side data, and plaintext is never accepted as a fallback.
+func (c *Crypto) DecryptAtRest(data, aad string) (string, error) {
+	if !strings.HasPrefix(data, atRestVersionPrefix) {
+		return "", status.Error(codes.Internal, "data is not in a supported at-rest format")
+	}
+
+	plainText, err := c.open(strings.TrimPrefix(data, atRestVersionPrefix), []byte(aad))
+	if err != nil {
+		return "", status.Errorf(codes.Internal, "failed to decrypt data at rest: %v", err)
+	}
+
+	return plainText, nil
 }

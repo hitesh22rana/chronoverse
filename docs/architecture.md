@@ -173,14 +173,20 @@ workers are deployed together on the user's Kubernetes infrastructure.
   Meilisearch.
 - `joblogs-processor` writes deterministic log event IDs so replayed log events
   do not duplicate retained logs.
-- The execution worker counts captured lines before publication. Completion
-  and failure include this total in the job analytics outbox event. Retry
-  release and cancellation can emit a logs-only aggregate keyed by job
-  and attempt. A removal receipt can arrive before a worker reports its
-  captured lines. A running job keeps the largest count for the attempt
-  until settlement consumes and clears it atomically. A canceled job
-  records whether it emitted an aggregate so a late receipt cannot recreate
-  a pruned event. Neither path increments the terminal job count.
+- The execution worker counts captured lines before publication. Completion,
+  failure, and cancellation after a job has started include this total and
+  the attempt duration in milliseconds in the terminal job analytics outbox
+  event, counting one terminal job. Retry release can emit a logs-only
+  aggregate keyed by job and attempt carrying that attempt's logs and
+  duration without counting a job, so duration totals cover all attempts
+  while job counts only terminal jobs. Logs a cleanup receipt recovers
+  after cancellation credit the job as logged without counting it again. A
+  removal receipt can arrive before a
+  worker reports its captured lines. A running job keeps the largest count
+  for the attempt until settlement consumes and clears it atomically. A
+  canceled job records whether it emitted an aggregate so a late receipt
+  cannot recreate a pruned event. Cancellation before a job starts emits no
+  terminal aggregate.
 - `analytics-processor` deduplicates processed events and cleans old processed
   event records.
 

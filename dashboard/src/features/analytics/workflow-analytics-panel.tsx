@@ -131,8 +131,8 @@ function WorkflowAnalyticsContent({ analytics, error, isLoading, isFetching, log
                 />
                 <AnalyticsMetricCard
                     label="Average runtime"
-                    value={formatMilliseconds(Math.round(averageRuntimeMs))}
-                    helper="Per terminal job, incl. retries"
+                    value={totalJobs > 0 ? formatMilliseconds(Math.round(averageRuntimeMs)) : "—"}
+                    helper={totalJobs > 0 ? "Per terminal job, incl. retries" : "No terminal jobs yet"}
                     icon={Gauge}
                 />
                 {workflowKind === "CONTAINER" && (

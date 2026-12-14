@@ -128,7 +128,7 @@ export function UserAnalyticsOverview({ analytics }: UserAnalyticsOverviewProps)
                 <AnalyticsMetricCard
                     label="Terminal jobs"
                     value={formatInteger(analytics.total_jobs)}
-                    helper={`${formatMilliseconds(Math.round(msPerJob))} average incl. retries`}
+                    helper={analytics.total_jobs > 0 ? `${formatMilliseconds(Math.round(msPerJob))} average incl. retries` : "No terminal jobs yet"}
                     icon={Activity}
                 />
                 <AnalyticsMetricCard

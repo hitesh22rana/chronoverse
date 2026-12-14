@@ -268,11 +268,20 @@ it("falls back to terminal jobs when logs exist but no logged jobs are recorded"
     expect(await screen.findByText("Across 3 terminal jobs")).toBeTruthy()
 })
 
+it("shows no average runtime before any terminal job exists", async () => {
+    mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 125000, total_logged_jobs: 0 }
+    renderPage()
+
+    expect(await screen.findByText("—")).toBeTruthy()
+    expect(screen.getByText("No terminal jobs yet")).toBeTruthy()
+})
+
 it("says no terminal jobs yet when only retry-attempt logs have settled", async () => {
     mocks.analytics = { workflow_id: "w1", total_jobs: 0, total_joblogs: 9, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }
     renderPage()
 
-    expect(await screen.findByText("No terminal jobs yet")).toBeTruthy()
+    // Both the logs helper and the (unavailable) average helper say this.
+    expect((await screen.findAllByText("No terminal jobs yet")).length).toBeGreaterThan(0)
 })
 
 it("shows the heartbeat variant of the same summary", async () => {

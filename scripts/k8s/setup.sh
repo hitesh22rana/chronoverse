@@ -241,6 +241,7 @@ secret_keys() {
     meilisearch-secret) echo "MEILISEARCH_MASTER_KEY MEILI_MASTER_KEY" ;;
     kafka-tls-secret) echo "KAFKA_SSL_KEYSTORE_PASSWORD KAFKA_SSL_TRUSTSTORE_PASSWORD KAFKA_SSL_KEY_PASSWORD" ;;
     chronoverse-server-security) echo "CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET" ;;
+    chronoverse-workflow-payload-encryption) echo "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET" ;;
     docker-proxy-auth) echo "DOCKER_PROXY_TOKEN" ;;
     docker-proxy-ca) echo "ca.crt" ;;
     docker-proxy-server) echo "server.pem" ;;
@@ -381,6 +382,7 @@ create_data_secrets() {
     kafka_truststore="chronoverse-local-kafka-truststore-password"
     crypto_secret="chronoverse-local-crypto-key-001"
     csrf_secret="chronoverse-local-csrf-hmac-0001"
+    payload_secret="chronoverse-local-payload-key-01"
   else
     postgres_password="$(random_hex 24)"
     postgres_app_password="$(random_hex 24)"
@@ -390,6 +392,7 @@ create_data_secrets() {
     kafka_truststore="$(random_hex 18)"
     crypto_secret="$(random_hex 16)"
     csrf_secret="$(random_hex 32)"
+    payload_secret="$(random_hex 16)"
   fi
   docker_proxy_token="$(random_hex 32)"
 
@@ -436,6 +439,9 @@ create_data_secrets() {
     --from-literal=KAFKA_SSL_KEY_PASSWORD="$kafka_keystore"
 
   create_server_security_secret "$crypto_secret" "$csrf_secret"
+
+  create_literal_secret chronoverse-workflow-payload-encryption \
+    --from-literal=WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$payload_secret"
 
   create_literal_secret docker-proxy-auth \
     --from-literal=DOCKER_PROXY_TOKEN="$docker_proxy_token"

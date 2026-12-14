@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-unset CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET
+unset CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET WORKFLOW_PAYLOAD_ENCRYPTION_SECRET
 
 command -v docker >/dev/null 2>&1 || {
   echo "docker is required to validate Compose configuration" >&2
@@ -35,11 +35,13 @@ render_compose() {
       MEILI_MASTER_KEY=compose-validation \
       CRYPTO_SECRET=0123456789abcdef0123456789abcdef \
       SERVER_CSRF_HMAC_SECRET=abcdef0123456789abcdef0123456789 \
+      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=fedcba9876543210fedcba9876543210 \
       GF_SECURITY_ADMIN_PASSWORD=compose-validation \
       docker compose -f "$root_dir/$compose_file" config --format json > "$output_file"
   else
     CRYPTO_SECRET=0123456789abcdef0123456789abcdef \
       SERVER_CSRF_HMAC_SECRET=abcdef0123456789abcdef0123456789 \
+      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=fedcba9876543210fedcba9876543210 \
       docker compose -f "$root_dir/$compose_file" config --format json > "$output_file"
   fi
 }
@@ -152,6 +154,7 @@ validate_env_init() {
   printf 'CRYPTO_SECRET=${SEED}\nSERVER_CSRF_HMAC_SECRET=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\n' > "$env_file"
   SEED=ambient-only "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1
   grep -Eq '^CRYPTO_SECRET=[[:xdigit:]]{32}$' "$env_file"
+  grep -Eq '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[[:xdigit:]]{32}$' "$env_file"
   interpolation_checksum=$(cksum "$env_file")
   "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1
   [ "$interpolation_checksum" = "$(cksum "$env_file")" ]
@@ -174,6 +177,9 @@ validate_env_init() {
   ' "$output_file" >/dev/null
   jq -e '
     .services.server.environment.SERVER_CSRF_HMAC_SECRET | length == 64
+  ' "$output_file" >/dev/null
+  jq -e '
+    .services["workflows-service"].environment.WORKFLOW_PAYLOAD_ENCRYPTION_SECRET | length == 32
   ' "$output_file" >/dev/null
 }
 

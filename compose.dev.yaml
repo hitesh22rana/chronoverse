@@ -953,6 +953,7 @@ services:
       GRPC_TLS_KEY_FILE: certs/workflows-service/workflows-service.key
       OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4317
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: "${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET:?set WORKFLOW_PAYLOAD_ENCRYPTION_SECRET to a persistent random 32-byte value}"
       ENV: development
     build:
       context: .

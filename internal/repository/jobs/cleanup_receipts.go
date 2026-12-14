@@ -106,7 +106,8 @@ func (r *Repository) RecordContainerCleanupReceipt(ctx context.Context, identity
 	// Accept its proof and the executor's count in either order.
 	if retained && currentAttempt == attempt.Number {
 		// Logs recovered after a started job was canceled credit it as a
-		// logged job; the terminal event already settled without them.
+		// logged job and join its terminal logs in the processor; the
+		// terminal event already settled without them.
 		if logErr := attempt.recordCleanupLogs(ctx, tx, identity.JobID, canceled, started, capturedLogs); logErr != nil {
 			return logErr
 		}

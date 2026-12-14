@@ -1399,11 +1399,12 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	manualJobID := seedFixturePendingJob(ctx, t, pg, fixture, "MANUAL", 1)
 	// A previously started automatic job released between attempts: attempts
 	// survives, started_at stays NULL, its attempt already settled logs-only
-	// when it was released (last_attempt_logs_count = 7), and pending logs
+	// when it was released (last_attempt_logs_count = 7,
+	// last_attempt_duration_ms = 30000), and pending logs
 	// are 0. Seeding the settled count pins that the SQL payload carries the
 	// logged-job credit under the exact count_logged_job key.
 	startedJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 2)
-	if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1, last_attempt_logs_count = 7 WHERE id = $1`, startedJobID); err != nil {
+	if _, err := pg.Exec(ctx, `UPDATE jobs SET attempts = 1, last_attempt_logs_count = 7, last_attempt_duration_ms = 30000 WHERE id = $1`, startedJobID); err != nil {
 		t.Fatalf("mark fixture job previously started: %v", err)
 	}
 
@@ -1510,6 +1511,9 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	if analyticsEvent.Data.LogsOnly || analyticsEvent.Data.LogsCount != 0 || analyticsEvent.Data.JobExecutionDurationMs != 0 || !analyticsEvent.Data.CountLoggedJob {
 		t.Fatalf("terminal analytics data = %+v, want terminal event crediting the released attempt's logs with nothing settled twice", analyticsEvent.Data)
 	}
+	if analyticsEvent.Data.TerminalDurationMs != 30000 || analyticsEvent.Data.TerminalLogsCount != 7 {
+		t.Fatalf("terminal analytics fields = %dms/%d logs, want the final released attempt's 30000/7", analyticsEvent.Data.TerminalDurationMs, analyticsEvent.Data.TerminalLogsCount)
+	}
 	// Pin the exact wire keys: a typo'd SQL key would decode to zero values
 	// above and pass silently, so the raw payload must carry every field.
 	var rawEnvelope map[string]json.RawMessage
@@ -1528,6 +1532,12 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	}
 	if durationMs, present := rawData["job_execution_duration_ms"].(float64); !present || durationMs != 0 {
 		t.Fatalf("raw payload job_execution_duration_ms = %v, want present and 0", rawData["job_execution_duration_ms"])
+	}
+	if terminalMs, present := rawData["terminal_duration_ms"].(float64); !present || terminalMs != 30000 {
+		t.Fatalf("raw payload terminal_duration_ms = %v, want present and 30000", rawData["terminal_duration_ms"])
+	}
+	if terminalLogs, present := rawData["terminal_logs_count"].(float64); !present || terminalLogs != 7 {
+		t.Fatalf("raw payload terminal_logs_count = %v, want present and 7", rawData["terminal_logs_count"])
 	}
 	var neverStartedEvents int
 	if err = pg.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE event_key = $1`, idempotency.JobCompletedAnalyticsEventKey(automaticJobID)).Scan(&neverStartedEvents); err != nil {

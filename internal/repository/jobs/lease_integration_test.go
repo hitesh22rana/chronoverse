@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/testkit"
 )
@@ -309,6 +310,14 @@ func TestIntegrationReleaseForRetryCancelsTerminatedWorkflowJob(t *testing.T) {
 	}
 	if lease.Valid {
 		t.Fatalf("lease_token = %q, want NULL after cancel", lease.String)
+	}
+
+	// The terminated release is a terminal settlement of the running
+	// attempt: its terminal-scoped fields carry that attempt, not the
+	// claim-reset last-attempt values.
+	_, data := decodeAnalyticsEvent(t, readJobOutboxEvent(ctx, t, pg, idempotency.JobCompletedAnalyticsEventKey(jobID)).Payload)
+	if data.LogsOnly || data.TerminalDurationMs != data.JobExecutionDurationMs || data.TerminalLogsCount != data.LogsCount {
+		t.Fatalf("terminated-release analytics data = %+v, want terminal fields carrying the final attempt", data)
 	}
 }
 

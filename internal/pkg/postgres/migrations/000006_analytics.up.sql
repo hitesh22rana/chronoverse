@@ -8,6 +8,8 @@ CREATE TABLE if NOT EXISTS analytics (
     jobs_count INT NOT NULL DEFAULT 0, -- Count of jobs for the workflow
     logs_count BIGINT NOT NULL DEFAULT 0, -- Lines captured on retention-enabled attempts
     logged_jobs_count INT NOT NULL DEFAULT 0, -- Terminal jobs whose final attempt captured at least one log line
+    terminal_duration_ms BIGINT NOT NULL DEFAULT 0, -- Sum of final-attempt durations of terminal jobs in milliseconds
+    terminal_logs_count BIGINT NOT NULL DEFAULT 0, -- Sum of final-attempt lines over logged terminal jobs (logged_jobs_count population)
     updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT (now() AT TIME ZONE 'utc') NOT NULL
 );
 

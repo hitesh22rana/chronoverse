@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 
 import {
+    formatAverageTerminalRuntime,
     formatJobsPerWorkflow,
+    formatTerminalLogsPerLoggedJob,
     formatWorkflowKind,
     truncateWorkflowLabel,
     formatInteger,
@@ -41,6 +43,25 @@ describe("analytics utilities", () => {
         expect(formatJobsPerWorkflow(0, 10)).toBeNull()
         expect(formatJobsPerWorkflow(10, 0)).toBeNull()
         expect(formatJobsPerWorkflow(Number.NaN, 10)).toBeNull()
+    })
+
+    it("formats the average terminal runtime from terminal-scoped totals only", () => {
+        expect(formatAverageTerminalRuntime(1000, 1)).toBe("1s")
+        expect(formatAverageTerminalRuntime(90000, 3)).toBe("30s")
+        expect(formatAverageTerminalRuntime(0, 2)).toBe("0s")
+        expect(formatAverageTerminalRuntime(1000, 0)).toBeNull()
+        expect(formatAverageTerminalRuntime(-1, 2)).toBeNull()
+        expect(formatAverageTerminalRuntime(Number.NaN, 2)).toBeNull()
+        expect(formatAverageTerminalRuntime(1000, Number.NaN)).toBeNull()
+    })
+
+    it("formats logs per logged job from terminal-scoped totals only", () => {
+        expect(formatTerminalLogsPerLoggedJob(1, 1)).toBe("~1 log per logged job")
+        expect(formatTerminalLogsPerLoggedJob(9, 3)).toBe("~3 logs per logged job")
+        expect(formatTerminalLogsPerLoggedJob(1, 10)).toBe("<1 log per logged job")
+        expect(formatTerminalLogsPerLoggedJob(0, 1)).toBeNull()
+        expect(formatTerminalLogsPerLoggedJob(1, 0)).toBeNull()
+        expect(formatTerminalLogsPerLoggedJob(Number.NaN, 1)).toBeNull()
     })
 
     it("only truncates workflow labels that exceed the chart limit", () => {

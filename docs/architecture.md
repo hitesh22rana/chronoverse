@@ -181,7 +181,13 @@ workers are deployed together on the user's Kubernetes infrastructure.
   duration without counting a job, so duration totals cover all attempts
   while job counts only terminal jobs. Lines settled before cancellation —
   recovered by a cleanup receipt or captured by the final released attempt —
-  credit the job as logged without counting it again. A
+  credit the job as logged without counting it again. Terminal events also
+  carry the final attempt's duration and lines for the terminal-scoped
+  aggregates (`terminal_duration_ms`, `terminal_logs_count`): a job canceled
+  between attempts carries the values persisted at retry release,
+  cleanup-recovered lines join the terminal log total, and a plain retry
+  release adds nothing terminal-scoped until a terminal event carries that
+  attempt. A
   removal receipt can arrive before a
   worker reports its captured lines. A running job keeps the largest count
   for the attempt until settlement consumes and clears it atomically. A

@@ -13,6 +13,8 @@ describe("analytics response normalization", () => {
             total_joblogs: 0,
             total_job_execution_duration_ms: 0,
             total_logged_jobs: 0,
+            total_terminal_duration_ms: 0,
+            total_terminal_logs: 0,
             workflow_kinds: [],
             top_workflows: [],
         })
@@ -21,6 +23,8 @@ describe("analytics response normalization", () => {
     it("defaults omitted nested counters while preserving their identities", () => {
         expect(normalizeUserAnalytics({
             total_jobs: 3,
+            total_terminal_duration_ms: 1234,
+            total_terminal_logs: 56,
             workflow_kinds: [{ kind: "CONTAINER", total_jobs: 3 }],
             top_workflows: [{
                 workflow_id: "workflow-id",
@@ -31,6 +35,8 @@ describe("analytics response normalization", () => {
         })).toMatchObject({
             total_workflows: 0,
             total_jobs: 3,
+            total_terminal_duration_ms: 1234,
+            total_terminal_logs: 56,
             total_joblogs: 0,
             workflow_kinds: [{
                 kind: "CONTAINER",
@@ -39,6 +45,8 @@ describe("analytics response normalization", () => {
                 total_joblogs: 0,
                 total_job_execution_duration_ms: 0,
                 total_logged_jobs: 0,
+                total_terminal_duration_ms: 0,
+                total_terminal_logs: 0,
             }],
             top_workflows: [{
                 workflow_id: "workflow-id",
@@ -46,6 +54,8 @@ describe("analytics response normalization", () => {
                 total_joblogs: 0,
                 total_job_execution_duration_ms: 0,
                 total_logged_jobs: 0,
+                total_terminal_duration_ms: 0,
+                total_terminal_logs: 0,
             }],
         })
     })
@@ -56,7 +66,7 @@ describe("analytics response normalization", () => {
             normalizeUserAnalytics({
                 top_workflows: [{ workflow_id: "w1", workflow_name: "  ", kind: "  " }],
             }).top_workflows,
-        ).toEqual([{ workflow_id: "w1", workflow_name: "Deleted workflow", kind: "UNKNOWN", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0 }])
+        ).toEqual([{ workflow_id: "w1", workflow_name: "Deleted workflow", kind: "UNKNOWN", total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0, total_terminal_duration_ms: 0, total_terminal_logs: 0 }])
     })
 
     it("drops null entries, labels kind-less buckets UNKNOWN, and clamps invalid counters to zero", () => {
@@ -71,6 +81,8 @@ describe("analytics response normalization", () => {
             total_joblogs: 0,
             total_job_execution_duration_ms: 0,
             total_logged_jobs: 0,
+            total_terminal_duration_ms: 0,
+            total_terminal_logs: 0,
             workflow_kinds: [{
                 kind: "UNKNOWN",
                 total_workflows: 0,
@@ -78,6 +90,8 @@ describe("analytics response normalization", () => {
                 total_joblogs: 0,
                 total_job_execution_duration_ms: 0,
                 total_logged_jobs: 0,
+                total_terminal_duration_ms: 0,
+                total_terminal_logs: 0,
             }],
             top_workflows: [],
         })
@@ -90,6 +104,8 @@ describe("analytics response normalization", () => {
             total_joblogs: 0,
             total_job_execution_duration_ms: 0,
             total_logged_jobs: 0,
+            total_terminal_duration_ms: 0,
+            total_terminal_logs: 0,
         })
     })
 })

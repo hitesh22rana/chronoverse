@@ -63,7 +63,9 @@ func (r *Repository) GetUserAnalytics(ctx context.Context, userID string) (res *
 			COALESCE(SUM(jobs_count), 0) AS total_jobs,
 			COALESCE(SUM(logs_count), 0) AS total_joblogs,
 			COALESCE(SUM(total_job_execution_duration_ms), 0) AS total_job_execution_duration_ms,
-			COALESCE(SUM(logged_jobs_count), 0) AS total_logged_jobs
+			COALESCE(SUM(logged_jobs_count), 0) AS total_logged_jobs,
+			COALESCE(SUM(terminal_duration_ms), 0) AS total_terminal_duration_ms,
+			COALESCE(SUM(terminal_logs_count), 0) AS total_terminal_logs
 		FROM
 			%s
 		WHERE
@@ -96,7 +98,9 @@ func (r *Repository) GetUserAnalytics(ctx context.Context, userID string) (res *
 			COALESCE(SUM(a.jobs_count), 0) AS total_jobs,
 			COALESCE(SUM(a.logs_count), 0) AS total_joblogs,
 			COALESCE(SUM(a.total_job_execution_duration_ms), 0) AS total_job_execution_duration_ms,
-			COALESCE(SUM(a.logged_jobs_count), 0) AS total_logged_jobs
+			COALESCE(SUM(a.logged_jobs_count), 0) AS total_logged_jobs,
+			COALESCE(SUM(a.terminal_duration_ms), 0) AS total_terminal_duration_ms,
+			COALESCE(SUM(a.terminal_logs_count), 0) AS total_terminal_logs
 		FROM
 			%s a
 			LEFT JOIN %s w ON w.id = a.workflow_id
@@ -131,7 +135,9 @@ func (r *Repository) GetUserAnalytics(ctx context.Context, userID string) (res *
 			a.jobs_count AS total_jobs,
 			a.logs_count AS total_joblogs,
 			a.total_job_execution_duration_ms,
-			a.logged_jobs_count AS total_logged_jobs
+			a.logged_jobs_count AS total_logged_jobs,
+			a.terminal_duration_ms AS total_terminal_duration_ms,
+			a.terminal_logs_count AS total_terminal_logs
 		FROM
 			%s a
 			LEFT JOIN %s w ON w.id = a.workflow_id
@@ -202,7 +208,9 @@ func (r *Repository) GetWorkflowAnalytics(
 			jobs_count AS total_jobs,
 			logs_count AS total_joblogs,
 			total_job_execution_duration_ms,
-			logged_jobs_count AS total_logged_jobs
+			logged_jobs_count AS total_logged_jobs,
+			terminal_duration_ms AS total_terminal_duration_ms,
+			terminal_logs_count AS total_terminal_logs
 		FROM
 			%s
 		WHERE

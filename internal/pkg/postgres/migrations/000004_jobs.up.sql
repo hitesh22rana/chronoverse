@@ -18,8 +18,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     pending_captured_logs BIGINT NOT NULL DEFAULT 0 CHECK (pending_captured_logs >= 0),
-    -- Lines settled for the last released attempt; credits logged-job counting if the job is canceled between attempts.
+    -- Lines settled for the last released attempt; on a between-attempts cancellation it credits logged-job counting and supplies terminal_logs_count.
     last_attempt_logs_count BIGINT NOT NULL DEFAULT 0 CHECK (last_attempt_logs_count >= 0),
+    -- Duration of the last released attempt in milliseconds; settles the terminal-runtime aggregate if the job is canceled between attempts.
+    last_attempt_duration_ms BIGINT NOT NULL DEFAULT 0 CHECK (last_attempt_duration_ms >= 0),
     -- Prevent late receipts from recreating a canceled attempt's pruned outbox event.
     canceled_logs_reported BOOLEAN NOT NULL DEFAULT FALSE,
     next_attempt_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NULL,

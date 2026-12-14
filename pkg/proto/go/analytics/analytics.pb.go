@@ -75,6 +75,8 @@ type WorkflowKindAnalytics struct {
 	TotalJoblogs                uint64                 `protobuf:"varint,4,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                                    // Lines captured on retention-enabled attempts, including retries and publication failures.
 	TotalJobExecutionDurationMs uint64                 `protobuf:"varint,5,opt,name=total_job_execution_duration_ms,json=totalJobExecutionDurationMs,proto3" json:"total_job_execution_duration_ms,omitempty"` // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
 	TotalLoggedJobs             uint64                 `protobuf:"varint,6,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	TotalTerminalDurationMs     uint64                 `protobuf:"varint,7,opt,name=total_terminal_duration_ms,json=totalTerminalDurationMs,proto3" json:"total_terminal_duration_ms,omitempty"`               // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+	TotalTerminalLogs           uint64                 `protobuf:"varint,8,opt,name=total_terminal_logs,json=totalTerminalLogs,proto3" json:"total_terminal_logs,omitempty"`                                   // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -151,6 +153,20 @@ func (x *WorkflowKindAnalytics) GetTotalLoggedJobs() uint64 {
 	return 0
 }
 
+func (x *WorkflowKindAnalytics) GetTotalTerminalDurationMs() uint64 {
+	if x != nil {
+		return x.TotalTerminalDurationMs
+	}
+	return 0
+}
+
+func (x *WorkflowKindAnalytics) GetTotalTerminalLogs() uint64 {
+	if x != nil {
+		return x.TotalTerminalLogs
+	}
+	return 0
+}
+
 // WorkflowAnalyticsSummary contains the durable activity for one workflow.
 type WorkflowAnalyticsSummary struct {
 	state                       protoimpl.MessageState `protogen:"open.v1"`
@@ -161,6 +177,8 @@ type WorkflowAnalyticsSummary struct {
 	TotalJoblogs                uint64                 `protobuf:"varint,5,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                                    // Lines captured on retention-enabled attempts, including retries and publication failures.
 	TotalJobExecutionDurationMs uint64                 `protobuf:"varint,6,opt,name=total_job_execution_duration_ms,json=totalJobExecutionDurationMs,proto3" json:"total_job_execution_duration_ms,omitempty"` // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
 	TotalLoggedJobs             uint64                 `protobuf:"varint,7,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	TotalTerminalDurationMs     uint64                 `protobuf:"varint,8,opt,name=total_terminal_duration_ms,json=totalTerminalDurationMs,proto3" json:"total_terminal_duration_ms,omitempty"`               // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+	TotalTerminalLogs           uint64                 `protobuf:"varint,9,opt,name=total_terminal_logs,json=totalTerminalLogs,proto3" json:"total_terminal_logs,omitempty"`                                   // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -244,6 +262,20 @@ func (x *WorkflowAnalyticsSummary) GetTotalLoggedJobs() uint64 {
 	return 0
 }
 
+func (x *WorkflowAnalyticsSummary) GetTotalTerminalDurationMs() uint64 {
+	if x != nil {
+		return x.TotalTerminalDurationMs
+	}
+	return 0
+}
+
+func (x *WorkflowAnalyticsSummary) GetTotalTerminalLogs() uint64 {
+	if x != nil {
+		return x.TotalTerminalLogs
+	}
+	return 0
+}
+
 // GetUserAnalyticsResponse contains the activity details of a user.
 type GetUserAnalyticsResponse struct {
 	state                       protoimpl.MessageState      `protogen:"open.v1"`
@@ -254,6 +286,8 @@ type GetUserAnalyticsResponse struct {
 	WorkflowKinds               []*WorkflowKindAnalytics    `protobuf:"bytes,5,rep,name=workflow_kinds,json=workflowKinds,proto3" json:"workflow_kinds,omitempty"`                                                  // Activity grouped by workflow kind
 	TopWorkflows                []*WorkflowAnalyticsSummary `protobuf:"bytes,6,rep,name=top_workflows,json=topWorkflows,proto3" json:"top_workflows,omitempty"`                                                     // Most active workflows ranked by terminal jobs
 	TotalLoggedJobs             uint64                      `protobuf:"varint,7,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	TotalTerminalDurationMs     uint64                      `protobuf:"varint,8,opt,name=total_terminal_duration_ms,json=totalTerminalDurationMs,proto3" json:"total_terminal_duration_ms,omitempty"`               // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+	TotalTerminalLogs           uint64                      `protobuf:"varint,9,opt,name=total_terminal_logs,json=totalTerminalLogs,proto3" json:"total_terminal_logs,omitempty"`                                   // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -337,6 +371,20 @@ func (x *GetUserAnalyticsResponse) GetTotalLoggedJobs() uint64 {
 	return 0
 }
 
+func (x *GetUserAnalyticsResponse) GetTotalTerminalDurationMs() uint64 {
+	if x != nil {
+		return x.TotalTerminalDurationMs
+	}
+	return 0
+}
+
+func (x *GetUserAnalyticsResponse) GetTotalTerminalLogs() uint64 {
+	if x != nil {
+		return x.TotalTerminalLogs
+	}
+	return 0
+}
+
 // GetWorkflowAnalyticsRequest contains the ID of the workflow whose activity is to be retrieved.
 type GetWorkflowAnalyticsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -398,6 +446,8 @@ type GetWorkflowAnalyticsResponse struct {
 	TotalJobs                   uint64                 `protobuf:"varint,3,opt,name=total_jobs,json=totalJobs,proto3" json:"total_jobs,omitempty"`                                                             // Terminal jobs (completed, failed, or canceled after starting) for the workflow
 	TotalJoblogs                uint64                 `protobuf:"varint,4,opt,name=total_joblogs,json=totalJoblogs,proto3" json:"total_joblogs,omitempty"`                                                    // Lines captured on retention-enabled attempts, including retries and publication failures.
 	TotalLoggedJobs             uint64                 `protobuf:"varint,5,opt,name=total_logged_jobs,json=totalLoggedJobs,proto3" json:"total_logged_jobs,omitempty"`                                         // Terminal jobs whose final attempt captured at least one log line
+	TotalTerminalDurationMs     uint64                 `protobuf:"varint,6,opt,name=total_terminal_duration_ms,json=totalTerminalDurationMs,proto3" json:"total_terminal_duration_ms,omitempty"`               // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+	TotalTerminalLogs           uint64                 `protobuf:"varint,7,opt,name=total_terminal_logs,json=totalTerminalLogs,proto3" json:"total_terminal_logs,omitempty"`                                   // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -467,13 +517,27 @@ func (x *GetWorkflowAnalyticsResponse) GetTotalLoggedJobs() uint64 {
 	return 0
 }
 
+func (x *GetWorkflowAnalyticsResponse) GetTotalTerminalDurationMs() uint64 {
+	if x != nil {
+		return x.TotalTerminalDurationMs
+	}
+	return 0
+}
+
+func (x *GetWorkflowAnalyticsResponse) GetTotalTerminalLogs() uint64 {
+	if x != nil {
+		return x.TotalTerminalLogs
+	}
+	return 0
+}
+
 var File_analytics_analytics_proto protoreflect.FileDescriptor
 
 const file_analytics_analytics_proto_rawDesc = "" +
 	"\n" +
 	"\x19analytics/analytics.proto\x12\tanalytics\"2\n" +
 	"\x17GetUserAnalyticsRequest\x12\x17\n" +
-	"\auser_id\x18\x01 \x01(\tR\x06userId\"\x8a\x02\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\"\xf7\x02\n" +
 	"\x15WorkflowKindAnalytics\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12'\n" +
 	"\x0ftotal_workflows\x18\x02 \x01(\rR\x0etotalWorkflows\x12\x1d\n" +
@@ -481,7 +545,9 @@ const file_analytics_analytics_proto_rawDesc = "" +
 	"total_jobs\x18\x03 \x01(\x04R\ttotalJobs\x12#\n" +
 	"\rtotal_joblogs\x18\x04 \x01(\x04R\ftotalJoblogs\x12D\n" +
 	"\x1ftotal_job_execution_duration_ms\x18\x05 \x01(\x04R\x1btotalJobExecutionDurationMs\x12*\n" +
-	"\x11total_logged_jobs\x18\x06 \x01(\x04R\x0ftotalLoggedJobs\"\xaa\x02\n" +
+	"\x11total_logged_jobs\x18\x06 \x01(\x04R\x0ftotalLoggedJobs\x12;\n" +
+	"\x1atotal_terminal_duration_ms\x18\a \x01(\x04R\x17totalTerminalDurationMs\x12.\n" +
+	"\x13total_terminal_logs\x18\b \x01(\x04R\x11totalTerminalLogs\"\x97\x03\n" +
 	"\x18WorkflowAnalyticsSummary\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12#\n" +
@@ -491,7 +557,9 @@ const file_analytics_analytics_proto_rawDesc = "" +
 	"total_jobs\x18\x04 \x01(\x04R\ttotalJobs\x12#\n" +
 	"\rtotal_joblogs\x18\x05 \x01(\x04R\ftotalJoblogs\x12D\n" +
 	"\x1ftotal_job_execution_duration_ms\x18\x06 \x01(\x04R\x1btotalJobExecutionDurationMs\x12*\n" +
-	"\x11total_logged_jobs\x18\a \x01(\x04R\x0ftotalLoggedJobs\"\x8c\x03\n" +
+	"\x11total_logged_jobs\x18\a \x01(\x04R\x0ftotalLoggedJobs\x12;\n" +
+	"\x1atotal_terminal_duration_ms\x18\b \x01(\x04R\x17totalTerminalDurationMs\x12.\n" +
+	"\x13total_terminal_logs\x18\t \x01(\x04R\x11totalTerminalLogs\"\xf9\x03\n" +
 	"\x18GetUserAnalyticsResponse\x12'\n" +
 	"\x0ftotal_workflows\x18\x01 \x01(\rR\x0etotalWorkflows\x12\x1d\n" +
 	"\n" +
@@ -500,11 +568,13 @@ const file_analytics_analytics_proto_rawDesc = "" +
 	"\x1ftotal_job_execution_duration_ms\x18\x04 \x01(\x04R\x1btotalJobExecutionDurationMs\x12G\n" +
 	"\x0eworkflow_kinds\x18\x05 \x03(\v2 .analytics.WorkflowKindAnalyticsR\rworkflowKinds\x12H\n" +
 	"\rtop_workflows\x18\x06 \x03(\v2#.analytics.WorkflowAnalyticsSummaryR\ftopWorkflows\x12*\n" +
-	"\x11total_logged_jobs\x18\a \x01(\x04R\x0ftotalLoggedJobs\"W\n" +
+	"\x11total_logged_jobs\x18\a \x01(\x04R\x0ftotalLoggedJobs\x12;\n" +
+	"\x1atotal_terminal_duration_ms\x18\b \x01(\x04R\x17totalTerminalDurationMs\x12.\n" +
+	"\x13total_terminal_logs\x18\t \x01(\x04R\x11totalTerminalLogs\"W\n" +
 	"\x1bGetWorkflowAnalyticsRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
 	"\vworkflow_id\x18\x02 \x01(\tR\n" +
-	"workflowId\"\xf5\x01\n" +
+	"workflowId\"\xe2\x02\n" +
 	"\x1cGetWorkflowAnalyticsResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12D\n" +
@@ -512,7 +582,9 @@ const file_analytics_analytics_proto_rawDesc = "" +
 	"\n" +
 	"total_jobs\x18\x03 \x01(\x04R\ttotalJobs\x12#\n" +
 	"\rtotal_joblogs\x18\x04 \x01(\x04R\ftotalJoblogs\x12*\n" +
-	"\x11total_logged_jobs\x18\x05 \x01(\x04R\x0ftotalLoggedJobs2\xdc\x01\n" +
+	"\x11total_logged_jobs\x18\x05 \x01(\x04R\x0ftotalLoggedJobs\x12;\n" +
+	"\x1atotal_terminal_duration_ms\x18\x06 \x01(\x04R\x17totalTerminalDurationMs\x12.\n" +
+	"\x13total_terminal_logs\x18\a \x01(\x04R\x11totalTerminalLogs2\xdc\x01\n" +
 	"\x10AnalyticsService\x12]\n" +
 	"\x10GetUserAnalytics\x12\".analytics.GetUserAnalyticsRequest\x1a#.analytics.GetUserAnalyticsResponse\"\x00\x12i\n" +
 	"\x14GetWorkflowAnalytics\x12&.analytics.GetWorkflowAnalyticsRequest\x1a'.analytics.GetWorkflowAnalyticsResponse\"\x00BFZDgithub.com/hitesh22rana/chronoverse/pkg/proto/go/analytics;analyticsb\x06proto3"

@@ -4,6 +4,8 @@ export type WorkflowAnalytics = {
     total_jobs: number
     total_joblogs: number
     total_logged_jobs: number
+    total_terminal_duration_ms: number
+    total_terminal_logs: number
 }
 
 export type WorkflowKindAnalytics = {
@@ -13,6 +15,8 @@ export type WorkflowKindAnalytics = {
     total_joblogs: number
     total_job_execution_duration_ms: number
     total_logged_jobs: number
+    total_terminal_duration_ms: number
+    total_terminal_logs: number
 }
 
 export type WorkflowAnalyticsSummary = {
@@ -23,6 +27,8 @@ export type WorkflowAnalyticsSummary = {
     total_joblogs: number
     total_job_execution_duration_ms: number
     total_logged_jobs: number
+    total_terminal_duration_ms: number
+    total_terminal_logs: number
 }
 
 export type UserAnalytics = {
@@ -31,6 +37,8 @@ export type UserAnalytics = {
     total_joblogs: number
     total_job_execution_duration_ms: number
     total_logged_jobs: number
+    total_terminal_duration_ms: number
+    total_terminal_logs: number
     workflow_kinds: WorkflowKindAnalytics[]
     top_workflows: WorkflowAnalyticsSummary[]
 }

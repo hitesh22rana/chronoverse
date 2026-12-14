@@ -17,6 +17,8 @@ message WorkflowKindAnalytics {
   uint64 total_joblogs                   = 4; // Lines captured on retention-enabled attempts, including retries and publication failures.
   uint64 total_job_execution_duration_ms = 5; // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
   uint64 total_logged_jobs               = 6; // Terminal jobs whose final attempt captured at least one log line
+  uint64 total_terminal_duration_ms      = 7; // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+  uint64 total_terminal_logs             = 8; // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 }
 
 // WorkflowAnalyticsSummary contains the durable activity for one workflow.
@@ -28,6 +30,8 @@ message WorkflowAnalyticsSummary {
   uint64 total_joblogs                   = 5; // Lines captured on retention-enabled attempts, including retries and publication failures.
   uint64 total_job_execution_duration_ms = 6; // Sum of execution durations across all attempts in milliseconds, including retries. A job canceled after starting contributes its attempt duration.
   uint64 total_logged_jobs               = 7; // Terminal jobs whose final attempt captured at least one log line
+  uint64 total_terminal_duration_ms      = 8; // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+  uint64 total_terminal_logs             = 9; // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 }
 
 // GetUserAnalyticsResponse contains the activity details of a user.
@@ -39,6 +43,8 @@ message GetUserAnalyticsResponse {
   repeated WorkflowKindAnalytics    workflow_kinds                  = 5; // Activity grouped by workflow kind
   repeated WorkflowAnalyticsSummary top_workflows                   = 6; // Most active workflows ranked by terminal jobs
   uint64                            total_logged_jobs               = 7; // Terminal jobs whose final attempt captured at least one log line
+  uint64                            total_terminal_duration_ms      = 8; // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+  uint64                            total_terminal_logs             = 9; // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 }
 
 // GetWorkflowAnalyticsRequest contains the ID of the workflow whose activity is to be retrieved.
@@ -54,6 +60,8 @@ message GetWorkflowAnalyticsResponse {
   uint64 total_jobs                      = 3; // Terminal jobs (completed, failed, or canceled after starting) for the workflow
   uint64 total_joblogs                   = 4; // Lines captured on retention-enabled attempts, including retries and publication failures.
   uint64 total_logged_jobs               = 5; // Terminal jobs whose final attempt captured at least one log line
+  uint64 total_terminal_duration_ms      = 6; // Sum of final-attempt durations of terminal jobs in milliseconds; retry attempts of unfinished jobs excluded.
+  uint64 total_terminal_logs             = 7; // Final-attempt log lines summed over terminal jobs whose final attempt captured at least one line (total_logged_jobs population)
 }
 
 // AnalyticsService handles analytics related operations.

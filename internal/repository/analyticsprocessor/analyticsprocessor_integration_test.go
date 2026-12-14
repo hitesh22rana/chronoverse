@@ -63,7 +63,9 @@ func TestIntegrationProcessesAnalyticsEvents(t *testing.T) {
 	// Publish a terminal job and a previous attempt in reverse order.
 	events := [][]byte{
 		mustAnalyticEvent(t, "workflow:"+workflowID, userID, workflowID, analyticsmodel.EventTypeWorkflows, analyticsmodel.EventTypeWorkflowsData{Kind: "CONTAINER"}),
-		mustAnalyticEvent(t, "job:"+workflowID, userID, workflowID, analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{JobExecutionDurationMs: 42, LogsCount: 4}),
+		mustAnalyticEvent(t, "job:"+workflowID, userID, workflowID, analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{
+			JobExecutionDurationMs: 42, LogsCount: 4, TerminalDurationMs: 42, TerminalLogsCount: 4,
+		}),
 		mustAnalyticEvent(t, "logs:"+workflowID, userID, workflowID, analyticsmodel.EventTypeJobs, analyticsmodel.EventTypeJobsData{LogsOnly: true, LogsCount: 3}),
 	}
 	for _, event := range events {
@@ -75,23 +77,25 @@ func TestIntegrationProcessesAnalyticsEvents(t *testing.T) {
 	// The analytics row aggregates the three events.
 	testkit.Eventually(t, 20*time.Second, 200*time.Millisecond, func() bool {
 		var kind string
-		var jobs, logs, duration, loggedJobs int64
+		var jobs, logs, duration, loggedJobs, terminalDuration, terminalLogs int64
 		if err := pg.QueryRow(ctx, `
 			SELECT
 				kind,
 				jobs_count,
 				logs_count,
 				total_job_execution_duration_ms,
-				logged_jobs_count
+				logged_jobs_count,
+				terminal_duration_ms,
+				terminal_logs_count
 			FROM
 				analytics
 			WHERE
 				user_id = $1
 				AND workflow_id = $2
-		`, userID, workflowID).Scan(&kind, &jobs, &logs, &duration, &loggedJobs); err != nil {
+		`, userID, workflowID).Scan(&kind, &jobs, &logs, &duration, &loggedJobs, &terminalDuration, &terminalLogs); err != nil {
 			return false
 		}
-		return kind == "CONTAINER" && jobs == 1 && logs == 7 && duration == 42 && loggedJobs == 1
+		return kind == "CONTAINER" && jobs == 1 && logs == 7 && duration == 42 && loggedJobs == 1 && terminalDuration == 42 && terminalLogs == 4
 	})
 
 	cancel()

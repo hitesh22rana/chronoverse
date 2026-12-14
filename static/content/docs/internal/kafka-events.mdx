@@ -7,7 +7,7 @@ Kafka events connect the durable state owned by services with the asynchronous w
 - `workflows`: build, reschedule, termination, deletion, workflow terminal effects, and immutable container-cleanup snapshots.
 - `jobs`: dispatch and container execution work.
 - `job_logs`: deterministic retained stdout and stderr events.
-- `analytics`: workflow and job aggregate inputs. A `JOBS` payload includes `logs_count` and `job_execution_duration_ms` for that attempt. When `logs_only` is true, the line total and attempt duration advance without counting a job; `count_logged_job` credits the job as logged when its lines settled on an earlier event — cleanup recovery after the terminal event, or cancellation after its final released attempt captured lines.
+- `analytics`: workflow and job aggregate inputs. A `JOBS` payload includes `logs_count` and `job_execution_duration_ms` for that attempt. When `logs_only` is true, the line total and attempt duration advance without counting a job; `count_logged_job` credits the job as logged when its lines settled on an earlier event — cleanup recovery after the terminal event, or cancellation after its final released attempt captured lines. Terminal events also carry `terminal_duration_ms` and `terminal_logs_count`, the final attempt's values for the terminal-scoped aggregates (for a between-attempts cancellation, the released attempt's persisted values); a cleanup-recovery `logs_only` credit adds its late lines to terminal logs, while a plain retry release adds nothing terminal-scoped.
 
 ## Event identity
 

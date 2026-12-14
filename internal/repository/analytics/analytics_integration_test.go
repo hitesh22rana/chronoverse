@@ -38,10 +38,12 @@ func seedAnalytics(ctx context.Context, t *testing.T, pg *postgres.Postgres) (us
 				total_job_execution_duration_ms,
 				jobs_count,
 				logs_count,
-				logged_jobs_count
+				logged_jobs_count,
+				terminal_duration_ms,
+				terminal_logs_count
 			)
 		VALUES
-			($1, $2, 'CONTAINER', 60, 3, 10, 2)
+			($1, $2, 'CONTAINER', 60, 3, 10, 2, 45, 8)
 	`, userID, workflowA); err != nil {
 		t.Fatalf("seed analytics A: %v", err)
 	}
@@ -55,10 +57,12 @@ func seedAnalytics(ctx context.Context, t *testing.T, pg *postgres.Postgres) (us
 				total_job_execution_duration_ms,
 				jobs_count,
 				logs_count,
-				logged_jobs_count
+				logged_jobs_count,
+				terminal_duration_ms,
+				terminal_logs_count
 			)
 		VALUES
-			($1, $2, 'HEARTBEAT', 30, 1, 4, 1)
+			($1, $2, 'HEARTBEAT', 30, 1, 4, 1, 25, 3)
 	`, userID, workflowB); err != nil {
 		t.Fatalf("seed analytics B: %v", err)
 	}
@@ -77,21 +81,7 @@ func TestIntegrationGetUserAnalytics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserAnalytics: %v", err)
 	}
-	if res.TotalWorkflows != 2 {
-		t.Fatalf("total_workflows = %d, want 2", res.TotalWorkflows)
-	}
-	if res.TotalJobs != 4 {
-		t.Fatalf("total_jobs = %d, want 4", res.TotalJobs)
-	}
-	if res.TotalJoblogs != 14 {
-		t.Fatalf("total_joblogs = %d, want 14", res.TotalJoblogs)
-	}
-	if res.TotalJobExecutionDurationMs != 90 {
-		t.Fatalf("total_job_execution_duration_ms = %d, want 90", res.TotalJobExecutionDurationMs)
-	}
-	if res.TotalLoggedJobs != 3 {
-		t.Fatalf("total_logged_jobs = %d, want 3", res.TotalLoggedJobs)
-	}
+	assertUserAnalyticsTotals(t, res)
 	assertKindLoggedJobs(t, res.WorkflowKinds)
 
 	if len(res.WorkflowKinds) != 2 {
@@ -109,6 +99,9 @@ func TestIntegrationGetUserAnalytics(t *testing.T) {
 	}
 	if res.TopWorkflows[0].TotalLoggedJobs != 2 {
 		t.Fatalf("top workflow[0] total_logged_jobs = %d, want 2", res.TopWorkflows[0].TotalLoggedJobs)
+	}
+	if res.TopWorkflows[0].TotalTerminalDurationMs != 45 || res.TopWorkflows[0].TotalTerminalLogs != 8 {
+		t.Fatalf("top workflow[0] terminal = %d/%d, want 45/8", res.TopWorkflows[0].TotalTerminalDurationMs, res.TopWorkflows[0].TotalTerminalLogs)
 	}
 
 	// A user without analytics gets zeroed aggregates (COUNT over no rows).
@@ -144,6 +137,9 @@ func TestIntegrationGetWorkflowAnalytics(t *testing.T) {
 	if res.TotalLoggedJobs != 1 {
 		t.Fatalf("total_logged_jobs = %d, want 1", res.TotalLoggedJobs)
 	}
+	if res.TotalTerminalDurationMs != 25 || res.TotalTerminalLogs != 3 {
+		t.Fatalf("terminal = %d/%d, want 25/3", res.TotalTerminalDurationMs, res.TotalTerminalLogs)
+	}
 
 	// Unknown workflow is not found.
 	if _, err := repo.GetWorkflowAnalytics(ctx, userID, "00000000-0000-0000-0000-0000000000aa"); status.Code(err) != codes.NotFound {
@@ -151,12 +147,43 @@ func TestIntegrationGetWorkflowAnalytics(t *testing.T) {
 	}
 }
 
+func assertUserAnalyticsTotals(t *testing.T, res *analyticsmodel.GetUserAnalyticsResponse) {
+	t.Helper()
+
+	if res.TotalWorkflows != 2 {
+		t.Fatalf("total_workflows = %d, want 2", res.TotalWorkflows)
+	}
+	if res.TotalJobs != 4 {
+		t.Fatalf("total_jobs = %d, want 4", res.TotalJobs)
+	}
+	if res.TotalJoblogs != 14 {
+		t.Fatalf("total_joblogs = %d, want 14", res.TotalJoblogs)
+	}
+	if res.TotalJobExecutionDurationMs != 90 {
+		t.Fatalf("total_job_execution_duration_ms = %d, want 90", res.TotalJobExecutionDurationMs)
+	}
+	if res.TotalLoggedJobs != 3 {
+		t.Fatalf("total_logged_jobs = %d, want 3", res.TotalLoggedJobs)
+	}
+	if res.TotalTerminalDurationMs != 70 {
+		t.Fatalf("total_terminal_duration_ms = %d, want 70", res.TotalTerminalDurationMs)
+	}
+	if res.TotalTerminalLogs != 11 {
+		t.Fatalf("total_terminal_logs = %d, want 11", res.TotalTerminalLogs)
+	}
+}
+
 func assertKindLoggedJobs(t *testing.T, kinds []*analyticsmodel.WorkflowKindAnalytics) {
 	t.Helper()
 	want := map[string]uint64{"CONTAINER": 2, "HEARTBEAT": 1}
+	wantTerminalDuration := map[string]uint64{"CONTAINER": 45, "HEARTBEAT": 25}
+	wantTerminalLogs := map[string]uint64{"CONTAINER": 8, "HEARTBEAT": 3}
 	for _, kind := range kinds {
 		if kind.TotalLoggedJobs != want[kind.Kind] {
 			t.Fatalf("kind %s total_logged_jobs = %d, want %d", kind.Kind, kind.TotalLoggedJobs, want[kind.Kind])
+		}
+		if kind.TotalTerminalDurationMs != wantTerminalDuration[kind.Kind] || kind.TotalTerminalLogs != wantTerminalLogs[kind.Kind] {
+			t.Fatalf("kind %s terminal = %d/%d, want %d/%d", kind.Kind, kind.TotalTerminalDurationMs, kind.TotalTerminalLogs, wantTerminalDuration[kind.Kind], wantTerminalLogs[kind.Kind])
 		}
 	}
 }

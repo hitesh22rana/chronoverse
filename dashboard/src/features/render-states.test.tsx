@@ -26,11 +26,19 @@ it.each([
     [{ isLoading: true, error: new Error("offline") }, 'data-slot="skeleton"'],
     [{ error: new Error("offline") }, "Analytics unavailable"],
     [{}, "No analytics yet"],
-    [{ analytics: { workflow_id: "w", total_jobs: 2, total_joblogs: 8, total_job_execution_duration_ms: 10000, total_logged_jobs: 2 } }, "Job executions"],
+    [{ analytics: { workflow_id: "w", total_jobs: 2, total_joblogs: 8, total_job_execution_duration_ms: 10000, total_logged_jobs: 2, total_terminal_duration_ms: 10000, total_terminal_logs: 8 } }, "Job executions"],
 ])("preserves analytics state priority for %j", (state, text) => {
     const html = renderToStaticMarkup(<WorkflowAnalyticsPanel isLoading={false} logRetention={false} workflowKind="CONTAINER" onRetry={() => {}} {...state} />)
     expect(html).toContain(text)
     if ("isLoading" in state && state.isLoading) expect(html).not.toContain("Analytics unavailable")
+})
+
+it.each([
+    ["CONTAINER", 4],
+    ["HEARTBEAT", 3],
+])("placeholders only the metric cards a %s analytics panel renders", (kind, cards) => {
+    const html = renderToStaticMarkup(<WorkflowAnalyticsPanel isLoading workflowKind={kind} logRetention={false} onRetry={() => {}} />)
+    expect(html.match(/data-slot="card"/g)).toHaveLength(cards)
 })
 
 it.each([

@@ -1007,9 +1007,11 @@ func (r *Repository) DeleteWorkflow(ctx context.Context, workflowID, userID stri
 	}
 
 	// Settle previously started jobs the cascade is about to remove (attempts > 0
-	// between attempts: duration already settled at release, final-attempt logs
-	// credited here) in the same statement, so deletion cannot lose their
-	// terminal analytics. Keep the event key aligned with
+	// between attempts: all-attempts duration already settled at release; the
+	// persisted final-attempt duration and logs ride this terminal event for
+	// the terminal-scoped aggregates, with logged-job credit when the final
+	// attempt captured lines) in the same statement, so deletion cannot lose
+	// their terminal analytics. Keep the event key aligned with
 	// idempotency.JobCompletedAnalyticsEventKey.
 	query := fmt.Sprintf(`
 		WITH
@@ -1028,7 +1030,9 @@ func (r *Repository) DeleteWorkflow(ctx context.Context, workflowID, userID stri
 						'Data', jsonb_build_object(
 							'logs_count', pending_captured_logs,
 							'count_logged_job', last_attempt_logs_count > 0,
-							'job_execution_duration_ms', 0
+							'job_execution_duration_ms', 0,
+							'terminal_duration_ms', last_attempt_duration_ms,
+							'terminal_logs_count', last_attempt_logs_count
 						)
 					)
 				FROM
@@ -1240,8 +1244,9 @@ func (r *Repository) mapWorkflowReadError(err error, notFound string) error {
 
 // cancelStaleWorkflowJobs invalidates queued work in the same transaction as the workflow update.
 // Jobs canceled here were PENDING/QUEUED, so a previously started job (attempts > 0, released
-// between attempts with its duration already settled logs-only) settling here counts terminal
-// with zero additional duration in the same statement; never-started jobs settle nothing.
+// between attempts with its all-attempts duration already settled logs-only) settling here
+// counts terminal in the same statement, carrying its persisted final-attempt duration and
+// logs for the terminal-scoped aggregates; never-started jobs settle nothing.
 func cancelStaleWorkflowJobs(ctx context.Context, tx pgx.Tx, workflowID, userID string, automaticOnly bool) error {
 	cancelJobsArgs := []any{
 		jobsmodel.JobStatusCanceled.ToString(),
@@ -1277,7 +1282,7 @@ func cancelStaleWorkflowJobs(ctx context.Context, tx pgx.Tx, workflowID, userID 
 					AND user_id = $3
 					AND status IN ($4, $5) %s
 				RETURNING
-					id, user_id, workflow_id, attempts, pending_captured_logs, last_attempt_logs_count
+					id, user_id, workflow_id, attempts, pending_captured_logs, last_attempt_logs_count, last_attempt_duration_ms
 			),
 			settled AS (
 				INSERT INTO
@@ -1294,7 +1299,9 @@ func cancelStaleWorkflowJobs(ctx context.Context, tx pgx.Tx, workflowID, userID 
 						'Data', jsonb_build_object(
 							'logs_count', pending_captured_logs,
 							'count_logged_job', last_attempt_logs_count > 0,
-							'job_execution_duration_ms', 0
+							'job_execution_duration_ms', 0,
+							'terminal_duration_ms', last_attempt_duration_ms,
+							'terminal_logs_count', last_attempt_logs_count
 						)
 					)
 				FROM

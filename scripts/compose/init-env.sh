@@ -51,21 +51,23 @@ compose_environment=$(
 # and indirect references), and appending a generated key would silently
 # orphan every stored workflow. Refuse before modifying the file further.
 if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=.'; then
-  # Classify assignment presence with Compose itself: a required-variable
-  # probe succeeds whenever the parsed environment contains the key, even
-  # when its value resolves empty through unresolved interpolation, while a
-  # genuinely absent key fails the probe. Physical lines are then used only
-  # to confirm literal emptiness: generation is allowed only when every line
-  # mentioning the key parses to an empty value, so a fake empty assignment
-  # inside a multiline quoted value cannot mask a real unresolved one.
+  # Classify assignment presence with Compose itself: a sentinel-default
+  # probe lists the key with an empty value whenever the parsed environment
+  # contains it, even when that value came from unresolved interpolation,
+  # and omits it entirely when no assignment exists in any accepted syntax.
+  # Physical lines are then used only to confirm literal emptiness:
+  # generation is allowed only when every line mentioning the key parses to
+  # an empty value, so a fake empty assignment inside a multiline quoted
+  # value cannot mask a real unresolved one.
   payload_assigned=0
-  if printf '%s\n' \
-      'services:' \
-      '  probe:' \
-      '    image: scratch' \
-      '    environment:' \
-      '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET?}' \
-      | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment >/dev/null 2>&1; then
+  payload_probe=$(printf '%s\n' \
+    'services:' \
+    '  probe:' \
+    '    image: scratch' \
+    '    environment:' \
+    '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-sentinel}' \
+    | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment 2>/dev/null || true)
+  if printf '%s\n' "$payload_probe" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=$'; then
     payload_assigned=1
   fi
   if [ "$payload_assigned" = "1" ]; then

@@ -181,6 +181,118 @@ validate_env_init() {
   jq -e '
     .services["workflows-service"].environment.WORKFLOW_PAYLOAD_ENCRYPTION_SECRET | length == 32
   ' "$output_file" >/dev/null
+
+  # An externally interpolated payload key must be refused, never replaced:
+  # the isolated probe cannot resolve it, and appending a generated key
+  # would orphan every stored workflow.
+  printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL}\n' > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer replaced an externally interpolated payload key" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
+
+  # A reference defined in the same file resolves through Compose and must
+  # be preserved verbatim, with no generated replacement appended.
+  printf 'PAYLOAD_KEY_FROM_SHELL=0123456789abcdef0123456789abcdef\nWORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL}\n' > "$env_file"
+  "$root_dir/scripts/compose/init-env.sh" "$env_file"
+  [ "$(grep -c '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=' "$env_file")" -eq 1 ]
+  grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL}$' "$env_file"
+
+  # An empty default still depends on the shell for its value, so it must be
+  # refused exactly like a directly unresolved reference.
+  printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL:-}\n' > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer replaced a payload key with an empty default" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
+
+  # An indirect reference through an alias defined in the same file still
+  # depends on the shell at the end of the chain and must be refused.
+  printf 'ALIAS=${PAYLOAD_KEY_FROM_SHELL}\nWORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${ALIAS}\n' > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer replaced an indirectly interpolated payload key" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
+
+  # Colon-separated assignments (with or without export) are accepted by
+  # Compose but must be classified like equals-separated ones.
+  for payload_assignment in 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${PAYLOAD_KEY_FROM_SHELL}' 'export WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${PAYLOAD_KEY_FROM_SHELL}'; do
+    printf '%s\n' "$payload_assignment" > "$env_file"
+    payload_refusal_checksum=$(cksum "$env_file")
+    if "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+      echo "dotenv initializer replaced a colon-separated payload key" >&2
+      exit 1
+    fi
+    [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
+  done
+
+  # A BOM-prefixed assignment is likewise accepted by Compose and must not
+  # be mistaken for an absent key.
+  printf '\357\273\277WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL}\n' > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer replaced a BOM-prefixed payload key" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
+
+  # A colon-separated literal resolves through Compose and is preserved.
+  printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: 0123456789abcdef0123456789abcdef\n' > "$env_file"
+  "$root_dir/scripts/compose/init-env.sh" "$env_file"
+  [ "$(grep -c '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET' "$env_file")" -eq 1 ]
+  grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: 0123456789abcdef0123456789abcdef$' "$env_file"
+
+  # A fake empty assignment inside a multiline quoted value must not mask a
+  # real unresolved assignment above it.
+  {
+    printf '%s\n' 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL}'
+    printf '%s\n' "TEMPLATE='settings"
+    printf '%s\n' 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET='
+    printf '%s\n' "end'"
+  } > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer replaced a payload key hidden by a multiline value" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
+
+  # A key mentioned only inside a multiline quoted value is not assigned, so
+  # generation proceeds and appends exactly one real assignment.
+  {
+    printf '%s\n' "TEMPLATE='settings"
+    printf '%s\n' 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET='
+    printf '%s\n' "end'"
+  } > "$env_file"
+  "$root_dir/scripts/compose/init-env.sh" "$env_file"
+  grep -q "^TEMPLATE='settings$" "$env_file"
+  [ "$(grep -cE '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[0-9a-f]{32}$' "$env_file")" -eq 1 ]
+
+  # A literally empty assignment is safe to generate over.
+  printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=\n' > "$env_file"
+  "$root_dir/scripts/compose/init-env.sh" "$env_file"
+  [ "$(grep -cE '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[0-9a-f]{32}$' "$env_file")" -eq 1 ]
+
+  # Concurrent initializers must serialize and generate exactly one key.
+  printf 'GRAFANA_HOST_PORT=3100\n' > "$env_file"
+  for _ in 1 2 3 4 5; do
+    "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1 &
+  done
+  wait
+  [ "$(grep -cE '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[0-9a-f]{32}$' "$env_file")" -eq 1 ]
+  [ ! -e "$env_file.lock" ]
+
+  # A non-empty default resolves in the isolated probe and is preserved.
+  printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL:-0123456789abcdef0123456789abcdef}\n' > "$env_file"
+  "$root_dir/scripts/compose/init-env.sh" "$env_file"
+  [ "$(grep -c '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=' "$env_file")" -eq 1 ]
+  grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL:-0123456789abcdef0123456789abcdef}$' "$env_file"
 }
 
 validate_env_init

@@ -440,8 +440,7 @@ create_data_secrets() {
 
   create_server_security_secret "$crypto_secret" "$csrf_secret"
 
-  create_literal_secret chronoverse-workflow-payload-encryption \
-    --from-literal=WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$payload_secret"
+  create_workflow_payload_secret "$payload_secret"
 
   create_literal_secret docker-proxy-auth \
     --from-literal=DOCKER_PROXY_TOKEN="$docker_proxy_token"
@@ -507,6 +506,66 @@ create_server_security_secret() {
   create_literal_secret "$secret_name" \
     --from-literal=CRYPTO_SECRET="$crypto_secret" \
     --from-literal=SERVER_CSRF_HMAC_SECRET="$csrf_secret"
+}
+
+validate_workflow_payload_secret() {
+  local secret_name="chronoverse-workflow-payload-encryption"
+  local encoded existing_len
+
+  # Every lookup failure is fatal here: a transient error must never be
+  # misread as an invalid or missing key, because the only remediations
+  # callers may apply are keeping the secret or aborting setup. Capture
+  # stdout only: kubectl warnings on stderr are not key data and must not
+  # corrupt the decoded length.
+  validate_secret_complete "$secret_name"
+  if ! encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$secret_name" -o "go-template={{ index .data \"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET\" }}")"; then
+    die "failed to look up secret $secret_name"
+  fi
+  existing_len="$(printf '%s' "$encoded" | openssl base64 -d -A | wc -c | tr -d ' ')"
+  if [ "$existing_len" != "32" ]; then
+    die "secret $secret_name is invalid: WORKFLOW_PAYLOAD_ENCRYPTION_SECRET is $existing_len bytes; expected 32"
+  fi
+}
+
+create_workflow_payload_secret() {
+  local payload_secret="$1"
+  local secret_name="chronoverse-workflow-payload-encryption"
+  local lookup_error=""
+
+  # The payload key is persistent data-encryption material: unlike other
+  # bootstrap secrets it must never be overwritten or deleted, including in
+  # local mode, or stored workflows become undecryptable. Distinguish a
+  # genuine absence from lookup failures and create without apply so a
+  # concurrent setup run keeps the first value.
+  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret "$secret_name" 2>&1 >/dev/null)"; then
+    validate_workflow_payload_secret
+    info "Keeping existing complete secret $secret_name"
+    return
+  elif ! printf '%s' "$lookup_error" | grep -q "NotFound"; then
+    die "failed to look up secret $secret_name: $lookup_error"
+  fi
+
+  info "Creating missing secret $secret_name"
+  local yaml create_output
+  yaml="$(kubectl_cmd -n "$NAMESPACE" create secret generic "$secret_name" \
+    --from-literal=WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$payload_secret" \
+    --dry-run=client -o yaml)"
+  if [ "$DRY_RUN" = true ]; then
+    printf '%s\n' "$yaml" | kubectl_cmd create --dry-run=client -f - >/dev/null
+    return
+  fi
+  if ! create_output="$(printf '%s\n' "$yaml" | kubectl_cmd create -f - 2>&1)"; then
+    case "$create_output" in
+      *AlreadyExists*)
+        validate_workflow_payload_secret
+        info "Keeping existing complete secret $secret_name created concurrently"
+        return
+        ;;
+      *)
+        die "failed to create secret $secret_name: $create_output"
+        ;;
+    esac
+  fi
 }
 
 generate_ca() {

@@ -14,6 +14,24 @@ umask 077
 touch "$env_file"
 chmod 600 "$env_file"
 
+# Serialize initialization across the complete probe, validation, and
+# generation sequence: two concurrent runs must not both observe an absent
+# key and append different generated keys. The lock is a directory created
+# by atomic mkdir; waiters re-probe after acquiring it and see the winner's
+# generated values. A lock left by a killed process blocks later runs with
+# instructions instead of silently generating a conflicting key.
+lock_dir="${env_file}.lock"
+lock_attempts=0
+while ! mkdir "$lock_dir" 2>/dev/null; do
+  lock_attempts=$((lock_attempts + 1))
+  if [ "$lock_attempts" -gt 30 ]; then
+    echo "timed out waiting for $lock_dir; if no initializer is running, remove it and retry" >&2
+    exit 1
+  fi
+  sleep 1
+done
+trap 'rmdir "$lock_dir" 2>/dev/null' 0 1 2 15
+
 compose_environment=$(
   unset CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET WORKFLOW_PAYLOAD_ENCRYPTION_SECRET
   printf '%s\n' \
@@ -26,6 +44,56 @@ compose_environment=$(
     '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-}' \
     | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment
 )
+
+# Generating the payload key is safe only when its assignment is absent or
+# literally empty. Any other value the isolated probe could not resolve came
+# from interpolation against the operator shell (including empty defaults
+# and indirect references), and appending a generated key would silently
+# orphan every stored workflow. Refuse before modifying the file further.
+if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=.'; then
+  # Classify assignment presence with Compose itself: a required-variable
+  # probe succeeds whenever the parsed environment contains the key, even
+  # when its value resolves empty through unresolved interpolation, while a
+  # genuinely absent key fails the probe. Physical lines are then used only
+  # to confirm literal emptiness: generation is allowed only when every line
+  # mentioning the key parses to an empty value, so a fake empty assignment
+  # inside a multiline quoted value cannot mask a real unresolved one.
+  payload_assigned=0
+  if printf '%s\n' \
+      'services:' \
+      '  probe:' \
+      '    image: scratch' \
+      '    environment:' \
+      '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET?}' \
+      | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment >/dev/null 2>&1; then
+    payload_assigned=1
+  fi
+  if [ "$payload_assigned" = "1" ]; then
+    payload_bom=$(printf '\357\273\277')
+    payload_refuse=0
+    payload_candidates=0
+    for payload_lineno in $(grep -n 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET' "$env_file" | grep -vE '^[0-9]+:[[:space:]]*#' | cut -d: -f1 || true); do
+      payload_candidates=$((payload_candidates + 1))
+      payload_line=$(sed -n "${payload_lineno}p" "$env_file" | sed "s/^${payload_bom}//; s/^[[:space:]]*//; s/^export[[:space:]][[:space:]]*//")
+      payload_rest=${payload_line#WORKFLOW_PAYLOAD_ENCRYPTION_SECRET}
+      if [ "$payload_rest" = "$payload_line" ] || ! printf '%s' "$payload_rest" | grep -qE '^[[:space:]]*[:=]'; then
+        payload_refuse=1
+      else
+        payload_value=$(printf '%s' "$payload_rest" | sed 's/^[[:space:]]*[:=]//; s/[[:space:]][[:space:]]*#.*$//; s/^[[:space:]]*//; s/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'\''\(.*\)'\''$/\1/')
+        if [ -n "$payload_value" ]; then
+          payload_refuse=1
+        fi
+      fi
+    done
+    if [ "$payload_candidates" = "0" ]; then
+      payload_refuse=1
+    fi
+    if [ "$payload_refuse" = "1" ]; then
+      echo "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET is set to a value this initializer cannot resolve; refusing to replace it with a generated key. Inline the literal key in $env_file instead." >&2
+      exit 1
+    fi
+  fi
+fi
 
 if ! printf '%s\n' "$compose_environment" | grep -q '^CRYPTO_SECRET=.'; then
   crypto_secret=$(openssl rand -hex 16)

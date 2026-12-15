@@ -1974,4 +1974,17 @@ func TestGetWorkflowMetadata(t *testing.T) {
 		res.GetTerminatedAt() != terminatedAt.Format(time.RFC3339Nano) {
 		t.Fatalf("GetWorkflowMetadata() = %+v, want metadata fields with terminated_at %s", res, terminatedAt.Format(time.RFC3339Nano))
 	}
+
+	_auth.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleAdmin)), "users-service"), &jwt.Token{}, nil)
+	svc.EXPECT().GetWorkflowMetadata(
+		gomock.Any(),
+		gomock.Any(),
+	).Return(nil, status.Error(codes.Internal, "metadata unavailable"))
+
+	if _, err := client.GetWorkflowMetadata(
+		auth.WithAuthorizationTokenInMetadata(t.Context(), "token"),
+		&workflowspb.GetWorkflowMetadataRequest{Id: "workflow_id"},
+	); status.Code(err) != codes.Internal {
+		t.Fatalf("GetWorkflowMetadata() service error code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
 }

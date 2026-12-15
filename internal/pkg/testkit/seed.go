@@ -21,6 +21,16 @@ func WorkflowPayloadCipher() *crypto.Crypto {
 	return cipher
 }
 
+// encryptSeedPayload encrypts a fixture payload with the fixed test key,
+// which cannot fail; an error here is a programming error, not a test failure.
+func encryptSeedPayload(payload, workflowID string) string {
+	encrypted, err := WorkflowPayloadCipher().EncryptAtRest(payload, workflowID)
+	if err != nil {
+		panic(err)
+	}
+	return encrypted
+}
+
 // SeedUser inserts a user row into the shared PostgreSQL instance and returns
 // its id. Many repository schemas reference users(id), so integration tests
 // need a real row before inserting dependent rows (workflows, jobs, ...).
@@ -45,16 +55,8 @@ func SeedUser(ctx context.Context, t *testing.T, pg *postgrespkg.Postgres, email
 func SeedWorkflow(ctx context.Context, t *testing.T, pg *postgrespkg.Postgres, userID, name string) string {
 	t.Helper()
 
-	id, err := uuid.NewV7()
-	if err != nil {
-		t.Fatalf("generate workflow id: %v", err)
-	}
-	workflowID := id.String()
-
-	payload, err := WorkflowPayloadCipher().EncryptAtRest(`{}`, workflowID)
-	if err != nil {
-		t.Fatalf("encrypt seed payload: %v", err)
-	}
+	workflowID := uuid.Must(uuid.NewV7()).String()
+	payload := encryptSeedPayload(`{}`, workflowID)
 
 	if err := pg.QueryRow(ctx, `
 		INSERT INTO

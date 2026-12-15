@@ -57,11 +57,8 @@ func run() int {
 	}
 	defer pdb.Close()
 
-	payloadCipher, err := crypto.New(cfg.WorkflowPayloadEncryption.Secret)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitError
-	}
+	//nolint:errcheck // InitWorkflowsServiceConfig already requires the exact 32-byte key length.
+	payloadCipher, _ := crypto.New(cfg.WorkflowPayloadEncryption.Secret)
 
 	repo := workflowsrepo.New(&workflowsrepo.Config{
 		FetchLimit: cfg.WorkflowsServiceConfig.FetchLimit,

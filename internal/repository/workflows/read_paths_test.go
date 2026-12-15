@@ -13,7 +13,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/testkit"
 )
 
 // TestMapWorkflowReadErrorReportsEveryOutcome proves a read distinguishes a
@@ -48,6 +50,60 @@ type replayCommitTx struct {
 }
 
 func (tx *replayCommitTx) Commit(context.Context) error { return tx.commitErr }
+
+// TestReplayCreatedWorkflowDecryptsStoredPayload proves a replay returns the
+// plaintext payload for stored ciphertext and fails closed for stored
+// plaintext, which no writer produces anymore.
+func TestReplayCreatedWorkflowDecryptsStoredPayload(t *testing.T) {
+	t.Parallel()
+
+	repo := &Repository{payloadCipher: testkit.WorkflowPayloadCipher()}
+	plain := `{"image":"alpine:3.24.2"}`
+	encrypted, err := repo.payloadCipher.EncryptAtRest(plain, testWorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		stored  string
+		want    string
+		wantErr bool
+	}{
+		{name: "Ciphertext", stored: encrypted, want: plain},
+		{name: "PlaintextRejected", stored: plain, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			response, err := json.Marshal(workflowsmodel.GetWorkflowResponse{ID: testWorkflowID, Payload: tc.stored})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := repo.replayCreatedWorkflow(context.Background(), &replayCommitTx{}, &commandidempotency.Reservation{ResourceID: testWorkflowID, Response: response})
+			if tc.wantErr {
+				if res != nil || status.Code(err) != codes.Internal {
+					t.Fatalf("replay = (%+v, %v), want nil and Internal", res, err)
+				}
+				return
+			}
+			if err != nil || res.Payload != tc.want {
+				t.Fatalf("replay = (%+v, %v), want payload %q", res, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestDecryptPayloadLeavesEmptyUntouched proves an empty stored payload (no
+// data) round-trips without involving the cipher.
+func TestDecryptPayloadLeavesEmptyUntouched(t *testing.T) {
+	t.Parallel()
+
+	payload, err := (&Repository{}).decryptPayload("", testWorkflowID)
+	if err != nil || payload != "" {
+		t.Fatalf("decryptPayload(empty) = (%q, %v), want empty and nil", payload, err)
+	}
+}
 
 // TestReplayCreatedWorkflowReportsCommitAndDecodeFailures proves a replay does
 // not report success when the transaction cannot commit or the stored snapshot

@@ -95,8 +95,6 @@ func (r *Repository) decryptWorkflowPayloads(rows []*workflowsmodel.WorkflowByUs
 }
 
 // CreateWorkflow creates a new workflow.
-//
-//nolint:gocyclo // Reservation, hashing, encryption, insert, and outbox are one transaction.
 func (r *Repository) CreateWorkflow(
 	ctx context.Context,
 	userID,
@@ -123,10 +121,7 @@ func (r *Repository) CreateWorkflow(
 
 	// The ID is generated here (not by the database) so it can bind the
 	// payload ciphertext as AEAD additional data before the INSERT.
-	newWorkflowID, err := uuid.NewV7()
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to generate workflow ID: %v", err)
-	}
+	newWorkflowID := uuid.Must(uuid.NewV7())
 
 	tx, err := r.pg.BeginTx(ctx)
 	if err != nil {

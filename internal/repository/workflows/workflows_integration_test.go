@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/crypto"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/testkit"
 )
@@ -83,6 +84,60 @@ func TestIntegrationWorkflowPayloadEncryptedAtRest(t *testing.T) {
 	}
 	if _, err := repo.GetWorkflow(ctx, created.ID, userID); status.Code(err) != codes.Internal {
 		t.Fatalf("GetWorkflow with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
+}
+
+// TestIntegrationWorkflowPayloadEncryptionFailurePaths proves a repository
+// whose cipher cannot seal fails create/update before writing anything, so a
+// misconfigured key can never persist an undecryptable or plaintext payload.
+func TestIntegrationWorkflowPayloadEncryptionFailurePaths(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	payload := `{"image":"alpine:3.24.2","env":{"API_KEY":"super-secret-value"}}`
+	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", 60, 3, true, "payload-encryption-failure-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+
+	brokenRepo := New(&Config{FetchLimit: 20}, pg, &crypto.Crypto{})
+
+	_, createErr := brokenRepo.CreateWorkflow(ctx, userID, "zero-cipher-create", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-encryption-zero-"+t.Name())
+	if status.Code(createErr) != codes.Internal {
+		t.Fatalf("CreateWorkflow with broken cipher code = %v, want Internal (err: %v)", status.Code(createErr), createErr)
+	}
+	var zeroCipherRows int
+	scanErr := pg.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s WHERE user_id = $1 AND name = 'zero-cipher-create'", postgres.TableWorkflows), userID).Scan(&zeroCipherRows)
+	if scanErr != nil {
+		t.Fatalf("count zero-cipher rows: %v", scanErr)
+	}
+	if zeroCipherRows != 0 {
+		t.Fatalf("zero-cipher create persisted %d rows, want 0", zeroCipherRows)
+	}
+
+	updateErr := brokenRepo.UpdateWorkflow(ctx, created.ID, userID, "secret-payload", payload, 60, 3, "payload-encryption-zero-update-"+t.Name())
+	if status.Code(updateErr) != codes.Internal {
+		t.Fatalf("UpdateWorkflow with broken cipher code = %v, want Internal (err: %v)", status.Code(updateErr), updateErr)
+	}
+	got, getErr := repo.GetWorkflow(ctx, created.ID, userID)
+	if getErr != nil {
+		t.Fatalf("GetWorkflow after failed update: %v", getErr)
+	}
+	if got.Payload != payload {
+		t.Fatalf("payload after failed update = %q, want unchanged %q", got.Payload, payload)
+	}
+
+	// Plaintext stored directly must fail closed on every read path.
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), payload, created.ID); execErr != nil {
+		t.Fatalf("inject plaintext payload: %v", execErr)
+	}
+	if _, err := repo.GetWorkflowByID(ctx, created.ID); status.Code(err) != codes.Internal {
+		t.Fatalf("GetWorkflowByID with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
+	if _, err := repo.ListWorkflows(ctx, userID, "", nil); status.Code(err) != codes.Internal {
+		t.Fatalf("ListWorkflows with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
 	}
 }
 

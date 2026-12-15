@@ -16,21 +16,24 @@ chmod 600 "$env_file"
 
 # Serialize initialization across the complete probe, validation, and
 # generation sequence: two concurrent runs must not both observe an absent
-# key and append different generated keys. The lock is a directory created
-# by atomic mkdir; waiters re-probe after acquiring it and see the winner's
-# generated values. A lock left by a killed process blocks later runs with
-# instructions instead of silently generating a conflicting key.
-lock_dir="${env_file}.lock"
+# key and append different generated keys. The lock file is created with
+# noclobber redirection (a single O_EXCL kernel open), not mkdir: some
+# mkdir implementations (uutils coreutils in Ubuntu 26.04) check-then-create
+# non-atomically and let synchronized waiters all acquire at once. Waiters
+# re-probe after acquiring it and see the winner's generated values. A lock
+# left by a killed process blocks later runs with instructions instead of
+# silently generating a conflicting key.
+lock_file="${env_file}.lock"
 lock_attempts=0
-while ! mkdir "$lock_dir" 2>/dev/null; do
+while ! (set -C; : >"$lock_file") 2>/dev/null; do
   lock_attempts=$((lock_attempts + 1))
   if [ "$lock_attempts" -gt 30 ]; then
-    echo "timed out waiting for $lock_dir; if no initializer is running, remove it and retry" >&2
+    echo "timed out waiting for $lock_file; if no initializer is running, remove it and retry" >&2
     exit 1
   fi
   sleep 1
 done
-trap 'rmdir "$lock_dir" 2>/dev/null' 0
+trap 'rm -f "$lock_file"' 0
 trap 'exit 129' 1
 trap 'exit 130' 2
 trap 'exit 143' 15

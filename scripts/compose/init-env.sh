@@ -63,18 +63,19 @@ if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTIO
   # an empty value, so a fake empty assignment inside a multiline quoted
   # value cannot mask a real unresolved one.
   payload_assigned=0
-  if ! payload_probe=$(printf '%s\n' \
-      'services:' \
-      '  probe:' \
-      '    image: scratch' \
-      '    environment:' \
-      '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-sentinel}' \
-      | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment 2>/dev/null); then
-    echo "failed to probe WORKFLOW_PAYLOAD_ENCRYPTION_SECRET assignment; refusing to continue" >&2
-    exit 1
-  fi
+  payload_probe_ok=0
+  payload_probe=$(printf '%s\n' \
+    'services:' \
+    '  probe:' \
+    '    image: scratch' \
+    '    environment:' \
+    '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-sentinel}' \
+    | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment 2>/dev/null) && payload_probe_ok=1 || true
   if printf '%s\n' "$payload_probe" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=$'; then
     payload_assigned=1
+  elif [ "$payload_probe_ok" != "1" ] && ! printf '%s\n' "$payload_probe" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET='; then
+    echo "failed to probe WORKFLOW_PAYLOAD_ENCRYPTION_SECRET assignment; refusing to continue" >&2
+    exit 1
   fi
   if [ "$payload_assigned" = "1" ]; then
     payload_bom=$(printf '\357\273\277')

@@ -88,15 +88,15 @@ message GetWorkflowMetadataRequest {
 // Lifecycle operations such as termination use it so they never depend on
 // payload decryption succeeding.
 message GetWorkflowMetadataResponse {
-  string id                                 = 1; // ID of the workflow
-  string user_id                            = 2; // ID of the user
-  string name                               = 3; // Name of the workflow
-  string kind                               = 4; // Kind of workflow
-  string terminated_at                      = 5; // Time the workflow was terminated
-  bool   log_retention                      = 6; // Indicates log retention status
-  int64  generation                         = 7; // Workflow generation
-  string build_status                       = 8; // Build Status of the workflow
-  int32  interval                           = 9; // Interval measured in minutes
+  string id                                   = 1; // ID of the workflow
+  string user_id                              = 2; // ID of the user
+  string name                                 = 3; // Name of the workflow
+  string kind                                 = 4; // Kind of workflow
+  string terminated_at                        = 5; // Time the workflow was terminated
+  bool   log_retention                        = 6; // Indicates log retention status
+  int64  generation                           = 7; // Workflow generation
+  string build_status                         = 8; // Build Status of the workflow
+  int32  interval                             = 9; // Interval measured in minutes
   int32  max_consecutive_job_failures_allowed = 10; // Maximum number of consecutive job failures allowed
 }
 

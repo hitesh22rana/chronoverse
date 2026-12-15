@@ -77,7 +77,8 @@ func build(t *testing.T, name string) (binary, coverage string) {
 func environment(cover string, changes ...string) []string {
 	values := map[string]string{
 		"ENV": "development", "CRYPTO_SECRET": strings.Repeat("a", 32), "SERVER_CSRF_HMAC_SECRET": strings.Repeat("b", 32),
-		"GRPC_PORT": "8080", "KAFKA_BROKERS": "localhost:9092", "KAFKA_CONSUMER_GROUP": "startup-test", "SERVER_HOST": "127.0.0.1", "MEILISEARCH_MASTER_KEY": "startup-test",
+		"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": strings.Repeat("c", 32),
+		"GRPC_PORT":                          "8080", "KAFKA_BROKERS": "localhost:9092", "KAFKA_CONSUMER_GROUP": "startup-test", "SERVER_HOST": "127.0.0.1", "MEILISEARCH_MASTER_KEY": "startup-test",
 		"USERS_SERVICE_HOST": "localhost", "USERS_SERVICE_PORT": "8081", "WORKFLOWS_SERVICE_HOST": "localhost", "WORKFLOWS_SERVICE_PORT": "8082",
 		"JOBS_SERVICE_HOST": "localhost", "JOBS_SERVICE_PORT": "8083", "NOTIFICATIONS_SERVICE_HOST": "localhost", "NOTIFICATIONS_SERVICE_PORT": "8084",
 		"ANALYTICS_SERVICE_HOST": "localhost", "ANALYTICS_SERVICE_PORT": "8085", "GOCOVERDIR": cover,

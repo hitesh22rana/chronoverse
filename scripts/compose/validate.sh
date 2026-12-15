@@ -281,12 +281,35 @@ validate_env_init() {
 
   # Concurrent initializers must serialize and generate exactly one key.
   printf 'GRAFANA_HOST_PORT=3100\n' > "$env_file"
+  init_pids=""
   for _ in 1 2 3 4 5; do
     "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1 &
+    init_pids="$init_pids $!"
   done
-  wait
+  for init_pid in $init_pids; do
+    wait "$init_pid"
+  done
   [ "$(grep -cE '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[0-9a-f]{32}$' "$env_file")" -eq 1 ]
   [ ! -e "$env_file.lock" ]
+
+  # An interrupted initializer must exit by signal (releasing the lock via
+  # the exit trap only), never continue generating after releasing it.
+  mkdir "$tmp_dir/fakebin"
+  printf '#!/bin/sh\nsleep 5\n' > "$tmp_dir/fakebin/docker"
+  chmod +x "$tmp_dir/fakebin/docker"
+  printf 'GRAFANA_HOST_PORT=3100\n' > "$env_file"
+  PATH="$tmp_dir/fakebin:$PATH" "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1 &
+  init_pid=$!
+  sleep 1
+  kill -TERM "$init_pid"
+  init_code=0
+  wait "$init_pid" || init_code=$?
+  [ "$init_code" -eq 143 ]
+  [ ! -e "$env_file.lock" ]
+  if grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[0-9a-f]' "$env_file"; then
+    echo "interrupted initializer generated a payload key after releasing its lock" >&2
+    exit 1
+  fi
 
   # A non-empty default resolves in the isolated probe and is preserved.
   printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL:-0123456789abcdef0123456789abcdef}\n' > "$env_file"

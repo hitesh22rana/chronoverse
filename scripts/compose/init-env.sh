@@ -30,7 +30,10 @@ while ! mkdir "$lock_dir" 2>/dev/null; do
   fi
   sleep 1
 done
-trap 'rmdir "$lock_dir" 2>/dev/null' 0 1 2 15
+trap 'rmdir "$lock_dir" 2>/dev/null' 0
+trap 'exit 129' 1
+trap 'exit 130' 2
+trap 'exit 143' 15
 
 compose_environment=$(
   unset CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET WORKFLOW_PAYLOAD_ENCRYPTION_SECRET
@@ -60,13 +63,16 @@ if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTIO
   # an empty value, so a fake empty assignment inside a multiline quoted
   # value cannot mask a real unresolved one.
   payload_assigned=0
-  payload_probe=$(printf '%s\n' \
-    'services:' \
-    '  probe:' \
-    '    image: scratch' \
-    '    environment:' \
-    '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-sentinel}' \
-    | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment 2>/dev/null || true)
+  if ! payload_probe=$(printf '%s\n' \
+      'services:' \
+      '  probe:' \
+      '    image: scratch' \
+      '    environment:' \
+      '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-sentinel}' \
+      | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment 2>/dev/null); then
+    echo "failed to probe WORKFLOW_PAYLOAD_ENCRYPTION_SECRET assignment; refusing to continue" >&2
+    exit 1
+  fi
   if printf '%s\n' "$payload_probe" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=$'; then
     payload_assigned=1
   fi

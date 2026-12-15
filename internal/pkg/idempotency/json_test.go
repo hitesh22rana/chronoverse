@@ -20,6 +20,30 @@ func TestCanonicalJSON(t *testing.T) {
 	}
 }
 
+func TestCanonicalJSONWithoutHTMLEscaping(t *testing.T) {
+	t.Parallel()
+
+	canonical, err := idempotency.CanonicalJSONWithoutHTMLEscaping(`{"z":"<b>&","a":"\u0048i","n":1e2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(canonical) != `{"a":"Hi","n":1e2,"z":"<b>&"}` {
+		t.Fatalf("canonical JSON without HTML escaping = %s", canonical)
+	}
+
+	hashed, err := idempotency.CanonicalJSON(`{"z":"<b>&","a":"\u0048i","n":1e2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(hashed) != `{"a":"Hi","n":1e2,"z":"\u003cb\u003e\u0026"}` {
+		t.Fatalf("canonical JSON (hash form) = %s, want HTML-escaped form", hashed)
+	}
+
+	if _, err = idempotency.CanonicalJSONWithoutHTMLEscaping(`{"outer":{"same":1,"same":2}}`); err == nil {
+		t.Fatal("duplicate nested key was accepted")
+	}
+}
+
 func TestCanonicalJSONObject(t *testing.T) {
 	t.Parallel()
 

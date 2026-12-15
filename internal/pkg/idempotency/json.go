@@ -1,6 +1,7 @@
 package idempotency
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,7 @@ import (
 // DecodeUniqueJSON decodes one JSON value while rejecting duplicate object
 // keys at every nesting level. Numbers retain their original lexical token.
 func DecodeUniqueJSON(reader io.Reader, destination any) error {
-	canonical, err := canonicalJSON(reader)
+	canonical, err := canonicalJSON(reader, true)
 	if err != nil {
 		return err
 	}
@@ -23,7 +24,7 @@ func DecodeUniqueJSON(reader io.Reader, destination any) error {
 // legitimate request or workflow payload shape.
 const maxJSONNestingDepth = 100
 
-func canonicalJSON(reader io.Reader) ([]byte, error) {
+func canonicalJSON(reader io.Reader, escapeHTML bool) ([]byte, error) {
 	decoder := json.NewDecoder(reader)
 	decoder.UseNumber()
 	value, err := decodeUniqueValue(decoder, 0)
@@ -36,13 +37,35 @@ func canonicalJSON(reader io.Reader) ([]byte, error) {
 		}
 		return nil, err
 	}
-	return json.Marshal(value)
+	return marshalCanonicalJSON(value, escapeHTML), nil
+}
+
+// marshalCanonicalJSON encodes a decoded JSON value. Decoder-produced
+// values (maps, slices, strings, json.Number, booleans, nil) always encode,
+// so an encode failure is a programming error, not a data error.
+func marshalCanonicalJSON(value any, escapeHTML bool) []byte {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(escapeHTML)
+	if err := encoder.Encode(value); err != nil {
+		panic(err)
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
 // CanonicalJSON returns JSON with recursively sorted object keys, preserved
 // array order, and lexically preserved numeric tokens.
 func CanonicalJSON(raw string) ([]byte, error) {
-	return canonicalJSON(strings.NewReader(raw))
+	return canonicalJSON(strings.NewReader(raw), true)
+}
+
+// CanonicalJSONWithoutHTMLEscaping returns the same canonical JSON as
+// CanonicalJSON but encodes <, > and & literally instead of as six-byte
+// Unicode escapes. Storage paths use it so escape-heavy string content
+// cannot inflate stored forms several-fold; hash paths keep CanonicalJSON
+// so existing digests remain stable.
+func CanonicalJSONWithoutHTMLEscaping(raw string) ([]byte, error) {
+	return canonicalJSON(strings.NewReader(raw), false)
 }
 
 // CanonicalJSONObject returns canonical JSON while requiring the top-level

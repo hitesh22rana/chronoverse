@@ -32,7 +32,7 @@ scripts/compose/up.sh
 ```
 
 Compose automatically reloads the gitignored `.env` file in later shells.
-Preserve it while existing encrypted sessions must remain valid.
+Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired.
 
 Useful endpoints:
 
@@ -300,6 +300,14 @@ Before schema-changing releases, take and verify database backups and review
 migration compatibility with the running application. Pause traffic and workers
 when a migration requires exclusive access or changes the schema expected by
 running services.
+
+Workflow payload encryption changes the bootstrap `workflows.payload` column
+from JSONB to TEXT in migration 000002 and stores versioned ciphertext instead
+of plaintext JSON. Databases created by an earlier bootstrap already applied
+that migration, so they keep JSONB and are incompatible with this release: new
+writes fail JSON validation and stored plaintext fails decrypt. Deploy this
+release only against a fresh database created from the current bootstrap, or
+recreate the database before rollout.
 
 ### Rollback
 

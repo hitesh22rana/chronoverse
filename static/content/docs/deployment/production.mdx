@@ -23,6 +23,11 @@ value known only to workflows-service (losing it makes stored workflow
 payloads undecryptable). Startup rejects
 empty values and reused server secrets in any environment.
 
+This release requires a fresh database created from the current bootstrap.
+The bootstrap `workflows.payload` column changed from JSONB to TEXT for
+encrypted payloads, so databases created by earlier bootstraps are
+incompatible and must be recreated before rollout.
+
 For Kubernetes, use the setup script. It preserves valid, complete pre-created Secrets and generates missing bootstrap material:
 
 ```bash

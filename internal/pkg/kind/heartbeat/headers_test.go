@@ -55,6 +55,23 @@ func TestExtractAndValidateHeartbeatDetailsHeaderGuard(t *testing.T) {
 		})
 	}
 
+	t.Run("header value embedded NUL rejected", func(t *testing.T) {
+		t.Parallel()
+
+		for name, headers := range map[string]map[string]any{
+			"string form": {"X-Test": "a\x00b"},
+			"array form":  {"X-Test": []any{"a\x00b"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				if _, err := heartbeat.ExtractAndValidateHeartbeatDetails(heartbeatPayload(t, headers)); err == nil {
+					t.Fatal("header value with embedded NUL accepted, want rejection")
+				}
+			})
+		}
+	})
+
 	t.Run("empty header name rejected", func(t *testing.T) {
 		t.Parallel()
 

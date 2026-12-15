@@ -29,6 +29,7 @@ func TestHeartbeatDetailsValidation(t *testing.T) {
 		{"excessive timeout", `{"endpoint":"https://example.com","timeout":"301s"}`, "timeout exceeds maximum", codes.FailedPrecondition},
 		{"missing endpoint", `{}`, "missing endpoint", codes.InvalidArgument},
 		{"nonstring endpoint", `{"endpoint":123}`, "invalid endpoint", codes.InvalidArgument},
+		{"endpoint embedded NUL", `{"endpoint":"https://example.com/\u0000"}`, "endpoint contains embedded NUL", codes.InvalidArgument},
 		{"nonnumeric status", `{"endpoint":"https://example.com","expected_status_code":"200"}`, "invalid expected status code", codes.InvalidArgument},
 		{"low status", `{"endpoint":"https://example.com","expected_status_code":99}`, "between 100 and 599", codes.InvalidArgument},
 		{"high status", `{"endpoint":"https://example.com","expected_status_code":600}`, "between 100 and 599", codes.InvalidArgument},

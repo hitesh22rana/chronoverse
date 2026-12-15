@@ -3,6 +3,7 @@ package workflows
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -36,7 +38,7 @@ func TestIntegrationWorkflowPayloadEncryptedAtRest(t *testing.T) {
 	repo := newTestRepository(t)
 
 	userID := seedUser(ctx, t, pg)
-	payload := `{"image":"alpine:3.24.2","env":{"API_KEY":"super-secret-value"}}`
+	payload := `{"env":{"API_KEY":"super-secret-value"},"image":"alpine:3.24.2"}`
 	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", 60, 3, true, "payload-encryption-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
@@ -97,7 +99,7 @@ func TestIntegrationWorkflowPayloadEncryptionFailurePaths(t *testing.T) {
 	repo := newTestRepository(t)
 
 	userID := seedUser(ctx, t, pg)
-	payload := `{"image":"alpine:3.24.2","env":{"API_KEY":"super-secret-value"}}`
+	payload := `{"env":{"API_KEY":"super-secret-value"},"image":"alpine:3.24.2"}`
 	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", 60, 3, true, "payload-encryption-failure-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
@@ -195,8 +197,8 @@ func TestIntegrationListDecryptsOnlyReturnedPage(t *testing.T) {
 	pageRepo := New(&Config{FetchLimit: 1}, pg, testkit.WorkflowPayloadCipher())
 
 	userID := seedUser(ctx, t, pg)
-	olderPayload := `{"image":"alpine:3.24.2","env":{"API_KEY":"older-secret"}}`
-	newerPayload := `{"image":"alpine:3.24.2","env":{"API_KEY":"newer-secret"}}`
+	olderPayload := `{"env":{"API_KEY":"older-secret"},"image":"alpine:3.24.2"}`
+	newerPayload := `{"env":{"API_KEY":"newer-secret"},"image":"alpine:3.24.2"}`
 	older, err := repo.CreateWorkflow(ctx, userID, "page-older-payload", olderPayload, "CONTAINER", 60, 3, true, "payload-page-older-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow (older): %v", err)
@@ -221,6 +223,206 @@ func TestIntegrationListDecryptsOnlyReturnedPage(t *testing.T) {
 	}
 	if listed.Cursor == "" {
 		t.Fatal("listed cursor = empty, want a cursor proving the extra row was trimmed")
+	}
+}
+
+// TestIntegrationWorkflowPayloadCanonicalizesEscapedJSON proves the sealed
+// representation is the canonical JSON the request hash covers: unicode
+// escapes normalize to their UTF-8 characters and object keys are sorted,
+// so escape-heavy payloads cannot inflate stored rows or list responses the
+// way they did when the previous JSONB column normalized them on write.
+func TestIntegrationWorkflowPayloadCanonicalizesEscapedJSON(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	payload := `{"image":"alpine:3.24.2","env":{"GREETING":"\u0048\u0065\u006c\u006c\u006f"}}`
+	want := `{"env":{"GREETING":"Hello"},"image":"alpine:3.24.2"}`
+	created, err := repo.CreateWorkflow(ctx, userID, "escaped-payload", payload, "CONTAINER", 60, 3, true, "payload-canonical-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+	if created.Payload != want {
+		t.Fatalf("created payload = %q, want canonical %q", created.Payload, want)
+	}
+
+	got, err := repo.GetWorkflow(ctx, created.ID, userID)
+	if err != nil {
+		t.Fatalf("GetWorkflow: %v", err)
+	}
+	if got.Payload != want {
+		t.Fatalf("fetched payload = %q, want canonical %q", got.Payload, want)
+	}
+
+	// Literal HTML-significant characters must stay literal in the sealed
+	// form, never expand to six-byte Unicode escapes.
+	htmlPayload := `{"env":{"HTML":"<b>&amp;</b>"},"image":"alpine:3.24.2"}`
+	htmlCreated, err := repo.CreateWorkflow(ctx, userID, "html-payload", htmlPayload, "CONTAINER", 60, 3, true, "payload-canonical-html-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow (html): %v", err)
+	}
+	if htmlCreated.Payload != htmlPayload {
+		t.Fatalf("created html payload = %q, want literal %q", htmlCreated.Payload, htmlPayload)
+	}
+	var stored string
+	if scanErr := pg.QueryRow(ctx, fmt.Sprintf("SELECT payload FROM %s WHERE id = $1", postgres.TableWorkflows), htmlCreated.ID).Scan(&stored); scanErr != nil {
+		t.Fatalf("select stored html payload: %v", scanErr)
+	}
+	decryptedStored, err := testkit.WorkflowPayloadCipher().DecryptAtRest(stored, htmlCreated.ID)
+	if err != nil {
+		t.Fatalf("decrypt stored html payload: %v", err)
+	}
+	if decryptedStored != htmlPayload {
+		t.Fatalf("decrypted stored html payload = %q, want literal %q", decryptedStored, htmlPayload)
+	}
+}
+
+// TestIntegrationGetWorkflowMetadataIgnoresCorruptPayload proves lifecycle
+// metadata stays readable when the stored payload cannot be decrypted, so
+// termination and cleanup can proceed while payload reads fail closed.
+func TestIntegrationGetWorkflowMetadataIgnoresCorruptPayload(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	var workflowID string
+	if err := pg.QueryRow(ctx, fmt.Sprintf(`
+		INSERT INTO %s (user_id, name, payload, kind, interval, log_retention, generation)
+		VALUES ($1, 'metadata-only', 'not-ciphertext', 'CONTAINER', 60, TRUE, 7)
+		RETURNING id::text
+	`, postgres.TableWorkflows), userID).Scan(&workflowID); err != nil {
+		t.Fatalf("seed corrupt-payload workflow: %v", err)
+	}
+
+	got, err := repo.GetWorkflowMetadata(ctx, workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowMetadata: %v", err)
+	}
+	if got.ID != workflowID || got.UserID != userID || got.Name != "metadata-only" ||
+		got.Kind != "CONTAINER" || !got.LogRetention || got.Generation != 7 || got.TerminatedAt.Valid {
+		t.Fatalf("GetWorkflowMetadata = %+v, want stored lifecycle metadata", got)
+	}
+
+	if _, err := repo.GetWorkflow(ctx, workflowID, userID); status.Code(err) != codes.Internal {
+		t.Fatalf("GetWorkflow with corrupt payload code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
+
+	if _, err := repo.GetWorkflowMetadata(ctx, "00000000-0000-0000-0000-000000000001"); status.Code(err) != codes.NotFound {
+		t.Fatalf("GetWorkflowMetadata missing code = %v, want NotFound (err: %v)", status.Code(err), err)
+	}
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := repo.GetWorkflowMetadata(cancelCtx, workflowID); status.Code(err) != codes.Canceled {
+		t.Fatalf("GetWorkflowMetadata canceled code = %v, want Canceled (err: %v)", status.Code(err), err)
+	}
+}
+
+// TestIntegrationWorkflowPayloadSizeLimit proves oversized canonical
+// payloads are rejected on create and update before anything is written, so
+// no accepted workflow can become unfetchable over gRPC response limits.
+func TestIntegrationWorkflowPayloadSizeLimit(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	oversized := `{"env":{"DATA":"` + strings.Repeat("a", maxWorkflowPayloadBytes) + `"},"image":"alpine:3.24.2"}`
+
+	if _, err := repo.CreateWorkflow(ctx, userID, "oversized-payload", oversized, "CONTAINER", 60, 3, true, "payload-size-"+t.Name()); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("CreateWorkflow oversized code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
+	}
+
+	small := `{"image":"alpine:3.24.2"}`
+	created, err := repo.CreateWorkflow(ctx, userID, "small-payload", small, "CONTAINER", 60, 3, true, "payload-size-small-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow small: %v", err)
+	}
+	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", oversized, 60, 3, "payload-size-update-"+t.Name())
+	if status.Code(updateErr) != codes.InvalidArgument {
+		t.Fatalf("UpdateWorkflow oversized code = %v, want InvalidArgument (err: %v)", status.Code(updateErr), updateErr)
+	}
+
+	got, err := repo.GetWorkflow(ctx, created.ID, userID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after rejected update: %v", err)
+	}
+	if got.Payload != small {
+		t.Fatalf("payload after rejected update = %q, want unchanged %q", got.Payload, small)
+	}
+}
+
+func insertBigWorkflows(ctx context.Context, t *testing.T, pg *postgres.Postgres, cipher *crypto.Crypto, userID, plain string, count int) {
+	t.Helper()
+
+	for i := 0; i < count; i++ {
+		id := uuid.Must(uuid.NewV7()).String()
+		encrypted, encErr := cipher.EncryptAtRest(plain, id)
+		if encErr != nil {
+			t.Fatalf("encrypt big payload %d: %v", i, encErr)
+		}
+		if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
+			INSERT INTO
+				%s (id, user_id, name, payload, kind, interval)
+			VALUES
+				($1, $2, $3, $4, 'CONTAINER', 60)
+		`, postgres.TableWorkflows), id, userID, fmt.Sprintf("big-%d", i), encrypted); execErr != nil {
+			t.Fatalf("insert big workflow %d: %v", i, execErr)
+		}
+	}
+}
+
+// TestIntegrationListTrimsByCiphertextSize proves list pagination stays
+// within the response size budget: with ten workflows whose stored payloads
+// cannot all fit one response, the first page is trimmed by size and the
+// cursor walks the remainder without skipping or repeating rows.
+func TestIntegrationListTrimsByCiphertextSize(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+
+	userID := seedUser(ctx, t, pg)
+	bigPlain := `{"env":{"DATA":"` + strings.Repeat("a", 300000) + `"},"image":"alpine:3.24.2"}`
+	cipher := testkit.WorkflowPayloadCipher()
+	insertBigWorkflows(ctx, t, pg, cipher, userID, bigPlain, 10)
+
+	pageRepo := New(&Config{FetchLimit: 10}, pg, cipher)
+	seen := make(map[string]struct{})
+	cursor := ""
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("pagination did not terminate")
+		}
+		listed, err := pageRepo.ListWorkflows(ctx, userID, cursor, nil)
+		if err != nil {
+			t.Fatalf("ListWorkflows page %d: %v", pages, err)
+		}
+		if pages == 0 && (len(listed.Workflows) >= 10 || len(listed.Workflows) == 0) {
+			t.Fatalf("first page = %d workflows, want a size-trimmed partial page", len(listed.Workflows))
+		}
+		for _, w := range listed.Workflows {
+			if _, dup := seen[w.ID]; dup {
+				t.Fatalf("workflow %s returned twice", w.ID)
+			}
+			seen[w.ID] = struct{}{}
+			if w.Payload != bigPlain {
+				t.Fatalf("payload for %s = %d bytes, want the big payload", w.ID, len(w.Payload))
+			}
+		}
+		if listed.Cursor == "" {
+			break
+		}
+		// The repository takes the raw cursor; the service layer normally
+		// base64-decodes the response cursor before passing it back.
+		decodedCursor, err := base64.StdEncoding.DecodeString(listed.Cursor)
+		if err != nil {
+			t.Fatalf("decode page cursor: %v", err)
+		}
+		cursor = string(decodedCursor)
+	}
+	if len(seen) != 10 {
+		t.Fatalf("seen = %d workflows across pages, want 10", len(seen))
 	}
 }
 

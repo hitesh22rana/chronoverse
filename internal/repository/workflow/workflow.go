@@ -142,7 +142,21 @@ func (r *Repository) runTargetWorkflow(ctx context.Context, workflowEntry *workf
 	}
 }
 
-func isStaleWorkflowEvent(workflow *workflowspb.GetWorkflowByIDResponse, workflowEvent *workflowsmodel.WorkflowEvent) bool {
+// workflowLifecycleMetadata is the workflow metadata lifecycle operations
+// consume. Both the payload-bearing response and the payload-free metadata
+// response satisfy it, so termination can use the metadata RPC while build
+// and reschedule keep the full response they already fetched.
+type workflowLifecycleMetadata interface {
+	GetId() string
+	GetUserId() string
+	GetName() string
+	GetKind() string
+	GetGeneration() int64
+	GetTerminatedAt() string
+	GetLogRetention() bool
+}
+
+func isStaleWorkflowEvent(workflow workflowLifecycleMetadata, workflowEvent *workflowsmodel.WorkflowEvent) bool {
 	return workflow.GetGeneration() != workflowEvent.Generation
 }
 

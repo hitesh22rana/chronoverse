@@ -387,3 +387,32 @@ func TestCollectCreatedWorkflowReportsRowFailure(t *testing.T) {
 		t.Fatalf("collectCreatedWorkflow = (%+v, %v), want nil and %v", res, err, fault)
 	}
 }
+
+// TestMustCanonicalPayloadNormalizesStorageForm proves the sealed form is
+// canonical JSON without HTML escaping: insignificant whitespace and unicode
+// escapes normalize away, keys sort, whitespace inside string values (which
+// is data) survives, and literal <, > and & stay single-byte instead of
+// expanding to six-byte escapes. Invalid JSON panics because every caller
+// validates the payload first.
+func TestMustCanonicalPayloadNormalizesStorageForm(t *testing.T) {
+	t.Parallel()
+
+	padded := `{
+	"image":   "alpine:3.24.2",
+	"cmd":	["echo",  "a  b"],
+	"env": {"GREETING": "<\u0048i> &"}
+}`
+	want := `{"cmd":["echo","a  b"],"env":{"GREETING":"<Hi> &"},"image":"alpine:3.24.2"}`
+	if got := mustCanonicalPayload(padded); got != want {
+		t.Fatalf("mustCanonicalPayload(padded) = %q, want %q", got, want)
+	}
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("mustCanonicalPayload(invalid JSON) did not panic")
+			}
+		}()
+		mustCanonicalPayload("{")
+	}()
+}

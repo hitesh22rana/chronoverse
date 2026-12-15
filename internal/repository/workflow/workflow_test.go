@@ -905,6 +905,28 @@ func (c *testWorkflowsClient) GetWorkflowByID(
 	return c.workflow, nil
 }
 
+func (c *testWorkflowsClient) GetWorkflowMetadata(
+	context.Context,
+	*workflowspb.GetWorkflowMetadataRequest,
+	...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	if c.workflow == nil {
+		return nil, status.Error(codes.NotFound, "workflow not found")
+	}
+	return &workflowspb.GetWorkflowMetadataResponse{
+		Id:           c.workflow.GetId(),
+		UserId:       c.workflow.GetUserId(),
+		Name:         c.workflow.GetName(),
+		Kind:         c.workflow.GetKind(),
+		TerminatedAt: c.workflow.GetTerminatedAt(),
+		LogRetention: c.workflow.GetLogRetention(),
+		Generation:   c.workflow.GetGeneration(),
+	}, nil
+}
+
 func (c *testWorkflowsClient) UpdateWorkflowBuildStatus(
 	_ context.Context,
 	req *workflowspb.UpdateWorkflowBuildStatusRequest,

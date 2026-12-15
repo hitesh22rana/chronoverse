@@ -78,6 +78,24 @@ message GetWorkflowByIDRequest {
   string id = 1; // ID of the workflow
 }
 
+// GetWorkflowMetadataRequest contains the details needed to get workflow lifecycle metadata by workflow_id.
+message GetWorkflowMetadataRequest {
+  string id = 1; // ID of the workflow
+}
+
+// GetWorkflowMetadataResponse contains workflow lifecycle metadata without the payload.
+// Lifecycle operations such as termination use it so they never depend on
+// payload decryption succeeding.
+message GetWorkflowMetadataResponse {
+  string id            = 1; // ID of the workflow
+  string user_id       = 2; // ID of the user
+  string name          = 3; // Name of the workflow
+  string kind          = 4; // Kind of workflow
+  string terminated_at = 5; // Time the workflow was terminated
+  bool   log_retention = 6; // Indicates log retention status
+  int64  generation    = 7; // Workflow generation
+}
+
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
 message GetWorkflowByIDResponse {
   string id                                   = 1; // ID of the workflow
@@ -196,6 +214,10 @@ service WorkflowsService {
     // GetWorkflowByID a workflow by ID.
     // This is an internal API and should not be exposed to the public.
   rpc GetWorkflowByID(GetWorkflowByIDRequest) returns (GetWorkflowByIDResponse){}
+
+    // GetWorkflowMetadata gets workflow lifecycle metadata by workflow_id without decrypting the payload.
+    // This is an internal API and should not be exposed to the public.
+  rpc GetWorkflowMetadata(GetWorkflowMetadataRequest) returns (GetWorkflowMetadataResponse){}
 
     // IncrementWorkflowConsecutiveJobFailuresCount increments the consecutive job failures count of a workflow.
     // This is an internal API and should not be exposed to the public.

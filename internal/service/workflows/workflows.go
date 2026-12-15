@@ -34,6 +34,7 @@ type Repository interface {
 	UpdateWorkflowBuildStatus(ctx context.Context, workflowID, userID, buildStatus string, generation int64, resolvedImageRef, resolvedImageDigest string) error
 	GetWorkflow(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowByIDResponse, error)
+	GetWorkflowMetadata(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowMetadataResponse, error)
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) error
 	TerminateWorkflow(ctx context.Context, workflowID, userID string) error
@@ -317,6 +318,41 @@ func (s *Service) GetWorkflowByID(
 	}
 
 	return s.repo.GetWorkflowByID(ctx, req.GetId())
+}
+
+// GetWorkflowMetadataRequest holds the request parameters for getting workflow metadata by ID.
+type GetWorkflowMetadataRequest struct {
+	ID string `validate:"required"`
+}
+
+// GetWorkflowMetadata returns workflow lifecycle metadata by ID without the payload.
+// Internal lifecycle callers use this method so termination never depends on
+// payload decryption succeeding.
+func (s *Service) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+) (
+	res *workflowsmodel.GetWorkflowMetadataResponse,
+	err error,
+) {
+	ctx, span := s.tp.Start(ctx, "Service.GetWorkflowMetadata")
+	defer func() {
+		if err != nil {
+			span.SetStatus(otelcodes.Error, err.Error())
+			span.RecordError(err)
+		}
+		span.End()
+	}()
+
+	err = s.validator.Struct(&GetWorkflowMetadataRequest{
+		ID: req.GetId(),
+	})
+	if err != nil {
+		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	return s.repo.GetWorkflowMetadata(ctx, req.GetId())
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest holds the request parameters for incrementing the job consecutive failures count.

@@ -34,6 +34,7 @@ import (
 var internalAPIs = map[string]bool{
 	"UpdateWorkflowBuildStatus":                    true,
 	"GetWorkflowByID":                              true,
+	"GetWorkflowMetadata":                          true,
 	"IncrementWorkflowConsecutiveJobFailuresCount": true,
 	"ResetWorkflowConsecutiveJobFailuresCount":     true,
 }
@@ -45,6 +46,7 @@ type Service interface {
 	UpdateWorkflowBuildStatus(ctx context.Context, req *workflowspb.UpdateWorkflowBuildStatusRequest) error
 	GetWorkflow(ctx context.Context, req *workflowspb.GetWorkflowRequest) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, req *workflowspb.GetWorkflowByIDRequest) (*workflowsmodel.GetWorkflowByIDResponse, error)
+	GetWorkflowMetadata(ctx context.Context, req *workflowspb.GetWorkflowMetadataRequest) (*workflowsmodel.GetWorkflowMetadataResponse, error)
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, req *workflowspb.ResetWorkflowConsecutiveJobFailuresCountRequest) error
 	TerminateWorkflow(ctx context.Context, req *workflowspb.TerminateWorkflowRequest) error
@@ -360,6 +362,40 @@ func (w *Workflows) GetWorkflowByID(
 	defer cancel()
 
 	workflow, err := w.svc.GetWorkflowByID(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return workflow.ToProto(), nil
+}
+
+// GetWorkflowMetadata returns workflow lifecycle metadata by ID without the payload. Internal only; not public API.
+func (w *Workflows) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+) (
+	res *workflowspb.GetWorkflowMetadataResponse,
+	err error,
+) {
+	ctx, span := w.tp.Start(
+		ctx,
+		"App.GetWorkflowMetadata",
+		trace.WithAttributes(
+			attribute.String("id", req.GetId()),
+		),
+	)
+	defer func() {
+		if err != nil {
+			span.SetStatus(otelcodes.Error, err.Error())
+			span.RecordError(err)
+		}
+		span.End()
+	}()
+
+	ctx, cancel := context.WithTimeout(ctx, w.cfg.Deadline)
+	defer cancel()
+
+	workflow, err := w.svc.GetWorkflowMetadata(ctx, req)
 	if err != nil {
 		return nil, err
 	}

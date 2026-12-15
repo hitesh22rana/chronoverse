@@ -336,6 +336,21 @@ func (c durableTerminalWorkflowsClient) GetWorkflowByID(
 	return res.ToProto(), nil
 }
 
+func (c durableTerminalWorkflowsClient) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	res, err := c.repo.GetWorkflowMetadata(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return res.ToProto(), nil
+}
+
 func (c durableTerminalWorkflowsClient) IncrementWorkflowConsecutiveJobFailuresCount(
 	ctx context.Context,
 	req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest,

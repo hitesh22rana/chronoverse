@@ -22,7 +22,6 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/crypto"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/paginate"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
@@ -31,6 +30,23 @@ import (
 const (
 	workflowTerminalEffectCompleted = "COMPLETED"
 	workflowTerminalEffectFailed    = "FAILED"
+
+	// maxWorkflowPayloadBytes bounds the canonical payload sealed at rest.
+	// Single-workflow reads (build, execution) must retrieve it over gRPC,
+	// whose default receive limit is 4 MiB, with room for encoding and
+	// message overhead. The bound applies to the canonical encoding, so
+	// escape-heavy content is measured in the form actually returned.
+	maxWorkflowPayloadBytes = 256 * 1024
+
+	// maxListCiphertextBytes bounds the summed stored payload lengths of a
+	// returned list page, keeping the decrypted response below the same
+	// receive limit. Stored lengths are used because they are available
+	// before decryption and conservative (Base64 inflates the plaintext).
+	maxListCiphertextBytes = 3 * 1024 * 1024
+
+	// listRowOverheadBytes is the per-workflow allowance for non-payload
+	// fields when budgeting a list page.
+	listRowOverheadBytes = 512
 )
 
 // Config represents the repository constants configuration.
@@ -78,6 +94,33 @@ func (r *Repository) collectCreatedWorkflow(rows pgx.Rows) (*workflowsmodel.GetW
 	}
 
 	return res, nil
+}
+
+// sealPayload canonicalizes a validated payload, enforces the stored size
+// bound, and seals it bound to the workflow ID.
+func (r *Repository) sealPayload(payload, workflowID string) (string, error) {
+	canonicalPayload := mustCanonicalPayload(payload)
+	if len(canonicalPayload) > maxWorkflowPayloadBytes {
+		return "", status.Errorf(codes.InvalidArgument, "workflow payload exceeds maximum size of %d bytes", maxWorkflowPayloadBytes)
+	}
+	return r.payloadCipher.EncryptAtRest(canonicalPayload, workflowID)
+}
+
+// mustCanonicalPayload returns the storage representation of a validated
+// workflow payload: canonical JSON (sorted keys, normalized escapes,
+// preserved numeric tokens) encoded without HTML escaping, so neither
+// insignificant whitespace nor Unicode or HTML escape sequences can inflate
+// stored rows or list responses past client receive limits. The request
+// hash keeps using CanonicalJSON, so digests are unchanged. Callers have
+// already validated the payload as JSON (service validation, request-hash
+// canonicalization on create, kind validation on update), so
+// canonicalization cannot fail here.
+func mustCanonicalPayload(payload string) string {
+	canonical, err := idempotency.CanonicalJSONWithoutHTMLEscaping(payload)
+	if err != nil {
+		panic(err)
+	}
+	return string(canonical)
 }
 
 // decryptWorkflowPayloads decrypts every stored payload in place.
@@ -160,7 +203,7 @@ func (r *Repository) CreateWorkflow(
 		buildHashArg = buildHash
 	}
 
-	encryptedPayload, err := r.payloadCipher.EncryptAtRest(payload, newWorkflowID.String())
+	encryptedPayload, err := r.sealPayload(payload, newWorkflowID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +381,7 @@ func (r *Repository) UpdateWorkflow(
 
 	newBuildHashValid := newBuildHash != ""
 
-	encryptedPayload, encErr := r.payloadCipher.EncryptAtRest(payload, workflowID)
+	encryptedPayload, encErr := r.sealPayload(payload, workflowID)
 	if encErr != nil {
 		return encErr
 	}
@@ -657,6 +700,50 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 	res.Payload, err = r.decryptPayload(res.Payload, res.ID)
 	if err != nil {
 		return nil, err
+	}
+
+	return res, nil
+}
+
+// GetWorkflowMetadata returns lifecycle metadata for a workflow without
+// reading or decrypting its payload, so termination and cleanup can proceed
+// even when the stored payload is corrupt or the encryption key is wrong.
+func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID string) (res *workflowsmodel.GetWorkflowMetadataResponse, err error) {
+	ctx, span := r.tp.Start(ctx, "Repository.GetWorkflowMetadata")
+	defer func() {
+		if err != nil {
+			span.SetStatus(otelcodes.Error, err.Error())
+			span.RecordError(err)
+		}
+		span.End()
+	}()
+
+	query := fmt.Sprintf(`
+		SELECT
+			id,
+			user_id,
+			name,
+			kind,
+			terminated_at,
+			log_retention,
+			generation
+		FROM
+			%s
+		WHERE
+			id = $1
+		LIMIT
+			1;
+	`, postgres.TableWorkflows)
+
+	rows, err := r.pg.Query(ctx, query, workflowID)
+	if err == nil {
+		res, err = pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[workflowsmodel.GetWorkflowMetadataResponse])
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return nil, status.FromContextError(err).Err()
+	}
+	if err != nil {
+		return nil, r.mapWorkflowReadError(err, "workflow not found")
 	}
 
 	return res, nil
@@ -1277,14 +1364,29 @@ func (r *Repository) ListWorkflows(
 		return nil, err
 	}
 
-	data, cursor = paginate.TrimWithCursor(data, r.cfg.FetchLimit, func(v *workflowsmodel.WorkflowByUserIDResponse) string {
-		return fmt.Sprintf(
-			"%s%c%s",
-			v.ID,
-			delimiter,
-			v.CreatedAt.Format(time.RFC3339Nano),
-		)
-	})
+	// Trim to the configured page size first, then shrink further while the
+	// summed stored lengths would push the response towards the gRPC
+	// receive limit. The cursor always points at the first excluded row, so
+	// rows trimmed for size are returned by the next page, not skipped.
+	pageEnd := len(data)
+	if pageEnd > r.cfg.FetchLimit {
+		pageEnd = r.cfg.FetchLimit
+	}
+	ciphertextBytes := 0
+	for i := 0; i < pageEnd; i++ {
+		rowBytes := len(data[i].Payload) + listRowOverheadBytes
+		if i > 0 && ciphertextBytes+rowBytes > maxListCiphertextBytes {
+			pageEnd = i
+			break
+		}
+		ciphertextBytes += rowBytes
+	}
+	cursor = ""
+	if pageEnd < len(data) {
+		next := data[pageEnd]
+		cursor = fmt.Sprintf("%s%c%s", next.ID, delimiter, next.CreatedAt.Format(time.RFC3339Nano))
+	}
+	data = data[:pageEnd]
 
 	// Decrypt only the returned page: the extra fetched row exists solely to
 	// compute the cursor, so its corruption must not fail this page.

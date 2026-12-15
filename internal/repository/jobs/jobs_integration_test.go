@@ -101,6 +101,17 @@ func (f *fakeWorkflowsService) GetWorkflowByID(
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
+func (f *fakeWorkflowsService) GetWorkflowMetadata(
+	context.Context,
+	*workflowspb.GetWorkflowMetadataRequest,
+	...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	return nil, status.Error(codes.Unimplemented, "not implemented")
+}
+
 func (f *fakeWorkflowsService) IncrementWorkflowConsecutiveJobFailuresCount(
 	context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest, ...grpc.CallOption,
 ) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -360,5 +361,29 @@ func TestExtractDataFromCursorRefusesUnusableCursors(t *testing.T) {
 				t.Fatalf("extractDataFromCursor(%q) = (%q, %s), want an empty boundary alongside the refusal", tc.cursor, id, createdAt)
 			}
 		})
+	}
+}
+
+// failingRows is a row stream that yields no rows and then reports err,
+// which is how pgx surfaces a connection failure mid-scan.
+type failingRows struct {
+	pgx.Rows
+	err error
+}
+
+func (r failingRows) Next() bool { return false }
+func (r failingRows) Err() error { return r.err }
+func (r failingRows) Close()     {}
+
+// TestCollectCreatedWorkflowReportsRowFailure proves a row-stream failure
+// while scanning the created workflow is reported to the caller instead of
+// being mistaken for a missing row or an undecryptable payload.
+func TestCollectCreatedWorkflowReportsRowFailure(t *testing.T) {
+	t.Parallel()
+
+	fault := errors.New("connection lost while reading created workflow")
+	res, err := (&Repository{}).collectCreatedWorkflow(failingRows{err: fault})
+	if res != nil || !errors.Is(err, fault) {
+		t.Fatalf("collectCreatedWorkflow = (%+v, %v), want nil and %v", res, err, fault)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -138,6 +139,49 @@ func TestIntegrationWorkflowPayloadEncryptionFailurePaths(t *testing.T) {
 	}
 	if _, err := repo.ListWorkflows(ctx, userID, "", nil); status.Code(err) != codes.Internal {
 		t.Fatalf("ListWorkflows with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
+}
+
+// TestIntegrationCreateWorkflowFailsClosedOnTamperedPayload proves that if
+// the payload reaching the INSERT ... RETURNING scan is not the ciphertext
+// this repository just sealed, creation fails instead of returning a workflow
+// whose stored payload can never be read back.
+func TestIntegrationCreateWorkflowFailsClosedOnTamperedPayload(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	fnName := "tamper_workflow_payload_" + fixtureTag()
+	if _, err := pg.Exec(ctx, fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.payload := '{"image":"alpine:3.24.2"}'; RETURN NEW; END $$`, fnName)); err != nil {
+		t.Fatalf("create tamper function: %v", err)
+	}
+	if _, err := pg.Exec(ctx, fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON %s FOR EACH ROW
+WHEN (NEW.user_id = '%s'::uuid AND NEW.name = 'tampered-payload') EXECUTE FUNCTION %s()`, fnName, postgres.TableWorkflows, userID, fnName)); err != nil {
+		t.Fatalf("create tamper trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := pg.Exec(cleanupCtx, fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON %s`, fnName, postgres.TableWorkflows)); err != nil {
+			t.Errorf("drop tamper trigger: %v", err)
+		}
+		if _, err := pg.Exec(cleanupCtx, fmt.Sprintf(`DROP FUNCTION IF EXISTS %s()`, fnName)); err != nil {
+			t.Errorf("drop tamper function: %v", err)
+		}
+	})
+
+	_, err := repo.CreateWorkflow(ctx, userID, "tampered-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-tamper-"+t.Name())
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("CreateWorkflow with tampered payload code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
+
+	var rows int
+	if err := pg.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s WHERE user_id = $1 AND name = 'tampered-payload'", postgres.TableWorkflows), userID).Scan(&rows); err != nil {
+		t.Fatalf("count tampered rows: %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("tampered create persisted %d rows, want 0 (transaction must roll back)", rows)
 	}
 }
 

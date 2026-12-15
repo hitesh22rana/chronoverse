@@ -10,24 +10,25 @@ import (
 	postgrespkg "github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 )
 
-// WorkflowPayloadCipher returns the fixed-key cipher tests use for workflow
+// testWorkflowPayloadCipher is the fixed-key cipher tests use for workflow
 // payloads at rest. Workflow rows seeded directly and rows read back through
-// the workflows repository must share it (and the per-workflow AAD below).
+// the workflows repository must share it (and per-workflow AAD).
+//
+//nolint:errcheck // The fixed key is exactly 32 bytes; crypto.New cannot fail.
+var testWorkflowPayloadCipher, _ = crypto.New("0123456789abcdef0123456789abcdef")
+
+// WorkflowPayloadCipher returns the fixed-key cipher tests use for workflow
+// payloads at rest.
 func WorkflowPayloadCipher() *crypto.Crypto {
-	cipher, err := crypto.New("0123456789abcdef0123456789abcdef")
-	if err != nil {
-		panic(err)
-	}
-	return cipher
+	return testWorkflowPayloadCipher
 }
 
-// encryptSeedPayload encrypts a fixture payload with the fixed test key,
-// which cannot fail; an error here is a programming error, not a test failure.
+// encryptSeedPayload encrypts a fixture payload with the fixed test key.
+// Sealing cannot fail with a valid key, and the key length is guaranteed by
+// testWorkflowPayloadCipher's construction, so the error is unreachable.
 func encryptSeedPayload(payload, workflowID string) string {
-	encrypted, err := WorkflowPayloadCipher().EncryptAtRest(payload, workflowID)
-	if err != nil {
-		panic(err)
-	}
+	//nolint:errcheck // Fixed valid test key; sealing cannot fail.
+	encrypted, _ := WorkflowPayloadCipher().EncryptAtRest(payload, workflowID)
 	return encrypted
 }
 

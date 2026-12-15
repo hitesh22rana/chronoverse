@@ -94,14 +94,17 @@ func TestReplayCreatedWorkflowDecryptsStoredPayload(t *testing.T) {
 	}
 }
 
-// TestDecryptPayloadLeavesEmptyUntouched proves an empty stored payload (no
-// data) round-trips without involving the cipher.
-func TestDecryptPayloadLeavesEmptyUntouched(t *testing.T) {
+// TestDecryptPayloadRejectsEmptyStoredPayload proves an empty stored payload
+// is treated as tampering, not as a legitimate empty workflow: every write
+// path seals its payload, even an empty plaintext seals to non-empty
+// ciphertext, so an empty stored value can only come from tampering.
+func TestDecryptPayloadRejectsEmptyStoredPayload(t *testing.T) {
 	t.Parallel()
 
-	payload, err := (&Repository{}).decryptPayload("", testWorkflowID)
-	if err != nil || payload != "" {
-		t.Fatalf("decryptPayload(empty) = (%q, %v), want empty and nil", payload, err)
+	repo := &Repository{payloadCipher: testkit.WorkflowPayloadCipher()}
+	payload, err := repo.decryptPayload("", testWorkflowID)
+	if status.Code(err) != codes.Internal || payload != "" {
+		t.Fatalf("decryptPayload(empty) = (%q, %v), want empty and Internal", payload, err)
 	}
 }
 

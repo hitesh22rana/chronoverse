@@ -57,12 +57,10 @@ func New(cfg *Config, pg *postgres.Postgres, payloadCipher *crypto.Crypto) *Repo
 	}
 }
 
-// decryptPayload decrypts a stored payload bound to its workflow ID. Empty
-// carries no data; any non-empty value must be versioned ciphertext.
+// decryptPayload decrypts a stored payload bound to its workflow ID. Every
+// legitimate write stores versioned ciphertext (even an empty plaintext
+// seals to a non-empty value), so anything else fails closed.
 func (r *Repository) decryptPayload(payload, workflowID string) (string, error) {
-	if payload == "" {
-		return "", nil
-	}
 	return r.payloadCipher.DecryptAtRest(payload, workflowID)
 }
 
@@ -1279,10 +1277,6 @@ func (r *Repository) ListWorkflows(
 		return nil, err
 	}
 
-	if err := r.decryptWorkflowPayloads(data); err != nil {
-		return nil, err
-	}
-
 	data, cursor = paginate.TrimWithCursor(data, r.cfg.FetchLimit, func(v *workflowsmodel.WorkflowByUserIDResponse) string {
 		return fmt.Sprintf(
 			"%s%c%s",
@@ -1291,6 +1285,12 @@ func (r *Repository) ListWorkflows(
 			v.CreatedAt.Format(time.RFC3339Nano),
 		)
 	})
+
+	// Decrypt only the returned page: the extra fetched row exists solely to
+	// compute the cursor, so its corruption must not fail this page.
+	if err := r.decryptWorkflowPayloads(data); err != nil {
+		return nil, err
+	}
 
 	return &workflowsmodel.ListWorkflowsResponse{
 		Workflows: data,

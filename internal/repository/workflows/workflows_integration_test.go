@@ -185,6 +185,45 @@ WHEN (NEW.user_id = '%s'::uuid AND NEW.name = 'tampered-payload') EXECUTE FUNCTI
 	}
 }
 
+// TestIntegrationListDecryptsOnlyReturnedPage proves a corrupt payload on
+// the extra row fetched for pagination does not fail the current page: only
+// the rows actually returned are decrypted.
+func TestIntegrationListDecryptsOnlyReturnedPage(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+	pageRepo := New(&Config{FetchLimit: 1}, pg, testkit.WorkflowPayloadCipher())
+
+	userID := seedUser(ctx, t, pg)
+	olderPayload := `{"image":"alpine:3.24.2","env":{"API_KEY":"older-secret"}}`
+	newerPayload := `{"image":"alpine:3.24.2","env":{"API_KEY":"newer-secret"}}`
+	older, err := repo.CreateWorkflow(ctx, userID, "page-older-payload", olderPayload, "CONTAINER", 60, 3, true, "payload-page-older-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow (older): %v", err)
+	}
+	newer, err := repo.CreateWorkflow(ctx, userID, "page-newer-payload", newerPayload, "CONTAINER", 60, 3, true, "payload-page-newer-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow (newer): %v", err)
+	}
+
+	// Corrupt the older workflow, which sorts onto the next page: with a page
+	// size of one it is fetched only as the cursor probe row.
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), `{"image":"alpine:3.24.2"}`, older.ID); execErr != nil {
+		t.Fatalf("corrupt older payload: %v", execErr)
+	}
+
+	listed, err := pageRepo.ListWorkflows(ctx, userID, "", nil)
+	if err != nil {
+		t.Fatalf("ListWorkflows: %v", err)
+	}
+	if len(listed.Workflows) != 1 || listed.Workflows[0].ID != newer.ID || listed.Workflows[0].Payload != newerPayload {
+		t.Fatalf("listed = %+v, want only newer workflow with plaintext payload", listed.Workflows)
+	}
+	if listed.Cursor == "" {
+		t.Fatal("listed cursor = empty, want a cursor proving the extra row was trimmed")
+	}
+}
+
 //nolint:gocyclo // The lifecycle test exercises the full workflow state machine in one flow.
 func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	ctx := context.Background()

@@ -363,6 +363,22 @@ func (c *durableWorkflowsClient) GetWorkflowByID(
 	return res.ToProto(), nil
 }
 
+func (c *durableWorkflowsClient) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (*workflowspb.GetWorkflowMetadataResponse, error) {
+	res, err := c.repo.GetWorkflowMetadata(ctx, req.GetId(), req.GetUserId())
+	if err != nil {
+		return nil, err
+	}
+	if c.onGet != nil {
+		c.onGet(ctx)
+	}
+
+	return res.ToProto(), nil
+}
+
 // recordingHeartbeatSvc reports heartbeat executions and can run an action in the
 // middle of one, which is how a test steals a lease deterministically.
 // An execution error can also be injected at this service boundary.
@@ -650,6 +666,40 @@ func stealJobLease(ctx context.Context, t *testing.T, pg *postgres.Postgres, job
 			id = $1
 	`, jobID, thiefToken, uuid.NewString()); err != nil {
 		t.Fatalf("steal job lease: %v", err)
+	}
+}
+
+// TestIntegrationClaimedRunSchedulesSuccessorWithCorruptPayload proves the
+// automatic successor is scheduled from payload-free metadata even when the
+// stored payload cannot be decrypted, and the claimed job is released for
+// system retry instead of failing as a user failure.
+func TestIntegrationClaimedRunSchedulesSuccessorWithCorruptPayload(t *testing.T) {
+	ctx := t.Context()
+	pg := testkit.Postgres(t)
+	jobs, workflows := newDurableRepositories(pg)
+
+	fixture := seedDurableClaim(ctx, t, pg, jobs, workflowsmodel.WorkflowBuildStatusCompleted.ToString(), 3)
+	heartbeat := &recordingHeartbeatSvc{}
+	containers := &rejectingContainerSvc{}
+	repo := newDurableExecutor(fixture, jobs, workflows, heartbeat, containers)
+
+	if _, err := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = 'garbage' WHERE id = $1", postgres.TableWorkflows), fixture.WorkflowID); err != nil {
+		t.Fatalf("corrupt workflow payload: %v", err)
+	}
+
+	if err := repo.runClaimedWorkflow(ctx, fixture.claim(), fixture.LastScheduledAt, fixture.Generation); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once released for system retry", err)
+	}
+
+	if got := countWorkflowJobs(ctx, t, pg, fixture.WorkflowID); got != 2 {
+		t.Fatalf("workflow job rows = %d, want 2 (original released plus scheduled successor)", got)
+	}
+	state := readDurableJobState(ctx, t, pg, fixture.JobID)
+	if state.Status != jobsmodel.JobStatusPending.ToString() {
+		t.Fatalf("job status = %q, want %q after system-retry release", state.Status, jobsmodel.JobStatusPending.ToString())
+	}
+	if got := heartbeat.calls.Load(); got != 0 {
+		t.Fatalf("heartbeat executions = %d, want 0 for undecryptable payload", got)
 	}
 }
 

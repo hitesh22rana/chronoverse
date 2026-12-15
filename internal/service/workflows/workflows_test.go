@@ -1568,7 +1568,7 @@ func TestGetWorkflowMetadata(t *testing.T) {
 		LogRetention: true,
 		Generation:   3,
 	}
-	repo.EXPECT().GetWorkflowMetadata(gomock.Any(), "workflow_id").Return(want, nil)
+	repo.EXPECT().GetWorkflowMetadata(gomock.Any(), "workflow_id", gomock.Any()).Return(want, nil)
 
 	got, err := s.GetWorkflowMetadata(t.Context(), &workflowspb.GetWorkflowMetadataRequest{Id: "workflow_id"})
 	if err != nil {

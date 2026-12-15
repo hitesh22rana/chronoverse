@@ -344,7 +344,7 @@ func (c durableTerminalWorkflowsClient) GetWorkflowMetadata(
 	*workflowspb.GetWorkflowMetadataResponse,
 	error,
 ) {
-	res, err := c.repo.GetWorkflowMetadata(ctx, req.GetId())
+	res, err := c.repo.GetWorkflowMetadata(ctx, req.GetId(), req.GetUserId())
 	if err != nil {
 		return nil, err
 	}

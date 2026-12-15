@@ -391,9 +391,42 @@ func (l *workflowLookupLog) count() int {
 type scriptedWorkflowsClient struct {
 	workflowspb.WorkflowsServiceClient
 
-	log     *workflowLookupLog
-	flow    *workflowspb.GetWorkflowByIDResponse
-	failure error
+	log          *workflowLookupLog
+	flow         *workflowspb.GetWorkflowByIDResponse
+	metadataFlow *workflowspb.GetWorkflowMetadataResponse
+	failure      error
+}
+
+func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
+	_ context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	c.log.record(req.GetId())
+	if c.failure != nil {
+		return nil, c.failure
+	}
+	if c.metadataFlow != nil {
+		return c.metadataFlow, nil
+	}
+	if c.flow == nil {
+		return nil, status.Error(codes.NotFound, "workflow not found")
+	}
+	return &workflowspb.GetWorkflowMetadataResponse{
+		Id:                               c.flow.GetId(),
+		UserId:                           c.flow.GetUserId(),
+		Name:                             c.flow.GetName(),
+		Kind:                             c.flow.GetKind(),
+		TerminatedAt:                     c.flow.GetTerminatedAt(),
+		LogRetention:                     c.flow.GetLogRetention(),
+		Generation:                       c.flow.GetGeneration(),
+		BuildStatus:                      c.flow.GetBuildStatus(),
+		Interval:                         c.flow.GetInterval(),
+		MaxConsecutiveJobFailuresAllowed: c.flow.GetMaxConsecutiveJobFailuresAllowed(),
+	}, nil
 }
 
 func (c *scriptedWorkflowsClient) GetWorkflowByID(
@@ -1058,6 +1091,92 @@ func TestRunClaimedWorkflowSeparatesUserTerminationFromTransientReadiness(t *tes
 			}
 			if got := settled.ErrorMessage; got == "" {
 				t.Fatal("release carried no error message, want the readiness cause")
+			}
+		})
+	}
+}
+
+// TestRunClaimedWorkflowRechecksFullFetchSnapshot proves lifecycle changes
+// landing between the metadata read and the payload read are rechecked
+// before execution: terminated, unbuilt, or generation-changed snapshots
+// never execute, even though metadata scheduling already happened.
+func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
+	t.Parallel()
+
+	readyMetadata := func() *workflowspb.GetWorkflowMetadataResponse {
+		return &workflowspb.GetWorkflowMetadataResponse{
+			Id:                               claimedWorkflowID,
+			UserId:                           "user-1",
+			Name:                             "workflow",
+			Kind:                             workflowsmodel.KindContainer.ToString(),
+			BuildStatus:                      workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+			Interval:                         5,
+			MaxConsecutiveJobFailuresAllowed: 3,
+		}
+	}
+
+	tests := []struct {
+		name          string
+		flow          *workflowspb.GetWorkflowByIDResponse
+		want          jobCommand
+		wantErrorCode string
+	}{
+		{
+			name: "terminated at full fetch cancels",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.TerminatedAt = time.Now().Format(time.RFC3339Nano)
+				return flow
+			}(),
+			want: commandCancelClaim,
+		},
+		{
+			name: "unbuilt at full fetch releases",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
+				return flow
+			}(),
+			want:          commandReleaseRetry,
+			wantErrorCode: codes.FailedPrecondition.String(),
+		},
+		{
+			name: "generation changed at full fetch releases",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				return flow
+			}(),
+			want:          commandReleaseRetry,
+			wantErrorCode: codes.FailedPrecondition.String(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: tt.flow, metadataFlow: readyMetadata()}, nil, nil)
+
+			if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), 4); err != nil {
+				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+			}
+
+			assertSingleSettlement(t, fixture.log, tt.want)
+			if got := fixture.container.executionCount(); got != 0 {
+				t.Fatalf("container executions = %d, want 0 at the full-fetch recheck", got)
+			}
+			if got := fixture.lookups.count(); got != 2 {
+				t.Fatalf("workflow reads = %d, want exactly 2 (metadata plus full)", got)
+			}
+			if tt.want == commandReleaseRetry {
+				settled, ok := firstOp(fixture.log.snapshot(), tt.want)
+				if !ok {
+					t.Fatalf("no %s command was recorded", tt.want)
+				}
+				if got := settled.ErrorCode; got != tt.wantErrorCode {
+					t.Fatalf("release error code = %q, want %q", got, tt.wantErrorCode)
+				}
 			}
 		})
 	}

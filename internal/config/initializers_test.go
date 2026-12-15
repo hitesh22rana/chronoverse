@@ -223,6 +223,18 @@ func TestInitializersEnforceValidation(t *testing.T) {
 		require.ErrorContains(t, err, "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be 32 bytes")
 		require.Nil(t, cfg)
 	})
+	t.Run("workflows fetch limit bounds", func(t *testing.T) {
+		for _, limit := range []string{"0", "101"} {
+			t.Setenv("WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT", limit)
+			cfg, err := config.InitWorkflowsServiceConfig()
+			require.ErrorContains(t, err, "WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT must be between 1 and 100")
+			require.Nil(t, cfg)
+		}
+		t.Setenv("WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT", "100")
+		cfg, err := config.InitWorkflowsServiceConfig()
+		require.NoError(t, err)
+		require.Equal(t, 100, cfg.FetchLimit)
+	})
 	for _, tc := range []struct {
 		name string
 		init func() (any, error)

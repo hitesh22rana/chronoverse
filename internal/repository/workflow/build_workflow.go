@@ -54,41 +54,12 @@ func (r *Repository) buildWorkflow(parentCtx context.Context, workflowEvent *wor
 	//nolint:errcheck // Ignore the error as we don't want to block the workflow build process
 	notificationCtx, _ := r.withAuthorization(context.Background())
 
-	workflow, err := r.svc.Workflows.GetWorkflowByID(ctx, &workflowspb.GetWorkflowByIDRequest{
-		Id: workflowID,
-	})
-	if err != nil {
+	// Lifecycle gates run on payload-free metadata first, so stale or
+	// terminated build events are identified without depending on payload
+	// decryption. The full workflow is fetched only when a build step runs.
+	_, proceed, err := r.checkBuildLifecycle(ctx, workflowID, workflowEvent, scheduleIdempotencyKey)
+	if err != nil || !proceed {
 		return err
-	}
-
-	if isStaleWorkflowEvent(workflow, workflowEvent) {
-		return nil
-	}
-
-	if workflow.GetTerminatedAt() != "" {
-		return status.Error(codes.FailedPrecondition, "workflow is already terminated")
-	}
-
-	// If the build already completed, retry the automatic scheduling side effect
-	// idempotently in case the previous delivery crashed after updating status.
-	if workflow.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
-			WorkflowId:         workflowID,
-			UserId:             workflow.GetUserId(),
-			ScheduledAt:        time.Now().Add(time.Minute * time.Duration(workflow.GetInterval())).Format(time.RFC3339Nano),
-			Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
-			IdempotencyKey:     scheduleIdempotencyKey,
-			WorkflowGeneration: workflowEvent.Generation,
-		})
-		if status.Code(scheduleErr) == codes.FailedPrecondition {
-			return nil
-		}
-		return scheduleErr
-	}
-
-	buildStatus := workflow.GetBuildStatus()
-	if !isResumableWorkflowBuildStatus(buildStatus) {
-		return nil
 	}
 
 	lockKey := fmt.Sprintf(
@@ -98,25 +69,119 @@ func (r *Repository) buildWorkflow(parentCtx context.Context, workflowEvent *wor
 		workflowID,
 	)
 	return r.withLifecycleLock(ctx, lockKey, buildWorkflowDefaultExpirationTimeout, func(ctx context.Context) error {
-		// This handles the condition where the worklow is updated, since the interval might be changed
-		if err := r.cancelJobsWithStatus(ctx, workflow, workflow.GetUserId(), jobsmodel.JobStatusQueued.ToString()); err != nil {
-			return err
-		}
-
-		if err := r.cancelJobsWithStatus(ctx, workflow, workflow.GetUserId(), jobsmodel.JobStatusPending.ToString()); err != nil {
-			return err
-		}
-
-		if err := r.publishWorkflowBuildAnalytics(ctx, workflowID, workflow); err != nil {
-			return err
-		}
-
-		if !isBuildStepRequired(workflow.GetKind()) {
-			return r.completeSkippedWorkflowBuild(ctx, notificationCtx, workflow, workflowEvent, scheduleIdempotencyKey, occurrenceKey)
-		}
-
-		return r.buildContainerWorkflow(ctx, parentCtx, notificationCtx, workflow, workflowEvent, scheduleIdempotencyKey, occurrenceKey)
+		return r.runBuildUnderLock(ctx, parentCtx, notificationCtx, workflowID, workflowEvent, scheduleIdempotencyKey, occurrenceKey)
 	})
+}
+
+// runBuildUnderLock refreshes lifecycle state inside the build lock and runs
+// the build side effects. Termination or completion may have landed after
+// the pre-lock metadata read, so every gate is applied again here.
+func (r *Repository) runBuildUnderLock(
+	ctx, parentCtx, notificationCtx context.Context,
+	workflowID string,
+	workflowEvent *workflowsmodel.WorkflowEvent,
+	scheduleIdempotencyKey, occurrenceKey string,
+) error {
+	// Refresh lifecycle state inside the lock: termination or completion
+	// may have landed after the pre-lock metadata read.
+	refreshed, proceed, refreshErr := r.checkBuildLifecycle(ctx, workflowID, workflowEvent, scheduleIdempotencyKey)
+	if refreshErr != nil || !proceed {
+		return refreshErr
+	}
+
+	// This handles the condition where the worklow is updated, since the interval might be changed
+	if err := r.cancelJobsWithStatus(ctx, refreshed, refreshed.GetUserId(), jobsmodel.JobStatusQueued.ToString()); err != nil {
+		return err
+	}
+
+	if err := r.cancelJobsWithStatus(ctx, refreshed, refreshed.GetUserId(), jobsmodel.JobStatusPending.ToString()); err != nil {
+		return err
+	}
+
+	if err := r.publishWorkflowBuildAnalytics(ctx, workflowID, refreshed); err != nil {
+		return err
+	}
+
+	if !isBuildStepRequired(refreshed.GetKind()) {
+		return r.completeSkippedWorkflowBuild(ctx, notificationCtx, refreshed, workflowEvent, scheduleIdempotencyKey, occurrenceKey)
+	}
+
+	workflow, err := r.svc.Workflows.GetWorkflowByID(ctx, &workflowspb.GetWorkflowByIDRequest{
+		Id: workflowID,
+	})
+	if err != nil {
+		if status.Code(err) == codes.DataLoss {
+			// Persistent decryption failure: record the durable build
+			// failure so this record commits and the partition can
+			// progress, while execution stays fail-closed.
+			return r.handleWorkflowBuildFailure(ctx, notificationCtx, refreshed, workflowEvent, occurrenceKey, err)
+		}
+		return err
+	}
+	if isStaleWorkflowEvent(workflow, workflowEvent) {
+		return nil
+	}
+	if workflow.GetTerminatedAt() != "" {
+		return status.Error(codes.FailedPrecondition, "workflow is already terminated")
+	}
+	if workflow.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		return r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey)
+	}
+	if !isResumableWorkflowBuildStatus(workflow.GetBuildStatus()) {
+		return nil
+	}
+
+	return r.buildContainerWorkflow(ctx, parentCtx, notificationCtx, workflow, workflowEvent, scheduleIdempotencyKey, occurrenceKey)
+}
+
+// checkBuildLifecycle fetches payload-free metadata and applies the build
+// lifecycle gates. Stale generations and terminated workflows never proceed
+// (stale reports proceed=false with no error), already-completed builds retry
+// only the idempotent scheduling side effect, and non-resumable statuses
+// stop. It reports whether the caller should continue to the build step.
+func (r *Repository) checkBuildLifecycle(
+	ctx context.Context,
+	workflowID string,
+	workflowEvent *workflowsmodel.WorkflowEvent,
+	scheduleIdempotencyKey string,
+) (workflowLifecycleMetadata, bool, error) {
+	metadata, err := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
+		Id: workflowID,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+
+	if isStaleWorkflowEvent(metadata, workflowEvent) {
+		return nil, false, nil
+	}
+
+	if metadata.GetTerminatedAt() != "" {
+		return nil, false, status.Error(codes.FailedPrecondition, "workflow is already terminated")
+	}
+
+	// If the build already completed, retry the automatic scheduling side effect
+	// idempotently in case the previous delivery crashed after updating status.
+	if metadata.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
+			WorkflowId:         workflowID,
+			UserId:             metadata.GetUserId(),
+			ScheduledAt:        time.Now().Add(time.Minute * time.Duration(metadata.GetInterval())).Format(time.RFC3339Nano),
+			Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
+			IdempotencyKey:     scheduleIdempotencyKey,
+			WorkflowGeneration: workflowEvent.Generation,
+		})
+		if status.Code(scheduleErr) == codes.FailedPrecondition {
+			return nil, false, nil
+		}
+		return nil, false, scheduleErr
+	}
+
+	if !isResumableWorkflowBuildStatus(metadata.GetBuildStatus()) {
+		return nil, false, nil
+	}
+
+	return metadata, true, nil
 }
 
 // isBuildStepRequired checks if the build step is required for the given kind.
@@ -174,7 +239,7 @@ func (r *Repository) completeWorkflowBuildAndSchedule(
 	workflowEvent *workflowsmodel.WorkflowEvent,
 	resolvedImageRef,
 	resolvedImageDigest string,
-) (*workflowspb.GetWorkflowByIDResponse, bool, error) {
+) (*workflowspb.GetWorkflowMetadataResponse, bool, error) {
 	updated, err := r.updateWorkflowBuildStatus(
 		ctx,
 		workflowID,
@@ -205,11 +270,11 @@ func (r *Repository) getSchedulableWorkflow(
 	workflowID string,
 	workflowEvent *workflowsmodel.WorkflowEvent,
 ) (
-	*workflowspb.GetWorkflowByIDResponse,
+	*workflowspb.GetWorkflowMetadataResponse,
 	bool,
 	error,
 ) {
-	workflow, err := r.svc.Workflows.GetWorkflowByID(ctx, &workflowspb.GetWorkflowByIDRequest{
+	workflow, err := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
 		Id: workflowID,
 	})
 	if err != nil {
@@ -223,7 +288,7 @@ func (r *Repository) getSchedulableWorkflow(
 	return workflow, true, nil
 }
 
-func (r *Repository) scheduleAutomaticJob(ctx context.Context, workflow *workflowspb.GetWorkflowByIDResponse, idempotencyKey string) error {
+func (r *Repository) scheduleAutomaticJob(ctx context.Context, workflow workflowLifecycleMetadata, idempotencyKey string) error {
 	_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 		WorkflowId:         workflow.GetId(),
 		UserId:             workflow.GetUserId(),
@@ -303,7 +368,7 @@ func (r *Repository) prefetchImageToNodes(ctx context.Context, image, warmedNode
 func (r *Repository) publishWorkflowBuildAnalytics(
 	ctx context.Context,
 	workflowID string,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 ) error {
 	// The concrete payload and event metadata contain only JSON-safe strings.
 	//nolint:errcheck // Both marshal stages encode fixed string fields.
@@ -359,7 +424,7 @@ func (r *Repository) startImagePrefetch(parentCtx context.Context, workflowID, r
 
 func (r *Repository) handleWorkflowBuildFailure(
 	ctx, notificationCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	workflowEvent *workflowsmodel.WorkflowEvent,
 	occurrenceKey string,
 	workflowErr error,
@@ -403,7 +468,7 @@ func (r *Repository) handleWorkflowBuildFailure(
 
 func (r *Repository) completeSkippedWorkflowBuild(
 	ctx, notificationCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	workflowEvent *workflowsmodel.WorkflowEvent,
 	scheduleIdempotencyKey, occurrenceKey string,
 ) error {

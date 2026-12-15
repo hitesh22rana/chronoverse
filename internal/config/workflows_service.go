@@ -37,5 +37,10 @@ func InitWorkflowsServiceConfig() (*WorkflowsConfig, error) {
 	if len(cfg.WorkflowPayloadEncryption.Secret) != 32 {
 		return nil, errors.New("WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be 32 bytes long")
 	}
+	// The fetch limit bounds how many stored payloads one list call loads
+	// into memory before size trimming; keep that working set bounded.
+	if cfg.FetchLimit < 1 || cfg.FetchLimit > 100 {
+		return nil, errors.New("WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT must be between 1 and 100")
+	}
 	return &cfg, nil
 }

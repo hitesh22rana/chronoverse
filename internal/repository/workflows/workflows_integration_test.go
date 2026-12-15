@@ -77,16 +77,16 @@ func TestIntegrationWorkflowPayloadEncryptedAtRest(t *testing.T) {
 	if _, err := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), selectPayload(other.ID), created.ID); err != nil {
 		t.Fatalf("transplant payload: %v", err)
 	}
-	if _, err := repo.GetWorkflow(ctx, created.ID, userID); status.Code(err) != codes.Internal {
-		t.Fatalf("GetWorkflow after transplant code = %v, want Internal (err: %v)", status.Code(err), err)
+	if _, err := repo.GetWorkflow(ctx, created.ID, userID); status.Code(err) != codes.DataLoss {
+		t.Fatalf("GetWorkflow after transplant code = %v, want DataLoss (err: %v)", status.Code(err), err)
 	}
 
 	// Plaintext stored directly must fail closed, never pass through.
 	if _, err := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), payload, created.ID); err != nil {
 		t.Fatalf("inject plaintext payload: %v", err)
 	}
-	if _, err := repo.GetWorkflow(ctx, created.ID, userID); status.Code(err) != codes.Internal {
-		t.Fatalf("GetWorkflow with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
+	if _, err := repo.GetWorkflow(ctx, created.ID, userID); status.Code(err) != codes.DataLoss {
+		t.Fatalf("GetWorkflow with plaintext stored code = %v, want DataLoss (err: %v)", status.Code(err), err)
 	}
 }
 
@@ -136,11 +136,11 @@ func TestIntegrationWorkflowPayloadEncryptionFailurePaths(t *testing.T) {
 	if _, execErr := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), payload, created.ID); execErr != nil {
 		t.Fatalf("inject plaintext payload: %v", execErr)
 	}
-	if _, err := repo.GetWorkflowByID(ctx, created.ID); status.Code(err) != codes.Internal {
-		t.Fatalf("GetWorkflowByID with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
+	if _, err := repo.GetWorkflowByID(ctx, created.ID); status.Code(err) != codes.DataLoss {
+		t.Fatalf("GetWorkflowByID with plaintext stored code = %v, want DataLoss (err: %v)", status.Code(err), err)
 	}
-	if _, err := repo.ListWorkflows(ctx, userID, "", nil); status.Code(err) != codes.Internal {
-		t.Fatalf("ListWorkflows with plaintext stored code = %v, want Internal (err: %v)", status.Code(err), err)
+	if _, err := repo.ListWorkflows(ctx, userID, "", nil); status.Code(err) != codes.DataLoss {
+		t.Fatalf("ListWorkflows with plaintext stored code = %v, want DataLoss (err: %v)", status.Code(err), err)
 	}
 }
 
@@ -174,8 +174,8 @@ WHEN (NEW.user_id = '%s'::uuid AND NEW.name = 'tampered-payload') EXECUTE FUNCTI
 	})
 
 	_, err := repo.CreateWorkflow(ctx, userID, "tampered-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-tamper-"+t.Name())
-	if status.Code(err) != codes.Internal {
-		t.Fatalf("CreateWorkflow with tampered payload code = %v, want Internal (err: %v)", status.Code(err), err)
+	if status.Code(err) != codes.DataLoss {
+		t.Fatalf("CreateWorkflow with tampered payload code = %v, want DataLoss (err: %v)", status.Code(err), err)
 	}
 
 	var rows int
@@ -296,7 +296,7 @@ func TestIntegrationGetWorkflowMetadataIgnoresCorruptPayload(t *testing.T) {
 		t.Fatalf("seed corrupt-payload workflow: %v", err)
 	}
 
-	got, err := repo.GetWorkflowMetadata(ctx, workflowID)
+	got, err := repo.GetWorkflowMetadata(ctx, workflowID, "")
 	if err != nil {
 		t.Fatalf("GetWorkflowMetadata: %v", err)
 	}
@@ -305,18 +305,44 @@ func TestIntegrationGetWorkflowMetadataIgnoresCorruptPayload(t *testing.T) {
 		t.Fatalf("GetWorkflowMetadata = %+v, want stored lifecycle metadata", got)
 	}
 
-	if _, err := repo.GetWorkflow(ctx, workflowID, userID); status.Code(err) != codes.Internal {
-		t.Fatalf("GetWorkflow with corrupt payload code = %v, want Internal (err: %v)", status.Code(err), err)
+	_, workflowErr := repo.GetWorkflow(ctx, workflowID, userID)
+	if status.Code(workflowErr) != codes.DataLoss {
+		t.Fatalf("GetWorkflow with corrupt payload code = %v, want DataLoss (err: %v)", status.Code(workflowErr), workflowErr)
 	}
 
-	if _, err := repo.GetWorkflowMetadata(ctx, "00000000-0000-0000-0000-000000000001"); status.Code(err) != codes.NotFound {
-		t.Fatalf("GetWorkflowMetadata missing code = %v, want NotFound (err: %v)", status.Code(err), err)
+	_, ownerErr := repo.GetWorkflowMetadata(ctx, workflowID, "00000000-0000-0000-0000-000000000002")
+	if status.Code(ownerErr) != codes.NotFound {
+		t.Fatalf("GetWorkflowMetadata wrong owner code = %v, want NotFound (err: %v)", status.Code(ownerErr), ownerErr)
+	}
+	owned, err := repo.GetWorkflowMetadata(ctx, workflowID, userID)
+	if err != nil || owned.ID != workflowID {
+		t.Fatalf("GetWorkflowMetadata owner = (%+v, %v), want the workflow", owned, err)
+	}
+}
+
+// TestIntegrationGetWorkflowMetadataErrors proves missing workflows and
+// canceled contexts surface the same read errors as the payload read paths.
+func TestIntegrationGetWorkflowMetadataErrors(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	created, err := repo.CreateWorkflow(ctx, userID, "metadata-errors", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "metadata-errors-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+
+	_, missingErr := repo.GetWorkflowMetadata(ctx, "00000000-0000-0000-0000-000000000001", "")
+	if status.Code(missingErr) != codes.NotFound {
+		t.Fatalf("GetWorkflowMetadata missing code = %v, want NotFound (err: %v)", status.Code(missingErr), missingErr)
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := repo.GetWorkflowMetadata(cancelCtx, workflowID); status.Code(err) != codes.Canceled {
-		t.Fatalf("GetWorkflowMetadata canceled code = %v, want Canceled (err: %v)", status.Code(err), err)
+	_, canceledErr := repo.GetWorkflowMetadata(cancelCtx, created.ID, "")
+	if status.Code(canceledErr) != codes.Canceled {
+		t.Fatalf("GetWorkflowMetadata canceled code = %v, want Canceled (err: %v)", status.Code(canceledErr), canceledErr)
 	}
 }
 
@@ -423,6 +449,31 @@ func TestIntegrationListTrimsByCiphertextSize(t *testing.T) {
 	}
 	if len(seen) != 10 {
 		t.Fatalf("seen = %d workflows across pages, want 10", len(seen))
+	}
+}
+
+// TestIntegrationWorkflowPayloadRejectsMalformedSurrogates proves payloads
+// with unpaired Unicode surrogate escapes are rejected on create and update
+// instead of being silently rewritten with replacement characters.
+func TestIntegrationWorkflowPayloadRejectsMalformedSurrogates(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	malformed := `{"env":{"GREETING":"a\ud800b"},"image":"alpine:3.24.2"}`
+
+	if _, err := repo.CreateWorkflow(ctx, userID, "surrogate-payload", malformed, "CONTAINER", 60, 3, true, "payload-surrogate-"+t.Name()); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("CreateWorkflow malformed surrogate code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
+	}
+
+	created, err := repo.CreateWorkflow(ctx, userID, "small-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-surrogate-small-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow small: %v", err)
+	}
+	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", malformed, 60, 3, "payload-surrogate-update-"+t.Name())
+	if status.Code(updateErr) != codes.InvalidArgument {
+		t.Fatalf("UpdateWorkflow malformed surrogate code = %v, want InvalidArgument (err: %v)", status.Code(updateErr), updateErr)
 	}
 }
 

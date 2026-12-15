@@ -97,7 +97,7 @@ func (r *Repository) handleJobFailed(ctx context.Context, workflowEvent *workflo
 func (r *Repository) loadWorkflowForTerminalJobEvent(
 	ctx context.Context,
 	workflowEvent *workflowsmodel.WorkflowEvent,
-) (context.Context, *workflowspb.GetWorkflowByIDResponse, error) {
+) (context.Context, *workflowspb.GetWorkflowMetadataResponse, error) {
 	if workflowEvent.JobID == "" {
 		return nil, nil, status.Error(codes.InvalidArgument, "missing job ID for terminal job event")
 	}
@@ -107,7 +107,7 @@ func (r *Repository) loadWorkflowForTerminalJobEvent(
 		return nil, nil, err
 	}
 
-	workflow, err := r.svc.Workflows.GetWorkflowByID(authCtx, &workflowspb.GetWorkflowByIDRequest{
+	workflow, err := r.svc.Workflows.GetWorkflowMetadata(authCtx, &workflowspb.GetWorkflowMetadataRequest{
 		Id: workflowEvent.ID,
 	})
 	if err != nil {

@@ -136,13 +136,16 @@ func (r *GetWorkflowByIDResponse) ToProto() *workflowspb.GetWorkflowByIDResponse
 // It deliberately excludes the payload so lifecycle operations such as
 // termination never depend on payload decryption succeeding.
 type GetWorkflowMetadataResponse struct {
-	ID           string       `db:"id"`
-	UserID       string       `db:"user_id"`
-	Name         string       `db:"name"`
-	Kind         string       `db:"kind"`
-	TerminatedAt sql.NullTime `db:"terminated_at,omitempty"`
-	LogRetention bool         `db:"log_retention"`
-	Generation   int64        `db:"generation"`
+	ID                               string       `db:"id"`
+	UserID                           string       `db:"user_id"`
+	Name                             string       `db:"name"`
+	Kind                             string       `db:"kind"`
+	TerminatedAt                     sql.NullTime `db:"terminated_at,omitempty"`
+	LogRetention                     bool         `db:"log_retention"`
+	Generation                       int64        `db:"generation"`
+	WorkflowBuildStatus              string       `db:"build_status"`
+	Interval                         int32        `db:"interval"`
+	MaxConsecutiveJobFailuresAllowed int32        `db:"max_consecutive_job_failures_allowed"`
 }
 
 // ToProto converts the GetWorkflowMetadataResponse to its protobuf representation.
@@ -153,13 +156,16 @@ func (r *GetWorkflowMetadataResponse) ToProto() *workflowspb.GetWorkflowMetadata
 	}
 
 	return &workflowspb.GetWorkflowMetadataResponse{
-		Id:           r.ID,
-		UserId:       r.UserID,
-		Name:         r.Name,
-		Kind:         r.Kind,
-		TerminatedAt: terminatedAt,
-		LogRetention: r.LogRetention,
-		Generation:   r.Generation,
+		Id:                               r.ID,
+		UserId:                           r.UserID,
+		Name:                             r.Name,
+		Kind:                             r.Kind,
+		TerminatedAt:                     terminatedAt,
+		LogRetention:                     r.LogRetention,
+		Generation:                       r.Generation,
+		BuildStatus:                      r.WorkflowBuildStatus,
+		Interval:                         r.Interval,
+		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
 	}
 }
 

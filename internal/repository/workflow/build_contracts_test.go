@@ -59,6 +59,32 @@ func (c buildContractClient) GetWorkflowByID(
 	return c.get(ctx, req)
 }
 
+func (c buildContractClient) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	workflow, err := c.get(ctx, &workflowspb.GetWorkflowByIDRequest{Id: req.GetId()})
+	if err != nil {
+		return nil, err
+	}
+	return &workflowspb.GetWorkflowMetadataResponse{
+		Id:                               workflow.GetId(),
+		UserId:                           workflow.GetUserId(),
+		Name:                             workflow.GetName(),
+		Kind:                             workflow.GetKind(),
+		TerminatedAt:                     workflow.GetTerminatedAt(),
+		LogRetention:                     workflow.GetLogRetention(),
+		Generation:                       workflow.GetGeneration(),
+		BuildStatus:                      workflow.GetBuildStatus(),
+		Interval:                         workflow.GetInterval(),
+		MaxConsecutiveJobFailuresAllowed: workflow.GetMaxConsecutiveJobFailuresAllowed(),
+	}, nil
+}
+
 func (c buildContractClient) UpdateWorkflowBuildStatus(
 	ctx context.Context, req *workflowspb.UpdateWorkflowBuildStatusRequest, _ ...grpc.CallOption,
 ) (*workflowspb.UpdateWorkflowBuildStatusResponse, error) {

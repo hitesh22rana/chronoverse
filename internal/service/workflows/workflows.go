@@ -34,7 +34,7 @@ type Repository interface {
 	UpdateWorkflowBuildStatus(ctx context.Context, workflowID, userID, buildStatus string, generation int64, resolvedImageRef, resolvedImageDigest string) error
 	GetWorkflow(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowByIDResponse, error)
-	GetWorkflowMetadata(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowMetadataResponse, error)
+	GetWorkflowMetadata(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowMetadataResponse, error)
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) error
 	TerminateWorkflow(ctx context.Context, workflowID, userID string) error
@@ -352,7 +352,7 @@ func (s *Service) GetWorkflowMetadata(
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	return s.repo.GetWorkflowMetadata(ctx, req.GetId())
+	return s.repo.GetWorkflowMetadata(ctx, req.GetId(), req.GetUserId())
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest holds the request parameters for incrementing the job consecutive failures count.

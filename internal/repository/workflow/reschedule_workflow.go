@@ -26,7 +26,7 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 		return err
 	}
 
-	workflow, err := r.svc.Workflows.GetWorkflowByID(ctx, &workflowspb.GetWorkflowByIDRequest{Id: workflowID})
+	workflow, err := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{Id: workflowID})
 	if err != nil {
 		return err
 	}

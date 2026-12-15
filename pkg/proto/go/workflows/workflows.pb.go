@@ -26,7 +26,7 @@ type CreateWorkflowRequest struct {
 	state                            protoimpl.MessageState `protogen:"open.v1"`
 	UserId                           string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                      // ID of the user
 	Name                             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`                                                                                                        // Name of the workflow
-	Payload                          string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload
+	Payload                          string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload (canonical size limit 256 KiB)
 	Kind                             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                        // Kind of workflow
 	Interval                         int32                  `protobuf:"varint,5,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
 	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,6,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
@@ -173,7 +173,7 @@ type UpdateWorkflowRequest struct {
 	Id                               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                                                            // ID of the workflow
 	UserId                           string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                      // ID of the user
 	Name                             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                                                                                        // Name of the workflow
-	Payload                          string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload
+	Payload                          string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload (canonical size limit 256 KiB)
 	Interval                         int32                  `protobuf:"varint,5,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
 	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,6,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
 	IdempotencyKey                   string                 `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe update
@@ -677,7 +677,8 @@ func (x *GetWorkflowByIDRequest) GetId() string {
 // GetWorkflowMetadataRequest contains the details needed to get workflow lifecycle metadata by workflow_id.
 type GetWorkflowMetadataRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"` // ID of the workflow
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                       // ID of the workflow
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // Optional owner ID; when set, the workflow must belong to this user
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -719,20 +720,30 @@ func (x *GetWorkflowMetadataRequest) GetId() string {
 	return ""
 }
 
+func (x *GetWorkflowMetadataRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
 // GetWorkflowMetadataResponse contains workflow lifecycle metadata without the payload.
 // Lifecycle operations such as termination use it so they never depend on
 // payload decryption succeeding.
 type GetWorkflowMetadataResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                          // ID of the workflow
-	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                    // ID of the user
-	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                      // Name of the workflow
-	Kind          string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                      // Kind of workflow
-	TerminatedAt  string                 `protobuf:"bytes,5,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`  // Time the workflow was terminated
-	LogRetention  bool                   `protobuf:"varint,6,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"` // Indicates log retention status
-	Generation    int64                  `protobuf:"varint,7,opt,name=generation,proto3" json:"generation,omitempty"`                         // Workflow generation
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                            protoimpl.MessageState `protogen:"open.v1"`
+	Id                               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                                                             // ID of the workflow
+	UserId                           string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                       // ID of the user
+	Name                             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                                                                                         // Name of the workflow
+	Kind                             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                         // Kind of workflow
+	TerminatedAt                     string                 `protobuf:"bytes,5,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`                                                                     // Time the workflow was terminated
+	LogRetention                     bool                   `protobuf:"varint,6,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                    // Indicates log retention status
+	Generation                       int64                  `protobuf:"varint,7,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                            // Workflow generation
+	BuildStatus                      string                 `protobuf:"bytes,8,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`                                                                        // Build Status of the workflow
+	Interval                         int32                  `protobuf:"varint,9,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                                // Interval measured in minutes
+	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,10,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	unknownFields                    protoimpl.UnknownFields
+	sizeCache                        protoimpl.SizeCache
 }
 
 func (x *GetWorkflowMetadataResponse) Reset() {
@@ -810,6 +821,27 @@ func (x *GetWorkflowMetadataResponse) GetLogRetention() bool {
 func (x *GetWorkflowMetadataResponse) GetGeneration() int64 {
 	if x != nil {
 		return x.Generation
+	}
+	return 0
+}
+
+func (x *GetWorkflowMetadataResponse) GetBuildStatus() string {
+	if x != nil {
+		return x.BuildStatus
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetInterval() int32 {
+	if x != nil {
+		return x.Interval
+	}
+	return 0
+}
+
+func (x *GetWorkflowMetadataResponse) GetMaxConsecutiveJobFailuresAllowed() int32 {
+	if x != nil {
+		return x.MaxConsecutiveJobFailuresAllowed
 	}
 	return 0
 }
@@ -1771,9 +1803,10 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x12resolved_image_ref\x18\x0e \x01(\tR\x10resolvedImageRef\x122\n" +
 	"\x15resolved_image_digest\x18\x0f \x01(\tR\x13resolvedImageDigest\"(\n" +
 	"\x16GetWorkflowByIDRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\",\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"E\n" +
 	"\x1aGetWorkflowMetadataRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xd8\x01\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xe7\x02\n" +
 	"\x1bGetWorkflowMetadataResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
@@ -1783,7 +1816,11 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\rlog_retention\x18\x06 \x01(\bR\flogRetention\x12\x1e\n" +
 	"\n" +
 	"generation\x18\a \x01(\x03R\n" +
-	"generation\"\xe2\x04\n" +
+	"generation\x12!\n" +
+	"\fbuild_status\x18\b \x01(\tR\vbuildStatus\x12\x1a\n" +
+	"\binterval\x18\t \x01(\x05R\binterval\x12N\n" +
+	"$max_consecutive_job_failures_allowed\x18\n" +
+	" \x01(\x05R maxConsecutiveJobFailuresAllowed\"\xe2\x04\n" +
 	"\x17GetWorkflowByIDResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +

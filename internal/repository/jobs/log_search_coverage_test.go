@@ -36,6 +36,26 @@ func (f *logSearchWorkflowClient) GetWorkflow(
 	return f.response, f.err
 }
 
+func (f *logSearchWorkflowClient) GetWorkflowMetadata(
+	_ context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	res := &workflowspb.GetWorkflowMetadataResponse{UserId: req.GetUserId()}
+	if f.response != nil {
+		res.Id = f.response.GetId()
+		res.LogRetention = f.response.GetLogRetention()
+	}
+	return res, nil
+}
+
 func TestSearchJobLogsGuards(t *testing.T) {
 	const validID = "550e8400-e29b-41d4-a716-446655440000"
 	cases := []struct {

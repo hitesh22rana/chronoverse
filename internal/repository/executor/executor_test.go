@@ -156,6 +156,13 @@ func TestClassifyExecutionFailure(t *testing.T) {
 			reason:    terminalreason.SystemError.String(),
 		},
 		{
+			name:      "undecryptable workflow payload is retryable system failure",
+			err:       status.Error(codes.DataLoss, "failed to decrypt data at rest: failed to authenticate ciphertext"),
+			retryable: true,
+			kind:      jobsmodel.FailureKindSystem.ToString(),
+			reason:    terminalreason.SystemError.String(),
+		},
+		{
 			name:      "workflow timeout is user failure",
 			err:       terminalreason.Wrap(terminalreason.TimeLimitExceeded, status.Error(codes.DeadlineExceeded, "container execution timed out: context deadline exceeded")),
 			retryable: false,

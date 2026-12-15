@@ -349,28 +349,9 @@ func (r *Repository) runClaimedWorkflow(
 		return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 	}
 
-	workflow, err := r.svc.Workflows.GetWorkflowByID(authCtx, &workflowspb.GetWorkflowByIDRequest{
-		Id: claim.GetWorkflowId(),
-	})
-	if err != nil {
-		return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
-	}
-
-	if workflow.GetTerminatedAt() != "" {
-		return r.cancelClaimedJob(ctx, claim)
-	}
-	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"), 0)
-	}
-
-	switch claim.GetTrigger() {
-	case jobsmodel.JobTriggerAutomatic.ToString():
-		if err = r.scheduleNextAutomaticJob(authCtx, claim, workflow, lastScheduledAt, workflowGeneration); err != nil {
-			return r.releaseClaimForSystemRetry(ctx, claim, err, 0)
-		}
-	case jobsmodel.JobTriggerManual.ToString():
-	default:
-		return r.failClaimedJob(ctx, claim, nil, status.Errorf(codes.FailedPrecondition, "unknown job trigger: %s", claim.GetTrigger()), "", 0)
+	workflow, proceed, err := r.prepareClaimedExecution(ctx, authCtx, claim, lastScheduledAt, workflowGeneration)
+	if err != nil || !proceed {
+		return err
 	}
 
 	var csvc ContainerSvc
@@ -390,10 +371,69 @@ func (r *Repository) runClaimedWorkflow(
 	return r.completeClaimedJob(ctx, claim, csvc, containerID, capturedLogs)
 }
 
+// prepareClaimedExecution applies lifecycle gates and automatic follow-up
+// scheduling on payload-free metadata, then fetches the full workflow for
+// execution and reapplies the same gates on that snapshot. It reports
+// proceed=false when the claim has already been settled by a gate.
+func (r *Repository) prepareClaimedExecution(
+	ctx, authCtx context.Context,
+	claim *jobspb.ClaimJobResponse,
+	lastScheduledAt time.Time,
+	workflowGeneration int64,
+) (*workflowspb.GetWorkflowByIDResponse, bool, error) {
+	// Lifecycle gates and automatic follow-up scheduling run on payload-free
+	// metadata first, so an undecryptable payload cannot stop the schedule;
+	// execution below still fails closed on the full fetch.
+	metadata, err := r.svc.Workflows.GetWorkflowMetadata(authCtx, &workflowspb.GetWorkflowMetadataRequest{
+		Id: claim.GetWorkflowId(),
+	})
+	if err != nil {
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, err, 0)
+	}
+
+	if metadata.GetTerminatedAt() != "" {
+		return nil, false, r.cancelClaimedJob(ctx, claim)
+	}
+	if metadata.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"), 0)
+	}
+
+	switch claim.GetTrigger() {
+	case jobsmodel.JobTriggerAutomatic.ToString():
+		if err = r.scheduleNextAutomaticJob(authCtx, claim, metadata, lastScheduledAt, workflowGeneration); err != nil {
+			return nil, false, r.releaseClaimForSystemRetry(ctx, claim, err, 0)
+		}
+	case jobsmodel.JobTriggerManual.ToString():
+	default:
+		return nil, false, r.failClaimedJob(ctx, claim, nil, status.Errorf(codes.FailedPrecondition, "unknown job trigger: %s", claim.GetTrigger()), "", 0)
+	}
+
+	workflow, err := r.svc.Workflows.GetWorkflowByID(authCtx, &workflowspb.GetWorkflowByIDRequest{
+		Id: claim.GetWorkflowId(),
+	})
+	if err != nil {
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, err, 0)
+	}
+
+	// Reapply lifecycle checks on the payload snapshot actually executed:
+	// termination, build readiness, or a generation change may have landed
+	// between the metadata read and this fetch.
+	if workflow.GetTerminatedAt() != "" {
+		return nil, false, r.cancelClaimedJob(ctx, claim)
+	}
+	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"), 0)
+	}
+	if workflow.GetGeneration() != metadata.GetGeneration() {
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow generation changed during claim"), 0)
+	}
+	return workflow, true, nil
+}
+
 func (r *Repository) scheduleNextAutomaticJob(
 	ctx context.Context,
 	claim *jobspb.ClaimJobResponse,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow *workflowspb.GetWorkflowMetadataResponse,
 	lastScheduledAt time.Time,
 	workflowGeneration int64,
 ) error {
@@ -754,7 +794,7 @@ func classifyExecutionFailure(err error) executionFailureDecision {
 	}
 
 	switch status.Code(err) { //nolint:exhaustive // Only retryable infrastructure codes need special handling here.
-	case codes.Aborted, codes.Canceled, codes.Internal, codes.ResourceExhausted, codes.Unavailable:
+	case codes.Aborted, codes.Canceled, codes.DataLoss, codes.Internal, codes.ResourceExhausted, codes.Unavailable:
 		return executionFailureDecision{Retryable: true, Kind: jobsmodel.FailureKindSystem.ToString(), ReasonCode: terminalreason.SystemError.String()}
 	case codes.DeadlineExceeded:
 		return executionFailureDecision{Retryable: true, Kind: jobsmodel.FailureKindSystem.ToString(), ReasonCode: terminalreason.SystemError.String()}

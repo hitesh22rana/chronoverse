@@ -8,7 +8,7 @@ option go_package = "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows;
 message CreateWorkflowRequest {
   string        user_id                              = 1; // ID of the user
   string        name                                 = 2; // Name of the workflow
-  string        payload                              = 3; // JSON string for payload
+  string        payload                              = 3; // JSON string for payload (canonical size limit 256 KiB)
   string        kind                                 = 4; // Kind of workflow
   int32         interval                             = 5; // Interval measured in minutes
   int32         max_consecutive_job_failures_allowed = 6; // Maximum number of consecutive job failures allowed
@@ -26,7 +26,7 @@ message UpdateWorkflowRequest {
   string id                                   = 1; // ID of the workflow
   string user_id                              = 2; // ID of the user
   string name                                 = 3; // Name of the workflow
-  string payload                              = 4; // JSON string for payload
+  string payload                              = 4; // JSON string for payload (canonical size limit 256 KiB)
   int32  interval                             = 5; // Interval measured in minutes
   int32  max_consecutive_job_failures_allowed = 6; // Maximum number of consecutive job failures allowed
   string idempotency_key                      = 7; // Idempotency key for retry-safe update
@@ -80,20 +80,24 @@ message GetWorkflowByIDRequest {
 
 // GetWorkflowMetadataRequest contains the details needed to get workflow lifecycle metadata by workflow_id.
 message GetWorkflowMetadataRequest {
-  string id = 1; // ID of the workflow
+  string id      = 1; // ID of the workflow
+  string user_id = 2; // Optional owner ID; when set, the workflow must belong to this user
 }
 
 // GetWorkflowMetadataResponse contains workflow lifecycle metadata without the payload.
 // Lifecycle operations such as termination use it so they never depend on
 // payload decryption succeeding.
 message GetWorkflowMetadataResponse {
-  string id            = 1; // ID of the workflow
-  string user_id       = 2; // ID of the user
-  string name          = 3; // Name of the workflow
-  string kind          = 4; // Kind of workflow
-  string terminated_at = 5; // Time the workflow was terminated
-  bool   log_retention = 6; // Indicates log retention status
-  int64  generation    = 7; // Workflow generation
+  string id                                 = 1; // ID of the workflow
+  string user_id                            = 2; // ID of the user
+  string name                               = 3; // Name of the workflow
+  string kind                               = 4; // Kind of workflow
+  string terminated_at                      = 5; // Time the workflow was terminated
+  bool   log_retention                      = 6; // Indicates log retention status
+  int64  generation                         = 7; // Workflow generation
+  string build_status                       = 8; // Build Status of the workflow
+  int32  interval                           = 9; // Interval measured in minutes
+  int32  max_consecutive_job_failures_allowed = 10; // Maximum number of consecutive job failures allowed
 }
 
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.

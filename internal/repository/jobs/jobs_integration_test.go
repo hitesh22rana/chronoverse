@@ -109,7 +109,7 @@ func (f *fakeWorkflowsService) GetWorkflowMetadata(
 	*workflowspb.GetWorkflowMetadataResponse,
 	error,
 ) {
-	return nil, status.Error(codes.Unimplemented, "not implemented")
+	return &workflowspb.GetWorkflowMetadataResponse{LogRetention: true}, nil
 }
 
 func (f *fakeWorkflowsService) IncrementWorkflowConsecutiveJobFailuresCount(
@@ -790,6 +790,18 @@ func (c *storedWorkflowLogsClient) GetWorkflow(
 	_ ...grpc.CallOption,
 ) (*workflowspb.GetWorkflowResponse, error) {
 	workflow, err := c.repo.GetWorkflow(ctx, req.GetId(), req.GetUserId())
+	if err != nil {
+		return nil, err
+	}
+	return workflow.ToProto(), nil
+}
+
+func (c *storedWorkflowLogsClient) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (*workflowspb.GetWorkflowMetadataResponse, error) {
+	workflow, err := c.repo.GetWorkflowMetadata(ctx, req.GetId(), req.GetUserId())
 	if err != nil {
 		return nil, err
 	}

@@ -3,9 +3,11 @@ package workflows
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,9 +46,10 @@ const (
 	// before decryption and conservative (Base64 inflates the plaintext).
 	maxListCiphertextBytes = 3 * 1024 * 1024
 
-	// listRowOverheadBytes is the per-workflow allowance for non-payload
-	// fields when budgeting a list page.
-	listRowOverheadBytes = 512
+	// listRowOverheadBytes is the per-workflow allowance for the remaining
+	// fixed-size fields when budgeting a list page. Variable-length fields
+	// are measured at their actual lengths in trimListPage.
+	listRowOverheadBytes = 256
 )
 
 // Config represents the repository constants configuration.
@@ -121,6 +124,37 @@ func mustCanonicalPayload(payload string) string {
 		panic(err)
 	}
 	return string(canonical)
+}
+
+// trimListPage limits fetched rows (page size plus one cursor probe) by
+// count and by summed stored sizes. Variable-length metadata fields are
+// measured at their actual lengths so multibyte names and image references
+// cannot push the response towards the gRPC receive limit uncounted; the
+// fixed allowance covers the remaining scalar fields and framing. The
+// cursor points at the first excluded row, so rows trimmed for size are
+// returned by the next page, not skipped. The first row is always kept:
+// single rows are already bounded by the per-payload size limit.
+func trimListPage(data []*workflowsmodel.WorkflowByUserIDResponse, limit int) (page []*workflowsmodel.WorkflowByUserIDResponse, cursor string) {
+	pageEnd := len(data)
+	if pageEnd > limit {
+		pageEnd = limit
+	}
+	storedBytes := 0
+	for i := 0; i < pageEnd; i++ {
+		rowBytes := len(data[i].Payload) + len(data[i].ID) + len(data[i].Name) + len(data[i].Kind) +
+			len(data[i].WorkflowBuildStatus) + len(data[i].ResolvedImageRef.String) +
+			len(data[i].ResolvedImageDigest.String) + listRowOverheadBytes
+		if i > 0 && storedBytes+rowBytes > maxListCiphertextBytes {
+			pageEnd = i
+			break
+		}
+		storedBytes += rowBytes
+	}
+	if pageEnd < len(data) {
+		next := data[pageEnd]
+		cursor = fmt.Sprintf("%s%c%s", next.ID, delimiter, next.CreatedAt.Format(time.RFC3339Nano))
+	}
+	return data[:pageEnd], cursor
 }
 
 // decryptWorkflowPayloads decrypts every stored payload in place.
@@ -299,9 +333,26 @@ func (r *Repository) replayCreatedWorkflow(
 		return nil, status.Errorf(codes.Internal, "failed to decode workflow replay: %v", err)
 	}
 
-	payload, err := r.decryptPayload(res.Payload, res.ID)
+	// The ledger ResourceID is authoritative: a snapshot naming any other
+	// workflow is damaged, whatever its payload contains.
+	if res.ID != reservation.ResourceID {
+		return nil, status.Errorf(codes.Internal, "workflow replay identity mismatch: snapshot %s, ledger %s", res.ID, reservation.ResourceID)
+	}
+
+	payload, err := r.decryptPayload(res.Payload, reservation.ResourceID)
 	if err != nil {
-		return nil, err
+		if status.Code(err) != codes.DataLoss || !strings.HasPrefix(res.Payload, "v1:") {
+			return nil, err
+		}
+		if _, decErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(res.Payload, "v1:")); decErr != nil {
+			return nil, err
+		}
+		// Wrong-key recovery only: well-formed ciphertext sealed under
+		// another key still identifies the accepted creation by its
+		// recorded ID. Plaintext or malformed snapshots fail closed above.
+		// Payload reads on their own paths remain fail-closed.
+		res.Payload = ""
+		return res, nil
 	}
 	res.Payload = payload
 
@@ -708,7 +759,7 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 // GetWorkflowMetadata returns lifecycle metadata for a workflow without
 // reading or decrypting its payload, so termination and cleanup can proceed
 // even when the stored payload is corrupt or the encryption key is wrong.
-func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID string) (res *workflowsmodel.GetWorkflowMetadataResponse, err error) {
+func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID, userID string) (res *workflowsmodel.GetWorkflowMetadataResponse, err error) {
 	ctx, span := r.tp.Start(ctx, "Repository.GetWorkflowMetadata")
 	defer func() {
 		if err != nil {
@@ -726,16 +777,28 @@ func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID string)
 			kind,
 			terminated_at,
 			log_retention,
-			generation
+			generation,
+			build_status,
+			interval,
+			max_consecutive_job_failures_allowed
 		FROM
 			%s
 		WHERE
 			id = $1
+	`, postgres.TableWorkflows)
+	args := []any{workflowID}
+	if userID != "" {
+		query += fmt.Sprintf(`
+			AND user_id = $%d
+		`, len(args)+1)
+		args = append(args, userID)
+	}
+	query += `
 		LIMIT
 			1;
-	`, postgres.TableWorkflows)
+	`
 
-	rows, err := r.pg.Query(ctx, query, workflowID)
+	rows, err := r.pg.Query(ctx, query, args...)
 	if err == nil {
 		res, err = pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[workflowsmodel.GetWorkflowMetadataResponse])
 	}
@@ -1364,29 +1427,7 @@ func (r *Repository) ListWorkflows(
 		return nil, err
 	}
 
-	// Trim to the configured page size first, then shrink further while the
-	// summed stored lengths would push the response towards the gRPC
-	// receive limit. The cursor always points at the first excluded row, so
-	// rows trimmed for size are returned by the next page, not skipped.
-	pageEnd := len(data)
-	if pageEnd > r.cfg.FetchLimit {
-		pageEnd = r.cfg.FetchLimit
-	}
-	ciphertextBytes := 0
-	for i := 0; i < pageEnd; i++ {
-		rowBytes := len(data[i].Payload) + listRowOverheadBytes
-		if i > 0 && ciphertextBytes+rowBytes > maxListCiphertextBytes {
-			pageEnd = i
-			break
-		}
-		ciphertextBytes += rowBytes
-	}
-	cursor = ""
-	if pageEnd < len(data) {
-		next := data[pageEnd]
-		cursor = fmt.Sprintf("%s%c%s", next.ID, delimiter, next.CreatedAt.Format(time.RFC3339Nano))
-	}
-	data = data[:pageEnd]
+	data, cursor = trimListPage(data, r.cfg.FetchLimit)
 
 	// Decrypt only the returned page: the extra fetched row exists solely to
 	// compute the cursor, so its corruption must not fail this page.
@@ -1414,6 +1455,10 @@ func mapWorkflowWriteError(err error, message string) error {
 		return status.Error(codes.DeadlineExceeded, err.Error())
 	case errors.Is(err, context.Canceled):
 		return status.Error(codes.Canceled, err.Error())
+	case status.Code(err) == codes.DataLoss:
+		// Persistent decrypt failures (corrupt ciphertext or wrong key) keep
+		// their code so callers can distinguish them from transient failures.
+		return err
 	default:
 		return status.Errorf(codes.Internal, "%s: %v", message, err)
 	}

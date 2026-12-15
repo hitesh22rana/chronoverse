@@ -345,7 +345,7 @@ and ceilings. These are lag targets, not time-window or arrival-rate metrics.
   workflow payloads at rest. It is known only to workflows-service; use a
   distinct persistent random value. Losing it makes stored payloads
   undecryptable.
-- `WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT`
+- `WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT` (must be between 1 and 100)
 
 Shared command-ledger cleanup is owned by the outbox relay and is independent
 from published-outbox cleanup; logically expired keys can be replaced even if

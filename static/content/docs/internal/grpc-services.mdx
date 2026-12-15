@@ -8,7 +8,7 @@ Registration, login, user lookup, and preference updates.
 
 ## Workflows service
 
-Workflow CRUD, build status, list filters, failure counters, termination, deletion, and internal lookup by ID.
+Workflow CRUD, build status, list filters, failure counters, termination, deletion, and internal lookup by ID. Workflow payloads are limited to 256 KiB canonical size. `GetWorkflowMetadata` returns lifecycle metadata without the payload for internal termination, rescheduling, terminal-event, and retained-log ownership checks.
 
 ## Jobs service
 

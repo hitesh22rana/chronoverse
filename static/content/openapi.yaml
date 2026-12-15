@@ -222,6 +222,7 @@ paths:
         content: {application/json: {schema: {$ref: '#/components/schemas/WorkflowUpdateInput'}}}
       responses:
         '204': {description: Workflow updated}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -548,7 +549,7 @@ components:
       required: [name, payload, kind, interval, max_consecutive_job_failures_allowed]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
-        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string}
+        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         kind: {type: string, enum: [HEARTBEAT, CONTAINER]}
         interval: {type: integer, minimum: 1, maximum: 10080, description: Schedule interval in minutes}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
@@ -558,7 +559,7 @@ components:
       required: [name, payload, interval, max_consecutive_job_failures_allowed]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
-        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string}
+        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         interval: {type: integer, minimum: 1, maximum: 10080, description: Schedule interval in minutes}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
     BuildStatus: {type: string, enum: [QUEUED, STARTED, COMPLETED, FAILED, CANCELED]}

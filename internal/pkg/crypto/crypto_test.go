@@ -186,4 +186,12 @@ func TestZeroValueRejectsEncryptionAndDecryption(t *testing.T) {
 	if decrypted != "" || status.Code(err) != codes.Internal {
 		t.Fatalf("Decrypt() = %q, %v; want empty output and Internal", decrypted, err)
 	}
+	encrypted, err = c.EncryptAtRest("private data", "workflow-1")
+	if encrypted != "" || status.Code(err) != codes.Internal {
+		t.Fatalf("EncryptAtRest() = %q, %v; want empty output and Internal", encrypted, err)
+	}
+	decrypted, err = c.DecryptAtRest("v1:AAAA", "workflow-1")
+	if decrypted != "" || status.Code(err) != codes.Internal {
+		t.Fatalf("DecryptAtRest() = %q, %v; want empty output and Internal", decrypted, err)
+	}
 }

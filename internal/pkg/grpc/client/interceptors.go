@@ -73,8 +73,10 @@ func isCircuitBreakerError(err error) bool {
 			codes.Aborted,
 			codes.Unimplemented,
 			codes.Internal,
-			codes.Unavailable,
-			codes.DataLoss:
+			codes.Unavailable:
+			// DataLoss is deliberately absent: it reports one record's
+			// undecryptable payload, which says nothing about upstream
+			// health and must not open the shared circuit.
 			return true
 		default:
 			return false

@@ -158,8 +158,8 @@ func TestEncryptDecryptAtRest(t *testing.T) {
 	}
 
 	// Ciphertext transplanted to another owner must not authenticate.
-	if _, err := c.DecryptAtRest(encrypted, "workflow-2"); status.Code(err) != codes.Internal {
-		t.Fatalf("DecryptAtRest() with wrong aad code = %v, want Internal", status.Code(err))
+	if _, err := c.DecryptAtRest(encrypted, "workflow-2"); status.Code(err) != codes.DataLoss {
+		t.Fatalf("DecryptAtRest() with wrong aad code = %v, want DataLoss", status.Code(err))
 	}
 }
 
@@ -170,8 +170,8 @@ func TestDecryptAtRestRejectsPlaintextAndUnknownVersions(t *testing.T) {
 	}
 
 	for _, data := range []string{`{"env":{}}`, "v2:AAAA", "", "v1:not-base64!"} {
-		if _, err := c.DecryptAtRest(data, "workflow-1"); status.Code(err) != codes.Internal {
-			t.Fatalf("DecryptAtRest(%q) code = %v, want Internal", data, status.Code(err))
+		if _, err := c.DecryptAtRest(data, "workflow-1"); status.Code(err) != codes.DataLoss {
+			t.Fatalf("DecryptAtRest(%q) code = %v, want DataLoss", data, status.Code(err))
 		}
 	}
 }

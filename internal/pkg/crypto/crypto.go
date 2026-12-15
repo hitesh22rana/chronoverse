@@ -105,16 +105,21 @@ func (c *Crypto) EncryptAtRest(data, aad string) (string, error) {
 }
 
 // DecryptAtRest decrypts EncryptAtRest output. Missing or unsupported
-// versions and authentication failures are Internal: stored ciphertext is
-// server-side data, and plaintext is never accepted as a fallback.
+// versions and authentication failures are DataLoss: the stored data is
+// corrupt or was sealed under a different key, and retrying will not fix it,
+// so callers can distinguish it from transient infrastructure failures.
+// Plaintext is never accepted as a fallback.
 func (c *Crypto) DecryptAtRest(data, aad string) (string, error) {
 	if !strings.HasPrefix(data, atRestVersionPrefix) {
-		return "", status.Error(codes.Internal, "data is not in a supported at-rest format")
+		return "", status.Error(codes.DataLoss, "data is not in a supported at-rest format")
 	}
 
 	plainText, err := c.open(strings.TrimPrefix(data, atRestVersionPrefix), []byte(aad))
 	if err != nil {
-		return "", status.Errorf(codes.Internal, "failed to decrypt data at rest: %v", err)
+		if status.Code(err) == codes.InvalidArgument {
+			return "", status.Errorf(codes.DataLoss, "failed to decrypt data at rest: %v", err)
+		}
+		return "", err
 	}
 
 	return plainText, nil

@@ -38,6 +38,11 @@ trap 'exit 129' 1
 trap 'exit 130' 2
 trap 'exit 143' 15
 
+# Probe through the JSON service config, not --environment: the latter
+# dumps the whole resolved environment, so a key-shaped line inside an
+# unrelated multiline dotenv value would masquerade as a real assignment.
+# The JSON form contains only the probe service's own environment, with
+# values encoded on single lines.
 compose_environment=$(
   unset CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET WORKFLOW_PAYLOAD_ENCRYPTION_SECRET
   printf '%s\n' \
@@ -48,7 +53,7 @@ compose_environment=$(
     '      CRYPTO_SECRET: ${CRYPTO_SECRET-}' \
     '      SERVER_CSRF_HMAC_SECRET: ${SERVER_CSRF_HMAC_SECRET-}' \
     '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-}' \
-    | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment
+    | env -i "$docker_path" compose --env-file "$env_file" -f - config --format json
 )
 
 # Generating the payload key is safe only when its assignment is absent or
@@ -56,9 +61,9 @@ compose_environment=$(
 # from interpolation against the operator shell (including empty defaults
 # and indirect references), and appending a generated key would silently
 # orphan every stored workflow. Refuse before modifying the file further.
-if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=.'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": "[^"]'; then
   # Classify assignment presence with Compose itself: a sentinel-default
-  # probe lists the key with an empty value whenever the parsed environment
+  # probe reports the key with an empty value whenever the parsed environment
   # contains it, even when that value came from unresolved interpolation,
   # and omits it entirely when no assignment exists in any accepted syntax.
   # Physical lines are then used only to confirm literal emptiness:
@@ -73,10 +78,17 @@ if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTIO
     '    image: scratch' \
     '    environment:' \
     '      WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: ${WORKFLOW_PAYLOAD_ENCRYPTION_SECRET-sentinel}' \
-    | env -i "$docker_path" compose --env-file "$env_file" -f - config --environment 2>/dev/null) && payload_probe_ok=1 || true
-  if printf '%s\n' "$payload_probe" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=$'; then
+    | env -i "$docker_path" compose --env-file "$env_file" -f - config --format json 2>/dev/null) && payload_probe_ok=1 || true
+  # A nonzero probe exit is tolerated only with complete output (closing
+  # brace present): some Compose versions exit nonzero after printing the
+  # resolved config, but a truncated document must never classify as absent.
+  payload_probe_complete=0
+  if printf '%s\n' "$payload_probe" | grep -q '^}$'; then
+    payload_probe_complete=1
+  fi
+  if printf '%s\n' "$payload_probe" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": ""'; then
     payload_assigned=1
-  elif [ "$payload_probe_ok" != "1" ] && ! printf '%s\n' "$payload_probe" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET='; then
+  elif [ "$payload_probe_ok" != "1" ] && { [ "$payload_probe_complete" != "1" ] || ! printf '%s\n' "$payload_probe" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET":'; }; then
     echo "failed to probe WORKFLOW_PAYLOAD_ENCRYPTION_SECRET assignment; refusing to continue" >&2
     exit 1
   fi
@@ -107,17 +119,17 @@ if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTIO
   fi
 fi
 
-if ! printf '%s\n' "$compose_environment" | grep -q '^CRYPTO_SECRET=.'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"CRYPTO_SECRET": "[^"]'; then
   crypto_secret=$(openssl rand -hex 16)
   [ -n "$crypto_secret" ] || { echo "OpenSSL did not generate CRYPTO_SECRET" >&2; exit 1; }
   printf '\nCRYPTO_SECRET=%s\n' "$crypto_secret" >> "$env_file"
 fi
-if ! printf '%s\n' "$compose_environment" | grep -q '^SERVER_CSRF_HMAC_SECRET=.'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"SERVER_CSRF_HMAC_SECRET": "[^"]'; then
   csrf_secret=$(openssl rand -hex 32)
   [ -n "$csrf_secret" ] || { echo "OpenSSL did not generate SERVER_CSRF_HMAC_SECRET" >&2; exit 1; }
   printf '\nSERVER_CSRF_HMAC_SECRET=%s\n' "$csrf_secret" >> "$env_file"
 fi
-if ! printf '%s\n' "$compose_environment" | grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=.'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": "[^"]'; then
   payload_secret=$(openssl rand -hex 16)
   [ -n "$payload_secret" ] || { echo "OpenSSL did not generate WORKFLOW_PAYLOAD_ENCRYPTION_SECRET" >&2; exit 1; }
   printf '\nWORKFLOW_PAYLOAD_ENCRYPTION_SECRET=%s\n' "$payload_secret" >> "$env_file"

@@ -274,6 +274,19 @@ validate_env_init() {
   grep -q "^TEMPLATE='settings$" "$env_file"
   [ "$(grep -cE '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[0-9a-f]{32}$' "$env_file")" -eq 1 ]
 
+  # A non-empty key-shaped line inside a multiline quoted value is still
+  # not an assignment: generation must proceed (the JSON probe only sees
+  # the probe service's own environment).
+  {
+    printf '%s\n' "TEMPLATE='settings"
+    printf '%s\n' 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=example'
+    printf '%s\n' "end'"
+  } > "$env_file"
+  "$root_dir/scripts/compose/init-env.sh" "$env_file"
+  grep -q "^TEMPLATE='settings$" "$env_file"
+  grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=example$' "$env_file"
+  [ "$(grep -cE '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=[0-9a-f]{32}$' "$env_file")" -eq 1 ]
+
   # A literally empty assignment is safe to generate over.
   printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=\n' > "$env_file"
   "$root_dir/scripts/compose/init-env.sh" "$env_file"
@@ -310,6 +323,34 @@ validate_env_init() {
     echo "interrupted initializer generated a payload key after releasing its lock" >&2
     exit 1
   fi
+
+  # A failing sentinel probe must refuse, never look like an absent key:
+  # the stub delegates the first probe to real Compose and fails the second
+  # with no output, so classification has nothing usable to read.
+  real_docker=$(command -v docker)
+  mkdir "$tmp_dir/probebin"
+  printf '#!/bin/sh\ncount_file="%s/probe-count"\nn=$(cat "$count_file" 2>/dev/null || echo 0)\nn=$((n + 1))\necho "$n" > "$count_file"\nif [ "$n" -ge 2 ]; then exit 3; fi\nexec %s "$@"\n' "$tmp_dir" "$real_docker" > "$tmp_dir/probebin/docker"
+  chmod +x "$tmp_dir/probebin/docker"
+  printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL}\n' > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if PATH="$tmp_dir/probebin:$PATH" "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer replaced a payload key after a failed assignment probe" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
+
+  # A truncated probe document (key present, no closing brace, nonzero
+  # exit) must also refuse: partial output never classifies as absent.
+  mkdir "$tmp_dir/partialbin"
+  printf '#!/bin/sh\ncount_file="%s/partial-count"\nn=$(cat "$count_file" 2>/dev/null || echo 0)\nn=$((n + 1))\necho "$n" > "$count_file"\nif [ "$n" -ge 2 ]; then echo %s; exit 3; fi\nexec %s "$@"\n' "$tmp_dir" "'{\"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET\":\"sentinel\"'" "$real_docker" > "$tmp_dir/partialbin/docker"
+  chmod +x "$tmp_dir/partialbin/docker"
+  printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL}\n' > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if PATH="$tmp_dir/partialbin:$PATH" "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer replaced a payload key after a truncated assignment probe" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
 
   # A non-empty default resolves in the isolated probe and is preserved.
   printf 'WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL:-0123456789abcdef0123456789abcdef}\n' > "$env_file"
@@ -774,5 +815,8 @@ validate_rotate_helper() {
 validate_rotate_helper
 
 sh -n "$root_dir/scripts/compose/up.sh"
+sh -n "$root_dir/scripts/compose/init-env.sh"
+# setup.sh is a bash script (arrays, BASH_SOURCE); sh -n would reject it on dash hosts.
+bash -n "$root_dir/scripts/k8s/setup.sh"
 
 echo "Compose configurations, development secrets, and Docker proxy credential mounts are valid"

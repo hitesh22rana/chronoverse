@@ -922,9 +922,9 @@ func TestIntegrationClaimedRunCannotCancelJobAfterLeaseIsStolen(t *testing.T) {
 
 // TestIntegrationClaimedRunAutomaticFollowUpRespectsWorkflowGeneration proves the
 // follow-up schedule is committed for the workflow owner at the generation the job
-// was dispatched for, and that a generation the user has since superseded produces
-// no new job row at all. Scheduling a stale generation would resurrect a schedule
-// the user already replaced.
+// was dispatched for, and that a superseded generation cancels the dispatched
+// run without executing or producing a new job row: the revival successor
+// already carries the schedule forward.
 func TestIntegrationClaimedRunAutomaticFollowUpRespectsWorkflowGeneration(t *testing.T) {
 	ctx := t.Context()
 	pg := testkit.Postgres(t)
@@ -957,11 +957,17 @@ func TestIntegrationClaimedRunAutomaticFollowUpRespectsWorkflowGeneration(t *tes
 			}
 
 			state := readDurableJobState(ctx, t, pg, fixture.JobID)
-			if state.Status != jobsmodel.JobStatusCompleted.ToString() {
-				t.Fatalf("job status = %q, want %q: the dispatched run still has to finish", state.Status, jobsmodel.JobStatusCompleted.ToString())
+			wantStatus := jobsmodel.JobStatusCompleted.ToString()
+			wantExecutions := int32(1)
+			if tt.superseded {
+				wantStatus = jobsmodel.JobStatusCanceled.ToString()
+				wantExecutions = 0
 			}
-			if got := heartbeat.calls.Load(); got != 1 {
-				t.Fatalf("heartbeat executions = %d, want 1", got)
+			if state.Status != wantStatus {
+				t.Fatalf("job status = %q, want %q", state.Status, wantStatus)
+			}
+			if got := heartbeat.calls.Load(); got != wantExecutions {
+				t.Fatalf("heartbeat executions = %d, want %d", got, wantExecutions)
 			}
 			if got := countWorkflowJobs(ctx, t, pg, fixture.WorkflowID); got != tt.wantFollowUps {
 				t.Fatalf("workflow job rows = %d, want %d", got, tt.wantFollowUps)

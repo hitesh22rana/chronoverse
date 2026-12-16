@@ -777,7 +777,10 @@ func claimedJob(attempts int32) *jobspb.ClaimJobResponse {
 	}
 }
 
-// heartbeatWorkflow is a ready HEARTBEAT workflow snapshot.
+// heartbeatWorkflow is a ready HEARTBEAT workflow snapshot. Generation 1
+// matches the dispatch stamp most claimed-run fixtures pass, mirroring the
+// production invariant that a claim stamp never exceeds the workflow
+// generation it was dispatched under.
 func heartbeatWorkflow() *workflowspb.GetWorkflowByIDResponse {
 	return &workflowspb.GetWorkflowByIDResponse{
 		Id:           claimedWorkflowID,
@@ -785,6 +788,7 @@ func heartbeatWorkflow() *workflowspb.GetWorkflowByIDResponse {
 		Kind:         workflowsmodel.KindHeartbeat.ToString(),
 		BuildStatus:  workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
 		Interval:     5,
+		Generation:   1,
 		Payload:      claimedHeartbeatPayload,
 		LogRetention: false,
 	}
@@ -798,6 +802,7 @@ func containerWorkflow() *workflowspb.GetWorkflowByIDResponse {
 		Kind:                workflowsmodel.KindContainer.ToString(),
 		BuildStatus:         workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
 		Interval:            5,
+		Generation:          1,
 		Payload:             claimedContainerPayload,
 		LogRetention:        false,
 		ResolvedImageDigest: "alpine@sha256:abc",
@@ -1110,6 +1115,7 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			Name:                             "workflow",
 			Kind:                             workflowsmodel.KindContainer.ToString(),
 			BuildStatus:                      workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+			Generation:                       4,
 			Interval:                         5,
 			MaxConsecutiveJobFailuresAllowed: 3,
 		}
@@ -1182,6 +1188,135 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 	}
 }
 
+// TestRunClaimedWorkflowSnapshotGatesFailAsSystemAtRetryLimit proves the
+// full-fetch lifecycle gates classify as system failures when the retry
+// budget is spent, like the metadata gate: no workload ran, so a terminal
+// USER / EXECUTION_FAILED would misattribute a lifecycle race to user code.
+func TestRunClaimedWorkflowSnapshotGatesFailAsSystemAtRetryLimit(t *testing.T) {
+	t.Parallel()
+
+	readyMetadata := &workflowspb.GetWorkflowMetadataResponse{
+		Id:          claimedWorkflowID,
+		UserId:      "user-1",
+		Kind:        workflowsmodel.KindContainer.ToString(),
+		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+		Generation:  4,
+		Interval:    5,
+	}
+
+	tests := []struct {
+		name string
+		flow *workflowspb.GetWorkflowByIDResponse
+	}{
+		{
+			name: "unbuilt at full fetch",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
+				return flow
+			}(),
+		},
+		{
+			name: "generation changed at full fetch",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				return flow
+			}(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: tt.flow, metadataFlow: readyMetadata}, nil, nil)
+
+			err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(3), time.Now(), 4)
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("runClaimedWorkflow() code = %s, want %s: %v", status.Code(err), codes.FailedPrecondition, err)
+			}
+
+			assertSingleSettlement(t, fixture.log, commandFailJob)
+			failed, ok := firstOp(fixture.log.snapshot(), commandFailJob)
+			if !ok {
+				t.Fatal("no FailJob command was recorded")
+			}
+			if got := failed.FailureKind; got != jobsmodel.FailureKindSystem.ToString() {
+				t.Fatalf("failure kind = %q, want %q", got, jobsmodel.FailureKindSystem.ToString())
+			}
+			if got := failed.TerminalReasonCode; got != terminalreason.SystemError.String() {
+				t.Fatalf("terminal reason = %q, want %q", got, terminalreason.SystemError.String())
+			}
+			if got := fixture.container.executionCount(); got != 0 {
+				t.Fatalf("container executions = %d, want 0", got)
+			}
+			assertNoOwnershipStealing(t, fixture.log)
+		})
+	}
+}
+
+// TestRunClaimedWorkflowSupersededAutomaticClaimCancels proves an automatic
+// claim dispatched for a superseded generation is canceled at the metadata
+// gate instead of executing the current payload early, while a manual job
+// (which stores no generation) still runs the current workflow.
+func TestRunClaimedWorkflowSupersededAutomaticClaimCancels(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		trigger string
+		want    jobCommand
+	}{
+		{name: "automatic superseded claim cancels", trigger: jobsmodel.JobTriggerAutomatic.ToString(), want: commandCancelClaim},
+		{name: "manual claim still runs current generation", trigger: jobsmodel.JobTriggerManual.ToString(), want: commandCompleteJob},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			flow := containerWorkflow()
+			flow.Generation = 5
+			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+			claim := claimedJob(1)
+			claim.Trigger = tt.trigger
+
+			if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, time.Now(), 4); err != nil {
+				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+			}
+
+			assertSingleSettlement(t, fixture.log, tt.want)
+			if tt.want == commandCancelClaim {
+				assertSupersededClaimCanceled(t, fixture)
+			}
+			assertNoOwnershipStealing(t, fixture.log)
+		})
+	}
+}
+
+func assertSupersededClaimCanceled(t *testing.T, fixture *claimedRunFixture) {
+	t.Helper()
+
+	commands := fixture.log.snapshot()
+	canceled, ok := firstOp(commands, commandCancelClaim)
+	if !ok {
+		t.Fatal("no CancelClaimedJob command was recorded")
+	}
+	if got := canceled.TerminalReasonCode; got != terminalreason.WorkflowUpdated.String() {
+		t.Fatalf("terminal reason = %q, want %q", got, terminalreason.WorkflowUpdated.String())
+	}
+	if got := countOp(commands, commandScheduleJob); got != 0 {
+		t.Fatalf("follow-up schedules = %d, want 0 for a superseded claim", got)
+	}
+	if got := fixture.container.executionCount(); got != 0 {
+		t.Fatalf("container executions = %d, want 0 for a superseded claim", got)
+	}
+	if got := fixture.lookups.count(); got != 1 {
+		t.Fatalf("workflow reads = %d, want exactly 1 (metadata only)", got)
+	}
+}
+
 // TestRunClaimedWorkflowReleasesUnreadyClaimUntilRetryBudgetIsSpent proves an
 // unbuilt workflow is retried while budget remains and only becomes a terminal
 // system failure once the budget is exhausted. Canceling it instead would silently
@@ -1235,6 +1370,16 @@ func TestRunClaimedWorkflowReleasesUnreadyClaimUntilRetryBudgetIsSpent(t *testin
 			if got := settled.ErrorMessage; got == "" {
 				t.Fatal("settled command carried no error message, want the readiness cause")
 			}
+			// No workload ran, so an exhausted lifecycle gate is a system
+			// failure, never a user execution failure.
+			if tt.want == commandFailJob {
+				if got := settled.FailureKind; got != jobsmodel.FailureKindSystem.ToString() {
+					t.Fatalf("failure kind = %q, want %q", got, jobsmodel.FailureKindSystem.ToString())
+				}
+				if got := settled.TerminalReasonCode; got != terminalreason.SystemError.String() {
+					t.Fatalf("terminal reason = %q, want %q", got, terminalreason.SystemError.String())
+				}
+			}
 		})
 	}
 }
@@ -1250,6 +1395,7 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 	lastScheduledAt := time.Now().UTC().Truncate(time.Second)
 
 	flow := containerWorkflow()
+	flow.Generation = claimGeneration
 	flow.Interval = 5
 	flow.UserId = "user-owner"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
@@ -1321,7 +1467,9 @@ func TestRunClaimedWorkflowAutomaticScheduleSurvivesSupersededGeneration(t *test
 					return rejected
 				},
 			}
-			fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: containerWorkflow()}, nil, nil)
+			flow := containerWorkflow()
+			flow.Generation = tt.generation
+			fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 
 			if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), tt.generation); err != nil {
 				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
@@ -1352,6 +1500,35 @@ func TestRunClaimedWorkflowAutomaticScheduleSurvivesSupersededGeneration(t *test
 				t.Fatalf("release error code = %q, want %q", got, codes.FailedPrecondition.String())
 			}
 		})
+	}
+}
+
+// TestRunClaimedWorkflowAutomaticScheduleSurvivesExistingFollowUp proves a
+// successor idempotency conflict is not a run failure: the job's deterministic
+// follow-up key was already completed under another generation, so the
+// successor exists and this run must still execute. Releasing the claim
+// instead would retry the same conflict until the retry budget fails a job
+// whose workload never ran.
+func TestRunClaimedWorkflowAutomaticScheduleSurvivesExistingFollowUp(t *testing.T) {
+	t.Parallel()
+
+	jobs := &scriptedJobsClient{
+		scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) error {
+			return status.Error(codes.AlreadyExists, "idempotency key was already used with a different request")
+		},
+	}
+	flow := containerWorkflow()
+	flow.Generation = 7
+	fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), 7); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+	}
+
+	assertSingleSettlement(t, fixture.log, commandCompleteJob)
+	assertNoOwnershipStealing(t, fixture.log)
+	if got := fixture.container.executionCount(); got != 1 {
+		t.Fatalf("container executions = %d, want 1: an existing follow-up must not skip the run", got)
 	}
 }
 

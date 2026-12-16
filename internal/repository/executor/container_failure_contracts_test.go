@@ -266,7 +266,9 @@ func TestClaimedWorkflowRetriesWhenFollowUpScheduleIsUnavailable(t *testing.T) {
 	jobs := &scriptedJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) error {
 		return status.Error(codes.Unavailable, "scheduler database unavailable")
 	}}
-	fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: containerWorkflow()}, nil, nil)
+	flow := containerWorkflow()
+	flow.Generation = 7
+	fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 	done := make(chan error, 1)
 	go func() { done <- fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), 7) }()
 	select {

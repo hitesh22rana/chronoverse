@@ -395,7 +395,16 @@ func (r *Repository) prepareClaimedExecution(
 		return nil, false, r.cancelClaimedJob(ctx, claim)
 	}
 	if metadata.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"), 0)
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
+	}
+
+	// An automatic claim dispatched for a superseded generation must not
+	// execute: the revival successor already carries the schedule forward,
+	// and running this job would execute the new payload early alongside
+	// it. Manual jobs store no generation and always run the current
+	// workflow, so the fence applies to automatic claims only.
+	if claim.GetTrigger() == jobsmodel.JobTriggerAutomatic.ToString() && workflowGeneration > 0 && workflowGeneration != metadata.GetGeneration() {
+		return nil, false, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
 	}
 
 	switch claim.GetTrigger() {
@@ -422,10 +431,10 @@ func (r *Repository) prepareClaimedExecution(
 		return nil, false, r.cancelClaimedJob(ctx, claim)
 	}
 	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED"), 0)
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
 	}
 	if workflow.GetGeneration() != metadata.GetGeneration() {
-		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, status.Error(codes.FailedPrecondition, "workflow generation changed during claim"), 0)
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow generation changed during claim")), 0)
 	}
 	return workflow, true, nil
 }
@@ -447,6 +456,19 @@ func (r *Repository) scheduleNextAutomaticJob(
 	})
 	if status.Code(err) == codes.FailedPrecondition && workflowGeneration > 0 {
 		loggerpkg.FromContext(ctx).Info("skipped stale automatic follow-up schedule",
+			zap.String("job_id", claim.GetId()),
+			zap.String("workflow_id", claim.GetWorkflowId()),
+			zap.Int64("workflow_generation", workflowGeneration),
+			zap.Error(err),
+		)
+		return nil
+	}
+	// AlreadyExists means this job's deterministic successor key was already
+	// completed under a different generation (an event stamped before the
+	// scheduler preserved the job generation, or a concurrent claim): the
+	// successor exists, so retrying this claim can never succeed.
+	if status.Code(err) == codes.AlreadyExists {
+		loggerpkg.FromContext(ctx).Info("automatic follow-up already scheduled for job",
 			zap.String("job_id", claim.GetId()),
 			zap.String("workflow_id", claim.GetWorkflowId()),
 			zap.Int64("workflow_generation", workflowGeneration),
@@ -546,6 +568,10 @@ func (r *Repository) renewLease(ctx context.Context, jobID, leaseToken string) e
 }
 
 func (r *Repository) cancelClaimedJob(ctx context.Context, claim *jobspb.ClaimJobResponse) error {
+	return r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowTerminated)
+}
+
+func (r *Repository) cancelClaimedJobWithReason(ctx context.Context, claim *jobspb.ClaimJobResponse, reason terminalreason.Code) error {
 	authCtx, err := r.withAuthorization(ctx)
 	if err != nil {
 		return err
@@ -554,7 +580,7 @@ func (r *Repository) cancelClaimedJob(ctx context.Context, claim *jobspb.ClaimJo
 	_, err = r.svc.Jobs.CancelClaimedJob(authCtx, &jobspb.CancelClaimedJobRequest{
 		Id:                 claim.GetId(),
 		LeaseToken:         claim.GetLeaseToken(),
-		TerminalReasonCode: terminalreason.WorkflowTerminated.String(),
+		TerminalReasonCode: reason.String(),
 		CommandId:          uuid.NewString(),
 	})
 	if err == nil {

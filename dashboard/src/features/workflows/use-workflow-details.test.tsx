@@ -73,6 +73,24 @@ afterEach(cleanup)
 
 type WorkflowDetails = ReturnType<typeof useWorkflowDetails>
 
+it("does not poll builds for a terminated workflow still reporting STARTED", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+        mocks.workflow = workflow({ build_status: "STARTED", terminated_at: "2026-01-03T00:00:00Z" })
+        const { result } = renderUseWorkflowDetails()
+        await waitFor(() => expect(result.current.workflow).toBeTruthy())
+        const fetches = mocks.fetchApiJson.mock.calls.length
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(15_000)
+        })
+
+        expect(mocks.fetchApiJson.mock.calls.length).toBe(fetches)
+    } finally {
+        vi.useRealTimers()
+    }
+})
+
 // A rejected action must not refresh, clear or navigate away from the page.
 it.each([
     {

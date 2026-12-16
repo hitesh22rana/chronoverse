@@ -40,8 +40,11 @@ export function useWorkflowDetails(
             fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal })),
         enabled: scope.readable,
         refetchInterval: (query) => {
-            const buildStatus = query.state.data?.build_status
-            return buildStatus === "QUEUED" || buildStatus === "STARTED"
+            const workflow = query.state.data
+            if (workflow?.terminated_at) {
+                return false
+            }
+            return workflow?.build_status === "QUEUED" || workflow?.build_status === "STARTED"
                 ? queryRefetchIntervals.activeWorkflowBuild
                 : false
         },

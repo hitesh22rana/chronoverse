@@ -312,6 +312,29 @@ it("polls an idle list slowly and a building list quickly", async () => {
     }
 })
 
+it("polls at the idle rate when the only building workflow is terminated", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+        mocks.list = { workflows: [workflow({ build_status: "STARTED", terminated_at: "2026-01-03T00:00:00Z" })] }
+        const terminated = renderUseWorkflows("", { poll: true })
+        await waitFor(() => expect(terminated.result.current.workflows).toHaveLength(1))
+        const requests = listRequests().length
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(5_000)
+        })
+        expect(listRequests()).toHaveLength(requests)
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(55_000)
+        })
+        expect(listRequests()).toHaveLength(requests + 1)
+        terminated.unmount()
+    } finally {
+        vi.useRealTimers()
+    }
+})
+
 it("creates a workflow, refreshes the list and reports it", async () => {
     mocks.holdCreate = true
     const { result } = renderUseWorkflows("cursor=c1")

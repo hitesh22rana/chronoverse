@@ -144,7 +144,8 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
             ? (query) => {
                 const workflows = query.state.data?.workflows ?? []
                 const hasBuildInProgress = workflows.some((workflow) =>
-                    workflow.build_status === "QUEUED" || workflow.build_status === "STARTED"
+                    !workflow.terminated_at &&
+                    (workflow.build_status === "QUEUED" || workflow.build_status === "STARTED")
                 )
 
                 return hasBuildInProgress

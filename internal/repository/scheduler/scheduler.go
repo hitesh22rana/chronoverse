@@ -82,6 +82,11 @@ func (r *Repository) Run(ctx context.Context) (total int, err error) {
 	//nolint:errcheck // Rollback is a no-op after commit.
 	defer tx.Rollback(ctx)
 
+	// Dispatch stamps each job's stored workflow_generation (falling back to
+	// the workflow's current generation for manual jobs, which store none)
+	// so a redispatched job keeps the generation its follow-up schedule was
+	// created under; stamping the current generation would change the
+	// successor idempotency hash across retries.
 	query := fmt.Sprintf(`
 		WITH
 			candidate_workflows AS (
@@ -192,12 +197,13 @@ func (r *Repository) Run(ctx context.Context) (total int, err error) {
 			selected AS (
 				SELECT
 					due.id,
-					w.generation
+					COALESCE(due.workflow_generation, w.generation) AS generation
 				FROM
 					candidate_workflows AS w
 					CROSS JOIN LATERAL (
 						SELECT
-							j.id
+							j.id,
+							j.workflow_generation
 						FROM
 							%s AS j
 						WHERE

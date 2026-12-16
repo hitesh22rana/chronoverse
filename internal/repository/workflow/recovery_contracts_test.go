@@ -384,6 +384,41 @@ func TestTerminalEventDependencyFailuresStopLaterEffects(t *testing.T) {
 	}
 }
 
+// TestTerminalJobEventIgnoresPayloadFetchFailure proves terminal job events
+// run on metadata alone: a payload that cannot be decrypted must not block
+// failure-counter updates or notifications, so a termination event queued
+// behind this record still processes.
+func TestTerminalJobEventIgnoresPayloadFetchFailure(t *testing.T) {
+	t.Parallel()
+
+	workflow := buildContractWorkflow()
+	event := buildContractEvent()
+	event.Action = workflowsmodel.ActionJobFailed
+	event.JobID = "job-terminal"
+	counters := 0
+	repo := &Repository{
+		auth: testAuth{},
+		svc: &Services{
+			Workflows: &testWorkflowsClient{
+				workflow:   workflow,
+				getByIDErr: status.Error(codes.DataLoss, "failed to decrypt data at rest"),
+				incrementFailures: func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
+					counters++
+					return &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse{ThresholdReached: false}, nil
+				},
+			},
+			Notifications: testNotificationsClient{},
+		},
+	}
+
+	if err := repo.handleJobFailed(t.Context(), event); err != nil {
+		t.Fatalf("handleJobFailed() = %v, want nil despite the payload fetch failure", err)
+	}
+	if counters != 1 {
+		t.Fatalf("failure counter updates = %d, want 1", counters)
+	}
+}
+
 func TestNotificationRejectsUnknownEntityWithoutRPC(t *testing.T) {
 	repo := &Repository{}
 	if err := repo.sendNotification(t.Context(), "user", "workflow", "job", "title", "message", "WEB_INFO", "UNKNOWN", ""); status.Code(err) != codes.InvalidArgument {

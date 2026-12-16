@@ -507,6 +507,66 @@ func TestBuildWorkflowRefreshGates(t *testing.T) {
 	}
 }
 
+// TestHeartbeatBuildIgnoresPayloadFetchFailure proves the skipped-build
+// path (complete, schedule, notify) runs on metadata alone: with the
+// payload-bearing fetch failing DataLoss, the build still completes,
+// schedules exactly once, and notifies.
+func TestHeartbeatBuildIgnoresPayloadFetchFailure(t *testing.T) {
+	t.Parallel()
+
+	heartbeatMetadata := func() *workflowspb.GetWorkflowMetadataResponse {
+		return &workflowspb.GetWorkflowMetadataResponse{
+			Id:                               "workflow-1",
+			UserId:                           "user-1",
+			Name:                             "workflow",
+			Kind:                             workflowsmodel.KindHeartbeat.ToString(),
+			Generation:                       1,
+			BuildStatus:                      workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+			Interval:                         1,
+			MaxConsecutiveJobFailuresAllowed: 3,
+		}
+	}
+	workflow := &workflowspb.GetWorkflowByIDResponse{
+		Id:          "workflow-1",
+		UserId:      "user-1",
+		Name:        "workflow",
+		Kind:        workflowsmodel.KindHeartbeat.ToString(),
+		BuildStatus: workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+		Generation:  1,
+	}
+	statusUpdates := &orderedEvents{}
+	notifications := &orderedEvents{}
+	scheduleCalls := &orderedEvents{}
+	repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
+		workflow: workflow,
+		// Pre-lock gate, in-lock refresh, post-completion scheduling lookup.
+		metadataQueue: []*workflowspb.GetWorkflowMetadataResponse{heartbeatMetadata(), heartbeatMetadata(), heartbeatMetadata()},
+		getByIDErr:    status.Error(codes.DataLoss, "failed to decrypt data at rest"),
+		statusUpdates: statusUpdates,
+		notifications: notifications,
+		scheduleCalls: scheduleCalls,
+	})
+
+	err := repo.buildWorkflow(t.Context(), &workflowsmodel.WorkflowEvent{
+		ID:         "workflow-1",
+		UserID:     "user-1",
+		Action:     workflowsmodel.ActionBuild,
+		Generation: 1,
+	})
+	if err != nil {
+		t.Fatalf("buildWorkflow() = %v, want nil despite the payload fetch failure", err)
+	}
+	if !containsEvent(statusUpdates.items(), workflowsmodel.WorkflowBuildStatusCompleted.ToString()) {
+		t.Fatalf("status updates = %v, want COMPLETED recorded", statusUpdates.items())
+	}
+	if got := len(scheduleCalls.items()); got != 1 {
+		t.Fatalf("schedule calls = %d, want 1", got)
+	}
+	if !eventuallyContainsEvent(notifications, "Workflow Build Skipped") {
+		t.Fatalf("notifications = %v, want Workflow Build Skipped", notifications.items())
+	}
+}
+
 func TestPrefetchImageToNodesSkipsWarmedNode(t *testing.T) {
 	t.Parallel()
 

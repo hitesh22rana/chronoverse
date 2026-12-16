@@ -550,6 +550,50 @@ func TestTerminateWorkflowSkipsInactiveCancelSnapshot(t *testing.T) {
 	}
 }
 
+// TestTerminateWorkflowIgnoresPayloadFetchFailure proves termination and
+// cancellation run on metadata alone: a payload that cannot be decrypted
+// (ByID fails with DataLoss) must not stop the cancel pass.
+func TestTerminateWorkflowIgnoresPayloadFetchFailure(t *testing.T) {
+	t.Parallel()
+
+	w := lifecycleWorkflow()
+	w.Kind = workflowsmodel.KindContainer.ToString()
+	r, l := lifecycleRepository(w)
+	r.svc.Workflows = &testWorkflowsClient{
+		workflow:   w,
+		getByIDErr: status.Error(codes.DataLoss, "failed to decrypt data at rest"),
+	}
+	events := &orderedEvents{}
+	targets := &orderedEvents{}
+	var canceled []string
+	r.svc.Jobs = &lifecycleJobsClient{
+		testJobsClient: &testJobsClient{listJobs: func(_ context.Context, req *jobspb.ListJobsRequest) (*jobspb.ListJobsResponse, error) {
+			if req.GetFilters().GetStatus() != jobsmodel.JobStatusRunning.ToString() {
+				return &jobspb.ListJobsResponse{}, nil
+			}
+			return &jobspb.ListJobsResponse{Jobs: []*jobspb.JobsResponse{{Id: "job-1", Status: jobsmodel.JobStatusRunning.ToString()}}}, nil
+		}},
+		cancel: func(_ context.Context, req *jobspb.CancelJobRequest) (*jobspb.CancelJobResponse, error) {
+			canceled = append(canceled, req.GetId())
+			return &jobspb.CancelJobResponse{
+				RuntimeInstance: "test-daemon", IntentId: "00000000-0000-4000-8000-000000000015",
+				Id: req.GetId(), PreviousStatus: jobsmodel.JobStatusRunning.ToString(), ContainerId: "container-1", RuntimeEndpoint: "runtime",
+			}, nil
+		},
+	}
+	r.svc.CsvcForEndpoint = func(string, string) (ContainerSvc, error) {
+		return &testContainerSvc{events: events, targets: targets}, nil
+	}
+
+	if err := r.terminateWorkflow(t.Context(), lifecycleEvent(workflowsmodel.ActionTerminate)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(canceled, []string{"job-1"}) {
+		t.Fatalf("canceled=%v, want the running job canceled despite the payload fetch failure", canceled)
+	}
+	assertLockReleased(t, l, 1)
+}
+
 func TestTerminateWorkflowStopsAtFailureAndReleasesLock(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"RUNNING", "PENDING", "QUEUED", "cleanup", "CANCELED"} {

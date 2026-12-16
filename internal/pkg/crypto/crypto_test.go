@@ -195,3 +195,59 @@ func TestZeroValueRejectsEncryptionAndDecryption(t *testing.T) {
 		t.Fatalf("DecryptAtRest() = %q, %v; want empty output and Internal", decrypted, err)
 	}
 }
+
+// TestWellFormedAtRest proves the structural check accepts genuine seals
+// (including an empty plaintext, the shortest possible seal) and rejects
+// truncated values that are valid base64 but too short to hold a nonce plus
+// authentication tag, so damaged snapshots are not mistaken for wrong-key
+// ciphertext.
+func TestWellFormedAtRest(t *testing.T) {
+	t.Parallel()
+
+	c, err := crypto.New("01234567890123456789012345678901")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedEmpty, err := c.EncryptAtRest("", "workflow-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedShort, err := c.EncryptAtRest("{}", "workflow-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 28 bytes is a 12-byte nonce plus a 16-byte tag: the shortest seal.
+	belowMinimum := "v1:" + base64.StdEncoding.EncodeToString(make([]byte, 27))
+	atMinimum := "v1:" + base64.StdEncoding.EncodeToString(make([]byte, 28))
+
+	tests := []struct {
+		name string
+		data string
+		want bool
+	}{
+		{name: "SealedEmpty", data: sealedEmpty, want: true},
+		{name: "SealedShort", data: sealedShort, want: true},
+		{name: "AtMinimumLength", data: atMinimum, want: true},
+		{name: "BelowMinimumLength", data: belowMinimum, want: false},
+		{name: "EmptyCiphertext", data: "v1:", want: false},
+		{name: "TruncatedCiphertext", data: "v1:AAAA", want: false},
+		{name: "Plaintext", data: `{"env":{}}`, want: false},
+		{name: "UnknownVersion", data: "v2:" + base64.StdEncoding.EncodeToString(make([]byte, 28)), want: false},
+		{name: "NotBase64", data: "v1:not-base64!", want: false},
+		{name: "Empty", data: "", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := c.WellFormedAtRest(tt.data); got != tt.want {
+				t.Fatalf("WellFormedAtRest(%q) = %v, want %v", tt.data, got, tt.want)
+			}
+		})
+	}
+
+	var zero crypto.Crypto
+	if zero.WellFormedAtRest(sealedShort) {
+		t.Fatal("zero-value WellFormedAtRest() = true, want false")
+	}
+}

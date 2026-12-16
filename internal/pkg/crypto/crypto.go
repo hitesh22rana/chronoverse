@@ -124,3 +124,23 @@ func (c *Crypto) DecryptAtRest(data, aad string) (string, error) {
 
 	return plainText, nil
 }
+
+// WellFormedAtRest reports whether data is v1-prefixed base64 holding at
+// least a nonce plus authentication tag. That is the structural minimum any
+// ciphertext this package seals reaches (even for empty plaintext), so a
+// shorter value can never be a genuine seal under another key: it is damaged
+// data, not wrong-key data.
+func (c *Crypto) WellFormedAtRest(data string) bool {
+	if !strings.HasPrefix(data, atRestVersionPrefix) {
+		return false
+	}
+	aead, err := newAEAD(c.secret)
+	if err != nil {
+		return false
+	}
+	decoded, err := c.decode(strings.TrimPrefix(data, atRestVersionPrefix))
+	if err != nil {
+		return false
+	}
+	return len(decoded) >= aead.NonceSize()+aead.Overhead()
+}

@@ -767,6 +767,18 @@ func (r *Repository) FailJob(
 		return tx.Commit(ctx)
 	}
 
+	// Termination committed after the claim wins over failure settlement,
+	// mirroring ReleaseJobForRetry: the job settles CANCELED with
+	// WORKFLOW_TERMINATED instead of FAILED, so a terminated workflow never
+	// accumulates permanent failure records for unexecuted work.
+	terminated, termErr := r.isWorkflowTerminated(ctx, tx, jobID)
+	if termErr != nil {
+		return termErr
+	}
+	if terminated {
+		return r.failTerminatedJob(ctx, tx, jobID, leaseToken, commandID, requestHash, capturedLogs)
+	}
+
 	query := fmt.Sprintf(`
 		UPDATE %s
 		SET
@@ -812,6 +824,24 @@ func (r *Repository) FailJob(
 		return r.mapJobLeaseWriteError(err, "commit fail job transaction")
 	}
 
+	return nil
+}
+
+// failTerminatedJob settles a FailJob command for a job whose workflow was
+// terminated after the claim: the attempt settles terminally as canceled
+// (analytics only, mirroring the terminated release path) and the fail
+// command completes so its replay stays a no-op.
+func (r *Repository) failTerminatedJob(ctx context.Context, tx pgx.Tx, jobID, leaseToken, commandID, requestHash string, capturedLogs uint64) error {
+	row := tx.QueryRow(ctx, cancelTerminatedReleaseQuery(), jobID, leaseToken, capturedLogs > 0)
+	if settleErr := r.settleTerminalAttempt(ctx, tx, row, "fail job", capturedLogs, false); settleErr != nil {
+		return settleErr
+	}
+	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobFail, commandID, requestHash); completeErr != nil {
+		return completeErr
+	}
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return r.mapJobLeaseWriteError(commitErr, "commit fail job transaction")
+	}
 	return nil
 }
 

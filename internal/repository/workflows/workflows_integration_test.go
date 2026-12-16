@@ -17,6 +17,7 @@ import (
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/crypto"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/testkit"
 )
@@ -184,6 +185,82 @@ WHEN (NEW.user_id = '%s'::uuid AND NEW.name = 'tampered-payload') EXECUTE FUNCTI
 	}
 	if rows != 0 {
 		t.Fatalf("tampered create persisted %d rows, want 0 (transaction must roll back)", rows)
+	}
+}
+
+// TestIntegrationUpdateRepairsUndecryptablePayloadDuringBuild proves an
+// owner update that replaces a corrupt stored payload forces a rebuild
+// even when the image (build hash) is unchanged and a build is in flight:
+// the generation bump fences the stale build's late failure transition and
+// a build event is emitted for the repaired payload.
+func TestIntegrationUpdateRepairsUndecryptablePayloadDuringBuild(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := seedUser(ctx, t, pg)
+	payload := `{"image":"alpine:3.24.2","cmd":["echo","hello"]}`
+	created, err := repo.CreateWorkflow(ctx, userID, "repair-payload", payload, "CONTAINER", 60, 3, true, "payload-repair-"+t.Name())
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+	if statusErr := repo.UpdateWorkflowBuildStatus(ctx, created.ID, userID, workflowsmodel.WorkflowBuildStatusStarted.ToString(), created.Generation, "", ""); statusErr != nil {
+		t.Fatalf("UpdateWorkflowBuildStatus(STARTED): %v", statusErr)
+	}
+
+	// Corrupt the stored payload while the build is in flight: reseal it
+	// under a foreign key so the stored form stays structurally valid
+	// ciphertext (>= nonce+tag length, valid base64) that only fails
+	// authentication, the wrong-key corruption shape.
+	otherCipher, cipherErr := crypto.New("fedcba9876543210fedcba9876543210")
+	if cipherErr != nil {
+		t.Fatal(cipherErr)
+	}
+	foreignPayload, sealErr := otherCipher.EncryptAtRest(payload, created.ID)
+	if sealErr != nil {
+		t.Fatal(sealErr)
+	}
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf("UPDATE %s SET payload = $1 WHERE id = $2", postgres.TableWorkflows), foreignPayload, created.ID); execErr != nil {
+		t.Fatalf("corrupt payload: %v", execErr)
+	}
+
+	// The owner re-saves the same workflow (same image): this repairs the
+	// stored ciphertext and must queue a fresh build at a new generation.
+	if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "repair-payload", payload, 60, 3, "payload-repair-update-"+t.Name()); updateErr != nil {
+		t.Fatalf("UpdateWorkflow(repair): %v", updateErr)
+	}
+
+	state := readWorkflowMutationState(ctx, t, pg, created.ID)
+	if state.Generation != created.Generation+1 {
+		t.Fatalf("generation after repair = %d, want %d", state.Generation, created.Generation+1)
+	}
+	if state.BuildStatus != workflowsmodel.WorkflowBuildStatusQueued.ToString() {
+		t.Fatalf("build_status after repair = %q, want QUEUED", state.BuildStatus)
+	}
+	buildAction := workflowsmodel.ActionBuild.ToString()
+	assertEventKeys(
+		t,
+		"build events",
+		workflowActionEventKeys(ctx, t, pg, created.ID, buildAction),
+		idempotency.WorkflowEventKey(created.ID, buildAction, created.Generation),
+		idempotency.WorkflowEventKey(created.ID, buildAction, state.Generation),
+	)
+
+	got, err := repo.GetWorkflow(ctx, created.ID, userID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after repair: %v", err)
+	}
+	if want := `{"cmd":["echo","hello"],"image":"alpine:3.24.2"}`; got.Payload != want {
+		t.Fatalf("payload after repair = %q, want canonical %q", got.Payload, want)
+	}
+
+	// The stale in-flight build's late failure is fenced by generation.
+	err = repo.UpdateWorkflowBuildStatus(ctx, created.ID, userID, workflowsmodel.WorkflowBuildStatusFailed.ToString(), created.Generation, "", "")
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("stale build failure code = %v, want FailedPrecondition (err: %v)", status.Code(err), err)
+	}
+	if after := readWorkflowMutationState(ctx, t, pg, created.ID); after.BuildStatus != workflowsmodel.WorkflowBuildStatusQueued.ToString() {
+		t.Fatalf("build_status after stale failure = %q, want QUEUED", after.BuildStatus)
 	}
 }
 

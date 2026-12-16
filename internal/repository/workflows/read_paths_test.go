@@ -233,14 +233,19 @@ func TestReplayCreatedWorkflowRejectsDamagedSnapshots(t *testing.T) {
 		t.Fatalf("mismatched replay = (%+v, %v), want nil and Internal", res, err)
 	}
 
-	garbageResponse, err := json.Marshal(workflowsmodel.GetWorkflowResponse{ID: testWorkflowID, Payload: "v1:not-base64!"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	garbageReservation := &commandidempotency.Reservation{ResourceID: testWorkflowID, Response: garbageResponse}
-	res, err = repo.replayCreatedWorkflow(context.Background(), &replayCommitTx{}, garbageReservation)
-	if res != nil || status.Code(err) != codes.DataLoss {
-		t.Fatalf("garbage replay = (%+v, %v), want nil and DataLoss", res, err)
+	// Truncated ciphertext is valid base64 but too short to hold a nonce
+	// plus tag, so it is damaged data rather than wrong-key ciphertext and
+	// must not fall back to the recorded ID.
+	for _, stored := range []string{"v1:not-base64!", "v1:", "v1:AAAA"} {
+		garbageResponse, err := json.Marshal(workflowsmodel.GetWorkflowResponse{ID: testWorkflowID, Payload: stored})
+		if err != nil {
+			t.Fatal(err)
+		}
+		garbageReservation := &commandidempotency.Reservation{ResourceID: testWorkflowID, Response: garbageResponse}
+		res, err = repo.replayCreatedWorkflow(context.Background(), &replayCommitTx{}, garbageReservation)
+		if res != nil || status.Code(err) != codes.DataLoss {
+			t.Fatalf("damaged replay (%q) = (%+v, %v), want nil and DataLoss", stored, res, err)
+		}
 	}
 }
 

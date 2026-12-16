@@ -3,11 +3,9 @@ package workflows
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -341,10 +339,7 @@ func (r *Repository) replayCreatedWorkflow(
 
 	payload, err := r.decryptPayload(res.Payload, reservation.ResourceID)
 	if err != nil {
-		if status.Code(err) != codes.DataLoss || !strings.HasPrefix(res.Payload, "v1:") {
-			return nil, err
-		}
-		if _, decErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(res.Payload, "v1:")); decErr != nil {
+		if status.Code(err) != codes.DataLoss || !r.payloadCipher.WellFormedAtRest(res.Payload) {
 			return nil, err
 		}
 		// Wrong-key recovery only: well-formed ciphertext sealed under
@@ -437,12 +432,18 @@ func (r *Repository) UpdateWorkflow(
 		return encErr
 	}
 
+	// A stored payload that no longer decrypts is being repaired by this
+	// update; deciding under the same row lock makes the rebuild fence
+	// atomic against a late build-failure transition for the old payload.
+	_, decryptErr := r.decryptPayload(current.payload, workflowID)
+
 	decision := decideWorkflowUpdateAction(
 		current.buildHash,
 		current.generation,
 		current.interval,
 		current.buildStatus,
 		current.terminatedAt.Valid,
+		decryptErr != nil,
 		newBuildHash,
 		newBuildHashValid,
 		interval,
@@ -569,13 +570,15 @@ func (r *Repository) UpdateWorkflowBuildStatus(
 	var kind, currentStatus string
 	var currentGeneration int64
 	var currentRef, currentDigest sql.NullString
+	var terminatedAt sql.NullTime
 	query := fmt.Sprintf(`
 		SELECT
 			kind,
 			build_status,
 			generation,
 			resolved_image_ref,
-			resolved_image_digest
+			resolved_image_digest,
+			terminated_at
 		FROM
 			%s
 		WHERE
@@ -583,14 +586,14 @@ func (r *Repository) UpdateWorkflowBuildStatus(
 			AND user_id = $2
 		FOR UPDATE;
 	`, postgres.TableWorkflows)
-	if err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&kind, &currentStatus, &currentGeneration, &currentRef, &currentDigest); err != nil {
+	if err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&kind, &currentStatus, &currentGeneration, &currentRef, &currentDigest, &terminatedAt); err != nil {
 		if r.pg.IsNoRows(err) {
 			return status.Error(codes.NotFound, "workflow not found")
 		}
 		return status.Errorf(codes.Internal, "failed to read workflow build state: %v", err)
 	}
-	if currentGeneration != generation {
-		return status.Error(codes.FailedPrecondition, "workflow generation mismatch")
+	if fenceErr := validateWorkflowBuildFence(currentGeneration, generation, terminatedAt); fenceErr != nil {
+		return fenceErr
 	}
 	if identityErr := validateBuildImageIdentity(kind, buildStatus, resolvedImageRef, resolvedImageDigest); identityErr != nil {
 		return identityErr
@@ -1094,13 +1097,22 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 		return err
 	}
 
+	// An in-flight build is canceled so terminated workflows never sit in
+	// QUEUED/STARTED forever (build results are fenced off after this, and
+	// revival through UpdateWorkflow always re-queues the build). Terminal
+	// build states (COMPLETED/FAILED/CANCELED) are historical and kept.
 	query = fmt.Sprintf(`
 		UPDATE %s
 		SET
 			terminated_at = COALESCE(
 				terminated_at,
 				clock_timestamp() AT TIME ZONE 'utc'
-			)
+			),
+			build_status = CASE
+				WHEN build_status IN ('QUEUED'::workflow_build_status, 'STARTED'::workflow_build_status)
+					THEN 'CANCELED'::workflow_build_status
+				ELSE build_status
+			END
 		WHERE
 			id = $1
 			AND user_id = $2;
@@ -1557,6 +1569,21 @@ func cancelStaleWorkflowJobs(ctx context.Context, tx pgx.Tx, workflowID, userID 
 	return nil
 }
 
+// validateWorkflowBuildFence fences a build result to the generation it was
+// issued for and refuses terminated workflows. Termination does not bump the
+// generation, so the generation check alone would let a result land after
+// termination (for example the durable FAILED written for an undecryptable
+// payload); the caller's row lock serializes against TerminateWorkflow's.
+func validateWorkflowBuildFence(currentGeneration, generation int64, terminatedAt sql.NullTime) error {
+	if currentGeneration != generation {
+		return status.Error(codes.FailedPrecondition, "workflow generation mismatch")
+	}
+	if terminatedAt.Valid {
+		return status.Error(codes.FailedPrecondition, "workflow is terminated")
+	}
+	return nil
+}
+
 func validateBuildImageIdentity(kind, buildStatus, resolvedImageRef, resolvedImageDigest string) error {
 	if buildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() && (resolvedImageRef != "" || resolvedImageDigest != "") {
 		return status.Error(codes.InvalidArgument, "resolved image identity is only valid for completed builds")
@@ -1596,6 +1623,7 @@ type workflowUpdateState struct {
 	interval     int32
 	buildStatus  string
 	terminatedAt sql.NullTime
+	payload      string
 }
 
 // loadWorkflowUpdateState reads UUIDs already canonicalized by UpdateWorkflow.
@@ -1609,7 +1637,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 			generation,
 			interval,
 			build_status,
-			terminated_at
+			terminated_at,
+			payload
 		FROM
 			%s
 		WHERE
@@ -1626,6 +1655,7 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 		&state.interval,
 		&state.buildStatus,
 		&state.terminatedAt,
+		&state.payload,
 	); err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):

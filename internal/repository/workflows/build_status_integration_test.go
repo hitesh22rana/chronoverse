@@ -676,3 +676,67 @@ func TestIntegrationUpdateWorkflowBuildStatusRefusesWhatItCannotApply(t *testing
 		}
 	})
 }
+
+// TestIntegrationUpdateWorkflowBuildStatusRefusesTerminatedWorkflow proves a
+// build result cannot land on a terminated workflow. Termination does not bump
+// the generation, so without the terminated fence the generation check alone
+// would accept the durable FAILED written for an undecryptable payload (and
+// any other late build result) after the user terminated the workflow.
+func TestIntegrationUpdateWorkflowBuildStatusRefusesTerminatedWorkflow(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	fixture := seedWorkflowFixtureOfKind(ctx, t, pg, repo, workflowsmodel.KindContainer.ToString(), fixturePayload)
+	if err := repo.TerminateWorkflow(ctx, fixture.WorkflowID, fixture.UserID); err != nil {
+		t.Fatalf("TerminateWorkflow: %v", err)
+	}
+	before := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if before.BuildStatus != workflowsmodel.WorkflowBuildStatusCanceled.ToString() {
+		t.Fatalf("build_status after termination = %q, want CANCELED for an in-flight build", before.BuildStatus)
+	}
+
+	for _, buildStatus := range []string{
+		workflowsmodel.WorkflowBuildStatusStarted.ToString(),
+		workflowsmodel.WorkflowBuildStatusFailed.ToString(),
+	} {
+		err := repo.UpdateWorkflowBuildStatus(ctx, fixture.WorkflowID, fixture.UserID, buildStatus, fixture.Generation, "", "")
+		assertBuildStatusCode(t, "build result on terminated workflow ("+buildStatus+")", err, codes.FailedPrecondition)
+		assertMutationState(
+			t, "refused build result on terminated workflow",
+			readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID),
+			before,
+		)
+	}
+
+	// The fence also precedes the same-status replay: a redelivered COMPLETED
+	// result after termination is refused instead of replaying success
+	// against a workflow the user has already terminated.
+	completedFixture := seedWorkflowFixtureOfKind(ctx, t, pg, repo, workflowsmodel.KindContainer.ToString(), fixturePayload)
+	for _, step := range []buildStatusStep{
+		{status: workflowsmodel.WorkflowBuildStatusStarted.ToString()},
+		{status: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), ref: fixtureImage, digest: fixtureImageDigest},
+	} {
+		if err := repo.UpdateWorkflowBuildStatus(ctx, completedFixture.WorkflowID, completedFixture.UserID, step.status, completedFixture.Generation, step.ref, step.digest); err != nil {
+			t.Fatalf("UpdateWorkflowBuildStatus(%s): %v", step.status, err)
+		}
+	}
+	if err := repo.TerminateWorkflow(ctx, completedFixture.WorkflowID, completedFixture.UserID); err != nil {
+		t.Fatalf("TerminateWorkflow: %v", err)
+	}
+	completedBefore := readWorkflowMutationState(ctx, t, pg, completedFixture.WorkflowID)
+	if completedBefore.BuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		t.Fatalf("build_status after termination = %q, want COMPLETED preserved as historical state", completedBefore.BuildStatus)
+	}
+	err := repo.UpdateWorkflowBuildStatus(
+		ctx, completedFixture.WorkflowID, completedFixture.UserID,
+		workflowsmodel.WorkflowBuildStatusCompleted.ToString(), completedFixture.Generation,
+		fixtureImage, fixtureImageDigest,
+	)
+	assertBuildStatusCode(t, "completed replay on terminated workflow", err, codes.FailedPrecondition)
+	assertMutationState(
+		t, "refused completed replay on terminated workflow",
+		readWorkflowMutationState(ctx, t, pg, completedFixture.WorkflowID),
+		completedBefore,
+	)
+}

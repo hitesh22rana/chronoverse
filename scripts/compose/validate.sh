@@ -357,6 +357,15 @@ validate_env_init() {
   "$root_dir/scripts/compose/init-env.sh" "$env_file"
   [ "$(grep -c '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=' "$env_file")" -eq 1 ]
   grep -q '^WORKFLOW_PAYLOAD_ENCRYPTION_SECRET=${PAYLOAD_KEY_FROM_SHELL:-0123456789abcdef0123456789abcdef}$' "$env_file"
+
+  # A payload key equal to a session key is refused, never silently kept.
+  printf 'CRYPTO_SECRET=0123456789abcdef0123456789abcdef\nWORKFLOW_PAYLOAD_ENCRYPTION_SECRET=0123456789abcdef0123456789abcdef\n' > "$env_file"
+  payload_refusal_checksum=$(cksum "$env_file")
+  if "$root_dir/scripts/compose/init-env.sh" "$env_file" >/dev/null 2>&1; then
+    echo "dotenv initializer accepted a payload key equal to CRYPTO_SECRET" >&2
+    exit 1
+  fi
+  [ "$payload_refusal_checksum" = "$(cksum "$env_file")" ]
 }
 
 validate_env_init

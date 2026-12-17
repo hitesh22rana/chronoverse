@@ -513,9 +513,31 @@ create_server_security_secret() {
     --from-literal=SERVER_CSRF_HMAC_SECRET="$csrf_secret"
 }
 
+# compare_payload_key_with_server_security refuses a payload key equal to an
+# existing session key (the isolation the separate secret exists for). Only a
+# genuine NotFound skips the comparison; any other lookup failure is fatal,
+# and values are compared without ever being printed.
+compare_payload_key_with_server_security() {
+  local payload_value="$1"
+  local session_encoded session_key lookup_error=""
+
+  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security 2>&1 >/dev/null)"; then
+    for session_key in CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET; do
+      if ! session_encoded="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security -o "go-template={{ index .data \"$session_key\" }}")"; then
+        die "failed to look up secret chronoverse-server-security"
+      fi
+      if [ -n "$session_encoded" ] && [ "$payload_value" = "$(printf '%s' "$session_encoded" | openssl base64 -d -A)" ]; then
+        die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from $session_key"
+      fi
+    done
+  elif ! printf '%s' "$lookup_error" | grep -q NotFound; then
+    die "failed to look up secret chronoverse-server-security: $lookup_error"
+  fi
+}
+
 validate_workflow_payload_secret() {
   local secret_name="chronoverse-workflow-payload-encryption"
-  local encoded existing_len existing_payload session_encoded session_key
+  local encoded existing_len existing_payload
 
   # Every lookup failure is fatal here: a transient error must never be
   # misread as an invalid or missing key, because the only remediations
@@ -531,24 +553,11 @@ validate_workflow_payload_secret() {
     die "secret $secret_name is invalid: WORKFLOW_PAYLOAD_ENCRYPTION_SECRET is $existing_len bytes; expected 32"
   fi
 
-  # A payload key shared with a session key voids the isolation the separate
-  # secret exists for, including when both secrets predate this run. Compare
-  # existing values without printing them; a failed lookup is fatal, and only
-  # a genuine NotFound skips the comparison.
+  # Includes values that predate this run, and the value about to be created,
+  # so a local default colliding with an existing session key is caught now
+  # rather than on the next run.
   existing_payload="$(printf '%s' "$encoded" | openssl base64 -d -A)"
-  local session_lookup_error=""
-  if session_lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security 2>&1 >/dev/null)"; then
-    for session_key in CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET; do
-      if ! session_encoded="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security -o "go-template={{ index .data \"$session_key\" }}")"; then
-        die "failed to look up secret chronoverse-server-security"
-      fi
-      if [ -n "$session_encoded" ] && [ "$existing_payload" = "$(printf '%s' "$session_encoded" | openssl base64 -d -A)" ]; then
-        die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from $session_key"
-      fi
-    done
-  elif ! printf '%s' "$session_lookup_error" | grep -q NotFound; then
-    die "failed to look up secret chronoverse-server-security: $session_lookup_error"
-  fi
+  compare_payload_key_with_server_security "$existing_payload"
 }
 
 create_workflow_payload_secret() {
@@ -570,6 +579,8 @@ create_workflow_payload_secret() {
   fi
 
   info "Creating missing secret $secret_name"
+  warn "back up $secret_name with the database; a regenerated key cannot decrypt existing workflows"
+  compare_payload_key_with_server_security "$payload_secret"
   local yaml create_output
   yaml="$(kubectl_cmd -n "$NAMESPACE" create secret generic "$secret_name" \
     --from-literal=WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$payload_secret" \

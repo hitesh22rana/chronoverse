@@ -59,7 +59,7 @@ compose_environment=$(
 # A payload key shared with a session key voids the isolation the separate
 # secret exists for. Compare resolved values (never print them) and refuse.
 resolved_secret() {
-  printf '%s\n' "$compose_environment" | sed -n "s/^[[:space:]]*\"$1\": \"\\(.*\\)\",\{0,1\}$/\\1/p"
+  printf '%s\n' "$compose_environment" | sed -n "s/^[[:space:]]*\"$1\":[[:space:]]*\"\\(.*\\)\",\{0,1\}$/\\1/p"
 }
 payload_resolved=$(resolved_secret WORKFLOW_PAYLOAD_ENCRYPTION_SECRET)
 if [ -n "$payload_resolved" ] && { [ "$payload_resolved" = "$(resolved_secret CRYPTO_SECRET)" ] || [ "$payload_resolved" = "$(resolved_secret SERVER_CSRF_HMAC_SECRET)" ]; }; then

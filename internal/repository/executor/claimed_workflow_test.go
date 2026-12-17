@@ -1124,8 +1124,15 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 	tests := []struct {
 		name          string
 		flow          *workflowspb.GetWorkflowByIDResponse
+		trigger       string
+		stampZero     bool
+		attempts      int32
 		want          jobCommand
 		wantErrorCode string
+		// wantCancelReason is asserted for cancel settlements; terminated
+		// claims cancel with the termination reason, superseded ones with
+		// WORKFLOW_UPDATED.
+		wantCancelReason string
 	}{
 		{
 			name: "terminated at full fetch cancels",
@@ -1134,7 +1141,8 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 				flow.TerminatedAt = time.Now().Format(time.RFC3339Nano)
 				return flow
 			}(),
-			want: commandCancelClaim,
+			want:             commandCancelClaim,
+			wantCancelReason: terminalreason.WorkflowTerminated.String(),
 		},
 		{
 			name: "unbuilt at full fetch releases",
@@ -1147,14 +1155,53 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			wantErrorCode: codes.FailedPrecondition.String(),
 		},
 		{
-			name: "generation changed at full fetch releases",
+			// The same superseded condition the metadata gate cancels:
+			// releasing would head-of-line block the revival successor and
+			// settle FAILED/SYSTEM_ERROR at the retry limit.
+			name: "generation changed at full fetch cancels automatic claim",
 			flow: func() *workflowspb.GetWorkflowByIDResponse {
 				flow := containerWorkflow()
 				flow.Generation = 5
 				return flow
 			}(),
+			want:             commandCancelClaim,
+			wantCancelReason: terminalreason.WorkflowUpdated.String(),
+		},
+		{
+			name: "generation changed at full fetch releases manual claim",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				return flow
+			}(),
+			trigger:       jobsmodel.JobTriggerManual.ToString(),
 			want:          commandReleaseRetry,
 			wantErrorCode: codes.FailedPrecondition.String(),
+		},
+		{
+			// An unstamped automatic claim cannot be fenced as superseded:
+			// it releases, and at the retry limit must settle as a SYSTEM
+			// failure (no workload ran), never a USER execution failure.
+			name: "generation changed at full fetch releases unstamped claim",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				return flow
+			}(),
+			stampZero:     true,
+			want:          commandReleaseRetry,
+			wantErrorCode: codes.FailedPrecondition.String(),
+		},
+		{
+			name: "generation changed at full fetch fails unstamped claim as system at retry limit",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				return flow
+			}(),
+			stampZero: true,
+			attempts:  3,
+			want:      commandFailJob,
 		},
 	}
 
@@ -1164,35 +1211,73 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 
 			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: tt.flow, metadataFlow: readyMetadata()}, nil, nil)
 
-			if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), 4); err != nil {
+			claimGeneration := int64(4)
+			if tt.stampZero {
+				claimGeneration = 0
+			}
+			claim := claimedJob(tt.attempts)
+			if tt.attempts == 0 {
+				claim = claimedJob(1)
+			}
+			if tt.trigger != "" {
+				claim.Trigger = tt.trigger
+			}
+			err := fixture.repo.runClaimedWorkflow(t.Context(), claim, time.Now(), claimGeneration)
+			if tt.want == commandFailJob {
+				// A terminal settlement reports its cause back to the caller.
+				if status.Code(err) != codes.FailedPrecondition {
+					t.Fatalf("runClaimedWorkflow() code = %s, want %s: %v", status.Code(err), codes.FailedPrecondition, err)
+				}
+			} else if err != nil {
 				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
 			}
 
-			assertSingleSettlement(t, fixture.log, tt.want)
-			if got := fixture.container.executionCount(); got != 0 {
-				t.Fatalf("container executions = %d, want 0 at the full-fetch recheck", got)
-			}
-			if got := fixture.lookups.count(); got != 2 {
-				t.Fatalf("workflow reads = %d, want exactly 2 (metadata plus full)", got)
-			}
-			if tt.want == commandReleaseRetry {
-				settled, ok := firstOp(fixture.log.snapshot(), tt.want)
-				if !ok {
-					t.Fatalf("no %s command was recorded", tt.want)
-				}
-				if got := settled.ErrorCode; got != tt.wantErrorCode {
-					t.Fatalf("release error code = %q, want %q", got, tt.wantErrorCode)
-				}
-			}
+			assertRecheckSettlement(t, fixture, tt.want, tt.wantErrorCode, tt.wantCancelReason)
 		})
 	}
 }
 
-// TestRunClaimedWorkflowSnapshotGatesFailAsSystemAtRetryLimit proves the
-// full-fetch lifecycle gates classify as system failures when the retry
+// assertRecheckSettlement pins exactly one settlement of the given kind, no
+// execution, the two lifecycle reads, and the settlement's own payload fields.
+func assertRecheckSettlement(t *testing.T, fixture *claimedRunFixture, want jobCommand, wantErrorCode, wantCancelReason string) {
+	t.Helper()
+
+	assertSingleSettlement(t, fixture.log, want)
+	if got := fixture.container.executionCount(); got != 0 {
+		t.Fatalf("container executions = %d, want 0 at the full-fetch recheck", got)
+	}
+	if got := fixture.lookups.count(); got != 2 {
+		t.Fatalf("workflow reads = %d, want exactly 2 (metadata plus full)", got)
+	}
+	settled, ok := firstOp(fixture.log.snapshot(), want)
+	if !ok {
+		t.Fatalf("no %s command was recorded", want)
+	}
+	switch want {
+	case commandReleaseRetry:
+		if got := settled.ErrorCode; got != wantErrorCode {
+			t.Fatalf("release error code = %q, want %q", got, wantErrorCode)
+		}
+	case commandCancelClaim:
+		if got := settled.TerminalReasonCode; got != wantCancelReason {
+			t.Fatalf("cancel reason = %q, want %q", got, wantCancelReason)
+		}
+	case commandFailJob:
+		if got := settled.FailureKind; got != jobsmodel.FailureKindSystem.ToString() {
+			t.Fatalf("failure kind = %q, want %q", got, jobsmodel.FailureKindSystem.ToString())
+		}
+		if got := settled.TerminalReasonCode; got != terminalreason.SystemError.String() {
+			t.Fatalf("terminal reason = %q, want %q", got, terminalreason.SystemError.String())
+		}
+	case commandRenewLease, commandScheduleJob, commandCompleteJob, commandAttach:
+	}
+}
+
+// TestRunClaimedWorkflowSnapshotGateFailsAsSystemAtRetryLimit proves the
+// full-fetch readiness gate classifies as a system failure when the retry
 // budget is spent, like the metadata gate: no workload ran, so a terminal
 // USER / EXECUTION_FAILED would misattribute a lifecycle race to user code.
-func TestRunClaimedWorkflowSnapshotGatesFailAsSystemAtRetryLimit(t *testing.T) {
+func TestRunClaimedWorkflowSnapshotGateFailsAsSystemAtRetryLimit(t *testing.T) {
 	t.Parallel()
 
 	readyMetadata := &workflowspb.GetWorkflowMetadataResponse{
@@ -1203,57 +1288,30 @@ func TestRunClaimedWorkflowSnapshotGatesFailAsSystemAtRetryLimit(t *testing.T) {
 		Generation:  4,
 		Interval:    5,
 	}
+	flow := containerWorkflow()
+	flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow, metadataFlow: readyMetadata}, nil, nil)
 
-	tests := []struct {
-		name string
-		flow *workflowspb.GetWorkflowByIDResponse
-	}{
-		{
-			name: "unbuilt at full fetch",
-			flow: func() *workflowspb.GetWorkflowByIDResponse {
-				flow := containerWorkflow()
-				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
-				return flow
-			}(),
-		},
-		{
-			name: "generation changed at full fetch",
-			flow: func() *workflowspb.GetWorkflowByIDResponse {
-				flow := containerWorkflow()
-				flow.Generation = 5
-				return flow
-			}(),
-		},
+	err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(3), time.Now(), 4)
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("runClaimedWorkflow() code = %s, want %s: %v", status.Code(err), codes.FailedPrecondition, err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: tt.flow, metadataFlow: readyMetadata}, nil, nil)
-
-			err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(3), time.Now(), 4)
-			if status.Code(err) != codes.FailedPrecondition {
-				t.Fatalf("runClaimedWorkflow() code = %s, want %s: %v", status.Code(err), codes.FailedPrecondition, err)
-			}
-
-			assertSingleSettlement(t, fixture.log, commandFailJob)
-			failed, ok := firstOp(fixture.log.snapshot(), commandFailJob)
-			if !ok {
-				t.Fatal("no FailJob command was recorded")
-			}
-			if got := failed.FailureKind; got != jobsmodel.FailureKindSystem.ToString() {
-				t.Fatalf("failure kind = %q, want %q", got, jobsmodel.FailureKindSystem.ToString())
-			}
-			if got := failed.TerminalReasonCode; got != terminalreason.SystemError.String() {
-				t.Fatalf("terminal reason = %q, want %q", got, terminalreason.SystemError.String())
-			}
-			if got := fixture.container.executionCount(); got != 0 {
-				t.Fatalf("container executions = %d, want 0", got)
-			}
-			assertNoOwnershipStealing(t, fixture.log)
-		})
+	assertSingleSettlement(t, fixture.log, commandFailJob)
+	failed, ok := firstOp(fixture.log.snapshot(), commandFailJob)
+	if !ok {
+		t.Fatal("no FailJob command was recorded")
 	}
+	if got := failed.FailureKind; got != jobsmodel.FailureKindSystem.ToString() {
+		t.Fatalf("failure kind = %q, want %q", got, jobsmodel.FailureKindSystem.ToString())
+	}
+	if got := failed.TerminalReasonCode; got != terminalreason.SystemError.String() {
+		t.Fatalf("terminal reason = %q, want %q", got, terminalreason.SystemError.String())
+	}
+	if got := fixture.container.executionCount(); got != 0 {
+		t.Fatalf("container executions = %d, want 0", got)
+	}
+	assertNoOwnershipStealing(t, fixture.log)
 }
 
 // TestRunClaimedWorkflowSupersededAutomaticClaimCancels proves an automatic

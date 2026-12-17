@@ -424,19 +424,41 @@ func (r *Repository) prepareClaimedExecution(
 		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 	}
 
-	// Reapply lifecycle checks on the payload snapshot actually executed:
-	// termination, build readiness, or a generation change may have landed
-	// between the metadata read and this fetch.
-	if workflow.GetTerminatedAt() != "" {
-		return nil, false, r.cancelClaimedJob(ctx, claim)
-	}
-	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
-	}
-	if workflow.GetGeneration() != metadata.GetGeneration() {
-		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow generation changed during claim")), 0)
+	proceed, gateErr := r.recheckClaimedSnapshot(ctx, claim, metadata, workflow, workflowGeneration)
+	if gateErr != nil || !proceed {
+		return nil, false, gateErr
 	}
 	return workflow, true, nil
+}
+
+// recheckClaimedSnapshot reapplies lifecycle checks on the payload snapshot
+// actually executed: termination, build readiness, or a generation change may
+// have landed between the metadata read and the full fetch. It reports
+// proceed=false when a gate already settled the claim.
+func (r *Repository) recheckClaimedSnapshot(
+	ctx context.Context,
+	claim *jobspb.ClaimJobResponse,
+	metadata *workflowspb.GetWorkflowMetadataResponse,
+	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflowGeneration int64,
+) (bool, error) {
+	if workflow.GetTerminatedAt() != "" {
+		return false, r.cancelClaimedJob(ctx, claim)
+	}
+	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
+	}
+	if workflow.GetGeneration() != metadata.GetGeneration() {
+		// The same superseded condition the metadata gate cancels: a
+		// released automatic claim would head-of-line block the revival
+		// successor until retry backoff, or settle FAILED/SYSTEM_ERROR at
+		// the retry limit.
+		if claim.GetTrigger() == jobsmodel.JobTriggerAutomatic.ToString() && workflowGeneration > 0 {
+			return false, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
+		}
+		return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow generation changed during claim")), 0)
+	}
+	return true, nil
 }
 
 func (r *Repository) scheduleNextAutomaticJob(

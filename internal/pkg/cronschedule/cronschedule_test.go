@@ -1,0 +1,836 @@
+package cronschedule_test
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
+)
+
+func mustNext(t *testing.T, expression, timezone string, after time.Time) time.Time {
+	t.Helper()
+	next, err := cronschedule.NextAfter(expression, timezone, after)
+	if err != nil {
+		t.Fatalf("NextAfter(%q, %q): %v", expression, timezone, err)
+	}
+	return next
+}
+
+func TestNext(t *testing.T) {
+	utc := time.UTC
+	tests := []struct {
+		name       string
+		expression string
+		timezone   string
+		after      time.Time
+		want       time.Time
+	}{
+		{
+			name:       "every minute strictly after boundary",
+			expression: "* * * * *",
+			after:      time.Date(2026, 1, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 1, 0, 1, 0, 0, utc),
+		},
+		{
+			name:       "step minutes",
+			expression: "*/15 * * * *",
+			after:      time.Date(2026, 1, 1, 0, 7, 30, 0, utc),
+			want:       time.Date(2026, 1, 1, 0, 15, 0, 0, utc),
+		},
+		{
+			name:       "single value with step runs from that value",
+			expression: "2/15 * * * *",
+			after:      time.Date(2026, 1, 1, 0, 2, 0, 0, utc),
+			want:       time.Date(2026, 1, 1, 0, 17, 0, 0, utc),
+		},
+		{
+			name:       "range with step and weekday names",
+			expression: "0 9-17/2 * * MON-FRI",
+			after:      time.Date(2026, 1, 2, 17, 0, 0, 0, utc), // Friday
+			want:       time.Date(2026, 1, 5, 9, 0, 0, 0, utc),  // Monday
+		},
+		{
+			name:       "list and month name",
+			expression: "30 8 1,15 JAN *",
+			after:      time.Date(2026, 1, 1, 8, 30, 0, 0, utc),
+			want:       time.Date(2026, 1, 15, 8, 30, 0, 0, utc),
+		},
+		{
+			name:       "day-of-month and day-of-week OR semantics",
+			expression: "0 0 13 * FRI",
+			after:      time.Date(2026, 1, 1, 0, 0, 0, 0, utc), // Thursday
+			want:       time.Date(2026, 1, 2, 0, 0, 0, 0, utc), // Friday, not the 13th
+		},
+		{
+			name:       "restricted day-of-month with star day-of-week",
+			expression: "0 0 13 * *",
+			after:      time.Date(2026, 1, 13, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 2, 13, 0, 0, 0, 0, utc),
+		},
+		{
+			name:       "leap day",
+			expression: "0 0 29 2 *",
+			after:      time.Date(2027, 3, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2028, 2, 29, 0, 0, 0, 0, utc),
+		},
+		{
+			name:       "timezone offset",
+			expression: "0 9 * * *",
+			timezone:   "Asia/Kolkata",
+			after:      time.Date(2026, 1, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 1, 3, 30, 0, 0, utc),
+		},
+		{
+			name:       "daily descriptor in timezone",
+			expression: "@daily",
+			timezone:   "America/New_York",
+			after:      time.Date(2026, 1, 1, 12, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 2, 5, 0, 0, 0, utc),
+		},
+		{
+			name:       "spring forward gap time skipped",
+			expression: "30 2 * * *",
+			timezone:   "America/New_York",
+			after:      time.Date(2026, 3, 8, 0, 0, 0, 0, utc), // DST starts 2026-03-08 02:00 local
+			want:       time.Date(2026, 3, 9, 6, 30, 0, 0, utc),
+		},
+		{
+			name:       "fall back ambiguous time first occurrence",
+			expression: "30 1 * * *",
+			timezone:   "America/New_York",
+			after:      time.Date(2026, 11, 1, 0, 0, 0, 0, utc), // DST ends 2026-11-01 02:00 local
+			want:       time.Date(2026, 11, 1, 5, 30, 0, 0, utc),
+		},
+		{
+			name:       "fall back does not repeat ambiguous time",
+			expression: "30 1 * * *",
+			timezone:   "America/New_York",
+			after:      time.Date(2026, 11, 1, 5, 30, 0, 0, utc),
+			want:       time.Date(2026, 11, 2, 6, 30, 0, 0, utc),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustNext(t, tc.expression, tc.timezone, tc.after)
+			if !got.Equal(tc.want) {
+				t.Fatalf("next = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDescriptorEquivalence(t *testing.T) {
+	after := time.Date(2026, 6, 15, 12, 34, 56, 0, time.UTC)
+	descriptors := map[string]string{
+		"@yearly":   "0 0 1 1 *",
+		"@annually": "0 0 1 1 *",
+		"@monthly":  "0 0 1 * *",
+		"@weekly":   "0 0 * * 0",
+		"@daily":    "0 0 * * *",
+		"@midnight": "0 0 * * *",
+		"@hourly":   "0 * * * *",
+	}
+	for descriptor, equivalent := range descriptors {
+		if got, want := mustNext(t, descriptor, "UTC", after), mustNext(t, equivalent, "UTC", after); !got.Equal(want) {
+			t.Errorf("%s next = %s, want %s (same as %q)", descriptor, got, want, equivalent)
+		}
+	}
+}
+
+func TestParseNormalization(t *testing.T) {
+	schedule, err := cronschedule.Parse("  */15   9-17  * *  MON-FRI ", "")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got, want := schedule.Expression(), "*/15 9-17 * * MON-FRI"; got != want {
+		t.Errorf("expression = %q, want %q", got, want)
+	}
+	if got, want := schedule.Timezone(), "UTC"; got != want {
+		t.Errorf("timezone = %q, want %q", got, want)
+	}
+}
+
+func TestParseRejects(t *testing.T) {
+	tests := []struct {
+		name       string
+		expression string
+		timezone   string
+	}{
+		{"empty expression", "", "UTC"},
+		{"blank expression", "   ", "UTC"},
+		{"seconds field", "0 */15 * * * *", "UTC"},
+		{"four fields", "*/15 * * *", "UTC"},
+		{"every descriptor", "@every 1h", "UTC"},
+		{"tz prefix", "TZ=UTC 0 9 * * *", "UTC"},
+		{"cron tz prefix", "CRON_TZ=UTC 0 9 * * *", "UTC"},
+		{"unknown descriptor", "@reboot", "UTC"},
+		{"minute out of range", "60 * * * *", "UTC"},
+		{"hour out of range", "0 24 * * *", "UTC"},
+		{"day out of range", "0 0 32 * *", "UTC"},
+		{"month out of range", "0 0 1 13 *", "UTC"},
+		{"weekday out of range", "0 0 * * 8", "UTC"},
+		{"weekday 7 not accepted", "0 0 * * 7", "UTC"},
+		{"zero step", "*/0 * * * *", "UTC"},
+		{"garbage", "not a cron expression", "UTC"},
+		{"invalid timezone", "0 9 * * *", "Mars/Olympus"},
+		{"local timezone", "0 9 * * *", "Local"},
+		{"local timezone lowercase", "0 9 * * *", "local"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := cronschedule.Parse(tc.expression, tc.timezone); err == nil {
+				t.Fatalf("Parse(%q, %q) succeeded, want error", tc.expression, tc.timezone)
+			}
+		})
+	}
+}
+
+func TestNextFallBackSecondFoldAnchor(t *testing.T) {
+	// 2026-11-01 America/New_York falls back at 02:00 EDT to 01:00 EST, so
+	// 01:30 local occurs at 05:30Z (EDT) and again at 06:30Z (EST). The
+	// schedule runs once, at the first instant, wherever the anchor sits.
+	tests := []struct {
+		name       string
+		expression string
+		after      time.Time
+		want       time.Time
+	}{
+		{
+			name:       "anchor inside second fold skips to next day",
+			expression: "30 1 * * *",
+			after:      time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC), // 01:15 EST, second pass
+			want:       time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
+		},
+		{
+			name:       "anchor at second fold start skips to next day",
+			expression: "30 1 * * *",
+			after:      time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC), // 01:00 EST, second pass
+			want:       time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
+		},
+		{
+			name:       "every minute anchored in repeated hour skips to 02:00 EST",
+			expression: "* * * * *",
+			after:      time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC), // 01:15 EST, second pass
+			want:       time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name:       "every minute at end of first pass skips repeated hour",
+			expression: "* * * * *",
+			after:      time.Date(2026, 11, 1, 5, 59, 0, 0, time.UTC), // 01:59 EDT, first pass
+			want:       time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name:       "every minute before repeated hour enters first pass",
+			expression: "* * * * *",
+			after:      time.Date(2026, 11, 1, 4, 59, 0, 0, time.UTC), // 00:59 EDT
+			want:       time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustNext(t, tc.expression, "America/New_York", tc.after)
+			if !got.Equal(tc.want) {
+				t.Fatalf("next = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNextTransitionEdgeZones covers zones whose transitions break
+// instant-stepping searches: sub-hour shifts (Lord Howe, Chatham),
+// multi-hour shifts (Troll), midnight transitions (Beirut, Cairo) and a
+// full skipped day (Apia). Expected values are UTC; comments give the
+// local wall time and offset of the occurrence.
+func TestNextTransitionEdgeZones(t *testing.T) {
+	utc := time.UTC
+	tests := []struct {
+		name       string
+		expression string
+		timezone   string
+		after      time.Time
+		want       time.Time
+	}{
+		{
+			// Chatham falls back 2026-04-05 03:45+13:45 to 02:45+12:45,
+			// so 03:00 is ambiguous; the anchor sits in its second pass
+			// and the occurrence is the next day, not the second fold.
+			name:       "chatham fall back anchor in second fold",
+			expression: "0 3 * * *",
+			timezone:   "Pacific/Chatham",
+			after:      time.Date(2026, 4, 4, 14, 0, 0, 0, utc),
+			want:       time.Date(2026, 4, 5, 14, 15, 0, 0, utc), // Apr 6 03:00+12:45
+		},
+		{
+			// Chatham springs forward 2026-09-27 02:45+12:45 to
+			// 03:45+13:45, so 03:00 does not occur that day.
+			name:       "chatham spring forward gap",
+			expression: "0 3 * * *",
+			timezone:   "Pacific/Chatham",
+			after:      time.Date(2026, 9, 26, 12, 0, 0, 0, utc),
+			want:       time.Date(2026, 9, 27, 13, 15, 0, 0, utc), // Sep 28 03:00+13:45
+		},
+		{
+			// Lord Howe springs forward 2026-10-04 02:00+10:30 to
+			// 02:30+11:00; 01:30 that day is just before the anchor.
+			name:       "lord howe spring forward after occurrence",
+			expression: "30 1 * * *",
+			timezone:   "Australia/Lord_Howe",
+			after:      time.Date(2026, 10, 3, 15, 3, 0, 0, utc),
+			want:       time.Date(2026, 10, 4, 14, 30, 0, 0, utc), // Oct 5 01:30+11:00
+		},
+		{
+			name:       "lord howe spring forward gap",
+			expression: "15 2 * * *",
+			timezone:   "Australia/Lord_Howe",
+			after:      time.Date(2026, 10, 3, 14, 0, 0, 0, utc),
+			want:       time.Date(2026, 10, 4, 15, 15, 0, 0, utc), // Oct 5 02:15+11:00
+		},
+		{
+			// Lord Howe falls back 2026-04-05 02:00+11:00 to
+			// 01:30+10:30; the anchor is after Apr 4 03:00 local.
+			name:       "lord howe fall back",
+			expression: "0 3 * * *",
+			timezone:   "Australia/Lord_Howe",
+			after:      time.Date(2026, 4, 3, 16, 28, 0, 0, utc),
+			want:       time.Date(2026, 4, 4, 16, 30, 0, 0, utc), // Apr 5 03:00+10:30
+		},
+		{
+			name:       "lord howe fall back anchor in second fold",
+			expression: "45 1 * * *",
+			timezone:   "Australia/Lord_Howe",
+			after:      time.Date(2026, 4, 4, 15, 0, 0, 0, utc),
+			want:       time.Date(2026, 4, 5, 15, 15, 0, 0, utc), // Apr 6 01:45+10:30
+		},
+		{
+			// Beirut springs forward 2026-03-29 00:00+02:00 to
+			// 01:00+03:00, so 01:30 that day is after the gap.
+			name:       "beirut midnight spring forward",
+			expression: "30 1 29 3 *",
+			timezone:   "Asia/Beirut",
+			after:      time.Date(2026, 3, 25, 22, 0, 0, 0, utc),
+			want:       time.Date(2026, 3, 28, 22, 30, 0, 0, utc), // Mar 29 01:30+03:00
+		},
+		{
+			name:       "beirut midnight spring forward gap",
+			expression: "30 0 * * *",
+			timezone:   "Asia/Beirut",
+			after:      time.Date(2026, 3, 28, 21, 0, 0, 0, utc),
+			want:       time.Date(2026, 3, 29, 21, 30, 0, 0, utc), // Mar 30 00:30+03:00
+		},
+		{
+			// Beirut falls back 2026-10-25 00:00+03:00 to
+			// 2026-10-24 23:00+02:00, so 23:30 on Oct 24 is ambiguous
+			// and the anchor is after its first pass.
+			name:       "beirut midnight fall back",
+			expression: "30 23 * * *",
+			timezone:   "Asia/Beirut",
+			after:      time.Date(2026, 10, 24, 20, 45, 0, 0, utc),
+			want:       time.Date(2026, 10, 25, 21, 30, 0, 0, utc), // Oct 25 23:30+02:00
+		},
+		{
+			// Cairo springs forward 2026-04-24 00:00+02:00 to
+			// 01:00+03:00, so 00:30 does not occur that day.
+			name:       "cairo midnight spring forward gap",
+			expression: "30 0 * * *",
+			timezone:   "Africa/Cairo",
+			after:      time.Date(2026, 4, 23, 21, 0, 0, 0, utc),
+			want:       time.Date(2026, 4, 24, 21, 30, 0, 0, utc), // Apr 25 00:30+03:00
+		},
+		{
+			// Cairo falls back 2026-10-29 24:00+03:00 to 23:00+02:00,
+			// so 23:30 on Oct 29 is ambiguous and the anchor is after
+			// its first pass.
+			name:       "cairo fall back anchor in second fold",
+			expression: "30 23 * * *",
+			timezone:   "Africa/Cairo",
+			after:      time.Date(2026, 10, 29, 20, 45, 0, 0, utc),
+			want:       time.Date(2026, 10, 30, 21, 30, 0, 0, utc), // Oct 30 23:30+02:00
+		},
+		{
+			// Troll falls back 2026-10-25 03:00+02:00 to 01:00+00:00;
+			// 02:00 runs at its first instant, in the +02:00 pass.
+			name:       "troll two hour fall back first fold",
+			expression: "0 2 * * *",
+			timezone:   "Antarctica/Troll",
+			after:      time.Date(2026, 10, 24, 23, 40, 0, 0, utc),
+			want:       time.Date(2026, 10, 25, 0, 0, 0, 0, utc), // Oct 25 02:00+02:00
+		},
+		{
+			name:       "troll two hour fall back anchor in second fold",
+			expression: "0 2 * * *",
+			timezone:   "Antarctica/Troll",
+			after:      time.Date(2026, 10, 25, 1, 30, 0, 0, utc),
+			want:       time.Date(2026, 10, 26, 2, 0, 0, 0, utc), // Oct 26 02:00+00:00
+		},
+		{
+			// Troll springs forward 2026-03-29 01:00+00:00 to
+			// 03:00+02:00, so 02:00 does not occur that day.
+			name:       "troll two hour spring forward gap",
+			expression: "0 2 * * *",
+			timezone:   "Antarctica/Troll",
+			after:      time.Date(2026, 3, 28, 12, 0, 0, 0, utc),
+			want:       time.Date(2026, 3, 30, 0, 0, 0, 0, utc), // Mar 30 02:00+02:00
+		},
+		{
+			// Apia skipped 2011-12-30 entirely, jumping from
+			// 2011-12-29 24:00-10:00 to 2011-12-31 00:00+14:00.
+			name:       "apia skipped day december 31",
+			expression: "0 0 31 12 *",
+			timezone:   "Pacific/Apia",
+			after:      time.Date(2011, 12, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2011, 12, 30, 10, 0, 0, 0, utc), // Dec 31 00:00+14:00
+		},
+		{
+			name:       "apia daily across skipped day",
+			expression: "0 0 * * *",
+			timezone:   "Pacific/Apia",
+			after:      time.Date(2011, 12, 29, 12, 0, 0, 0, utc),
+			want:       time.Date(2011, 12, 30, 10, 0, 0, 0, utc), // Dec 31 00:00+14:00
+		},
+		{
+			name:       "apia skipped date waits a year",
+			expression: "0 0 30 12 *",
+			timezone:   "Pacific/Apia",
+			after:      time.Date(2011, 12, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2012, 12, 29, 10, 0, 0, 0, utc), // Dec 30 2012 00:00+14:00
+		},
+		{
+			name:       "new york every minute across spring forward",
+			expression: "* * * * *",
+			timezone:   "America/New_York",
+			after:      time.Date(2026, 3, 8, 6, 59, 0, 0, utc), // 01:59 EST
+			want:       time.Date(2026, 3, 8, 7, 0, 0, 0, utc),  // 03:00 EDT
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustNext(t, tc.expression, tc.timezone, tc.after)
+			if !got.Equal(tc.want) {
+				t.Fatalf("next = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseRejectsImpossibleDates(t *testing.T) {
+	for _, expression := range []string{
+		"0 0 30 2 *",
+		"0 0 31 2 *",
+		"0 0 31 4 *",
+		"0 0 31 6 *",
+		"0 0 30,31 2 *",
+		"0 0 31 4,6,9,11 *",
+	} {
+		if _, err := cronschedule.Parse(expression, "UTC"); err == nil {
+			t.Errorf("Parse(%q) succeeded, want no-occurrence error", expression)
+		}
+		if _, err := cronschedule.NextAfter(expression, "UTC", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err == nil {
+			t.Errorf("NextAfter(%q) succeeded, want no-occurrence error", expression)
+		}
+	}
+
+	// February 29 occurs, and the day-of-month/day-of-week OR rule rescues
+	// an impossible day-of-month when the weekday field is restricted.
+	for _, expression := range []string{"0 0 29 2 *", "0 0 31 4 1", "0 0 30 2 1"} {
+		if _, err := cronschedule.Parse(expression, "UTC"); err != nil {
+			t.Errorf("Parse(%q): %v, want success", expression, err)
+		}
+	}
+	// 2026-04-06 is the first Monday of April 2026.
+	got := mustNext(t, "0 0 31 4 1", "UTC", time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, 4, 6, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("OR-rescued next = %s, want %s", got, want)
+	}
+}
+
+func TestNextAfterRejectsInvalidSchedule(t *testing.T) {
+	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ expression, timezone string }{
+		{"not a cron expression", "UTC"},
+		{"60 * * * *", "UTC"},
+		{"0 9 * * *", "Mars/Olympus"},
+	} {
+		next, err := cronschedule.NextAfter(tc.expression, tc.timezone, after)
+		if err == nil {
+			t.Errorf("NextAfter(%q, %q) succeeded, want error", tc.expression, tc.timezone)
+		}
+		if !next.IsZero() {
+			t.Errorf("NextAfter(%q, %q) = %s, want zero time on error", tc.expression, tc.timezone, next)
+		}
+	}
+}
+
+func TestNextLeapDayAcrossNonLeapCentury(t *testing.T) {
+	// 2100 is not a leap year, so after 2096 the next February 29 is 2104,
+	// eight years out.
+	for _, after := range []time.Time{
+		time.Date(2096, 2, 29, 0, 0, 0, 0, time.UTC),
+		time.Date(2096, 3, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2099, 12, 31, 0, 0, 0, 0, time.UTC),
+	} {
+		got := mustNext(t, "0 0 29 2 *", "UTC", after)
+		if want := time.Date(2104, 2, 29, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("next after %s = %s, want %s", after, got, want)
+		}
+	}
+}
+
+func TestParseStrictnessParity(t *testing.T) {
+	rejects := []string{
+		"? * * * *",
+		"0 0 ? * *",
+		"0 0 * * ?",
+		"?/2 * * * *",
+		"+5 * * * *",
+		"5 +5 * * *",
+		"1,,2 * * * *",
+		",1 * * * *",
+		"1, * * * *",
+		"*-5 * * * *",
+		"*/10001 * * * *",
+		"*/99999999999999999999 * * * *",
+		"@DAILY",
+		"@Daily",
+		"@daily extra",
+		"JAN * * * *",
+		"0 0 * * FOO",
+		"5-1 * * * *",
+		"0 0 * * SAT-SUN",
+		"1/2/3 * * * *",
+		"/2 * * * *",
+		"*/ * * * *",
+		"-5 * * * *",
+		"5- * * * *",
+	}
+	for _, expression := range rejects {
+		if _, err := cronschedule.Parse(expression, "UTC"); err == nil {
+			t.Errorf("Parse(%q) succeeded, want error", expression)
+		}
+	}
+	for _, expression := range []string{"*/10000 * * * *", "*/0002 * * * *", "0 0 * * SUN-SAT", "0 0 * jan mon"} {
+		if _, err := cronschedule.Parse(expression, "UTC"); err != nil {
+			t.Errorf("Parse(%q): %v, want success", expression, err)
+		}
+	}
+}
+
+func TestCanonicalEquivalence(t *testing.T) {
+	equivalent := [][2][2]string{
+		{{"@daily", ""}, {"0 0 * * *", "UTC"}},
+		{{"@daily", "Etc/UTC"}, {"0 0 * * *", "UTC"}},
+		{{"@midnight", "GMT"}, {"0 0 * * *", "UCT"}},
+		{{"@weekly", "UTC"}, {"0 0 * * SUN", "Etc/GMT"}},
+		{{"0 0 * * MON", "UTC"}, {"0 0 * * 1", "UTC"}},
+		{{"00 00 * * *", "UTC"}, {"0 0 * * *", "UTC"}},
+		{{"30,0 * * * *", "UTC"}, {"0,30 * * * *", "UTC"}},
+		{{"*/15 * * * *", "UTC"}, {"0,15,30,45 * * * *", "UTC"}},
+		{{"0 0 */1 * 1", "UTC"}, {"0 0 * * 1", "UTC"}},
+		{{"0 9 * * MON-FRI", "UTC"}, {"0 9 * * 1-5", "UTC"}},
+		{{"0 0 1 JAN *", "UTC"}, {"0 0 1 1 *", "UTC"}},
+		{{"0 0 * * *", "US/Eastern"}, {"0 0 * * *", "America/New_York"}},
+		{{"0 0 * * *", "Asia/Calcutta"}, {"0 0 * * *", "Asia/Kolkata"}},
+		{{"0 0 */2 * *", "UTC"}, {"0 0 1-31/2 * *", "UTC"}},
+		{{"2/15 * * * *", "UTC"}, {"2,17,32,47 * * * *", "UTC"}},
+	}
+	for _, pair := range equivalent {
+		a, err := cronschedule.Canonical(pair[0][0], pair[0][1])
+		if err != nil {
+			t.Fatalf("Canonical(%q, %q): %v", pair[0][0], pair[0][1], err)
+		}
+		b, err := cronschedule.Canonical(pair[1][0], pair[1][1])
+		if err != nil {
+			t.Fatalf("Canonical(%q, %q): %v", pair[1][0], pair[1][1], err)
+		}
+		if a != b {
+			t.Errorf("Canonical(%q, %q) = %q, Canonical(%q, %q) = %q, want equal", pair[0][0], pair[0][1], a, pair[1][0], pair[1][1], b)
+		}
+	}
+
+	distinct := [][2]string{
+		// Restricted day-of-month covering every day ORs with the weekday,
+		// so it runs daily, unlike the star form which runs Mondays only.
+		{"0 0 1-31 * 1", "0 0 * * 1"},
+		// Conservative false-distinct: both run daily, but the restricted
+		// day-of-month star flag differs from "*", so the canonical forms
+		// differ even though the schedules are semantically equal.
+		{"0 0 1-31 * *", "0 0 * * *"},
+		{"0 0 * * 0-6", "0 0 * * *"},
+		{"0 0 * * */2", "0 0 * * *"},
+		{"0 0 13 * FRI", "0 0 13 * *"},
+		{"@daily", "@hourly"},
+		{"0 0 * * MON", "0 0 * * TUE"},
+	}
+	for _, pair := range distinct {
+		a, err := cronschedule.Canonical(pair[0], "UTC")
+		if err != nil {
+			t.Fatalf("Canonical(%q): %v", pair[0], err)
+		}
+		b, err := cronschedule.Canonical(pair[1], "UTC")
+		if err != nil {
+			t.Fatalf("Canonical(%q): %v", pair[1], err)
+		}
+		if a == b {
+			t.Errorf("Canonical(%q) == Canonical(%q) = %q, want distinct", pair[0], pair[1], a)
+		}
+	}
+}
+
+func TestTimezoneCanonicalization(t *testing.T) {
+	tests := map[string]string{
+		"":                 "UTC",
+		"UTC":              "UTC",
+		"Etc/UTC":          "UTC",
+		"GMT":              "UTC",
+		"Etc/GMT":          "UTC",
+		"UCT":              "UTC",
+		"Universal":        "UTC",
+		"Zulu":             "UTC",
+		"Etc/UCT":          "UTC",
+		"Greenwich":        "UTC",
+		"GMT+0":            "UTC",
+		"US/Eastern":       "America/New_York",
+		"Asia/Calcutta":    "Asia/Kolkata",
+		"America/New_York": "America/New_York",
+		"  Asia/Kolkata  ": "Asia/Kolkata",
+	}
+	for input, want := range tests {
+		schedule, err := cronschedule.Parse("0 0 * * *", input)
+		if err != nil {
+			t.Errorf("Parse timezone %q: %v", input, err)
+			continue
+		}
+		if got := schedule.Timezone(); got != want {
+			t.Errorf("Timezone(%q) = %q, want %q", input, got, want)
+		}
+	}
+	for _, input := range []string{"Factory", "factory", "localtime", "posixrules", "Local", "LOCAL", "local"} {
+		if _, err := cronschedule.Parse("0 0 * * *", input); err == nil {
+			t.Errorf("Parse timezone %q succeeded, want error", input)
+		}
+	}
+	// Path spellings that time.LoadLocation would resolve through the
+	// zoneinfo directory are not IANA names and must not be stored.
+	for _, input := range []string{
+		"./UTC", "Etc//UTC", "America/./New_York", "/UTC", "UTC/",
+		"America//New_York", "../UTC", "America/../UTC", ".", "..",
+		"America/.", "UTC/.", "./America/New_York", "America/New.York",
+	} {
+		if _, err := cronschedule.Parse("0 0 * * *", input); err == nil {
+			t.Errorf("Parse timezone %q succeeded, want error", input)
+		}
+	}
+	// The zoneinfo "posix/" (duplicate tree) and "right/" (leap-second
+	// variant) directory prefixes are not IANA names either, in any
+	// letter case, even where the host zoneinfo tree provides them.
+	for _, input := range []string{
+		"posix/UTC", "posix/America/New_York", "posix/Etc/UTC",
+		"right/UTC", "right/America/New_York", "right/Etc/UTC",
+		"POSIX/UTC", "Posix/America/New_York", "RIGHT/UTC", "Right/UTC",
+		"posix", "right", " posix/UTC ", " right/UTC ",
+	} {
+		if _, err := cronschedule.Parse("0 0 * * *", input); err == nil {
+			t.Errorf("Parse timezone %q succeeded, want error", input)
+		}
+		if _, err := cronschedule.Canonical("0 0 * * *", input); err == nil {
+			t.Errorf("Canonical timezone %q succeeded, want error", input)
+		}
+	}
+}
+
+func TestParseLengthBoundaries(t *testing.T) {
+	// A normalized expression of exactly MaxExpressionLength is accepted;
+	// one character more is rejected. Duplicate list values keep the
+	// schedule valid at any length.
+	expressionOfLength := func(length int) string {
+		suffix := " * * * *"
+		minute := ""
+		for len(minute)+len(suffix) < length {
+			minute += "0,"
+		}
+		minute = minute[:length-len(suffix)-1] + "0"
+		return minute + suffix
+	}
+	if got := len(expressionOfLength(cronschedule.MaxExpressionLength)); got != cronschedule.MaxExpressionLength {
+		t.Fatalf("fixture length = %d, want %d", got, cronschedule.MaxExpressionLength)
+	}
+	if _, err := cronschedule.Parse(expressionOfLength(cronschedule.MaxExpressionLength), "UTC"); err != nil {
+		t.Errorf("Parse(%d chars): %v, want success", cronschedule.MaxExpressionLength, err)
+	}
+	if _, err := cronschedule.Parse(expressionOfLength(cronschedule.MaxExpressionLength+1), "UTC"); err == nil {
+		t.Errorf("Parse(%d chars) succeeded, want error", cronschedule.MaxExpressionLength+1)
+	}
+
+	// Whitespace padding does not count against either cap: only the
+	// normalized expression and trimmed timezone are bounded.
+	padded := " \t" + expressionOfLength(cronschedule.MaxExpressionLength) + "   "
+	if _, err := cronschedule.Parse(padded, "   UTC   "); err != nil {
+		t.Errorf("Parse(padded): %v, want success", err)
+	}
+	longTimezone := "UTC"
+	for len(longTimezone) <= cronschedule.MaxTimezoneLength {
+		longTimezone += "x"
+	}
+	if _, err := cronschedule.Parse("0 0 * * *", longTimezone); err == nil {
+		t.Errorf("Parse(timezone %d chars) succeeded, want error", len(longTimezone))
+	}
+}
+
+// TestNextOracleSweep compares Next against a brute-force oracle that
+// scans instants minute by minute and takes the first matching wall
+// time's first instant strictly after the anchor. Anchors step across
+// transition weekends in zones with sub-hour, multi-hour, midnight and
+// full-day shifts, where wall-clock and instant orderings diverge.
+func TestNextOracleSweep(t *testing.T) {
+	utc := time.UTC
+	cases := []struct {
+		timezone   string
+		expression string
+		start      time.Time
+	}{
+		{"Pacific/Chatham", "15 3 * * *", time.Date(2026, 4, 3, 0, 0, 0, 0, utc)},
+		{"Pacific/Chatham", "15 3 * * *", time.Date(2026, 9, 25, 0, 0, 0, 0, utc)},
+		{"Australia/Lord_Howe", "45 1 * * *", time.Date(2026, 4, 3, 0, 0, 0, 0, utc)},
+		{"Australia/Lord_Howe", "15 2 * * *", time.Date(2026, 10, 2, 0, 0, 0, 0, utc)},
+		{"Australia/Lord_Howe", "30 1 * * *", time.Date(2026, 10, 2, 0, 0, 0, 0, utc)},
+		{"Asia/Beirut", "30 0 * * *", time.Date(2026, 3, 27, 0, 0, 0, 0, utc)},
+		{"Asia/Beirut", "30 1 * * *", time.Date(2026, 3, 27, 0, 0, 0, 0, utc)},
+		{"Asia/Beirut", "30 23 * * *", time.Date(2026, 10, 23, 0, 0, 0, 0, utc)},
+		{"Africa/Cairo", "30 0 * * *", time.Date(2026, 4, 22, 0, 0, 0, 0, utc)},
+		{"Africa/Cairo", "30 23 * * *", time.Date(2026, 10, 27, 0, 0, 0, 0, utc)},
+		{"Antarctica/Troll", "0 2 * * *", time.Date(2026, 3, 27, 0, 0, 0, 0, utc)},
+		{"Antarctica/Troll", "0 2 * * *", time.Date(2026, 10, 23, 0, 0, 0, 0, utc)},
+		{"America/New_York", "30 2 * * *", time.Date(2026, 3, 6, 0, 0, 0, 0, utc)},
+		{"America/New_York", "30 1 * * *", time.Date(2026, 10, 30, 0, 0, 0, 0, utc)},
+		{"America/New_York", "* * * * *", time.Date(2026, 10, 31, 0, 0, 0, 0, utc)},
+		{"Pacific/Apia", "0 0 * * *", time.Date(2011, 12, 28, 0, 0, 0, 0, utc)},
+		{"Pacific/Apia", "30 23 * * *", time.Date(2011, 12, 28, 0, 0, 0, 0, utc)},
+		{"Africa/Casablanca", "30 2 * * *", time.Date(2026, 2, 13, 0, 0, 0, 0, utc)},
+		{"Africa/Casablanca", "30 2 * * *", time.Date(2026, 3, 20, 0, 0, 0, 0, utc)},
+		{"Australia/Sydney", "30 2 * * *", time.Date(2026, 4, 3, 0, 0, 0, 0, utc)},
+		{"Australia/Sydney", "30 2 * * *", time.Date(2026, 10, 2, 0, 0, 0, 0, utc)},
+		{"Europe/London", "30 1 * * *", time.Date(2026, 3, 27, 0, 0, 0, 0, utc)},
+		{"Europe/London", "30 1 * * *", time.Date(2026, 10, 23, 0, 0, 0, 0, utc)},
+		{"America/Santiago", "30 23 * * *", time.Date(2026, 4, 2, 0, 0, 0, 0, utc)},
+		{"America/Santiago", "30 0 * * *", time.Date(2026, 9, 3, 0, 0, 0, 0, utc)},
+		{"Pacific/Norfolk", "45 1 * * *", time.Date(2026, 4, 3, 0, 0, 0, 0, utc)},
+		{"Pacific/Norfolk", "15 2 * * *", time.Date(2026, 10, 2, 0, 0, 0, 0, utc)},
+	}
+	for _, tc := range cases {
+		for step := 0; step < 17; step++ {
+			after := tc.start.Add(time.Duration(step) * 6 * time.Hour)
+			got := mustNext(t, tc.expression, tc.timezone, after)
+			want := oracleNext(t, tc.expression, tc.timezone, after)
+			if !got.Equal(want) {
+				t.Errorf("NextAfter(%q, %q, %s) = %s, oracle %s", tc.expression, tc.timezone, after, got, want)
+			}
+		}
+	}
+}
+
+// oracleField is one numeric cron field expanded for the oracle. Only
+// the forms used by the sweep (numbers, "*", steps, ranges, lists) are
+// supported.
+type oracleField struct {
+	values map[int]bool
+	star   bool
+}
+
+func parseOracleField(t *testing.T, field string, lowBound, highBound int) oracleField {
+	t.Helper()
+	parsed := oracleField{values: make(map[int]bool)}
+	for _, item := range strings.Split(field, ",") {
+		rangePart, stepPart, hasStep := strings.Cut(item, "/")
+		step := 1
+		if hasStep {
+			value, err := strconv.Atoi(stepPart)
+			if err != nil {
+				t.Fatalf("oracle field %q: %v", field, err)
+			}
+			step = value
+		}
+		low, high := lowBound, highBound
+		switch {
+		case rangePart == "*":
+			if step == 1 {
+				parsed.star = true
+			}
+		case strings.Contains(rangePart, "-"):
+			lowToken, highToken, _ := strings.Cut(rangePart, "-")
+			var err error
+			if low, err = strconv.Atoi(lowToken); err != nil {
+				t.Fatalf("oracle field %q: %v", field, err)
+			}
+			if high, err = strconv.Atoi(highToken); err != nil {
+				t.Fatalf("oracle field %q: %v", field, err)
+			}
+		default:
+			value, err := strconv.Atoi(rangePart)
+			if err != nil {
+				t.Fatalf("oracle field %q: %v", field, err)
+			}
+			low = value
+			if !hasStep {
+				high = value
+			}
+		}
+		for value := low; value <= high; value += step {
+			parsed.values[value] = true
+		}
+	}
+	return parsed
+}
+
+// oracleNext scans instants minute by minute from before the anchor,
+// remembering wall minutes already seen so a repeated wall time counts
+// only at its first instant, and returns the first matching instant
+// strictly after the anchor. The lookback exceeds the longest fold in
+// the sweep zones (Troll's two hours), so first passes are recorded
+// before their second pass can be mistaken for an occurrence.
+func oracleNext(t *testing.T, expression, timezone string, after time.Time) time.Time {
+	t.Helper()
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		t.Fatalf("LoadLocation(%q): %v", timezone, err)
+	}
+	bounds := [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 6}}
+	tokens := strings.Fields(expression)
+	if len(tokens) != len(bounds) {
+		t.Fatalf("oracle expression %q: want five fields", expression)
+	}
+	fields := make([]oracleField, len(tokens))
+	for i, token := range tokens {
+		fields[i] = parseOracleField(t, token, bounds[i][0], bounds[i][1])
+	}
+
+	seen := make(map[int64]bool)
+	start := after.Add(-8 * time.Hour).Truncate(time.Minute)
+	end := after.Add(72 * time.Hour)
+	for instant := start; !instant.After(end); instant = instant.Add(time.Minute) {
+		local := instant.In(location)
+		wallMinute := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), 0, 0, time.UTC).Unix()
+		if seen[wallMinute] {
+			continue
+		}
+		seen[wallMinute] = true
+		if instant.After(after) && oracleMatches(fields, local) {
+			return instant.UTC()
+		}
+	}
+	t.Fatalf("oracle found no occurrence of %q in %q after %s", expression, timezone, after)
+	return time.Time{}
+}
+
+func oracleMatches(fields []oracleField, local time.Time) bool {
+	if !fields[0].values[local.Minute()] || !fields[1].values[local.Hour()] || !fields[3].values[int(local.Month())] {
+		return false
+	}
+	dayOfMonthMatches := fields[2].values[local.Day()]
+	dayOfWeekMatches := fields[4].values[int(local.Weekday())]
+	if fields[2].star || fields[4].star {
+		return dayOfMonthMatches && dayOfWeekMatches
+	}
+	return dayOfMonthMatches || dayOfWeekMatches
+}

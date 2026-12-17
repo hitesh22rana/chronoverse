@@ -76,7 +76,7 @@ scripts/compose/init-env.sh
 scripts/compose/up.sh
 ```
 
-Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired.
+Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired. If the key is written as an interpolation such as `${PAYLOAD_KEY}`, keep the referenced variable exported with the same value whenever Compose runs, or inline the literal key.
 
 ## Verify readiness
 
@@ -1414,7 +1414,7 @@ scripts/compose/init-env.sh
 scripts/compose/up.sh
 ```
 
-Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired.
+Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired. If the key is written as an interpolation such as `${PAYLOAD_KEY}`, keep the referenced variable exported with the same value whenever Compose runs, or inline the literal key.
 
 The development stack starts one `runtime-agent` named `local-docker` beside `docker-proxy`. Container job claims use that registered runtime endpoint, so the same runtime ownership path is exercised locally even though there is only one Docker daemon.
 
@@ -1596,7 +1596,7 @@ scripts/k8s/setup.sh --mode production --context <context>
 
 `production` is the self-hosted Chronoverse strategy for your Kubernetes infrastructure. It includes the same infrastructure dependencies in-cluster, plus production-oriented PVCs, HorizontalPodAutoscalers for stateless services, KEDA Kafka-lag scaling for consumers, runtime-agent, Docker proxy, PgBouncer, migrations, and topic initialization.
 
-The script keeps valid, complete operator-provided Secrets and generates only missing bootstrap material. Partial Secrets fail with a clear missing-key error. For `chronoverse-server-security`, it also rejects reuse of one value for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET`, and requires `CRYPTO_SECRET` to be exactly 32 bytes. It also creates `chronoverse-workflow-payload-encryption` (`WORKFLOW_PAYLOAD_ENCRYPTION_SECRET`, mounted only by workflows-service), `docker-proxy-auth` (`DOCKER_PROXY_TOKEN`) and the `docker-proxy` mTLS material (`docker-proxy-ca` `ca.crt`, `docker-proxy-server` `server.pem`, and per-client `docker-proxy-client-*` `tls.crt`/`tls.key` for `runtime-agent`/`workflow-worker`/`execution-worker`).
+The script keeps valid, complete operator-provided Secrets and generates only missing bootstrap material. Partial Secrets fail with a clear missing-key error. For `chronoverse-server-security`, it also rejects reuse of one value for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET`, and requires `CRYPTO_SECRET` to be exactly 32 bytes. It also creates `chronoverse-workflow-payload-encryption` (`WORKFLOW_PAYLOAD_ENCRYPTION_SECRET`, mounted only by workflows-service), `docker-proxy-auth` (`DOCKER_PROXY_TOKEN`) and the `docker-proxy` mTLS material (`docker-proxy-ca` `ca.crt`, `docker-proxy-server` `server.pem`, and per-client `docker-proxy-client-*` `tls.crt`/`tls.key` for `runtime-agent`/`workflow-worker`/`execution-worker`). Back up `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` with the database: losing or regenerating it makes stored workflow payloads undecryptable, and recovery requires restoring the original key.
 
 Useful non-interactive options include:
 
@@ -1799,7 +1799,7 @@ All Go processes accept `ENV` as the runtime mode label. It defaults to `develop
 
 Host and timeouts use `SERVER_HOST`, `SERVER_PORT`, request/read/header/idle timeout values, request body limit, session and CSRF expiry, host URL, allowed origins, same-site mode, optional cookie domain for subdomain sharing, `SERVER_CSRF_HMAC_SECRET`, and `CRYPTO_SECRET`.
 
-Startup requires persistent, distinct values for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` in any environment. Startup rejects empty values and reuse of one value for both purposes. Both Compose profiles require both variables explicitly; the Kubernetes setup workflow validates `chronoverse-server-security`. `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` is a separate persistent 32-byte value known only to workflows-service; it encrypts workflow payloads at rest, and losing it makes stored payloads undecryptable.
+Startup requires persistent, distinct values for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` in any environment. Startup rejects empty values and reuse of one value for both purposes. Both Compose profiles require both variables explicitly; the Kubernetes setup workflow validates `chronoverse-server-security`. `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` is a separate persistent 32-byte value known only to workflows-service; it encrypts workflow payloads at rest. Back it up with the database: losing or regenerating it makes stored payloads undecryptable, and recovery requires restoring the original key.
 
 ## gRPC
 

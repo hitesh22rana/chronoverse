@@ -107,7 +107,7 @@ scripts/compose/up.sh
 ```
 
 Compose automatically reloads the gitignored `.env` file for later commands
-and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired.
+and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired. If the key is written as an interpolation such as `${PAYLOAD_KEY}`, keep the referenced variable exported with the same value whenever Compose runs, or inline the literal key.
 
 Development defaults expose internal ports for debugging:
 

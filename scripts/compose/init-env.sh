@@ -72,7 +72,7 @@ fi
 # from interpolation against the operator shell (including empty defaults
 # and indirect references), and appending a generated key would silently
 # orphan every stored workflow. Refuse before modifying the file further.
-if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": "[^"]'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET":[[:space:]]*"[^"]'; then
   # Classify assignment presence with Compose itself: a sentinel-default
   # probe reports the key with an empty value whenever the parsed environment
   # contains it, even when that value came from unresolved interpolation,
@@ -97,7 +97,7 @@ if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTIO
   if printf '%s\n' "$payload_probe" | grep -q '^}$'; then
     payload_probe_complete=1
   fi
-  if printf '%s\n' "$payload_probe" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": ""'; then
+  if printf '%s\n' "$payload_probe" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET":[[:space:]]*""'; then
     payload_assigned=1
   elif [ "$payload_probe_ok" != "1" ] && { [ "$payload_probe_complete" != "1" ] || ! printf '%s\n' "$payload_probe" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET":'; }; then
     echo "failed to probe WORKFLOW_PAYLOAD_ENCRYPTION_SECRET assignment; refusing to continue" >&2
@@ -130,17 +130,17 @@ if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTIO
   fi
 fi
 
-if ! printf '%s\n' "$compose_environment" | grep -q '"CRYPTO_SECRET": "[^"]'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"CRYPTO_SECRET":[[:space:]]*"[^"]'; then
   crypto_secret=$(openssl rand -hex 16)
   [ -n "$crypto_secret" ] || { echo "OpenSSL did not generate CRYPTO_SECRET" >&2; exit 1; }
   printf '\nCRYPTO_SECRET=%s\n' "$crypto_secret" >> "$env_file"
 fi
-if ! printf '%s\n' "$compose_environment" | grep -q '"SERVER_CSRF_HMAC_SECRET": "[^"]'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"SERVER_CSRF_HMAC_SECRET":[[:space:]]*"[^"]'; then
   csrf_secret=$(openssl rand -hex 32)
   [ -n "$csrf_secret" ] || { echo "OpenSSL did not generate SERVER_CSRF_HMAC_SECRET" >&2; exit 1; }
   printf '\nSERVER_CSRF_HMAC_SECRET=%s\n' "$csrf_secret" >> "$env_file"
 fi
-if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": "[^"]'; then
+if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET":[[:space:]]*"[^"]'; then
   payload_secret=$(openssl rand -hex 16)
   [ -n "$payload_secret" ] || { echo "OpenSSL did not generate WORKFLOW_PAYLOAD_ENCRYPTION_SECRET" >&2; exit 1; }
   echo "generated WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: back it up with the database; a regenerated key cannot decrypt existing workflows" >&2

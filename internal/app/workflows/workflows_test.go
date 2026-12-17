@@ -1987,4 +1987,14 @@ func TestGetWorkflowMetadata(t *testing.T) {
 	); status.Code(err) != codes.Internal {
 		t.Fatalf("GetWorkflowMetadata() service error code = %v, want Internal (err: %v)", status.Code(err), err)
 	}
+
+	// The RPC is internal-only: a non-admin principal is refused before the
+	// service (and therefore the payload-free repository read) is reached.
+	_auth.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleUser)), "users-service"), &jwt.Token{}, nil)
+	if _, err := client.GetWorkflowMetadata(
+		auth.WithAuthorizationTokenInMetadata(t.Context(), "token"),
+		&workflowspb.GetWorkflowMetadataRequest{Id: "workflow_id"},
+	); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("GetWorkflowMetadata() non-admin code = %v, want PermissionDenied (err: %v)", status.Code(err), err)
+	}
 }

@@ -35,7 +35,7 @@ type Repository interface {
 	GetWorkflow(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowByIDResponse, error)
 	GetWorkflowMetadata(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowMetadataResponse, error)
-	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) (bool, error)
+	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string, generation int64) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) error
 	TerminateWorkflow(ctx context.Context, workflowID, userID string) error
 	DeleteWorkflow(ctx context.Context, workflowID, userID string) error
@@ -357,9 +357,10 @@ func (s *Service) GetWorkflowMetadata(
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest holds the request parameters for incrementing the job consecutive failures count.
 type IncrementWorkflowConsecutiveJobFailuresCountRequest struct {
-	ID     string `validate:"required"`
-	UserID string `validate:"required"`
-	JobID  string `validate:"required"`
+	ID         string `validate:"required"`
+	UserID     string `validate:"required"`
+	JobID      string `validate:"required"`
+	Generation int64  `validate:"required,min=1"`
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCount increments the job consecutive failures count.
@@ -377,16 +378,17 @@ func (s *Service) IncrementWorkflowConsecutiveJobFailuresCount(
 	}()
 
 	err = s.validator.Struct(&IncrementWorkflowConsecutiveJobFailuresCountRequest{
-		ID:     req.GetId(),
-		UserID: req.GetUserId(),
-		JobID:  req.GetJobId(),
+		ID:         req.GetId(),
+		UserID:     req.GetUserId(),
+		JobID:      req.GetJobId(),
+		Generation: req.GetGeneration(),
 	})
 	if err != nil {
 		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
 		return false, err
 	}
 
-	thresholdReached, err = s.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId())
+	thresholdReached, err = s.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId(), req.GetGeneration())
 	if err != nil {
 		return false, err
 	}

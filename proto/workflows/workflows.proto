@@ -122,9 +122,10 @@ message GetWorkflowByIDResponse {
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest contains the details needed to increment the consecutive job failures count of a workflow.
 message IncrementWorkflowConsecutiveJobFailuresCountRequest {
-  string id      = 1; // ID of the workflow
-  string user_id = 2; // ID of the user
-  string job_id  = 3; // ID of the failed job
+  string id         = 1; // ID of the workflow
+  string user_id    = 2; // ID of the user
+  string job_id     = 3; // ID of the failed job
+  int64  generation = 4; // Workflow generation the failed job was claimed under
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountResponse contains the result of a workflow consecutive job failures count increment attempt.

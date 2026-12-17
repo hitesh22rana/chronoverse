@@ -990,9 +990,10 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 		{
 			name: "success: threshold not reached",
 			req: &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
-				Id:     "workflow_id",
-				UserId: "user_id",
-				JobId:  "job_id",
+				Id:         "workflow_id",
+				UserId:     "user_id",
+				JobId:      "job_id",
+				Generation: 1,
 			},
 			mock: func(req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) {
 				repo.EXPECT().IncrementWorkflowConsecutiveJobFailuresCount(
@@ -1000,6 +1001,7 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 					req.GetId(),
 					req.GetUserId(),
 					req.GetJobId(),
+					req.GetGeneration(),
 				).Return(false, nil)
 			},
 			want: want{
@@ -1010,9 +1012,10 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 		{
 			name: "success: threshold reached",
 			req: &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
-				Id:     "workflow_id",
-				UserId: "user_id",
-				JobId:  "job_id",
+				Id:         "workflow_id",
+				UserId:     "user_id",
+				JobId:      "job_id",
+				Generation: 1,
 			},
 			mock: func(req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) {
 				repo.EXPECT().IncrementWorkflowConsecutiveJobFailuresCount(
@@ -1020,6 +1023,7 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 					req.GetId(),
 					req.GetUserId(),
 					req.GetJobId(),
+					req.GetGeneration(),
 				).Return(true, nil)
 			},
 			want: want{
@@ -1030,7 +1034,19 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 		{
 			name: "error: missing workflow ID",
 			req: &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
-				Id:     "",
+				Id:         "",
+				UserId:     "user_id",
+				JobId:      "job_id",
+				Generation: 1,
+			},
+			mock:  func(_ *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) {},
+			want:  want{},
+			isErr: true,
+		},
+		{
+			name: "error: missing generation",
+			req: &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
+				Id:     "workflow_id",
 				UserId: "user_id",
 				JobId:  "job_id",
 			},
@@ -1041,9 +1057,10 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 		{
 			name: "error: workflow not found",
 			req: &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
-				Id:     "invalid_workflow_id",
-				UserId: "user_id",
-				JobId:  "job_id",
+				Id:         "invalid_workflow_id",
+				UserId:     "user_id",
+				JobId:      "job_id",
+				Generation: 1,
 			},
 			mock: func(req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) {
 				repo.EXPECT().IncrementWorkflowConsecutiveJobFailuresCount(
@@ -1051,6 +1068,7 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 					req.GetId(),
 					req.GetUserId(),
 					req.GetJobId(),
+					req.GetGeneration(),
 				).Return(false, status.Error(codes.NotFound, "workflow not found"))
 			},
 			want: want{
@@ -1061,9 +1079,10 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 		{
 			name: "error: internal server error",
 			req: &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
-				Id:     "workflow_id",
-				UserId: "user_id",
-				JobId:  "job_id",
+				Id:         "workflow_id",
+				UserId:     "user_id",
+				JobId:      "job_id",
+				Generation: 1,
 			},
 			mock: func(req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) {
 				repo.EXPECT().IncrementWorkflowConsecutiveJobFailuresCount(
@@ -1071,6 +1090,7 @@ func TestIncrementWorkflowConsecutiveJobFailuresCount(t *testing.T) {
 					req.GetId(),
 					req.GetUserId(),
 					req.GetJobId(),
+					req.GetGeneration(),
 				).Return(false, status.Error(codes.Internal, "internal server error"))
 			},
 			want: want{

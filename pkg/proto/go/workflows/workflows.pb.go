@@ -1017,6 +1017,7 @@ type IncrementWorkflowConsecutiveJobFailuresCountRequest struct {
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                       // ID of the workflow
 	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // ID of the user
 	JobId         string                 `protobuf:"bytes,3,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`    // ID of the failed job
+	Generation    int64                  `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`      // Workflow generation the failed job was claimed under
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1070,6 +1071,13 @@ func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) GetJobId() string 
 		return x.JobId
 	}
 	return ""
+}
+
+func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) GetGeneration() int64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountResponse contains the result of a workflow consecutive job failures count increment attempt.
@@ -1842,11 +1850,14 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"generation\x18\x0e \x01(\x03R\n" +
 	"generation\x12,\n" +
 	"\x12resolved_image_ref\x18\x0f \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\"u\n" +
+	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\"\x95\x01\n" +
 	"3IncrementWorkflowConsecutiveJobFailuresCountRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x15\n" +
-	"\x06job_id\x18\x03 \x01(\tR\x05jobId\"c\n" +
+	"\x06job_id\x18\x03 \x01(\tR\x05jobId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x04 \x01(\x03R\n" +
+	"generation\"c\n" +
 	"4IncrementWorkflowConsecutiveJobFailuresCountResponse\x12+\n" +
 	"\x11threshold_reached\x18\x01 \x01(\bR\x10thresholdReached\"q\n" +
 	"/ResetWorkflowConsecutiveJobFailuresCountRequest\x12\x0e\n" +

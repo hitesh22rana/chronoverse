@@ -394,17 +394,19 @@ func (r *Repository) prepareClaimedExecution(
 	if metadata.GetTerminatedAt() != "" {
 		return nil, false, r.cancelClaimedJob(ctx, claim)
 	}
-	if metadata.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
-	}
-
 	// An automatic claim dispatched for a superseded generation must not
 	// execute: the revival successor already carries the schedule forward,
 	// and running this job would execute the new payload early alongside
-	// it. Manual jobs store no generation and always run the current
-	// workflow, so the fence applies to automatic claims only.
+	// it. This fence runs before the build gate: a superseded claim must
+	// cancel even while the revival build is still QUEUED, instead of being
+	// released to wait for that build. Manual jobs store no generation and
+	// always run the current workflow, so the fence applies to automatic
+	// claims only.
 	if claim.GetTrigger() == jobsmodel.JobTriggerAutomatic.ToString() && workflowGeneration > 0 && workflowGeneration != metadata.GetGeneration() {
 		return nil, false, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
+	}
+	if metadata.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
 	}
 
 	switch claim.GetTrigger() {
@@ -445,18 +447,19 @@ func (r *Repository) recheckClaimedSnapshot(
 	if workflow.GetTerminatedAt() != "" {
 		return false, r.cancelClaimedJob(ctx, claim)
 	}
-	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
-	}
 	if workflow.GetGeneration() != metadata.GetGeneration() {
 		// The same superseded condition the metadata gate cancels: a
 		// released automatic claim would head-of-line block the revival
 		// successor until retry backoff, or settle FAILED/SYSTEM_ERROR at
-		// the retry limit.
+		// the retry limit. Ordered before the build gate for the same
+		// reason it is there.
 		if claim.GetTrigger() == jobsmodel.JobTriggerAutomatic.ToString() && workflowGeneration > 0 {
 			return false, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
 		}
 		return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow generation changed during claim")), 0)
+	}
+	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
 	}
 	return true, nil
 }

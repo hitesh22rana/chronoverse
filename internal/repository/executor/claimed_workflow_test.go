@@ -1013,11 +1013,13 @@ func TestRunClaimedWorkflowSeparatesUserTerminationFromTransientReadiness(t *tes
 
 	terminated := func() *scriptedWorkflowsClient {
 		flow := containerWorkflow()
+		flow.Generation = 4
 		flow.TerminatedAt = time.Now().Format(time.RFC3339Nano)
 		return &scriptedWorkflowsClient{flow: flow}
 	}
 	building := func() *scriptedWorkflowsClient {
 		flow := containerWorkflow()
+		flow.Generation = 4
 		flow.BuildStatus = workflowsmodel.WorkflowBuildStatusStarted.ToString()
 		return &scriptedWorkflowsClient{flow: flow}
 	}
@@ -1148,6 +1150,7 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			name: "unbuilt at full fetch releases",
 			flow: func() *workflowspb.GetWorkflowByIDResponse {
 				flow := containerWorkflow()
+				flow.Generation = 4
 				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
 				return flow
 			}(),
@@ -1162,6 +1165,20 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			flow: func() *workflowspb.GetWorkflowByIDResponse {
 				flow := containerWorkflow()
 				flow.Generation = 5
+				return flow
+			}(),
+			want:             commandCancelClaim,
+			wantCancelReason: terminalreason.WorkflowUpdated.String(),
+		},
+		{
+			// The fence precedes the build gate at the snapshot recheck too:
+			// a superseded claim cancels instead of being released to wait
+			// for the queued revival build.
+			name: "generation changed at full fetch with unbuilt workflow cancels",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
 				return flow
 			}(),
 			want:             commandCancelClaim,
@@ -1289,6 +1306,7 @@ func TestRunClaimedWorkflowSnapshotGateFailsAsSystemAtRetryLimit(t *testing.T) {
 		Interval:    5,
 	}
 	flow := containerWorkflow()
+	flow.Generation = 4
 	flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow, metadataFlow: readyMetadata}, nil, nil)
 
@@ -1324,9 +1342,13 @@ func TestRunClaimedWorkflowSupersededAutomaticClaimCancels(t *testing.T) {
 	tests := []struct {
 		name    string
 		trigger string
+		unbuilt bool
 		want    jobCommand
 	}{
 		{name: "automatic superseded claim cancels", trigger: jobsmodel.JobTriggerAutomatic.ToString(), want: commandCancelClaim},
+		// The fence precedes the build gate: a superseded claim cancels even
+		// while the revival build is still queued.
+		{name: "automatic superseded claim cancels while revival build is queued", trigger: jobsmodel.JobTriggerAutomatic.ToString(), unbuilt: true, want: commandCancelClaim},
 		{name: "manual claim still runs current generation", trigger: jobsmodel.JobTriggerManual.ToString(), want: commandCompleteJob},
 	}
 
@@ -1336,6 +1358,9 @@ func TestRunClaimedWorkflowSupersededAutomaticClaimCancels(t *testing.T) {
 
 			flow := containerWorkflow()
 			flow.Generation = 5
+			if tt.unbuilt {
+				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
+			}
 			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 			claim := claimedJob(1)
 			claim.Trigger = tt.trigger
@@ -1403,7 +1428,7 @@ func TestRunClaimedWorkflowReleasesUnreadyClaimUntilRetryBudgetIsSpent(t *testin
 
 			// An exhausted budget reports the readiness cause back to the caller;
 			// a released claim has nothing left to report.
-			err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(tt.attempts), time.Now(), 2)
+			err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(tt.attempts), time.Now(), 1)
 			if status.Code(err) != tt.wantErrCode {
 				t.Fatalf("runClaimedWorkflow() code = %s, want %s: %v", status.Code(err), tt.wantErrCode, err)
 			}

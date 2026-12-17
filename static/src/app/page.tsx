@@ -45,7 +45,7 @@ import {
 } from "@/lib/site";
 
 const capabilities = [
-  { icon: Workflow, title: "Scheduled workflows", text: "Run interval workloads with generation guards. Build prep runs in the background." },
+  { icon: Workflow, title: "Scheduled workflows", text: "Run cron-scheduled workloads in a chosen IANA timezone, with generation guards. Occurrences missed during downtime coalesce instead of bursting." },
   { icon: TimerReset, title: "Manual runs", text: "Run jobs now through the same replay-safe path as a scheduled run." },
   { icon: Container, title: "Container execution", text: "Run Docker commands on the owning node, with health checks and a constrained socket proxy." },
   { icon: Activity, title: "Heartbeat checks", text: "Run lightweight service checks. They stay apart from container jobs that keep logs." },
@@ -115,7 +115,7 @@ const imageRef = { "@type": "ImageObject", "@id": `${SITE_URL}/#primaryimage` } 
 const faq = [
   {
     question: "What does Chronoverse actually run?",
-    answer: "Two workflow kinds. A HEARTBEAT workflow is a lightweight service check that produces no logs. A CONTAINER workflow runs a Docker workload and can retain its stdout and stderr. Both can run on an interval or be dispatched by hand, and both go through the same replay-safe lifecycle.",
+    answer: "Two workflow kinds. A HEARTBEAT workflow is a lightweight service check that produces no logs. A CONTAINER workflow runs a Docker workload and can retain its stdout and stderr. Both can run on a cron schedule in a chosen IANA timezone or be dispatched by hand, and both go through the same replay-safe lifecycle. Schedules follow local wall-clock time across daylight-saving changes.",
   },
   {
     question: "How long does a worker hold a job?",
@@ -304,9 +304,11 @@ export default function Home() {
                 <div className="eyebrow"><RadioTower /> Event flow</div>
                 <h3>Who owns each of the 5 stages, and where does recovery start?</h3>
               </div>
-              <div className="execution-timeline" role="list">
+              <div className="execution-timeline-wrap">
                 <span className="lifecycle-track" aria-hidden="true"><span className="lifecycle-progress" /></span>
-                {timeline.map(([number, title, text]) => <div key={number} role="listitem" data-stage><span>{number}</span><div><strong>{title}</strong><p>{text}</p></div></div>)}
+                <ol className="execution-timeline">
+                  {timeline.map(([number, title, text]) => <li key={number} data-stage><span>{number}</span><div><strong>{title}</strong><p>{text}</p></div></li>)}
+                </ol>
               </div>
             </div>
 

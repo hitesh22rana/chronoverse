@@ -73,6 +73,9 @@ type durableTerminalFixture struct {
 	name          string
 	userID        string
 	workflowID    string
+	// generation is the workflow generation the terminal events were
+	// claimed under; the worker fences counter effects on it.
+	generation int64
 }
 
 // TestMain provisions the shared containers the durable terminal replay tests
@@ -356,7 +359,7 @@ func (c durableTerminalWorkflowsClient) IncrementWorkflowConsecutiveJobFailuresC
 	req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest,
 	_ ...grpc.CallOption,
 ) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
-	thresholdReached, err := c.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId())
+	thresholdReached, err := c.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId(), req.GetGeneration())
 	if err != nil {
 		return nil, err
 	}
@@ -497,6 +500,7 @@ func durableTerminalSeed(t *testing.T, maxConsecutiveFailures int32) *durableTer
 		repo:          durableTerminalRepository(pg, notificationsClient),
 		workflows:     workflowsRepo,
 		notifications: notificationsClient,
+		generation:    created.Generation,
 		tag:           tag,
 		name:          name,
 		userID:        userID,
@@ -539,21 +543,23 @@ func durableTerminalCleanup(t *testing.T, pg *postgres.Postgres, userID string) 
 // handlers run against the same identities production redelivers.
 func durableTerminalJobFailedEvent(fixture *durableTerminalFixture, jobID string) *workflowsmodel.WorkflowEvent {
 	return &workflowsmodel.WorkflowEvent{
-		EventKey: idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobFailed.ToString()),
-		ID:       fixture.workflowID,
-		UserID:   fixture.userID,
-		Action:   workflowsmodel.ActionJobFailed,
-		JobID:    jobID,
+		EventKey:   idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobFailed.ToString()),
+		ID:         fixture.workflowID,
+		UserID:     fixture.userID,
+		Action:     workflowsmodel.ActionJobFailed,
+		JobID:      jobID,
+		Generation: fixture.generation,
 	}
 }
 
 func durableTerminalJobCompletedEvent(fixture *durableTerminalFixture, jobID string) *workflowsmodel.WorkflowEvent {
 	return &workflowsmodel.WorkflowEvent{
-		EventKey: idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobCompleted.ToString()),
-		ID:       fixture.workflowID,
-		UserID:   fixture.userID,
-		Action:   workflowsmodel.ActionJobCompleted,
-		JobID:    jobID,
+		EventKey:   idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobCompleted.ToString()),
+		ID:         fixture.workflowID,
+		UserID:     fixture.userID,
+		Action:     workflowsmodel.ActionJobCompleted,
+		JobID:      jobID,
+		Generation: fixture.generation,
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
@@ -49,18 +50,30 @@ func (r *Repository) handleJobFailed(ctx context.Context, workflowEvent *workflo
 		return err
 	}
 
-	res, err := r.svc.Workflows.IncrementWorkflowConsecutiveJobFailuresCount(authCtx, &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
-		Id:     workflow.GetId(),
-		UserId: workflow.GetUserId(),
-		JobId:  workflowEvent.JobID,
-	})
+	// Only user workload failures count toward auto-termination. The event
+	// carries the failure kind written by the same transaction that settled
+	// the job, and a system failure (corrupt or foreign ciphertext,
+	// infrastructure fault) says nothing about the workflow's health:
+	// counting it would let a lost key terminate healthy workflows after
+	// the threshold. The event's claim generation must still match the
+	// workflow: a failure from before an update or termination-and-revival
+	// belongs to a superseded definition whose counter was already reset.
 	thresholdReached := false
-	if err != nil {
-		if status.Code(err) != codes.NotFound {
-			return err
+	if workflowEvent.FailureKind != jobsmodel.FailureKindSystem.ToString() &&
+		workflowEvent.Generation == workflow.GetGeneration() {
+		res, err := r.svc.Workflows.IncrementWorkflowConsecutiveJobFailuresCount(authCtx, &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
+			Id:         workflow.GetId(),
+			UserId:     workflow.GetUserId(),
+			JobId:      workflowEvent.JobID,
+			Generation: workflowEvent.Generation,
+		})
+		if err != nil {
+			if status.Code(err) != codes.NotFound {
+				return err
+			}
+		} else {
+			thresholdReached = res.GetThresholdReached()
 		}
-	} else {
-		thresholdReached = res.GetThresholdReached()
 	}
 
 	if notifyErr := r.sendNotification(

@@ -384,6 +384,64 @@ func TestTerminalEventDependencyFailuresStopLaterEffects(t *testing.T) {
 	}
 }
 
+// TestTerminalJobEventCountsOnlyCurrentUserFailures proves a SYSTEM terminal
+// failure never increments the consecutive-failure counter (a lost key or
+// corrupt payload must not auto-terminate a healthy workflow), a failure from
+// a superseded generation does not either (its counter was already reset by
+// the update or revival), and a current USER failure still does.
+func TestTerminalJobEventCountsOnlyCurrentUserFailures(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name            string
+		failureKind     string
+		eventGeneration int64
+		wantCounter     int
+	}{
+		{name: "current user failure counts", failureKind: jobsmodel.FailureKindUser.ToString(), wantCounter: 1},
+		{name: "system failure does not count", failureKind: jobsmodel.FailureKindSystem.ToString(), wantCounter: 0},
+		{name: "superseded generation does not count", failureKind: jobsmodel.FailureKindUser.ToString(), eventGeneration: 1, wantCounter: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			workflow := buildContractWorkflow()
+			event := buildContractEvent()
+			event.Action = workflowsmodel.ActionJobFailed
+			event.JobID = "job-terminal"
+			event.FailureKind = tc.failureKind
+			event.Generation = workflow.GetGeneration()
+			if tc.eventGeneration > 0 {
+				event.Generation = tc.eventGeneration
+			}
+			counters := 0
+			repo := &Repository{
+				auth: testAuth{},
+				svc: &Services{
+					Workflows: &testWorkflowsClient{
+						workflow: workflow,
+						incrementFailures: func(_ context.Context, req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
+							if got := req.GetGeneration(); got != event.Generation {
+								t.Errorf("increment generation = %d, want the event generation %d", got, event.Generation)
+							}
+							counters++
+							return &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse{ThresholdReached: false}, nil
+						},
+					},
+					Notifications: testNotificationsClient{},
+				},
+			}
+
+			if err := repo.handleJobFailed(t.Context(), event); err != nil {
+				t.Fatalf("handleJobFailed() = %v, want nil", err)
+			}
+			if counters != tc.wantCounter {
+				t.Fatalf("failure counter updates = %d, want %d", counters, tc.wantCounter)
+			}
+		})
+	}
+}
+
 // TestTerminalJobEventIgnoresPayloadFetchFailure proves terminal job events
 // run on metadata alone: a payload that cannot be decrypted must not block
 // failure-counter updates or notifications, so a termination event queued

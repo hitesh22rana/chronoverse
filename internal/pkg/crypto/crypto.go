@@ -96,6 +96,9 @@ func (c *Crypto) Decrypt(data string) (string, error) {
 // EncryptAtRest encrypts data for storage with AES-256-GCM, binding the
 // ciphertext to aad so it cannot be transplanted to another owner.
 func (c *Crypto) EncryptAtRest(data, aad string) (string, error) {
+	if aad == "" {
+		return "", status.Error(codes.InvalidArgument, "at-rest encryption requires a non-empty AAD")
+	}
 	sealed, err := c.seal(data, []byte(aad))
 	if err != nil {
 		return "", err
@@ -110,6 +113,9 @@ func (c *Crypto) EncryptAtRest(data, aad string) (string, error) {
 // so callers can distinguish it from transient infrastructure failures.
 // Plaintext is never accepted as a fallback.
 func (c *Crypto) DecryptAtRest(data, aad string) (string, error) {
+	if aad == "" {
+		return "", status.Error(codes.InvalidArgument, "at-rest decryption requires a non-empty AAD")
+	}
 	if !strings.HasPrefix(data, atRestVersionPrefix) {
 		return "", status.Error(codes.DataLoss, "data is not in a supported at-rest format")
 	}

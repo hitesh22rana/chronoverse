@@ -66,6 +66,41 @@ func TestCanonicalJSONSurrogateEscapes(t *testing.T) {
 	}
 }
 
+// TestCanonicalJSONRejectsInvalidUTF8 proves invalid UTF-8 is rejected instead
+// of being silently replaced with U+FFFD by Go's decoder, which would mutate
+// the value before it is hashed or stored. A literal U+FFFD is valid UTF-8 and
+// stays accepted.
+func TestCanonicalJSONRejectsInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	invalid := []string{
+		"{\"a\":\"\xff\"}",              // invalid byte in a value
+		"{\"\xff\":\"v\"}",              // invalid byte in a key
+		"{\"a\":\"\xc0\xaf\"}",          // overlong encoding of '/'
+		"{\"a\":\"\xed\xa0\x80\"}",      // surrogate encoded as raw UTF-8
+		"{\"a\":\"ok\",\"b\":\"\xf0\"}", // truncated multi-byte sequence
+	}
+	for _, in := range invalid {
+		if _, err := idempotency.CanonicalJSON(in); err == nil {
+			t.Fatalf("CanonicalJSON(%q) accepted invalid UTF-8", in)
+		}
+		if _, err := idempotency.CanonicalJSONWithoutHTMLEscaping(in); err == nil {
+			t.Fatalf("CanonicalJSONWithoutHTMLEscaping(%q) accepted invalid UTF-8", in)
+		}
+		if err := idempotency.DecodeUniqueJSON(strings.NewReader(in), new(map[string]string)); err == nil {
+			t.Fatalf("DecodeUniqueJSON(%q) accepted invalid UTF-8", in)
+		}
+	}
+
+	canonical, err := idempotency.CanonicalJSON(`{"a":"\ufffd"}`)
+	if err != nil {
+		t.Fatalf("CanonicalJSON(literal U+FFFD) error = %v, want success", err)
+	}
+	if string(canonical) != `{"a":"`+"\ufffd"+`"}` {
+		t.Fatalf("CanonicalJSON(literal U+FFFD) = %s, want the replacement character preserved", canonical)
+	}
+}
+
 func TestCanonicalJSONWithoutHTMLEscaping(t *testing.T) {
 	t.Parallel()
 

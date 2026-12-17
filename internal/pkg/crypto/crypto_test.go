@@ -176,6 +176,28 @@ func TestDecryptAtRestRejectsPlaintextAndUnknownVersions(t *testing.T) {
 	}
 }
 
+// TestAtRestRequiresAAD proves the at-rest methods refuse an empty AAD instead
+// of silently sealing without owner binding, so a future caller that forgets
+// the workflow ID cannot store a transplantable payload.
+func TestAtRestRequiresAAD(t *testing.T) {
+	t.Parallel()
+
+	c, err := crypto.New("01234567890123456789012345678901")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encrypted, aadErr := c.EncryptAtRest("data", ""); encrypted != "" || status.Code(aadErr) != codes.InvalidArgument {
+		t.Fatalf("EncryptAtRest(empty AAD) = (%q, %v), want empty output and InvalidArgument", encrypted, aadErr)
+	}
+	sealed, err := c.EncryptAtRest("data", "workflow-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decrypted, err := c.DecryptAtRest(sealed, ""); decrypted != "" || status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("DecryptAtRest(empty AAD) = (%q, %v), want empty output and InvalidArgument", decrypted, err)
+	}
+}
+
 func TestZeroValueRejectsEncryptionAndDecryption(t *testing.T) {
 	var c crypto.Crypto
 	encrypted, err := c.Encrypt("private data")

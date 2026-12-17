@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 )
 
 // DecodeUniqueJSON decodes one JSON value while rejecting duplicate object
@@ -28,6 +29,13 @@ func canonicalJSON(reader io.Reader, escapeHTML bool) ([]byte, error) {
 	raw, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, err
+	}
+	// Go's decoder silently replaces invalid bytes inside strings with
+	// U+FFFD, which would mutate the value before it is hashed or stored.
+	// JSON is UTF-8 by definition, so reject it here like the previous
+	// JSONB storage did. A literal U+FFFD is valid UTF-8 and stays accepted.
+	if !utf8.Valid(raw) {
+		return nil, errors.New("JSON input is not valid UTF-8")
 	}
 	if valErr := validateUnicodeEscapes(raw); valErr != nil {
 		return nil, valErr

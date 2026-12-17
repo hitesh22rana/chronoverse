@@ -372,7 +372,7 @@ cleanup() {
 trap cleanup EXIT
 
 create_data_secrets() {
-  local postgres_password postgres_app_password postgres_db admin_postgres_db app_postgres_db clickhouse_password meili_key kafka_keystore kafka_truststore crypto_secret csrf_secret docker_proxy_token
+  local postgres_password postgres_app_password postgres_db admin_postgres_db app_postgres_db clickhouse_password meili_key kafka_keystore kafka_truststore crypto_secret csrf_secret payload_secret docker_proxy_token
   if [ "$MODE" = "local" ]; then
     postgres_password="chronoverse-local-postgres-password"
     postgres_app_password="chronoverse-local-app-postgres-password"
@@ -393,6 +393,11 @@ create_data_secrets() {
     crypto_secret="$(random_hex 16)"
     csrf_secret="$(random_hex 32)"
     payload_secret="$(random_hex 16)"
+  fi
+  # A payload key shared with a session key voids the isolation the separate
+  # secret exists for. Compare without printing either value.
+  if [ "$payload_secret" = "$crypto_secret" ] || [ "$payload_secret" = "$csrf_secret" ]; then
+    die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from CRYPTO_SECRET and SERVER_CSRF_HMAC_SECRET"
   fi
   docker_proxy_token="$(random_hex 32)"
 
@@ -510,7 +515,7 @@ create_server_security_secret() {
 
 validate_workflow_payload_secret() {
   local secret_name="chronoverse-workflow-payload-encryption"
-  local encoded existing_len
+  local encoded existing_len existing_payload session_encoded session_key
 
   # Every lookup failure is fatal here: a transient error must never be
   # misread as an invalid or missing key, because the only remediations
@@ -524,6 +529,25 @@ validate_workflow_payload_secret() {
   existing_len="$(printf '%s' "$encoded" | openssl base64 -d -A | wc -c | tr -d ' ')"
   if [ "$existing_len" != "32" ]; then
     die "secret $secret_name is invalid: WORKFLOW_PAYLOAD_ENCRYPTION_SECRET is $existing_len bytes; expected 32"
+  fi
+
+  # A payload key shared with a session key voids the isolation the separate
+  # secret exists for, including when both secrets predate this run. Compare
+  # existing values without printing them; a failed lookup is fatal, and only
+  # a genuine NotFound skips the comparison.
+  existing_payload="$(printf '%s' "$encoded" | openssl base64 -d -A)"
+  local session_lookup_error=""
+  if session_lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security 2>&1 >/dev/null)"; then
+    for session_key in CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET; do
+      if ! session_encoded="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security -o "go-template={{ index .data \"$session_key\" }}")"; then
+        die "failed to look up secret chronoverse-server-security"
+      fi
+      if [ -n "$session_encoded" ] && [ "$existing_payload" = "$(printf '%s' "$session_encoded" | openssl base64 -d -A)" ]; then
+        die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from $session_key"
+      fi
+    done
+  elif ! printf '%s' "$session_lookup_error" | grep -q NotFound; then
+    die "failed to look up secret chronoverse-server-security: $session_lookup_error"
   fi
 }
 

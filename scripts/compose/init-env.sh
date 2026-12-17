@@ -56,6 +56,17 @@ compose_environment=$(
     | env -i "$docker_path" compose --env-file "$env_file" -f - config --format json
 )
 
+# A payload key shared with a session key voids the isolation the separate
+# secret exists for. Compare resolved values (never print them) and refuse.
+resolved_secret() {
+  printf '%s\n' "$compose_environment" | sed -n "s/^[[:space:]]*\"$1\": \"\\(.*\\)\",\{0,1\}$/\\1/p"
+}
+payload_resolved=$(resolved_secret WORKFLOW_PAYLOAD_ENCRYPTION_SECRET)
+if [ -n "$payload_resolved" ] && { [ "$payload_resolved" = "$(resolved_secret CRYPTO_SECRET)" ] || [ "$payload_resolved" = "$(resolved_secret SERVER_CSRF_HMAC_SECRET)" ]; }; then
+  echo "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from CRYPTO_SECRET and SERVER_CSRF_HMAC_SECRET" >&2
+  exit 1
+fi
+
 # Generating the payload key is safe only when its assignment is absent or
 # literally empty. Any other value the isolated probe could not resolve came
 # from interpolation against the operator shell (including empty defaults
@@ -132,5 +143,6 @@ fi
 if ! printf '%s\n' "$compose_environment" | grep -q '"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET": "[^"]'; then
   payload_secret=$(openssl rand -hex 16)
   [ -n "$payload_secret" ] || { echo "OpenSSL did not generate WORKFLOW_PAYLOAD_ENCRYPTION_SECRET" >&2; exit 1; }
+  echo "generated WORKFLOW_PAYLOAD_ENCRYPTION_SECRET: back it up with the database; a regenerated key cannot decrypt existing workflows" >&2
   printf '\nWORKFLOW_PAYLOAD_ENCRYPTION_SECRET=%s\n' "$payload_secret" >> "$env_file"
 fi

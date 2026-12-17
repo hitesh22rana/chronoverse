@@ -38,6 +38,10 @@ type terminalJobSnapshot struct {
 	PendingCapturedLogs   uint64
 	LastAttemptLogs       uint64
 	LastAttemptDurationMs uint64
+	// ClaimedWorkflowGeneration is the workflow generation the job was
+	// claimed under; terminal workflow events carry it so lifecycle effects
+	// can be fenced against a workflow that changed since the claim.
+	ClaimedWorkflowGeneration sql.NullInt64
 }
 
 // ClaimJob atomically claims a queued job for execution.
@@ -699,7 +703,8 @@ func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, command
 			user_id,
 			started_at,
 			completed_at,
-			OLD.pending_captured_logs;
+			OLD.pending_captured_logs,
+			claimed_workflow_generation;
 	`, postgres.TableJobs)
 
 	snapshot, err := r.scanTerminalJobSnapshot(ctx, tx, query, "complete job", jobID, leaseToken)
@@ -767,15 +772,16 @@ func (r *Repository) FailJob(
 		return tx.Commit(ctx)
 	}
 
-	// Termination committed after the claim wins over failure settlement,
-	// mirroring ReleaseJobForRetry: the job settles CANCELED with
-	// WORKFLOW_TERMINATED instead of FAILED, so a terminated workflow never
-	// accumulates permanent failure records for unexecuted work.
+	// Termination committed after the claim wins over failure settlement for
+	// system failures, mirroring ReleaseJobForRetry: unexecuted work settles
+	// CANCELED with WORKFLOW_TERMINATED instead of FAILED. An executed user
+	// workload failure keeps its FAILED record, diagnostics and failure event,
+	// symmetric with CompleteJob preserving a racing success.
 	terminated, termErr := r.isWorkflowTerminated(ctx, tx, jobID)
 	if termErr != nil {
 		return termErr
 	}
-	if terminated {
+	if terminated && failureKind == jobsmodel.FailureKindSystem.ToString() {
 		return r.failTerminatedJob(ctx, tx, jobID, leaseToken, commandID, requestHash, capturedLogs)
 	}
 
@@ -804,7 +810,8 @@ func (r *Repository) FailJob(
 			user_id,
 			started_at,
 			completed_at,
-			OLD.pending_captured_logs;
+			OLD.pending_captured_logs,
+			claimed_workflow_generation;
 	`, postgres.TableJobs)
 
 	truncatedMessage := truncateJobError(errorMessage)
@@ -1392,6 +1399,7 @@ func (r *Repository) scanTerminalJobSnapshot(
 		&snapshot.StartedAt,
 		&snapshot.CompletedAt,
 		&snapshot.PendingCapturedLogs,
+		&snapshot.ClaimedWorkflowGeneration,
 	)
 	if err == nil {
 		return snapshot, nil
@@ -1423,6 +1431,7 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 		UserID:       job.UserID,
 		Action:       action,
 		JobID:        job.ID,
+		Generation:   job.ClaimedWorkflowGeneration.Int64,
 		FailureKind:  failureKind,
 		ErrorCode:    errorCode,
 		ErrorMessage: errorMessage,

@@ -67,6 +67,7 @@ type terminalJobState struct {
 	RuntimeNodeID          sql.NullString
 	Attempts               int32
 	DispatchAttempts       int32
+	ClaimedGeneration      sql.NullInt64
 }
 
 // jobOutboxEvent is the durable outbox row a terminal command publishes.
@@ -142,6 +143,16 @@ func failJobTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, c
 		ctx, jobID, leaseToken,
 		jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, terminalFailureMessage,
 		terminalreason.NonZeroExit.String(), commandID, 0,
+	)
+}
+
+// failJobSystemTerminal invokes FailJob with the system-failure shape the
+// executor reports when unexecuted work exhausts its retry budget.
+func failJobSystemTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, commandID string) error {
+	return repo.FailJob(
+		ctx, jobID, leaseToken,
+		jobsmodel.FailureKindSystem.ToString(), terminalFailureErrorCode, terminalFailureMessage,
+		terminalreason.SystemError.String(), commandID, 0,
 	)
 }
 
@@ -278,7 +289,8 @@ func readTerminalJobState(ctx context.Context, t *testing.T, pg *postgres.Postgr
 			last_error_message,
 			runtime_node_id,
 			attempts,
-			dispatch_attempts
+			dispatch_attempts,
+			claimed_workflow_generation
 		FROM
 			jobs
 		WHERE
@@ -287,7 +299,7 @@ func readTerminalJobState(ctx context.Context, t *testing.T, pg *postgres.Postgr
 		&state.Status, &state.StartedAt, &state.CompletedAt, &state.LeaseToken, &state.LeasedBy,
 		&state.LeaseProcessInstanceID, &state.LeaseExpiresAt, &state.LastHeartbeatAt,
 		&state.TerminalReasonCode, &state.FailureKind, &state.LastErrorCode, &state.LastErrorMessage,
-		&state.RuntimeNodeID, &state.Attempts, &state.DispatchAttempts,
+		&state.RuntimeNodeID, &state.Attempts, &state.DispatchAttempts, &state.ClaimedGeneration,
 	); err != nil {
 		t.Fatalf("read terminal job state: %v", err)
 	}
@@ -719,6 +731,11 @@ func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) 
 	assertNullString(t, "workflow event failure_kind", sql.NullString{String: decodedWorkflow.FailureKind, Valid: true}, jobsmodel.FailureKindUser.ToString())
 	assertNullString(t, "workflow event error_code", sql.NullString{String: decodedWorkflow.ErrorCode, Valid: true}, terminalFailureErrorCode)
 	assertNullString(t, "workflow event error_message", sql.NullString{String: decodedWorkflow.ErrorMessage, Valid: true}, terminalFailureMessage)
+	// The failure event carries the claim generation so the workflow worker
+	// can fence lifecycle effects against a superseded definition.
+	if decodedWorkflow.Generation != state.ClaimedGeneration.Int64 || decodedWorkflow.Generation <= 0 {
+		t.Fatalf("workflow event generation = %d, want the claimed generation %d", decodedWorkflow.Generation, state.ClaimedGeneration.Int64)
+	}
 
 	// Both counters must land on the command's own key count, so a replay that
 	// emitted an extra terminal notification of another shape fails too.
@@ -737,42 +754,73 @@ func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) 
 	}
 }
 
-// TestIntegrationFailJobOnTerminatedWorkflowCancels proves termination
-// committed after the claim wins over failure settlement at retry
-// exhaustion: the job settles CANCELED/WORKFLOW_TERMINATED (mirroring
-// ReleaseJobForRetry), never FAILED with failure fields.
-func TestIntegrationFailJobOnTerminatedWorkflowCancels(t *testing.T) {
+// TestIntegrationFailJobOnTerminatedWorkflowSettlesByFailureKind proves
+// termination committed after the claim wins over settlement only for system
+// failures: unexecuted work settles CANCELED/WORKFLOW_TERMINATED (mirroring
+// ReleaseJobForRetry), while an executed user failure keeps its FAILED
+// record, diagnostics and failure event, symmetric with CompleteJob
+// preserving a racing success.
+func TestIntegrationFailJobOnTerminatedWorkflowSettlesByFailureKind(t *testing.T) {
 	ctx := context.Background()
 	pg := testkit.Postgres(t)
 	repo := newTestRepository(t)
 
-	fixture := seedClaimedJob(ctx, t, pg, repo)
-	if _, err := pg.Exec(ctx, `UPDATE workflows SET terminated_at = now() AT TIME ZONE 'utc' WHERE id = $1`, fixture.WorkflowID); err != nil {
-		t.Fatalf("terminate workflow row: %v", err)
-	}
+	for _, tc := range []struct {
+		name         string
+		fail         func(context.Context, *Repository, string, string, string) error
+		wantStatus   string
+		wantReason   string
+		wantKindKept bool
+	}{
+		{
+			name:       "system failure converts to cancellation",
+			fail:       failJobSystemTerminal,
+			wantStatus: "CANCELED",
+			wantReason: terminalreason.WorkflowTerminated.String(),
+		},
+		{
+			name:         "user failure keeps its diagnostics",
+			fail:         failJobTerminal,
+			wantStatus:   "FAILED",
+			wantReason:   terminalreason.NonZeroExit.String(),
+			wantKindKept: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := seedClaimedJob(ctx, t, pg, repo)
+			if _, err := pg.Exec(ctx, `UPDATE workflows SET terminated_at = now() AT TIME ZONE 'utc' WHERE id = $1`, fixture.WorkflowID); err != nil {
+				t.Fatalf("terminate workflow row: %v", err)
+			}
 
-	if err := failJobTerminal(ctx, repo, fixture.JobID, fixture.LeaseToken, "fail-terminated-"+fixtureTag()); err != nil {
-		t.Fatalf("FailJob on terminated workflow: %v", err)
-	}
+			if err := tc.fail(ctx, repo, fixture.JobID, fixture.LeaseToken, "fail-terminated-"+fixtureTag()); err != nil {
+				t.Fatalf("FailJob on terminated workflow: %v", err)
+			}
 
-	state := readTerminalJobState(ctx, t, pg, fixture.JobID)
-	if state.Status != "CANCELED" {
-		t.Fatalf("job status = %q, want %q", state.Status, "CANCELED")
-	}
-	assertTerminalLeaseReleased(t, state)
-	assertNullString(t, "terminal_reason_code", state.TerminalReasonCode, terminalreason.WorkflowTerminated.String())
-	if state.FailureKind.Valid {
-		t.Fatalf("failure_kind = %q, want NULL on cancellation", state.FailureKind.String)
-	}
-	if state.LastErrorCode.Valid || state.LastErrorMessage.Valid {
-		t.Fatalf("last error = (%q, %q), want NULL on cancellation", state.LastErrorCode.String, state.LastErrorMessage.String)
-	}
-	assertRetryCountersUnchanged(t, state, &terminalJobState{Attempts: 1, DispatchAttempts: 1})
+			state := readTerminalJobState(ctx, t, pg, fixture.JobID)
+			if state.Status != tc.wantStatus {
+				t.Fatalf("job status = %q, want %q", state.Status, tc.wantStatus)
+			}
+			assertTerminalLeaseReleased(t, state)
+			assertNullString(t, "terminal_reason_code", state.TerminalReasonCode, tc.wantReason)
+			if tc.wantKindKept {
+				assertNullString(t, "failure_kind", state.FailureKind, jobsmodel.FailureKindUser.ToString())
+				assertNullString(t, "last_error_code", state.LastErrorCode, terminalFailureErrorCode)
+				return
+			}
+			if state.FailureKind.Valid {
+				t.Fatalf("failure_kind = %q, want NULL on cancellation", state.FailureKind.String)
+			}
+			if state.LastErrorCode.Valid || state.LastErrorMessage.Valid {
+				t.Fatalf("last error = (%q, %q), want NULL on cancellation", state.LastErrorCode.String, state.LastErrorMessage.String)
+			}
+			assertRetryCountersUnchanged(t, state, &terminalJobState{Attempts: 1, DispatchAttempts: 1})
 
-	// Terminal analytics still settle exactly once for the canceled attempt.
-	analyticsEvent := readJobOutboxEvent(ctx, t, pg, idempotency.JobCompletedAnalyticsEventKey(fixture.JobID))
-	if analyticsEvent.Topic != "analytics" || analyticsEvent.KafkaKey != fixture.WorkflowID {
-		t.Fatalf("analytics outbox topic/key = %q/%q, want %q/%q", analyticsEvent.Topic, analyticsEvent.KafkaKey, "analytics", fixture.WorkflowID)
+			// Terminal analytics still settle exactly once for the canceled attempt.
+			analyticsEvent := readJobOutboxEvent(ctx, t, pg, idempotency.JobCompletedAnalyticsEventKey(fixture.JobID))
+			if analyticsEvent.Topic != "analytics" || analyticsEvent.KafkaKey != fixture.WorkflowID {
+				t.Fatalf("analytics outbox topic/key = %q/%q, want %q/%q", analyticsEvent.Topic, analyticsEvent.KafkaKey, "analytics", fixture.WorkflowID)
+			}
+		})
 	}
 }
 
@@ -806,7 +854,7 @@ func TestIntegrationFailJobTerminatedFaultsRollbackAndPermitSameCommandRetry(t *
 			}
 			remove := scopedJobFaultTrigger(ctx, t, pg, fault.table, fault.event, fault.deferred, fields)
 			invoke := func() error {
-				return failJobTerminal(ctx, repo, fixture.JobID, fixture.LeaseToken, commandID)
+				return failJobSystemTerminal(ctx, repo, fixture.JobID, fixture.LeaseToken, commandID)
 			}
 			if err := invoke(); status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "job contract fault") {
 				t.Fatalf("fault error=%v, want Internal job contract fault", err)

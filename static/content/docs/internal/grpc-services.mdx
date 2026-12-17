@@ -8,7 +8,7 @@ Registration, login, user lookup, and preference updates.
 
 ## Workflows service
 
-Workflow CRUD, build status, list filters, failure counters, termination, deletion, and internal lookup by ID. Workflow payloads are limited to 256 KiB canonical size. `GetWorkflowMetadata` returns lifecycle metadata without the payload for internal termination, rescheduling, terminal-event, and retained-log ownership checks.
+Workflow CRUD, build status, list filters, failure counters, termination, deletion, and internal lookup by ID. Workflow payloads are limited to 256 KiB canonical size. Create and update requests carry a required `cron_expression` (five-field cron, day of week `0`–`6`, or a lowercase descriptor such as `@daily`; at most 256 characters after whitespace normalization) and a `timezone` IANA name (at most 64 characters after trimming; empty means `UTC`). Seconds fields, `@every`, `TZ=`/`CRON_TZ=` prefixes, `?`, host-dependent timezone names such as `Local`, and expressions that can never occur (for example February 30) are rejected with `InvalidArgument`. The stored expression is whitespace-normalized, the stored timezone is the canonical name (aliases resolved, never empty), and read responses always return both. Update is full replacement: an empty timezone resets the workflow to `UTC`. `GetWorkflowMetadata` returns lifecycle metadata without the payload for internal termination, rescheduling, terminal-event, and retained-log ownership checks.
 
 ## Jobs service
 

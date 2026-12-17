@@ -152,6 +152,68 @@ Build statuses:
 - `FAILED`
 - `CANCELED`
 
+### Cron schedules
+
+Every workflow is scheduled by a required `cron_expression` evaluated in its
+`timezone`.
+
+The expression is standard five-field cron — minute (`0`–`59`), hour (`0`–`23`),
+day of month (`1`–`31`), month (`1`–`12` or `JAN`–`DEC`), day of week (`0`–`6`
+or `SUN`–`SAT`, `0` is Sunday; `7` is rejected) — with lists, ranges, steps
+(including `N/step`, which runs from `N` through the field maximum, e.g.
+minute `2/15` is 2, 17, 32, 47; a step value must be positive and at most
+`10000`), and case-insensitive month/weekday names.
+When both day-of-month and day-of-week are restricted, a day matches when
+either field matches; `*/1` in either field counts as unrestricted (star) for
+this rule, so `0 0 */1 * MON` runs on Mondays only. The descriptors `@yearly`,
+`@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly` are
+accepted and are case-sensitive: they must be lowercase (`@Daily` is rejected).
+`@every`, `TZ=` / `CRON_TZ=` prefixes, the Quartz-style `?` placeholder, signed
+values such as `+5`, empty list elements, and a seconds field are rejected;
+the finest cadence is one minute. Examples: `*/15 * * * *` (every 15 minutes),
+`0 9 * * MON-FRI` (weekdays at 09:00), `@daily` (midnight).
+
+An expression with no occurrence within the search horizon — for example
+`0 0 30 2 *` (February 30) or `0 0 31 4 *` (April 31) — is rejected with
+`400` at create and update time instead of being stored as a schedule that
+would never run. February 29 is accepted, including across a century boundary
+(2096 to 2104). The expression is normalized (trimmed, internal whitespace
+collapsed to single spaces) and the normalized form is at most 256 characters;
+the timezone is trimmed and at most 64 characters. Canonical-equivalent respellings (a descriptor versus its expanded form,
+`MON` versus `1`, reordered lists) and timezone aliases are canonicalized
+for change detection and idempotency hashing, so they are not a schedule
+change. Semantically equal forms with different field sets, such as
+`1-31` versus `*` in the day-of-month field, count as a change.
+
+`timezone` is an IANA time zone name such as `America/New_York`. An empty or
+omitted timezone means `UTC`; aliases are canonicalized (for example
+`Etc/UTC` is stored as `UTC` and `US/Eastern` as `America/New_York`), and
+responses always return the stored canonical name non-empty. Host-dependent
+names such as `Local` (in any letter case) are rejected. The
+expression is evaluated as local wall-clock time in that zone, so a 09:00
+weekday schedule in `America/New_York` stays at 09:00 local time across
+daylight-saving changes while its UTC instant shifts. A local time in the
+spring-forward gap does not occur that day; a local time repeated at fall-back
+fires once, at its first instant — even if the workflow becomes ready or a job
+is claimed during the second fold, that day's ambiguous time does not fire
+again.
+
+The first automatic run is the first occurrence strictly after build
+completion, not after creation; occurrences that pass while building are not
+caught up. For a schedule-only change to an already-built workflow (no
+rebuild), the first run under the new schedule is the first occurrence strictly
+after the update. Edits that neither change the schedule nor trigger a
+rebuild do not move an already queued run; an edit that triggers a rebuild
+re-anchors the first run to the first occurrence strictly after the rebuild
+completes. Each follow-up is anchored at the later of the previous run's
+`scheduled_at` and its claim time: coalescing applies to delayed dispatch or
+start, so occurrences missed while a claim was delayed (downtime, backlog)
+coalesce into that run instead of bursting to catch up. Execution duration
+does not coalesce — the anchor is claim time, not completion time, so a long
+run claimed on time does not by itself skip later occurrences. See the
+[scheduling guide](../static/content/docs/concepts/scheduling.mdx) for the
+canonical syntax and semantics.
+
 ### List Workflows
 
 `GET /workflows`
@@ -163,10 +225,12 @@ Query parameters:
 - `kind`: `HEARTBEAT` or `CONTAINER`.
 - `build_status`: one of the build statuses above.
 - `terminated`: boolean string.
-- `interval_min`: minimum interval in minutes; `0` is treated as unset.
-- `interval_max`: maximum interval in minutes; `0` is treated as unset.
 
-Response includes `workflows` and `cursor`.
+Invalid filter values return `400 Bad Request`; `build_status` cannot be
+combined with `terminated=true`.
+
+Response includes `workflows` and `cursor`. Each workflow item always carries
+`cron_expression` and a non-empty canonical `timezone`.
 
 ### Create Workflow
 
@@ -181,7 +245,8 @@ Body:
   "name": "nightly-report",
   "payload": "{\"image\":\"alpine:latest\",\"cmd\":[\"echo\",\"hello\"]}",
   "kind": "CONTAINER",
-  "interval": 60,
+  "cron_expression": "0 2 * * *",
+  "timezone": "America/New_York",
   "max_consecutive_job_failures_allowed": 3,
   "log_retention": true
 }
@@ -192,7 +257,12 @@ Fields:
 - `name`: display name, 1–255 characters.
 - `payload`: workflow-kind-specific JSON string.
 - `kind`: `HEARTBEAT` or `CONTAINER`.
-- `interval`: schedule interval in minutes.
+- `cron_expression`: required five-field cron expression or supported
+  lowercase descriptor, at most 256 characters after whitespace normalization;
+  see [Cron schedules](#cron-schedules) for ranges and rejected forms.
+- `timezone`: optional IANA time zone name, at most 64 characters after
+  trimming; empty or omitted means `UTC`, host-dependent names such as
+  `Local` are rejected, and the stored value is the canonical name.
 - `max_consecutive_job_failures_allowed`: failure threshold before workflow behavior changes.
 - `log_retention`: optional. `CONTAINER` defaults to retained logs when unset;
   `HEARTBEAT` persists with retention disabled.
@@ -210,7 +280,8 @@ Returns workflow fields including:
 - `payload`
 - `kind`
 - `build_status`
-- `interval`
+- `cron_expression`: the normalized stored expression.
+- `timezone`: the canonical stored IANA name, always non-empty.
 - `consecutive_job_failures_count`
 - `max_consecutive_job_failures_allowed`
 - `created_at`
@@ -218,6 +289,8 @@ Returns workflow fields including:
 - `terminated_at`
 - `log_retention`
 - `generation`
+- `resolved_image_ref` and `resolved_image_digest` for container workflows,
+  omitted when empty
 
 ### Update Workflow
 
@@ -231,10 +304,28 @@ Body:
 {
   "name": "nightly-report",
   "payload": "{\"image\":\"alpine:latest\",\"cmd\":[\"echo\",\"updated\"]}",
-  "interval": 120,
+  "cron_expression": "0 */2 * * *",
+  "timezone": "America/New_York",
   "max_consecutive_job_failures_allowed": 3
 }
 ```
+
+Update replaces the whole workflow definition. Fields follow the create rules
+and ranges in [Cron schedules](#cron-schedules): `cron_expression` is required
+(at most 256 characters after normalization).
+
+> **Warning:** `timezone` is not preserved by omission. An empty or omitted
+> `timezone` on update resets the workflow to `UTC`. Always resend the current
+> timezone (at most 64 characters; host-dependent names such as `Local` are
+> rejected) to keep a non-UTC
+> schedule.
+
+A schedule-only change to an already-built workflow re-anchors the first run
+to the first occurrence strictly after the update; an update that neither
+changes the schedule (a canonical-equivalent respelling or timezone alias is not a
+schedule change) nor triggers a rebuild does not move an already queued run.
+An update that triggers a rebuild re-anchors the first run to the first
+occurrence strictly after the rebuild completes.
 
 Returns `204 No Content`.
 
@@ -291,6 +382,7 @@ responses. Failed and canceled entries also include `status_reason_code` and
 Requires `Idempotency-Key`.
 
 Schedules an immediate manual job and returns `201 Created` with the job ID.
+A manual run does not move the workflow's automatic cron schedule.
 
 An accepted `scheduled_at` is normalized to UTC before storage, so an offset spelling
 denotes the instant it stands for rather than its own wall clock. The same applies to

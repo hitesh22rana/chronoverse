@@ -309,6 +309,9 @@ writes fail JSON validation and stored plaintext fails decrypt. Deploy this
 release only against a fresh database created from the current bootstrap, or
 recreate the database before rollout.
 
+The bootstrap `workflows` table stores each workflow's schedule as
+`cron_expression TEXT` with `timezone TEXT DEFAULT 'UTC'`.
+
 ### Rollback
 
 The migration executable applies upgrades only. Restarting an earlier application
@@ -475,11 +478,21 @@ must name the same database, and setup rejects a mismatch before apply.
 
 ### Scheduler
 
-- `SCHEDULING_WORKER_POLL_INTERVAL` controls how often due workflows are scanned.
+- `SCHEDULING_WORKER_POLL_INTERVAL` controls how often due jobs are scanned.
 - `SCHEDULING_WORKER_CONTEXT_TIMEOUT` bounds each scan.
-- `SCHEDULING_WORKER_BATCH_SIZE` controls how many workflows can be processed per pass.
+- `SCHEDULING_WORKER_BATCH_SIZE` controls how many due jobs can be processed per pass.
 
 Lower intervals increase scheduling responsiveness and database load.
+
+Workflow schedules are cron expressions evaluated in each workflow's chosen
+IANA timezone (empty or omitted means `UTC`; the stored name is canonical).
+Coalescing applies to delayed dispatch/start: a follow-up run is anchored at
+the later of the previous run's scheduled time and its claim time, so after
+scheduler downtime or backlog, occurrences missed while a claim was delayed
+fold into that single claimed run rather than bursting to catch up. Execution
+duration does not coalesce — a long run claimed on time does not by itself
+skip later occurrences. Size the poll interval and batch for dispatch
+promptness, not for replaying missed occurrences.
 
 ### Workflow Workers
 

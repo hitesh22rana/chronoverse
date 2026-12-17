@@ -1,6 +1,6 @@
 # Workflows
 
-A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a minute interval, a failure threshold, and log-retention policy. The canonical payload is limited to 256 KiB; larger payloads are rejected with a 400 response.
+A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a cron expression and timezone, a failure threshold, and log-retention policy. See [Scheduling](/docs/concepts/scheduling) for the cron syntax, timezone, and missed-run rules. The canonical payload is limited to 256 KiB; larger payloads are rejected with a 400 response.
 
 ## Workflow kinds
 
@@ -36,6 +36,8 @@ be confirmed. A later authenticated read can restore the view if access returns.
 If the check finds the workflow, the dashboard reloads its details and actions.
 
 ## Mutation safety
+
+Update replaces the whole workflow definition, including its schedule: `cron_expression` is required on every update, and an empty or omitted `timezone` resets the workflow to `UTC`, so resend the current timezone to keep a non-UTC schedule.
 
 Create and update requests require `Idempotency-Key`. Workflow state and its publication intent are committed together through the transactional outbox.
 

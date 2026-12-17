@@ -1,6 +1,6 @@
 # Scheduling
 
-Chronoverse supports periodic automatic scheduling and authenticated manual scheduling.
+Chronoverse supports automatic scheduling from a cron expression and authenticated manual scheduling. Every workflow carries a required `cron_expression` and a `timezone`.
 
 ## Automatic scheduling
 
@@ -8,13 +8,72 @@ The workflow worker creates automatic jobs through jobs-service using an interna
 
 The resulting job state and Kafka publication intent use replay-safe persistence. Reprocessing a scheduling decision does not create unbounded duplicate jobs.
 
+## Cron expressions
+
+A schedule is a standard five-field cron expression, evaluated in the workflow's timezone:
+
+```text
+┌───────────── minute        (0–59)
+│ ┌─────────── hour          (0–23)
+│ │ ┌───────── day of month  (1–31)
+│ │ │ ┌─────── month         (1–12 or JAN–DEC)
+│ │ │ │ ┌───── day of week   (0–6 or SUN–SAT, 0 is Sunday)
+│ │ │ │ │
+* * * * *
+```
+
+Each field accepts `*` (every value), a single value, a comma-separated list (`1,15,30`), a range (`MON-FRI`, `9-17`), and a step. Steps can apply to `*` (`*/15`), to a range (`9-17/2`), or to a single starting value: `N/step` runs from `N` through the field maximum, so `2/15` in the minute field means minutes 2, 17, 32, and 47. A step value must be positive and at most `10000`; `*/0` and steps above `10000` are rejected. Month and weekday names are case-insensitive three-letter abbreviations (`jan`, `Mon`, and `MON` are equivalent). Day of week is `0`–`6` only, with `0` for Sunday; `7` is rejected rather than treated as a Sunday alias. The finest cadence is one minute; a sixth, seconds field is rejected.
+
+When both day-of-month and day-of-week are restricted, a day matches when **either** field matches — the standard cron OR rule. For example, `0 0 1 * MON` runs at midnight on the first of the month and on every Monday. When one of the two fields is unrestricted, the other field alone decides. Note the `*/1` nuance: `*/1` counts as unrestricted (star) for this rule, so `0 0 */1 * MON` runs on Mondays only and `0 0 1 * */1` runs on the first of the month only — whereas a restricted range that happens to cover every value, such as `0 0 1-31 * MON`, triggers the OR rule and runs every day. Steps larger than 1, such as `*/2`, are restricted.
+
+These descriptors are accepted as shorthand for common schedules:
+
+| Descriptor | Equivalent expression | Runs |
+| --- | --- | --- |
+| `@yearly`, `@annually` | `0 0 1 1 *` | Midnight on January 1 |
+| `@monthly` | `0 0 1 * *` | Midnight on the first of the month |
+| `@weekly` | `0 0 * * 0` | Midnight on Sunday |
+| `@daily`, `@midnight` | `0 0 * * *` | Midnight every day |
+| `@hourly` | `0 * * * *` | At minute 0 of every hour |
+
+Descriptors are case-sensitive and must be written exactly as shown, in lowercase: `@daily` is accepted, but `@Daily` and `@DAILY` are rejected. (This differs from month and weekday names inside a five-field expression, which are case-insensitive.)
+
+`@every` is not supported, and neither are `TZ=` or `CRON_TZ=` prefixes inside the expression; set the separate `timezone` field instead. The Quartz-style `?` placeholder is rejected, as are signed values such as `+5`, empty list elements (`1,,2` or a trailing comma), out-of-range values, and a seconds field. Invalid expressions are rejected with `400` when the workflow is created or updated.
+
+An expression that can never occur is also rejected at create and update time: if it has no occurrence within the search horizon — for example `0 0 30 2 *` (February 30) or `0 0 31 4 *` (April 31, with day of week unrestricted) — the request fails instead of storing a schedule that would never run. Rare but real dates are accepted, including February 29 across a century boundary where the gap between leap years is eight years (2096 to 2104, since 2100 is not a leap year). What matters is whether the whole expression occurs: `0 0 31 4 MON` is accepted because the OR rule makes it run on Mondays in April.
+
+The expression is normalized before storage: leading and trailing whitespace is trimmed and internal whitespace runs collapse to single spaces, and the normalized expression is at most 256 characters. The timezone is trimmed and at most 64 characters. Canonical-equivalent respellings (for example a descriptor versus its expanded form, `MON` versus `1`, or reordered lists) and timezone aliases are canonicalized for change detection and idempotency hashing, so they do not count as a schedule change. Semantically equal forms with different field sets, such as `1-31` versus `*` in the day-of-month field, do count as a change. The stored timezone is the canonical IANA name and is always returned non-empty.
+
+## Timezones and daylight saving
+
+`timezone` is an IANA time zone name such as `America/New_York`, `Europe/London`, or `Asia/Kolkata`. An empty or omitted timezone means `UTC`, and responses always carry the canonical, non-empty stored name; an alias is stored and returned under its canonical name (for example `Etc/UTC` becomes `UTC` and `US/Eastern` becomes `America/New_York`). Host-dependent names such as `Local` (in any letter case) are rejected: a schedule must not silently depend on the server's local zone. Because update replaces the whole workflow definition, omitting `timezone` on update resets it to `UTC` — resend the current timezone on every update to keep it.
+
+The expression is evaluated as local wall-clock time in that zone. A workflow set to `0 9 * * MON-FRI` in `America/New_York` runs at 09:00 New York time on weekdays all year; its UTC instant shifts by an hour when daylight saving starts and ends. Use `UTC` when you need a fixed offset from UTC or uniform spacing between runs. A local time that falls in the spring-forward gap does not occur that day — a daily `30 2 * * *` in `America/New_York` skips the day clocks jump from 02:00 to 03:00 and resumes the next day. A local time repeated at fall-back fires once, at its first (earlier) instant, so the repeated hour never produces two runs. This holds even when the reference point falls in the second fold: if a workflow finishes building, is updated, or a job is claimed during the second pass through the repeated hour, that day's ambiguous time does not fire (again) — the next run is the following occurrence.
+
+## When runs happen
+
+No automatic run is queued before the workflow finishes building. The first automatic run is the first occurrence strictly after build completion — not after creation — so occurrences that pass while the workflow builds are not caught up. The same anchor applies after an update that triggers a rebuild. If an already-built workflow is updated with only a schedule change (expression and/or timezone, with no rebuild), the first run under the new schedule is the first occurrence strictly after the update. An edit that neither changes the schedule (a canonical-equivalent respelling or timezone alias is not a schedule change) nor triggers a rebuild does not move an already queued run.
+
+Each follow-up run is anchored at the later of the previous run's scheduled time and the time that run was claimed for execution: the next run is the first occurrence strictly after that anchor. Coalescing therefore applies to delayed dispatch or start. If claiming is delayed past several occurrences — scheduler downtime, backlog, or a late dispatch — those missed occurrences coalesce into the single claimed run, and the schedule resumes from the first occurrence after the claim time instead of bursting through every missed occurrence to catch up.
+
+Execution duration does not coalesce. The anchor is the claim time, not the completion time, so a job that was claimed on time but runs long does not by itself skip or push back later occurrences. Manual runs do not move the automatic schedule.
+
+## Examples
+
+| `cron_expression` | `timezone` | Runs |
+| --- | --- | --- |
+| `*/15 * * * *` | `UTC` | Every 15 minutes, on the quarter hour |
+| `0 9 * * MON-FRI` | `America/New_York` | 09:00 New York time, Monday to Friday |
+| `@daily` | `UTC` | Midnight UTC every day |
+| `30 2 1 * *` | `Europe/London` | 02:30 London time on the first of each month |
+
 ## Manual scheduling
 
 `POST /workflows/{workflow_id}/jobs/schedule` creates an immediate job with trigger `MANUAL`. The request requires session authentication, CSRF validation, and an `Idempotency-Key` header.
 
 ## Timing model
 
-Intervals are expressed in minutes. `SCHEDULING_WORKER_POLL_INTERVAL` determines scan frequency, while `SCHEDULING_WORKER_BATCH_SIZE` bounds work per pass.
+`SCHEDULING_WORKER_POLL_INTERVAL` determines how often the scheduling worker scans for due jobs, while `SCHEDULING_WORKER_BATCH_SIZE` bounds work per pass. Polling frequency affects how promptly a due occurrence is dispatched; it does not change the schedule itself.
 
 Lower polling intervals improve responsiveness but increase database pressure. Horizontal scheduler scaling must still respect the repository's locking and replay-safety rules.
 

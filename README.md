@@ -16,7 +16,7 @@ analytics into one self-hosted stack.
 ## Features
 
 - **Workflow management**: create, update, terminate, delete, search, and monitor workflows.
-- **Scheduled and manual runs**: run workflows automatically by minute interval or trigger a job on demand.
+- **Scheduled and manual runs**: run workflows automatically on a cron expression in a chosen IANA timezone, or trigger a job on demand.
 - **Workflow kinds**:
   - `HEARTBEAT`: lightweight health-check workflow without execution logs.
   - `CONTAINER`: runs containerized workloads and can retain stdout/stderr logs.
@@ -64,7 +64,7 @@ For the full event flow and replay-safety model, see the
 
 ### Workers and Jobs
 
-- `scheduling-worker`: scans due workflows and creates replay-safe job dispatch events.
+- `scheduling-worker`: scans due jobs and creates replay-safe job dispatch events.
 - `workflow-worker`: processes workflow build events, resolves container image digests, and performs owner-aware cleanup.
 - `execution-worker`: claims leased jobs, routes container execution to the assigned runtime endpoint, renews leases, publishes logs, and recovers expired leases.
 - `joblogs-processor`: stores retained logs in ClickHouse and indexes them in Meilisearch.
@@ -213,6 +213,10 @@ External clients can use the same public routes documented in the
 Important API notes:
 
 - Retry-prone mutations require an `Idempotency-Key` header.
+- Workflows are scheduled by a required `cron_expression` (five-field cron or a
+  descriptor such as `@daily`) evaluated in the workflow's IANA `timezone`;
+  an empty or omitted timezone means `UTC`. See the
+  [scheduling guide](https://hitesh22rana.github.io/chronoverse/docs/concepts/scheduling/).
 - `CONTAINER` workflows can retain and search logs.
 - `HEARTBEAT` workflows do not generate execution logs.
 - Job list and detail responses include normalized, user-safe reason metadata for failed and canceled jobs.

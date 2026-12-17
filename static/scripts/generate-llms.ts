@@ -54,12 +54,14 @@ const compactSlugs = new Set([
   "getting-started/first-workflow",
   "concepts/workflows",
   "concepts/jobs",
+  "concepts/scheduling",
   "engineering/architecture",
   "engineering/replay-safety",
   "engineering/transactional-outbox",
   "engineering/job-leases",
   "engineering/kafka-processing",
   "engineering/logging-search-pipeline",
+  "features/job-scheduling",
   "features/log-streaming",
   "api/overview",
   "api/request-safety",
@@ -79,21 +81,21 @@ if (unknownCompactSlugs.length > 0) {
 }
 
 const descriptionOverrides = new Map([
-  ["introduction", "Supported HEARTBEAT and CONTAINER workloads, platform capabilities, runtime shape, and failure-recovery guarantees."],
-  ["quickstart", "Docker Compose prerequisites, startup commands, readiness checks, local endpoints, and shutdown."],
-  ["installation", "Docker runtime requirements, Go and Node developer toolchains, generated dependencies, and production preparation."],
-  ["getting-started/first-workflow", "Session authentication, container workflow creation, build polling, manual execution, and log inspection."],
-  ["engineering/architecture", "HTTP and gRPC domain boundaries, Kafka workers, persistence systems, runtime-node ownership, and Docker execution locality."],
-  ["engineering/replay-safety", "Idempotency, outbox publication, stale-event rejection, deterministic side effects, durable leases, and ordered Kafka commits."],
-  ["engineering/logging-search-pipeline", "Live Redis/SSE output and replay-safe retained-log ingestion through Kafka, ClickHouse, and Meilisearch."],
+  ["introduction", "HEARTBEAT and CONTAINER workloads, platform capabilities, and failure recovery."],
+  ["quickstart", "Docker Compose prerequisites, startup, readiness, endpoints, and shutdown."],
+  ["installation", "Docker runtime, Go and Node toolchains, and production preparation."],
+  ["getting-started/first-workflow", "Authentication, cron-scheduled container workflow creation, manual execution, and logs."],
+  ["engineering/architecture", "HTTP/gRPC boundaries, Kafka workers, persistence, and Docker execution locality."],
+  ["engineering/replay-safety", "Idempotency, outbox publication, stale-event rejection, leases, and ordered commits."],
+  ["engineering/logging-search-pipeline", "Live Redis/SSE output and retained-log ingestion via Kafka, ClickHouse, and Meilisearch."],
   ["api/overview", "Public API base paths, cookie sessions, JSON behavior, idempotent mutations, and the OpenAPI reference."],
   ["api/request-safety", "CSRF checks, Idempotency-Key rules, atomic mutation records, and conflict behavior for retrying clients."],
-  ["deployment/kubernetes", "Local and production Kustomize overlays, prerequisites, secrets, storage, scaling, runtime agents, and validation commands."],
+  ["deployment/kubernetes", "Kustomize overlays, prerequisites, secrets, storage, scaling, and validation."],
   ["deployment/security", "Certificate bootstrap, infrastructure TLS, gRPC authorization, browser protections, Docker access, and production secrets."],
   ["operations/observability", "OpenTelemetry traces, metrics, and structured logs, including PromQL examples and an investigation sequence."],
 ]);
 
-const summary = "> Chronoverse is a self-hosted distributed scheduler and orchestrator for teams running interval-triggered or manual HEARTBEAT and Docker CONTAINER workflows, built with Go HTTP/gRPC services, Kafka workers, PostgreSQL, Redis, ClickHouse, Meilisearch, Docker, React/Next.js, and OpenTelemetry.";
+const summary = "> Chronoverse is a self-hosted distributed scheduler and orchestrator for teams running cron-scheduled or manual HEARTBEAT and Docker CONTAINER workflows, built with Go HTTP/gRPC services, Kafka workers, PostgreSQL, Redis, ClickHouse, Meilisearch, Docker, React/Next.js, and OpenTelemetry.";
 
 const context = [
   "Chronoverse expects at-least-once delivery and partial failures. It relies on idempotency keys, transactional outbox publication, workflow generations, deterministic event IDs, stale-event guards, durable leases, and partition-aware Kafka commits rather than globally exactly-once execution.",

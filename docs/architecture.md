@@ -53,8 +53,8 @@ without a JWT.
 
 ### Workers
 
-- `scheduling-worker` scans PostgreSQL for workflows that are due and creates
-  job dispatch work.
+- `scheduling-worker` scans PostgreSQL for due jobs and creates job dispatch
+  work.
 - `workflow-worker` consumes workflow events, builds Docker execution metadata,
   resolves container image digests, and updates workflow build state.
 - `execution-worker` consumes job events, claims durable leases, runs containers,
@@ -122,8 +122,26 @@ workers are deployed together on the user's Kubernetes infrastructure.
 - The workflow worker creates automatic jobs through `ScheduleJob` with an
   internal admin JWT and a workflow generation. The scheduling worker scans for
   due jobs in PostgreSQL and creates replay-safe dispatch events.
-- Manual scheduling is driven by `POST /workflows/{workflow_id}/jobs/schedule`
-  and also requires `Idempotency-Key`.
+- A workflow's automatic schedule is a five-field cron expression (minute,
+  hour, day of month, month, day of week `0`–`6`; or a lowercase descriptor
+  such as `@daily`) evaluated as local wall-clock time in the workflow's
+  chosen IANA `timezone` (empty or omitted means `UTC`, host-dependent names
+  such as `Local` are rejected, and the stored name is canonical, with
+  aliases resolved). Expressions with no occurrence within the search
+  horizon (e.g. February 30) are rejected at create/update; February 29 is
+  accepted. A local time in a spring-forward gap does not occur that day; a
+  fall-back ambiguous local time fires at its first instant only, even when
+  the anchor falls in the second fold. The first run is the first
+  occurrence strictly after build completion — or, for a schedule-only
+  change to an already-built workflow, strictly after the update; edits that
+  neither change the schedule nor trigger a rebuild do not move a queued run,
+  while a rebuild re-anchors the first run to build completion. Each
+  follow-up is anchored at the later of the previous `scheduled_at` and its
+  claim time, so coalescing covers delayed dispatch/start (missed
+  occurrences fold into the claimed run) while execution duration does not
+  coalesce.
+- Manual scheduling is driven by `POST /workflows/{workflow_id}/jobs/schedule`,
+  also requires `Idempotency-Key`, and does not move the automatic schedule.
 - A scheduling instant arriving as text is normalized to UTC in one place, `parseTime`,
   which both paths that accept one from a caller or a peer service go through.
   `jobs.scheduled_at` and `jobs.next_attempt_at` are timestamps without time zone, so an

@@ -31,11 +31,14 @@ curl -X POST http://localhost:8080/workflows \
     "name": "hello-chronoverse",
     "payload": "{\"image\":\"alpine:3.24.2\",\"cmd\":[\"echo\",\"hello from chronoverse\"]}",
     "kind": "CONTAINER",
-    "interval": 60,
+    "cron_expression": "0 * * * *",
+    "timezone": "UTC",
     "max_consecutive_job_failures_allowed": 3,
     "log_retention": true
   }'
 ```
+
+The `cron_expression` and `timezone` fields schedule automatic runs — here, at minute 0 of every hour UTC, with the first run at the first occurrence strictly after the workflow finishes building. An omitted timezone means `UTC`. See [Scheduling](/docs/concepts/scheduling) for the cron syntax, descriptors such as `@daily`, and how occurrences missed during a delayed dispatch coalesce instead of bursting to catch up.
 
 ## Wait for the build
 

@@ -18,6 +18,8 @@ All five services expose gRPC reflection only outside production. Reflection req
 
 Kafka carries `workflows`, `jobs`, `job_logs`, and `analytics` topics. Scheduling, workflow preparation, container execution, retained log processing, analytics, and outbox publication scale independently within topic and infrastructure constraints.
 
+Each workflow's automatic schedule is a five-field cron expression (or a lowercase descriptor such as `@daily`) evaluated as local wall-clock time in its chosen IANA timezone, with an empty or omitted timezone meaning `UTC`. The first run is the first occurrence strictly after build completion, and follow-ups anchor at the later of the previous scheduled time and its claim time, so missed occurrences coalesce after delayed dispatch instead of bursting. See [Scheduling](/docs/concepts/scheduling) for the full syntax and semantics.
+
 ## Persistence plane
 
 - PostgreSQL: transactional state, runtime nodes, leases, idempotency, outbox rows, container intents/receipts/holds, redrive audits, and analytics.

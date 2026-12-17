@@ -1,10 +1,14 @@
 # Job scheduling
 
-Chronoverse creates jobs automatically from workflow intervals or immediately through a manual API command.
+Chronoverse creates jobs automatically from each workflow's cron expression and timezone, or immediately through a manual API command.
 
 ## Automatic runs
 
 The workflow worker calls jobs-service with an internal admin JWT to create jobs with trigger `AUTOMATIC`. The scheduling worker dispatches due jobs after checking workflow generation and build state.
+
+Schedules are standard five-field cron expressions (minute, hour, day of month, month, day of week `0`–`6`) or lowercase descriptors such as `@daily`, evaluated as local wall-clock time in the workflow's chosen IANA timezone; an empty or omitted timezone means `UTC`, aliases are stored under their canonical name, and host-dependent names such as `Local` are rejected. For example, `*/15 * * * *` in `UTC` runs every 15 minutes, `0 9 * * MON-FRI` in `America/New_York` runs at 09:00 New York time on weekdays, and `@daily` in `UTC` runs at midnight UTC. Expressions that can never occur, such as February 30, are rejected at create and update time, while February 29 is accepted. A local time in a spring-forward gap does not occur that day; a local time repeated at fall-back fires once, at its first instant, even if the workflow becomes ready during the second fold.
+
+The first run is the first occurrence strictly after build completion — including after a rebuild triggered by an update — or, for a schedule-only change to an already-built workflow, strictly after the update; edits that neither change the schedule nor trigger a rebuild do not move a queued run. Coalescing applies to delayed dispatch or start: the follow-up run is anchored at the later of the previous run's scheduled time and its claim time, so occurrences missed while a claim was delayed coalesce into that run rather than bursting to catch up. A long execution does not coalesce — the anchor is claim time, not completion time. See [Scheduling](/docs/concepts/scheduling) for the full syntax and semantics, including `N/step`, the `*/1` day-of-month/day-of-week nuance, and rejected forms such as `?`.
 
 ## Manual runs
 

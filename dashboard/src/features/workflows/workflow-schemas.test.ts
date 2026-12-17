@@ -1,45 +1,60 @@
 import { expect, it } from "vitest"
 import { createWorkflowSchema, updateWorkflowSchema } from "./workflow-schemas"
 
-const base = { name: " My workflow ", interval: "5" }
+const base = { name: " My workflow ", cronExpression: "*/5 * * * *", timezone: "America/New_York" }
 const heartbeat = { endpoint: "https://example.com", expectedStatusCode: "200" }
 
 it("preserves create-only defaults and update payload optionality", () => {
     expect(createWorkflowSchema.parse({ ...base, kind: "HEARTBEAT", retainLogs: true, heartbeatPayload: { endpoint: heartbeat.endpoint } })).toEqual({
-        name: "My workflow", interval: 5, maxConsecutiveJobFailuresAllowed: 3, kind: "HEARTBEAT", retainLogs: false,
+        name: "My workflow", cronExpression: "*/5 * * * *", timezone: "America/New_York", maxConsecutiveJobFailuresAllowed: 3, kind: "HEARTBEAT", retainLogs: false,
         heartbeatPayload: { endpoint: heartbeat.endpoint, expectedStatusCode: 200, headers: [], timeout: "" },
     })
     expect(createWorkflowSchema.parse({ ...base, kind: "CONTAINER", containerPayload: { image: " alpine " } })).toMatchObject({
         retainLogs: true, containerPayload: { image: "alpine", cmd: [], env: [], timeout: "" },
     })
-    expect(updateWorkflowSchema.parse(base)).toEqual({ name: "My workflow", interval: 5, maxConsecutiveJobFailuresAllowed: 3 })
+    expect(updateWorkflowSchema.parse(base)).toEqual({ name: "My workflow", cronExpression: "*/5 * * * *", timezone: "America/New_York", maxConsecutiveJobFailuresAllowed: 3 })
     expect(updateWorkflowSchema.safeParse({ ...base, heartbeatPayload: { endpoint: heartbeat.endpoint } }).success).toBe(false)
     expect(createWorkflowSchema.safeParse({ ...base, kind: "HEARTBEAT" }).success).toBe(false)
     expect(createWorkflowSchema.safeParse({ ...base, kind: "OTHER" }).success).toBe(false)
 })
 
-it.each([createWorkflowSchema, updateWorkflowSchema])("requires an interval before submitting %#", schema => {
+it.each([createWorkflowSchema, updateWorkflowSchema])("requires a cron expression before submitting %#", schema => {
     const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat }
-    for (const interval of ["", "   "]) {
-        const result = schema.safeParse({ ...input, interval })
+    for (const cronExpression of ["", "   "]) {
+        const result = schema.safeParse({ ...input, cronExpression })
         expect(result.success).toBe(false)
-        // One issue only: a missing interval is not also an out-of-range one.
+        // One issue only: a missing expression is not also a malformed one.
         expect(result.error?.issues).toEqual([
-            expect.objectContaining({ path: ["interval"], message: "Interval is required" }),
+            expect.objectContaining({ path: ["cronExpression"], message: "Cron expression is required" }),
+        ])
+    }
+})
+
+it.each([createWorkflowSchema, updateWorkflowSchema])("defaults an empty or omitted timezone to UTC %#", schema => {
+    const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat }
+    expect(schema.parse({ ...input, timezone: "" }).timezone).toBe("UTC")
+    expect(schema.parse({ ...input, timezone: undefined }).timezone).toBe("UTC")
+    expect(schema.parse({ ...input, timezone: " Europe/London " }).timezone).toBe("Europe/London")
+    // Any-case timezones are accepted and canonicalized before submit.
+    expect(schema.parse({ ...input, timezone: "america/new_york" }).timezone).toBe("America/New_York")
+    expect(schema.parse({ ...input, timezone: "utc" }).timezone).toBe("UTC")
+    for (const timezone of ["Local", "Factory", "localtime", "Not/AZone", "+05:30"]) {
+        const result = schema.safeParse({ ...input, timezone })
+        expect(result.success).toBe(false)
+        expect(result.error?.issues).toEqual([
+            expect.objectContaining({ path: ["timezone"], message: expect.stringMatching(/valid IANA timezone/) }),
         ])
     }
 })
 
 it.each([createWorkflowSchema, updateWorkflowSchema])("preserves shared validation and normalization %#", (schema) => {
     const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat }
-    for (const interval of ["1", "10080"]) {
-        expect(schema.parse({ ...input, interval }).interval).toBe(Number(interval))
+    for (const cronExpression of ["* * * * *", "0 9 * * MON-FRI", "@daily", " 0  0 * * * "]) {
+        expect(schema.parse({ ...input, cronExpression }).cronExpression)
+            .toBe(cronExpression.trim().split(/\s+/).join(" "))
     }
-    for (const interval of ["0", "10081", "5m", "1.5"]) {
-        expect(schema.safeParse({ ...input, interval }).success).toBe(false)
-    }
-    for (const interval of [0, 10081, 1.5, 200.5]) {
-        expect(schema.safeParse({ ...input, interval }).success).toBe(false)
+    for (const cronExpression of ["@every 5m", "TZ=UTC 0 0 * * *", "0 0 0 * * *", "60 * * * *", "0 0 * * 7", "5m", "*/10001 * * * *", "0 0 30 2 *", "0 0 31 4 *"]) {
+        expect(schema.safeParse({ ...input, cronExpression }).success).toBe(false)
     }
     for (const name of [" a ", "a".repeat(51)]) {
         expect(schema.safeParse({ ...input, name }).success).toBe(false)

@@ -14,12 +14,13 @@ import { getStatusLabel } from "@/features/jobs/job-status"
 import type { Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
+import { formatNextWorkflowRun, formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
+import { useMinuteTick } from "@/features/workflows/use-minute-tick"
 
 type WorkflowDetailsCardProps = {
     workflow: WorkflowRecord
     status?: string
     statusMeta: StatusMeta
-    interval: string
     analytics?: WorkflowAnalytics
     analyticsError?: Error | null
     isAnalyticsLoading: boolean
@@ -31,13 +32,17 @@ export function WorkflowDetailsCard({
     workflow,
     status,
     statusMeta,
-    interval,
     analytics,
     analyticsError,
     isAnalyticsLoading,
     isAnalyticsFetching,
     onRetryAnalytics,
 }: WorkflowDetailsCardProps) {
+    const now = useMinuteTick()
+    // A terminated workflow has no future run to preview.
+    const nextRun = workflow.terminated_at
+        ? null
+        : formatNextWorkflowRun(workflow.cron_expression, workflow.timezone, now)
     return (
         <Card>
             <CardContent className="space-y-4">
@@ -56,8 +61,12 @@ export function WorkflowDetailsCard({
                     <div className="space-y-2">
                         <span className="text-sm font-medium">Execution schedule</span>
                         <div className="text-sm text-muted-foreground flex items-center gap-2">
-                            <Clock className="h-4 w-4" />
-                            {interval}
+                            <Clock className="h-4 w-4 shrink-0" />
+                            <span>
+                                <span className="block">{formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)}</span>
+                                {workflow.cron_expression?.trim() && <span className="block font-mono text-xs">{workflow.cron_expression}</span>}
+                                {nextRun && <span className="block text-xs">Next run: {nextRun} ({workflow.timezone?.trim() || "UTC"})</span>}
+                            </span>
                         </div>
                     </div>
                     <div className="space-y-2">

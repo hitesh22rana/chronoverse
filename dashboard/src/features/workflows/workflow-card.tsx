@@ -17,7 +17,7 @@ import type { Workflow } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
 import { getStatusMeta, getStatusLabel } from "@/features/jobs/job-status"
-import { formatWorkflowInterval } from "@/features/workflows/workflow-schedule"
+import { formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
 
 interface WorkflowCardProps {
     workflow: Workflow
@@ -34,7 +34,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
 
     const StatusIcon = statusMeta.icon
 
-    const interval = formatWorkflowInterval(workflow.interval)
+    const schedule = formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)
 
     return (
         <Link href={`/workflows/${workflow.id}`} prefetch={false} className="block h-full">
@@ -76,7 +76,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
                 <CardContent className="px-4">
                     <div className="flex items-center text-xs text-muted-foreground mt-1.5">
                         <Clock className="h-3.5 w-3.5 mr-1.5" />
-                        <span>Runs {interval}</span>
+                        <span>{workflow.cron_expression?.trim() ? `Runs ${schedule}` : schedule}</span>
                     </div>
 
                     {workflow.log_retention ? (

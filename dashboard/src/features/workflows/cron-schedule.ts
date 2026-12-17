@@ -1,0 +1,584 @@
+/**
+ * Client-side mirror of the server cron contract: a standard five-field
+ * expression (minute hour day-of-month month day-of-week) or one of the
+ * @yearly/@annually/@monthly/@weekly/@daily/@midnight/@hourly descriptors,
+ * evaluated as wall-clock time in an IANA timezone. @every, TZ=/CRON_TZ=
+ * prefixes and a seconds field are rejected, as are steps over 10000,
+ * schedules with no occurrence (e.g. February 30) and the timezones
+ * "Local", "Factory" and "localtime". Descriptors are exact-case.
+ */
+
+export const cronDescriptors: Record<string, string> = {
+    "@yearly": "0 0 1 1 *",
+    "@annually": "0 0 1 1 *",
+    "@monthly": "0 0 1 * *",
+    "@weekly": "0 0 * * 0",
+    "@daily": "0 0 * * *",
+    "@midnight": "0 0 * * *",
+    "@hourly": "0 * * * *",
+}
+
+export type CronPreset = "every-minute" | "hourly" | "daily" | "weekly" | "monthly" | "custom"
+
+export const cronPresets: { value: CronPreset; label: string; expression: string | null }[] = [
+    { value: "every-minute", label: "Every minute", expression: "* * * * *" },
+    { value: "hourly", label: "Hourly", expression: "0 * * * *" },
+    { value: "daily", label: "Daily", expression: "0 0 * * *" },
+    { value: "weekly", label: "Weekly", expression: "0 0 * * 0" },
+    { value: "monthly", label: "Monthly", expression: "0 0 1 * *" },
+    { value: "custom", label: "Custom", expression: null },
+]
+
+export function presetForCronExpression(expression: string): CronPreset {
+    const normalized = normalizeCronExpression(expression)
+    const preset = cronPresets.find((candidate) => candidate.expression === normalized)
+    return preset?.value ?? "custom"
+}
+
+const monthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+const weekdayNames = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+
+type FieldSpec = {
+    label: string
+    min: number
+    max: number
+    names?: string[]
+}
+
+const fieldSpecs: FieldSpec[] = [
+    { label: "minute", min: 0, max: 59 },
+    { label: "hour", min: 0, max: 23 },
+    { label: "day of month", min: 1, max: 31 },
+    { label: "month", min: 1, max: 12, names: monthNames },
+    { label: "day of week", min: 0, max: 6, names: weekdayNames },
+]
+
+export type ParsedCron = {
+    /** Canonical five-field form; descriptors are expanded. */
+    expression: string
+    minutes: number[]
+    hours: number[]
+    daysOfMonth: number[]
+    months: number[]
+    daysOfWeek: number[]
+    dayOfMonthRestricted: boolean
+    dayOfWeekRestricted: boolean
+}
+
+/** Expands a descriptor and collapses whitespace; other input is returned trimmed. */
+export function normalizeCronExpression(expression: string): string {
+    const trimmed = expression.trim()
+    return cronDescriptors[trimmed] ?? trimmed.split(/\s+/).filter(Boolean).join(" ")
+}
+
+function parseFieldValue(token: string, spec: FieldSpec): number | null {
+    if (/^\d+$/.test(token)) {
+        const value = Number(token)
+        return value >= spec.min && value <= spec.max ? value : null
+    }
+    if (spec.names && /^[A-Za-z]+$/.test(token)) {
+        // ASCII-only folding, matching the server: Unicode uppercase would
+        // also fold "ſun" to SUN and "frı" to FRI, which the server rejects.
+        const index = spec.names.indexOf(token.toUpperCase())
+        if (index !== -1) return spec.min + index
+    }
+    return null
+}
+
+function parseField(field: string, spec: FieldSpec): number[] | null {
+    const values = new Set<number>()
+    for (const item of field.split(",")) {
+        if (!item) return null
+        const [rangePart, stepPart, ...extra] = item.split("/")
+        if (extra.length > 0 || rangePart === "") return null
+
+        let step = 1
+        if (stepPart !== undefined) {
+            if (!/^\d+$/.test(stepPart)) return null
+            step = Number(stepPart)
+            if (step < 1 || step > 10000) return null
+        }
+
+        let low: number
+        let high: number
+        if (rangePart === "*") {
+            low = spec.min
+            high = spec.max
+        } else if (rangePart.includes("-")) {
+            const [lowToken, highToken, ...rest] = rangePart.split("-")
+            if (rest.length > 0 || !lowToken || !highToken) return null
+            const parsedLow = parseFieldValue(lowToken, spec)
+            const parsedHigh = parseFieldValue(highToken, spec)
+            if (parsedLow === null || parsedHigh === null || parsedLow > parsedHigh) return null
+            low = parsedLow
+            high = parsedHigh
+        } else {
+            const value = parseFieldValue(rangePart, spec)
+            if (value === null) return null
+            low = value
+            // "2/3" means every 3 starting at 2, as in standard cron parsers.
+            high = stepPart === undefined ? value : spec.max
+        }
+
+        for (let value = low; value <= high; value += step) values.add(value)
+    }
+    // Every accepted item adds at least its low value, so this is never empty.
+    return [...values].sort((a, b) => a - b)
+}
+
+/**
+ * A day field is unrestricted when it carries the cron star bit: a bare
+ * star, or a star with step 1, anywhere in its list. That decides the
+ * day-of-month/day-of-week
+ * AND/OR rule, matching the server parser.
+ */
+function isRestrictedField(field: string): boolean {
+    return !field.split(",").some((item) => item === "*" || /^\*\/0*1$/.test(item))
+}
+
+/** Parses an expression, or returns null when the server would reject it. */
+export function parseCronExpression(expression: string): ParsedCron | null {
+    const trimmed = expression.trim()
+    if (!trimmed || trimmed.startsWith("@") && !(trimmed in cronDescriptors)) return null
+    if (/^(TZ|CRON_TZ)=/i.test(trimmed)) return null
+
+    const normalized = normalizeCronExpression(trimmed)
+    const fields = normalized.split(" ")
+    if (fields.length !== 5) return null
+
+    const parsed = fields.map((field, index) => parseField(field, fieldSpecs[index]))
+    if (parsed.some((values) => values === null)) return null
+    const [minutes, hours, daysOfMonth, months, daysOfWeek] = parsed as number[][]
+
+    return {
+        expression: normalized,
+        minutes,
+        hours,
+        daysOfMonth,
+        months,
+        daysOfWeek,
+        dayOfMonthRestricted: isRestrictedField(fields[2]),
+        dayOfWeekRestricted: isRestrictedField(fields[4]),
+    }
+}
+
+const cronHelp = "Use five fields (minute hour day-of-month month day-of-week) or a descriptor such as @daily."
+
+/** Returns a user-facing validation error, or null when the expression is valid. */
+export function validateCronExpression(expression: string): string | null {
+    const trimmed = expression.trim()
+    if (!trimmed) return "Cron expression is required"
+    if (trimmed.split(/\s+/).join(" ").length > 256) return "Cron expression must be at most 256 characters"
+    if (/^(TZ|CRON_TZ)=/i.test(trimmed)) {
+        return "Set the timezone in the timezone field instead of a TZ= prefix"
+    }
+    if (trimmed.startsWith("@every")) return "@every is not supported; use a five-field cron expression"
+    if (trimmed.startsWith("@") && !(trimmed in cronDescriptors)) {
+        return `Unknown descriptor. ${cronHelp}`
+    }
+    const fields = normalizeCronExpression(trimmed).split(" ").filter(Boolean)
+    if (fields.length === 6) return "Seconds are not supported; use five fields without a seconds field"
+    if (fields.length !== 5) return `Cron expression must have five fields. ${cronHelp}`
+    for (let index = 0; index < fields.length; index++) {
+        if (parseField(fields[index], fieldSpecs[index]) === null) {
+            const spec = fieldSpecs[index]
+            const names = spec.names ? ` or ${spec.names[0]}-${spec.names[spec.names.length - 1]}` : ""
+            return `Invalid ${spec.label} field "${fields[index]}" (allowed ${spec.min}-${spec.max}${names}, with lists, ranges and steps)`
+        }
+    }
+    // The server also rejects schedules that can never occur (February 30,
+    // April 31). Search a fixed twelve-year window: the longest gap between
+    // occurrences of a real schedule is the eight years between February 29s
+    // across a non-leap century year, and the day-of-month/day-of-week OR
+    // rule rescues e.g. "0 0 31 4 1" (Mondays in April), which the search
+    // honours. A fixed reference keeps validation independent of today.
+    if (!nextCronRun(trimmed, "UTC", new Date(Date.UTC(2024, 0, 1)))) {
+        return "This schedule never runs: that day does not occur in that month. Check the day-of-month and month fields"
+    }
+    return null
+}
+
+const timezoneValidity = new Map<string, boolean>()
+
+/** Empty means UTC, matching the server. */
+export function isValidTimezone(timezone: string): boolean {
+    const trimmed = timezone.trim()
+    if (!trimmed) return true
+    const cached = timezoneValidity.get(trimmed)
+    if (cached !== undefined) return cached
+    let valid: boolean
+    if (/^(local|factory|localtime)$/i.test(trimmed) || /^[+-]/.test(trimmed)) {
+        // "Local", "Factory" and "localtime" are rejected by the server, and
+        // fixed offsets are not IANA names even though Intl would accept
+        // "+05:30".
+        valid = false
+    } else {
+        try {
+            new Intl.DateTimeFormat("en-US", { timeZone: trimmed })
+            valid = true
+        } catch {
+            valid = false
+        }
+    }
+    timezoneValidity.set(trimmed, valid)
+    return valid
+}
+
+export function validateTimezone(timezone: string): string | null {
+    if (timezone.trim().length > 64) return "Timezone must be at most 64 characters"
+    return isValidTimezone(timezone)
+        ? null
+        : "Enter a valid IANA timezone (e.g. America/New_York, Europe/London or UTC)"
+}
+
+/** The browser's IANA timezone, falling back to UTC. */
+export function browserTimezone(): string {
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    } catch {
+        return "UTC"
+    }
+}
+
+/**
+ * ICU's supported list still uses the pre-rename name for these zones,
+ * while the server stores the modern IANA name (the value on the right).
+ * Without this mapping a stored Asia/Kolkata would sit in the dropdown
+ * next to ICU's Asia/Calcutta as a duplicate entry for the same zone, and
+ * canonicalizing it through Intl would rename it back to Asia/Calcutta.
+ */
+const icuTimezoneAliases: Record<string, string> = {
+    "Africa/Asmera": "Africa/Asmara",
+    "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+    "America/Catamarca": "America/Argentina/Catamarca",
+    "America/Coral_Harbour": "America/Atikokan",
+    "America/Cordoba": "America/Argentina/Cordoba",
+    "America/Godthab": "America/Nuuk",
+    "America/Indianapolis": "America/Indiana/Indianapolis",
+    "America/Jujuy": "America/Argentina/Jujuy",
+    "America/Louisville": "America/Kentucky/Louisville",
+    "America/Mendoza": "America/Argentina/Mendoza",
+    "Asia/Calcutta": "Asia/Kolkata",
+    "Asia/Katmandu": "Asia/Kathmandu",
+    "Asia/Rangoon": "Asia/Yangon",
+    "Asia/Saigon": "Asia/Ho_Chi_Minh",
+    "Atlantic/Faeroe": "Atlantic/Faroe",
+    "Europe/Kiev": "Europe/Kyiv",
+    "Pacific/Enderbury": "Pacific/Kanton",
+    "Pacific/Ponape": "Pacific/Pohnpei",
+    "Pacific/Truk": "Pacific/Chuuk",
+}
+
+/** Server-stored name -> the ICU alias above that denotes the same zone. */
+const icuAliasByStoredTimezone = new Map(
+    Object.entries(icuTimezoneAliases).map(([icuAlias, stored]) => [stored, icuAlias]),
+)
+
+/**
+ * Stored names the supported list omits, keyed by lowercase: the modern
+ * names above, plus the abbreviation zones Intl resolves to a different
+ * zone entirely (CET -> Europe/Brussels), which the server stores as-is.
+ * These are preserved exactly, and any-case input folds to them.
+ */
+const storedTimezonesByLowerCase = new Map(
+    [...Object.values(icuTimezoneAliases), "CET", "EET", "EST", "HST", "MET", "MST", "WET"]
+        .map((zone) => [zone.toLowerCase(), zone]),
+)
+
+let cachedTimezoneOptions: string[] | null | undefined
+
+/** Selectable timezone names, always including UTC and the current value. */
+export function timezoneOptions(current?: string): string[] | null {
+    if (cachedTimezoneOptions === undefined) {
+        const supported = (Intl as { supportedValuesOf?: (_key: string) => string[] }).supportedValuesOf
+        if (typeof supported !== "function") {
+            cachedTimezoneOptions = null
+        } else {
+            try {
+                cachedTimezoneOptions = [...new Set(["UTC", ...supported("timeZone")])]
+                    .sort((a, b) => a.localeCompare(b))
+            } catch {
+                cachedTimezoneOptions = null
+            }
+        }
+    }
+    if (!cachedTimezoneOptions) return null
+    const trimmed = current?.trim()
+    if (!trimmed) return cachedTimezoneOptions
+    const canonical = canonicalizeTimezone(trimmed)
+    // A stored modern name replaces its ICU alias counterpart instead of
+    // appearing next to it as a second entry for the same zone.
+    const counterpart = icuAliasByStoredTimezone.get(canonical)
+    const options = counterpart
+        ? cachedTimezoneOptions.filter((zone) => zone !== counterpart)
+        : cachedTimezoneOptions
+    if (options.includes(canonical)) return options
+    // A stored name the supported list omits (e.g. Asia/Kolkata) still has
+    // to be selectable so the current value can be shown and kept.
+    return [...options, canonical].sort((a, b) => a.localeCompare(b))
+}
+
+let canonicalTimezonesByLowerCase: Map<string, string> | null | undefined
+
+/** Formatters for Intl-canonicalized aliases (e.g. "us/eastern"), by lowercase input. */
+const canonicalFormattersByAlias = new Map<string, Intl.DateTimeFormat>()
+
+/**
+ * Canonical-case timezone name for submission: the form accepts any case
+ * (Intl does), but the server only accepts exact-case names, so the value
+ * sent must be canonicalized, e.g. "america/new_york" becomes
+ * "America/New_York" and "utc" becomes "UTC". Empty means UTC. Names the
+ * supported list omits fall back to Intl's own canonicalization, which
+ * resolves aliases the server also accepts ("us/eastern" ->
+ * "America/New_York", "zulu"/"etc/utc"/"gmt" -> "UTC"), except stored
+ * names such as Asia/Kolkata, which are preserved rather than renamed to
+ * ICU's Asia/Calcutta. Unrecognized names are returned as typed;
+ * validation rejects them.
+ */
+export function canonicalizeTimezone(timezone: string): string {
+    const trimmed = timezone.trim()
+    if (!trimmed) return "UTC"
+    if (canonicalTimezonesByLowerCase === undefined) {
+        const zones = timezoneOptions()
+        canonicalTimezonesByLowerCase = zones
+            ? new Map(zones.map((zone) => [zone.toLowerCase(), zone]))
+            : null
+    }
+    const lowerCase = trimmed.toLowerCase()
+    const match = canonicalTimezonesByLowerCase?.get(lowerCase)
+        ?? storedTimezonesByLowerCase.get(lowerCase)
+    if (match) return match
+    let formatter = canonicalFormattersByAlias.get(lowerCase)
+    if (!formatter) {
+        try {
+            formatter = new Intl.DateTimeFormat("en-US", { timeZone: trimmed })
+        } catch {
+            return trimmed
+        }
+        canonicalFormattersByAlias.set(lowerCase, formatter)
+    }
+    return formatter.resolvedOptions().timeZone || trimmed
+}
+
+const monthLabels = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+const weekdayLabels = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+const pad = (value: number) => String(value).padStart(2, "0")
+const isFullRange = (values: number[], spec: FieldSpec) => values.length === spec.max - spec.min + 1
+// Only a step that wraps exactly (last + step lands on max + 1, e.g. */15
+// minutes) is "every N": */7 minutes fires at :56 then :00, a four-minute
+// gap, and 0,25,50 / 0,59 are not uniform across the hour either.
+const isStepFrom = (values: number[], spec: FieldSpec) =>
+    values.length > 1 && values[0] === spec.min &&
+    values.every((value, index) => index === 0 || value - values[index - 1] === values[1] - values[0]) &&
+    values[values.length - 1] + (values[1] - values[0]) === spec.max + 1
+
+/** A short human-readable summary; falls back to quoting the expression. */
+export function describeCronExpression(expression: string): string {
+    // A stored workflow can arrive without a cron expression at all.
+    if (!expression.trim()) return "No schedule"
+    const parsed = parseCronExpression(expression)
+    if (!parsed) return `on cron schedule "${expression.trim()}"`
+    const { minutes, hours, months } = parsed
+    const [minuteSpec, hourSpec, , monthSpec] = fieldSpecs
+    const everyMinute = isFullRange(minutes, minuteSpec)
+    const everyHour = isFullRange(hours, hourSpec)
+    const everyDay = !parsed.dayOfMonthRestricted && !parsed.dayOfWeekRestricted
+    const everyMonth = isFullRange(months, monthSpec)
+    const fixedTime = minutes.length === 1 && hours.length === 1
+        ? `${pad(hours[0])}:${pad(minutes[0])}`
+        : null
+
+    if (everyMinute && everyHour && everyDay && everyMonth) return "every minute"
+    if (isStepFrom(minutes, minuteSpec) && everyHour && everyDay && everyMonth) {
+        return `every ${minutes[1] - minutes[0]} minutes`
+    }
+    if (minutes.length === 1 && everyHour && everyDay && everyMonth) {
+        return minutes[0] === 0 ? "every hour" : `hourly at minute ${minutes[0]}`
+    }
+    const fixedTimeDescription = describeFixedTimeSchedule(parsed, fixedTime, everyDay, everyMonth)
+    if (fixedTimeDescription) return fixedTimeDescription
+    return `on cron schedule "${expression.trim()}"`
+}
+
+/** The named cadences a single daily time can have, or null for the rest. */
+function describeFixedTimeSchedule(
+    parsed: ParsedCron,
+    fixedTime: string | null,
+    everyDay: boolean,
+    everyMonth: boolean,
+): string | null {
+    const { daysOfMonth, months, daysOfWeek } = parsed
+    if (fixedTime && everyMonth) {
+        if (everyDay) return `daily at ${fixedTime}`
+        if (!parsed.dayOfMonthRestricted && daysOfWeek.length === 1) {
+            return `weekly on ${weekdayLabels[daysOfWeek[0]]} at ${fixedTime}`
+        }
+        if (!parsed.dayOfMonthRestricted && daysOfWeek.join(",") === "1,2,3,4,5") {
+            return `weekdays at ${fixedTime}`
+        }
+        if (!parsed.dayOfMonthRestricted && daysOfWeek.join(",") === "0,6") {
+            return `weekends at ${fixedTime}`
+        }
+        if (!parsed.dayOfWeekRestricted && daysOfMonth.length === 1) {
+            return `monthly on day ${daysOfMonth[0]} at ${fixedTime}`
+        }
+    }
+    if (fixedTime && months.length === 1 && daysOfMonth.length === 1 && !parsed.dayOfWeekRestricted) {
+        return `yearly on ${monthLabels[months[0] - 1]} ${daysOfMonth[0]} at ${fixedTime}`
+    }
+    return null
+}
+
+type WallTime = { year: number; month: number; day: number; hour: number; minute: number }
+
+const formatters = new Map<string, Intl.DateTimeFormat>()
+
+function wallFormatter(timezone: string): Intl.DateTimeFormat {
+    let formatter = formatters.get(timezone)
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat("en-US", {
+            timeZone: timezone,
+            hourCycle: "h23",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+        })
+        formatters.set(timezone, formatter)
+    }
+    return formatter
+}
+
+function wallTimeAt(instantMs: number, formatter: Intl.DateTimeFormat): WallTime & { second: number } {
+    const parts = Object.fromEntries(
+        formatter.formatToParts(new Date(instantMs)).map((part) => [part.type, Number(part.value)]),
+    )
+    return {
+        year: parts.year,
+        month: parts.month,
+        day: parts.day,
+        // Some engines report midnight as hour 24 even with hourCycle h23.
+        hour: parts.hour % 24,
+        minute: parts.minute,
+        second: parts.second,
+    }
+}
+
+const wallAsUtcMs = (wall: WallTime) => Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute)
+
+function offsetAt(instantMs: number, formatter: Intl.DateTimeFormat): number {
+    const sampled = wallTimeAt(instantMs, formatter)
+    return wallAsUtcMs(sampled) + sampled.second * 1000 - instantMs
+}
+
+/**
+ * The zone offset for a whole local date, or null on a transition date where
+ * the offset changes during the day. Lets ordinary days convert wall times
+ * arithmetically instead of formatting every candidate.
+ */
+function fixedDayOffset(year: number, month: number, day: number, formatter: Intl.DateTimeFormat): number | null {
+    const dayStart = Date.UTC(year, month - 1, day)
+    const offsets = new Set(
+        [dayStart - 16 * 3_600_000, dayStart + 12 * 3_600_000, dayStart + 40 * 3_600_000]
+            .map((sample) => offsetAt(sample, formatter)),
+    )
+    return offsets.size === 1 ? [...offsets][0] : null
+}
+
+/**
+ * UTC instants whose wall-clock time in the zone equals `wall`: none inside a
+ * spring-forward gap, two inside a fall-back repeat, otherwise one.
+ */
+function instantsForWallTime(wall: WallTime, formatter: Intl.DateTimeFormat, fixedOffset: number | null): number[] {
+    const guess = wallAsUtcMs(wall)
+    if (fixedOffset !== null) return [guess - fixedOffset]
+    const offsets = new Set<number>()
+    // The instant is within ~14h of the guess; sampling either side also
+    // surfaces the pre- and post-transition offsets around a DST change.
+    for (const sample of [guess - 16 * 3_600_000, guess, guess + 16 * 3_600_000]) {
+        offsets.add(offsetAt(sample, formatter))
+    }
+    const instants = new Set<number>()
+    for (const offset of offsets) {
+        const candidate = guess - offset
+        const actual = wallTimeAt(candidate, formatter)
+        if (actual.second === 0 && wallAsUtcMs(actual) === guess) instants.add(candidate)
+    }
+    return [...instants].sort((a, b) => a - b)
+}
+
+/**
+ * The next occurrence strictly after `from`, evaluated as wall-clock time in
+ * `timezone` (empty means UTC). Nonexistent local times in a spring-forward
+ * gap are skipped; an ambiguous fall-back time occurs once, at its first
+ * instant only, even when `from` is anchored inside the second pass through
+ * the repeated wall time, mirroring the server. Returns null for an invalid
+ * expression/timezone or when nothing matches within twelve years
+ * (e.g. February 31; February 29 across a non-leap century year can be
+ * almost eight years out).
+ */
+export function nextCronRun(expression: string, timezone: string, from: Date = new Date()): Date | null {
+    const parsed = parseCronExpression(expression)
+    const zone = timezone.trim() || "UTC"
+    if (!parsed || !isValidTimezone(zone)) return null
+
+    const formatter = wallFormatter(zone)
+    const months = new Set(parsed.months)
+    const daysOfMonth = new Set(parsed.daysOfMonth)
+    const daysOfWeek = new Set(parsed.daysOfWeek)
+    const fromMs = from.getTime()
+    const start = wallTimeAt(fromMs, formatter)
+    const fromWallMs = wallAsUtcMs(start)
+
+    for (let dayOffset = 0; dayOffset <= 366 * 12 + 2; dayOffset++) {
+        const date = new Date(Date.UTC(start.year, start.month - 1, start.day + dayOffset))
+        const year = date.getUTCFullYear()
+        const month = date.getUTCMonth() + 1
+        const day = date.getUTCDate()
+        if (!months.has(month)) continue
+
+        // Standard cron day rule: when both day fields are restricted a day
+        // matches if either does; otherwise both must match.
+        const dayOfMonthMatch = daysOfMonth.has(day)
+        const dayOfWeekMatch = daysOfWeek.has(date.getUTCDay())
+        const dayMatch = parsed.dayOfMonthRestricted && parsed.dayOfWeekRestricted
+            ? dayOfMonthMatch || dayOfWeekMatch
+            : dayOfMonthMatch && dayOfWeekMatch
+        if (!dayMatch) continue
+
+        const fixedOffset = fixedDayOffset(year, month, day, formatter)
+        let best: number | null = null
+        let bestWallMs = 0
+        for (const hour of parsed.hours) {
+            for (const minute of parsed.minutes) {
+                const wall: WallTime = { year, month, day, hour, minute }
+                const wallMs = wallAsUtcMs(wall)
+                // Ambiguous fall-back times fire once: a candidate whose
+                // wall-clock time is not after the reference wall-clock time
+                // is the second pass through the repeated hour.
+                if (wallMs <= fromWallMs) continue
+                // Later wall times can only beat the current best inside the
+                // same DST-repeat window; beyond it instants are monotonic.
+                if (best !== null && wallMs > bestWallMs + 3 * 3_600_000) break
+                // Only the first instant of an ambiguous wall time ever
+                // fires. Taking the earliest instant (rather than the first
+                // one after `from`) is what keeps a reference anchored in
+                // the second fold from returning that second instant.
+                const instant = instantsForWallTime(wall, formatter, fixedOffset)[0]
+                if (instant !== undefined && instant > fromMs && (best === null || instant < best)) {
+                    best = instant
+                    bestWallMs = wallMs
+                }
+            }
+            if (best !== null && wallAsUtcMs({ year, month, day, hour, minute: 0 }) > bestWallMs + 3 * 3_600_000) break
+        }
+        if (best !== null) return new Date(best)
+    }
+    return null
+}

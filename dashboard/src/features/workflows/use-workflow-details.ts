@@ -14,7 +14,7 @@ import {
 } from "@/features/analytics/analytics-data"
 import { refreshWorkflowEdit, useWorkflowScope, type WorkflowScope } from "./workflow-freshness"
 import { useDeleteWorkflow } from "./use-delete-workflow"
-import type { UpdateWorkflowDetails, Workflow } from "@/features/workflows/types"
+import { normalizeWorkflow, type UpdateWorkflowDetails, type Workflow } from "@/features/workflows/types"
 
 type UseWorkflowDetailsOptions = {
     analytics?: boolean
@@ -36,8 +36,8 @@ export function useWorkflowDetails(
 
     const getWorkflowQuery = useQuery<Workflow, Error>({
         queryKey: scope.queryKey(detailKey),
-        queryFn: ({ signal }) => scope.read(detailKey, signal, () =>
-            fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal })),
+        queryFn: ({ signal }) => scope.read(detailKey, signal, async () =>
+            normalizeWorkflow(await fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal }))),
         enabled: scope.readable,
         refetchInterval: (query) => {
             const workflow = query.state.data

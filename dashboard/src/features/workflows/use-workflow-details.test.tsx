@@ -40,7 +40,8 @@ const workflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    interval: 15,
+    cron_expression: "*/15 * * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
@@ -475,4 +476,16 @@ it("restores a temporarily hidden workflow only after its scoped detail read suc
     await act(async () => { recovery.resolve(workflow({ name: "Recovered workflow" })) })
     await waitFor(() => expect(result.current.workflow?.name).toBe("Recovered workflow"))
     expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
+})
+
+it("normalizes absent cron expression and timezone from the detail response", async () => {
+    const bare = workflow()
+    delete (bare as Partial<Workflow>).cron_expression
+    delete (bare as Partial<Workflow>).timezone
+    mocks.workflow = bare
+    const { result } = renderUseWorkflowDetails()
+
+    await waitFor(() => expect(result.current.workflow?.name).toBe("Nightly container"))
+    expect(result.current.workflow.cron_expression).toBe("")
+    expect(result.current.workflow.timezone).toBe("UTC")
 })

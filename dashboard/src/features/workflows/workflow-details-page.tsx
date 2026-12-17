@@ -44,7 +44,6 @@ import type { Job } from "@/features/jobs/types"
 
 import { cn } from "@/lib/utils"
 import { getStatusMeta, getStatusLabel } from "@/features/jobs/job-status"
-import { formatWorkflowInterval } from "@/features/workflows/workflow-schedule"
 
 export default function WorkflowDetailsAndJobsPage() {
     return renderWorkflowDetailsAndJobsView(useWorkflowDetailsAndJobsModel())
@@ -101,8 +100,6 @@ function useWorkflowDetailsAndJobsModel() {
     const status = workflow?.terminated_at ? "TERMINATED" : workflow?.build_status
 
     const statusMeta = getStatusMeta(status)
-
-    const interval = workflow?.interval ? formatWorkflowInterval(workflow.interval) : ""
 
     // Only the jobs toolbar mounts a refresh control, so this never runs on details.
     const handleRefresh = () => {
@@ -189,7 +186,6 @@ function useWorkflowDetailsAndJobsModel() {
         setShowDeleteWorkflowDialog,
         status,
         statusMeta,
-        interval,
         handleRefresh,
         handleTabsChange,
         handleApplyFilters,
@@ -485,7 +481,6 @@ function renderWorkflowDetails(model: Parameters<typeof renderWorkflowDetailsAnd
         setShowDeleteWorkflowDialog,
         status,
         statusMeta,
-        interval,
     } = model
     return urlTabFilter === "details" && isWorkflowLoading ? (
         <WorkflowDetailsSkeleton />
@@ -514,7 +509,6 @@ function renderWorkflowDetails(model: Parameters<typeof renderWorkflowDetailsAnd
                     workflow={workflow}
                     status={status}
                     statusMeta={statusMeta}
-                    interval={interval}
                     analytics={workflowAnalytics}
                     analyticsError={analyticsError}
                     isAnalyticsLoading={isAnalyticsLoading}

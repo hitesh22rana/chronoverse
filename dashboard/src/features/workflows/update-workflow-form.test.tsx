@@ -53,7 +53,8 @@ const containerWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
         timeout: "30s",
     }),
     build_status: "COMPLETED",
-    interval: 15,
+    cron_expression: "*/15 * * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
@@ -72,7 +73,8 @@ const heartbeatWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
         timeout: "10s",
     }),
     build_status: "COMPLETED",
-    interval: 5,
+    cron_expression: "*/5 * * * *",
+    timezone: "America/New_York",
     max_consecutive_job_failures_allowed: 4,
     log_retention: false,
     created_at: "2026-01-01T00:00:00Z",
@@ -181,7 +183,9 @@ it("keeps the editor locked until the opening fetch settles, then loads stored v
     expect(screen.getByLabelText("Command argument 3")).toHaveProperty("value", "echo hi")
     expect(screen.getByLabelText("Environment variable 1")).toHaveProperty("value", "MODE=prod")
     expect(screen.getByLabelText("Timeout (optional)")).toHaveProperty("value", "30s")
-    expect(screen.getByLabelText("Interval (minutes)")).toHaveProperty("value", "15")
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/15 * * * *")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
+    expect(screen.getByLabelText("Schedule preset").textContent).toContain("Custom")
     expect(screen.getByLabelText("Max consecutive failures allowed")).toHaveProperty("value", "3")
     expect(activeTab()).toBe("Configuration")
 })
@@ -242,13 +246,15 @@ it("re-initializes a pristine form when a newer workflow version arrives", async
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed elsewhere",
-        interval: 45,
+        cron_expression: "*/45 * * * *",
+        timezone: "Europe/London",
         updated_at: "2026-01-05T00:00:00Z",
     })
     await poll()
 
     await waitFor(() => expect(screen.getByLabelText("Name")).toHaveProperty("value", "Renamed elsewhere"))
-    expect(screen.getByLabelText("Interval (minutes)")).toHaveProperty("value", "45")
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/45 * * * *")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("Europe/London")
 })
 
 it("never overwrites dirty inputs when a newer workflow version arrives", async () => {
@@ -267,7 +273,8 @@ it("never overwrites dirty inputs when a newer workflow version arrives", async 
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed elsewhere",
-        interval: 45,
+        cron_expression: "*/45 * * * *",
+        timezone: "Europe/London",
         updated_at: "2026-01-06T00:00:00Z",
     })
     await poll()
@@ -276,7 +283,9 @@ it("never overwrites dirty inputs when a newer workflow version arrives", async 
     // touch: saving must not silently drop them.
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "My local edit")
     expect(screen.getByLabelText("Image")).toHaveProperty("value", "ubuntu:24.04")
-    expect(screen.getByLabelText("Interval (minutes)")).toHaveProperty("value", "15")
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/15 * * * *")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
+    expect(screen.getByLabelText("Schedule preset").textContent).toContain("Custom")
 })
 
 it("submits the edited payload with an idempotency key and closes on success", async () => {
@@ -305,7 +314,8 @@ it("submits the edited payload with an idempotency key and closes on success", a
             headers: { "X-Token": "secret" },
             timeout: "10s",
         }),
-        interval: 5,
+        cron_expression: "*/5 * * * *",
+        timezone: "America/New_York",
         max_consecutive_job_failures_allowed: 4,
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
@@ -408,11 +418,11 @@ it("keeps the dialog open and reports invalid edits on the section that failed",
     })
     await user.click(screen.getByRole("tab", { name: /Schedule/ }))
     await act(async () => {
-        fireEvent.change(screen.getByLabelText("Interval (minutes)"), { target: { value: "0" } })
+        fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "60 * * * *" } })
     })
     await user.click(saveButton())
 
-    expect(await screen.findByText("Must be a whole number between 1 and 10080 minutes (1 week)")).toBeTruthy()
+    expect(await screen.findByText(/Invalid minute field/)).toBeTruthy()
     expect(mocks.updateCalls).toHaveLength(0)
     expect(activeTab()).toBe("Schedule")
 })
@@ -482,17 +492,41 @@ function restoreDomStubs() {
     })
 }
 
-it("blocks an empty interval and allows a corrected interval", async () => {
+it("blocks an empty cron expression and allows a corrected one", async () => {
     mocks.workflow = heartbeatWorkflow()
     const user = userEvent.setup()
     renderDialog()
     await screen.findByLabelText("Name")
-    await user.clear(screen.getByLabelText("Interval (minutes)"))
+    await user.clear(screen.getByLabelText("Cron expression"))
     await user.click(saveButton())
-    expect(await screen.findByText("Interval is required")).toBeTruthy()
+    expect(await screen.findByText("Cron expression is required")).toBeTruthy()
     expect(mocks.updateCalls).toHaveLength(0)
-    await user.type(screen.getByLabelText("Interval (minutes)"), "10")
+    await user.type(screen.getByLabelText("Cron expression"), "*/10 * * * *")
     await user.click(saveButton())
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
-    expect(JSON.parse(String(mocks.updateCalls[0].init?.body)).interval).toBe(10)
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.cron_expression).toBe("*/10 * * * *")
+    // The stored timezone is preserved when only the expression changes.
+    expect(body.timezone).toBe("America/New_York")
+})
+
+it("shows the preset matching the stored schedule and saves a changed preset", async () => {
+    mocks.workflow = containerWorkflow({ cron_expression: "0 0 * * *", timezone: "Europe/London" })
+    const user = userEvent.setup()
+    renderDialog()
+    await screen.findByLabelText("Name")
+    await user.click(screen.getByRole("tab", { name: /Schedule/ }))
+
+    expect(screen.getByLabelText("Schedule preset").textContent).toContain("Daily")
+    expect(screen.getByText(/Runs daily at 00:00 \(Europe\/London\)/)).toBeTruthy()
+
+    await user.click(screen.getByLabelText("Schedule preset"))
+    await user.click(await screen.findByRole("option", { name: "Hourly" }))
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "0 * * * *")
+
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.cron_expression).toBe("0 * * * *")
+    expect(body.timezone).toBe("Europe/London")
 })

@@ -1,6 +1,6 @@
 "use client"
 
-import { WorkflowNumberField } from "./workflow-form-fields"
+import { WorkflowNumberField, WorkflowScheduleFields } from "./workflow-form-fields"
 
 import { useEffect, useRef, useState } from "react"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -42,7 +42,8 @@ import { useWorkflowDetails } from "@/features/workflows/use-workflow-details"
 
 type UpdateWorkflowFormValues = WorkflowConfigurationValues & {
     name: string
-    interval: number | string
+    cronExpression: string
+    timezone: string
     maxConsecutiveJobFailuresAllowed: number
 
 }
@@ -95,7 +96,8 @@ function UpdateWorkflowForm({
         resolver: zodResolver(updateWorkflowSchema) as Resolver<UpdateWorkflowFormValues>,
         defaultValues: {
             name: "",
-            interval: 5,
+            cronExpression: "*/5 * * * *",
+            timezone: "UTC",
             maxConsecutiveJobFailuresAllowed: 3,
         },
         mode: "onBlur",
@@ -118,7 +120,8 @@ function UpdateWorkflowForm({
         updateWorkflow({
             name: data.name,
             payload: serializeWorkflowPayload(workflow.kind, data),
-            interval: Number(data.interval),
+            cron_expression: data.cronExpression,
+            timezone: data.timezone,
             max_consecutive_job_failures_allowed: data.maxConsecutiveJobFailuresAllowed
         }, () => onOpenChange(false))
     };
@@ -188,7 +191,7 @@ function UpdateWorkflowForm({
                                                     <h3 className="font-semibold">Schedule & failure handling</h3>
                                                     <p className="text-sm text-muted-foreground">Choose how often this workflow runs and when to pause after failures.</p>
                                                 </div>
-                                                <WorkflowNumberField name="interval" />
+                                                <WorkflowScheduleFields />
 
                                                 <WorkflowNumberField name="maxConsecutiveJobFailuresAllowed" />
 
@@ -261,7 +264,9 @@ function initializeWorkflowForm(workflow: Workflow, form: UseFormReturn<UpdateWo
 
     form.reset({
         name: workflow.name,
-        interval: workflow.interval,
+        cronExpression: workflow.cron_expression,
+        // normalizeWorkflow has already filled an omitted timezone with UTC.
+        timezone: workflow.timezone,
         maxConsecutiveJobFailuresAllowed: workflow.max_consecutive_job_failures_allowed,
         ...(workflow.kind === "HEARTBEAT"
             ? {

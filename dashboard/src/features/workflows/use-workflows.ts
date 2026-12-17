@@ -8,9 +8,7 @@ import { createIdempotencyKey, fetchApi, fetchApiJson } from "@/lib/api/client"
 import { apiEndpoints, withQuery } from "@/lib/api/endpoints"
 import { queryRefetchIntervals, queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
-import type { CreateWorkflowPayload, Workflow, WorkflowsResponse } from "@/features/workflows/types"
-
-import { normalizeIntervalFilter } from "@/features/workflows/interval-filter"
+import { normalizeWorkflow, type CreateWorkflowPayload, type Workflow, type WorkflowsResponse } from "@/features/workflows/types"
 
 import { refreshQueries, useWorkflowRetirement } from "./workflow-freshness"
 
@@ -23,8 +21,6 @@ type SearchParams = Pick<URLSearchParams, "get" | "toString">
 type WorkflowFilters = {
     status?: string
     kind?: string
-    intervalMin?: string
-    intervalMax?: string
 }
 
 function readWorkflowFilters(path: string, searchParams: SearchParams) {
@@ -34,8 +30,6 @@ function readWorkflowFilters(path: string, searchParams: SearchParams) {
         searchQuery: params.get("query") || "",
         statusFilter: params.get("status") || "",
         kindFilter: params.get("kind") || "",
-        intervalMin: normalizeIntervalFilter(params.get("interval_min")),
-        intervalMax: normalizeIntervalFilter(params.get("interval_max")),
     }
 }
 
@@ -44,8 +38,6 @@ function workflowQueryParams({
     searchQuery,
     statusFilter,
     kindFilter,
-    intervalMin,
-    intervalMax,
 }: ReturnType<typeof readWorkflowFilters>) {
     const params = new URLSearchParams()
 
@@ -69,21 +61,11 @@ function workflowQueryParams({
         params.set("kind", kindFilter)
     }
 
-    const normalizedIntervalMin = normalizeIntervalFilter(intervalMin)
-    if (normalizedIntervalMin) {
-        params.set("interval_min", normalizedIntervalMin)
-    }
-
-    const normalizedIntervalMax = normalizeIntervalFilter(intervalMax)
-    if (normalizedIntervalMax) {
-        params.set("interval_max", normalizedIntervalMax)
-    }
-
     return params.toString()
 }
 
 function applyWorkflowFilters(params: URLSearchParams, filters: WorkflowFilters) {
-    const { status, kind, intervalMin, intervalMax } = filters
+    const { status, kind } = filters
 
     if (status && status !== "ALL") {
         params.set("status", status)
@@ -95,20 +77,6 @@ function applyWorkflowFilters(params: URLSearchParams, filters: WorkflowFilters)
         params.set("kind", kind)
     } else {
         params.delete("kind")
-    }
-
-    const normalizedIntervalMin = normalizeIntervalFilter(intervalMin)
-    if (normalizedIntervalMin) {
-        params.set("interval_min", normalizedIntervalMin)
-    } else {
-        params.delete("interval_min")
-    }
-
-    const normalizedIntervalMax = normalizeIntervalFilter(intervalMax)
-    if (normalizedIntervalMax) {
-        params.set("interval_max", normalizedIntervalMax)
-    } else {
-        params.delete("interval_max")
     }
 }
 
@@ -124,43 +92,16 @@ function listRefetchInterval(workflows: Workflow[]): number {
         : queryRefetchIntervals.idleWorkflowList
 }
 
-export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
-    const queryClient = useQueryClient()
-    const { retired, state, isSessionCurrent, sessionSignal } = useWorkflowRetirement()
-    const router = useRouter()
-    const path = usePathname()
-    const searchParams = useSearchParams()
+type WorkflowListNavigation = {
+    searchParams: SearchParams
+    router: ReturnType<typeof useRouter>
+    isSessionCurrent: () => boolean
+    nextCursor: string | undefined
+}
 
-    const filters = readWorkflowFilters(path, searchParams)
-    const { currentCursor, searchQuery, statusFilter, kindFilter, intervalMin, intervalMax } = filters
-    const getWorkflowQueryParams = workflowQueryParams(filters)
-
-    const getWorkflowQuery = useQuery<WorkflowsResponse, Error>({
-        queryKey: queryKeys.workflows.list(
-            currentCursor,
-            searchQuery,
-            statusFilter,
-            kindFilter,
-            intervalMin,
-            intervalMax,
-        ),
-        queryFn: async ({ signal }) => {
-            const result = await fetchApiJson<WorkflowsResponse>(
-                withQuery(apiEndpoints.workflows.list, getWorkflowQueryParams), "failed to fetch workflows", { signal },
-            )
-            if (signal.aborted || !isSessionCurrent()) throw new DOMException("Workflow list is unavailable", "AbortError")
-            state.restore((result.workflows ?? []).map(({ id }) => id.toLowerCase()))
-            return result
-        },
-        refetchInterval: poll
-            ? (query) => listRefetchInterval(query.state.data?.workflows ?? [])
-            : false,
-        refetchIntervalInBackground: false,
-        staleTime: queryStaleTimes.workflowList,
-    })
-
+/** Address-bar navigation for the list: paging, search and filter changes. */
+function workflowListNavigation({ searchParams, router, isSessionCurrent, nextCursor }: WorkflowListNavigation) {
     const goToNextPage = () => {
-        const nextCursor = getWorkflowQuery?.data?.cursor
         if (!nextCursor) return false
 
         const params = new URLSearchParams(searchParams.toString())
@@ -214,6 +155,53 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
 
         router.push(`?${params.toString()}`)
     }
+
+    return { goToNextPage, goToPreviousPage, resetPagination, updateSearchQuery, applyAllFilters, clearAllFilters }
+}
+
+export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
+    const queryClient = useQueryClient()
+    const { retired, state, isSessionCurrent, sessionSignal } = useWorkflowRetirement()
+    const router = useRouter()
+    const path = usePathname()
+    const searchParams = useSearchParams()
+
+    const filters = readWorkflowFilters(path, searchParams)
+    const { currentCursor, searchQuery, statusFilter, kindFilter } = filters
+    const getWorkflowQueryParams = workflowQueryParams(filters)
+
+    const getWorkflowQuery = useQuery<WorkflowsResponse, Error>({
+        queryKey: queryKeys.workflows.list(
+            currentCursor,
+            searchQuery,
+            statusFilter,
+            kindFilter,
+        ),
+        queryFn: async ({ signal }) => {
+            const result = await fetchApiJson<WorkflowsResponse>(
+                withQuery(apiEndpoints.workflows.list, getWorkflowQueryParams), "failed to fetch workflows", { signal },
+            )
+            if (signal.aborted || !isSessionCurrent()) throw new DOMException("Workflow list is unavailable", "AbortError")
+            const workflows = (result.workflows ?? []).map(normalizeWorkflow)
+            state.restore(workflows.map(({ id }) => id.toLowerCase()))
+            return { ...result, workflows }
+        },
+        refetchInterval: poll
+            ? (query) => listRefetchInterval(query.state.data?.workflows ?? [])
+            : false,
+        refetchIntervalInBackground: false,
+        staleTime: queryStaleTimes.workflowList,
+    })
+
+    const nextCursor = getWorkflowQuery.data?.cursor
+    const {
+        goToNextPage,
+        goToPreviousPage,
+        resetPagination,
+        updateSearchQuery,
+        applyAllFilters,
+        clearAllFilters,
+    } = workflowListNavigation({ searchParams, router, isSessionCurrent, nextCursor })
 
     if (getWorkflowQuery.error instanceof Error) {
         toast.error(getWorkflowQuery.error.message)
@@ -270,14 +258,12 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
         navigationKey: searchParams.toString(),
         statusFilter,
         kindFilter,
-        intervalMin,
-        intervalMax,
         updateSearchQuery,
         applyAllFilters,
         clearAllFilters,
         pagination: {
-            nextCursor: getWorkflowQuery?.data?.cursor,
-            hasNextPage: !!getWorkflowQuery?.data?.cursor,
+            nextCursor,
+            hasNextPage: !!nextCursor,
             hasPreviousPage: !!currentCursor,
             goToNextPage,
             goToPreviousPage,

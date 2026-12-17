@@ -26,7 +26,7 @@ func TestIncrementFailureRejectsInvalidIdentities(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			reached, err := New(&Config{}, nil, nil).IncrementWorkflowConsecutiveJobFailuresCount(context.Background(), tc.workflow, tc.user, tc.job)
+			reached, err := New(&Config{}, nil, nil).IncrementWorkflowConsecutiveJobFailuresCount(context.Background(), tc.workflow, tc.user, tc.job, 1)
 			if reached || status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), tc.message) {
 				t.Fatalf("increment = (%v, %v), want InvalidArgument naming %s", reached, err, tc.message)
 			}

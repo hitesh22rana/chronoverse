@@ -522,7 +522,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	// resets starts somewhere other than the zero CreateWorkflow left it at.
 	for range 2 {
 		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
-			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(),
+			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation,
 		)
 		if incrementErr != nil || reached {
 			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)

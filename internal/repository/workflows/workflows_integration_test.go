@@ -639,7 +639,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 
 	// Consecutive failures accumulate while the workflow is active.
 	for i := range 3 {
-		reached, incErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, created.ID, userID, fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1))
+		reached, incErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, created.ID, userID, fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1), built.Generation)
 		if incErr != nil {
 			t.Fatalf("IncrementWorkflowConsecutiveJobFailuresCount: %v", incErr)
 		}
@@ -678,7 +678,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	// Reaching the failure threshold terminates the workflow.
 	thresholdReached := false
 	for i := range 5 {
-		reached, incErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, created.ID, userID, fmt.Sprintf("00000000-0000-0000-0000-%012d", i+10))
+		reached, incErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, created.ID, userID, fmt.Sprintf("00000000-0000-0000-0000-%012d", i+10), built.Generation)
 		if incErr != nil {
 			t.Fatalf("IncrementWorkflowConsecutiveJobFailuresCount: %v", incErr)
 		}

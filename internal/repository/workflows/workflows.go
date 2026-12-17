@@ -48,6 +48,16 @@ const (
 	// fixed-size fields when budgeting a list page. Variable-length fields
 	// are measured at their actual lengths in trimListPage.
 	listRowOverheadBytes = 256
+
+	// settleInFlightBuildOnTermination cancels a QUEUED/STARTED build when a
+	// workflow is terminated, so no terminated workflow stays pollable as an
+	// active build forever. Terminal build states are historical and kept,
+	// and revival through UpdateWorkflow always re-queues the build.
+	settleInFlightBuildOnTermination = `build_status = CASE
+				WHEN build_status IN ('QUEUED'::workflow_build_status, 'STARTED'::workflow_build_status)
+					THEN 'CANCELED'::workflow_build_status
+				ELSE build_status
+			END`
 )
 
 // Config represents the repository constants configuration.
@@ -342,10 +352,14 @@ func (r *Repository) replayCreatedWorkflow(
 		if status.Code(err) != codes.DataLoss || !r.payloadCipher.WellFormedAtRest(res.Payload) {
 			return nil, err
 		}
-		// Wrong-key recovery only: well-formed ciphertext sealed under
-		// another key still identifies the accepted creation by its
-		// recorded ID. Plaintext or malformed snapshots fail closed above.
-		// Payload reads on their own paths remain fail-closed.
+		// Recovery for undecryptable but structurally well-formed
+		// ciphertext: this covers a wrong key, and equally a damaged or
+		// transplanted snapshot, which GCM cannot distinguish from it.
+		// The guarantee is therefore "the recorded ID survives any
+		// undecryptable snapshot of plausible shape", not "wrong key
+		// only". Plaintext or structurally impossible snapshots fail
+		// closed above, and payload reads on their own paths remain
+		// fail-closed.
 		res.Payload = ""
 		return res, nil
 	}
@@ -832,6 +846,7 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 	workflowID,
 	userID,
 	jobID string,
+	generation int64,
 ) (
 	thresholdReached bool,
 	err error,
@@ -882,6 +897,7 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 			id = $1
 			AND user_id = $2
 			AND terminated_at IS NULL
+			AND generation = $3
 		RETURNING
 			consecutive_job_failures_count,
 			max_consecutive_job_failures_allowed,
@@ -889,8 +905,8 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 	`, postgres.TableWorkflows)
 
 	var consecutiveJobFailuresCount, maxConsecutiveJobFailuresAllowed int32
-	var generation int64
-	err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&consecutiveJobFailuresCount, &maxConsecutiveJobFailuresAllowed, &generation)
+	var workflowGeneration int64
+	err = tx.QueryRow(ctx, query, workflowID, userID, generation).Scan(&consecutiveJobFailuresCount, &maxConsecutiveJobFailuresAllowed, &workflowGeneration)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = status.Error(codes.DeadlineExceeded, err.Error())
@@ -931,16 +947,17 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 		query = fmt.Sprintf(`
 			UPDATE %s
 			SET
-				terminated_at = clock_timestamp() AT TIME ZONE 'utc'
+				terminated_at = clock_timestamp() AT TIME ZONE 'utc',
+				%s
 			WHERE
 				id = $1
 				AND user_id = $2
 				AND terminated_at IS NULL;
-		`, postgres.TableWorkflows)
+		`, postgres.TableWorkflows, settleInFlightBuildOnTermination)
 		if _, err = tx.Exec(ctx, query, workflowID, userID); err != nil {
 			return false, status.Errorf(codes.Internal, "failed to terminate threshold workflow: %v", err)
 		}
-		if outboxErr := insertWorkflowOutboxEvent(ctx, tx, workflowEventPayload(workflowID, userID, workflowsmodel.ActionTerminate, generation)); outboxErr != nil {
+		if outboxErr := insertWorkflowOutboxEvent(ctx, tx, workflowEventPayload(workflowID, userID, workflowsmodel.ActionTerminate, workflowGeneration)); outboxErr != nil {
 			return false, outboxErr
 		}
 	}
@@ -1097,10 +1114,6 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 		return err
 	}
 
-	// An in-flight build is canceled so terminated workflows never sit in
-	// QUEUED/STARTED forever (build results are fenced off after this, and
-	// revival through UpdateWorkflow always re-queues the build). Terminal
-	// build states (COMPLETED/FAILED/CANCELED) are historical and kept.
 	query = fmt.Sprintf(`
 		UPDATE %s
 		SET
@@ -1108,15 +1121,11 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 				terminated_at,
 				clock_timestamp() AT TIME ZONE 'utc'
 			),
-			build_status = CASE
-				WHEN build_status IN ('QUEUED'::workflow_build_status, 'STARTED'::workflow_build_status)
-					THEN 'CANCELED'::workflow_build_status
-				ELSE build_status
-			END
+			%s
 		WHERE
 			id = $1
 			AND user_id = $2;
-	`, postgres.TableWorkflows)
+	`, postgres.TableWorkflows, settleInFlightBuildOnTermination)
 	if _, err = tx.Exec(ctx, query, workflowID, userID); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = status.Error(codes.DeadlineExceeded, err.Error())
@@ -1439,6 +1448,11 @@ func (r *Repository) ListWorkflows(
 		return nil, err
 	}
 
+	// shortcut: the whole FetchLimit+1 page is loaded before byte trimming,
+	// so the working set reaches (fetch cap 100 + 1) x 256 KiB worst case
+	// while the returned page stays within the 3 MiB budget. Prefer a
+	// SQL-side length trim or an id-first two-phase fetch if this
+	// amplification ever matters.
 	data, cursor = trimListPage(data, r.cfg.FetchLimit)
 
 	// Decrypt only the returned page: the extra fetched row exists solely to

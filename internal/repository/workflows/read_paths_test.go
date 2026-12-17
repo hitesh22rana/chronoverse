@@ -249,6 +249,31 @@ func TestReplayCreatedWorkflowRejectsDamagedSnapshots(t *testing.T) {
 	}
 }
 
+// TestReplayCreatedWorkflowTransplantedCiphertextReturnsRecordedIDOnly pins
+// the documented weaker guarantee of create-replay recovery: ciphertext
+// transplanted from another workflow while the snapshot ID matches the ledger
+// is indistinguishable from wrong-key ciphertext under GCM, so the replay
+// returns the recorded ID with an empty payload and never the foreign
+// plaintext. A future tightening of the fallback must fail this test and make
+// the change deliberate.
+func TestReplayCreatedWorkflowTransplantedCiphertextReturnsRecordedIDOnly(t *testing.T) {
+	t.Parallel()
+
+	repo := &Repository{payloadCipher: testkit.WorkflowPayloadCipher()}
+	foreign, err := testkit.WorkflowPayloadCipher().EncryptAtRest(`{"image":"alpine:3.22"}`, "other-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := json.Marshal(workflowsmodel.GetWorkflowResponse{ID: testWorkflowID, Payload: foreign})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := repo.replayCreatedWorkflow(context.Background(), &replayCommitTx{}, &commandidempotency.Reservation{ResourceID: testWorkflowID, Response: response})
+	if err != nil || res.ID != testWorkflowID || res.Payload != "" {
+		t.Fatalf("transplanted replay = (%+v, %v), want the recorded ID with an empty payload", res, err)
+	}
+}
+
 // TestReplayCreatedWorkflowReportsCommitAndDecodeFailures proves a replay does
 // not report success when the transaction cannot commit or the stored snapshot
 // cannot be decoded.

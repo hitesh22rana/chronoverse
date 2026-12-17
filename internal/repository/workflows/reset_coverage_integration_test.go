@@ -35,7 +35,7 @@ func TestIntegrationResetFaultsRollBack(t *testing.T) {
 			pg := testkit.Postgres(t)
 			repo := newTestRepository(t)
 			fixture := seedWorkflowFixture(ctx, t, pg, repo, 4)
-			if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString()); err != nil {
+			if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation); err != nil {
 				t.Fatal(err)
 			}
 			before := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)
@@ -66,7 +66,7 @@ func TestIntegrationResetReplayPreservesLaterFailures(t *testing.T) {
 	repo := newTestRepository(t)
 	fixture := seedWorkflowFixture(ctx, t, pg, repo, 4)
 	completionID := uuid.NewString()
-	if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString()); err != nil {
+	if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.ResetWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, completionID); err != nil {
@@ -76,7 +76,7 @@ func TestIntegrationResetReplayPreservesLaterFailures(t *testing.T) {
 	if state.ConsecutiveJobFailuresCount != 0 {
 		t.Fatalf("count=%d, want 0", state.ConsecutiveJobFailuresCount)
 	}
-	if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString()); err != nil {
+	if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation); err != nil {
 		t.Fatal(err)
 	}
 	before := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)
@@ -102,7 +102,7 @@ func TestIntegrationResetInterruptedInsertLeavesNoEffects(t *testing.T) {
 			pg := testkit.Postgres(t)
 			repo := newTestRepository(t)
 			fixture := seedWorkflowFixture(ctx, t, pg, repo, 4)
-			if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString()); err != nil {
+			if _, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation); err != nil {
 				t.Fatal(err)
 			}
 			before := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)

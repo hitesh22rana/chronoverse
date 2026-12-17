@@ -70,6 +70,56 @@ func installFailureEffectFault(
 	}
 }
 
+// TestIntegrationFailureThresholdFencesSupersededGeneration proves the
+// generation guard is applied atomically in the increment statement: a
+// failure event dispatched before an update (stale generation) cannot
+// increment or terminate the updated workflow, while the current generation
+// still counts.
+func TestIntegrationFailureThresholdFencesSupersededGeneration(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+	fixture := seedWorkflowFixture(ctx, t, pg, repo, 1)
+
+	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation+1)
+	if err != nil || reached {
+		t.Fatalf("superseded increment = (%v, %v), want (false, nil)", reached, err)
+	}
+	if state := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID); state.ConsecutiveJobFailuresCount != 0 || state.TerminatedAt.Valid {
+		t.Fatalf("superseded failure changed workflow: count=%d terminated=%v", state.ConsecutiveJobFailuresCount, state.TerminatedAt.Valid)
+	}
+
+	reached, err = repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation)
+	if err != nil || !reached {
+		t.Fatalf("current increment = (%v, %v), want (true, nil) at threshold 1", reached, err)
+	}
+}
+
+// TestIntegrationFailureThresholdSettlesInFlightBuild proves reaching the
+// failure threshold terminates the workflow and settles an in-flight build to
+// CANCELED, exactly like direct termination, so the terminated row cannot
+// stay pollable as an active build forever.
+func TestIntegrationFailureThresholdSettlesInFlightBuild(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+	fixture := seedWorkflowFixture(ctx, t, pg, repo, 1)
+
+	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), fixture.Generation)
+	if err != nil || !reached {
+		t.Fatalf("increment = (%v, %v), want (true, nil)", reached, err)
+	}
+
+	state := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)
+	if !state.TerminatedAt.Valid {
+		t.Fatal("threshold did not terminate the workflow")
+	}
+	if state.BuildStatus == workflowsmodel.WorkflowBuildStatusQueued.ToString() ||
+		state.BuildStatus == workflowsmodel.WorkflowBuildStatusStarted.ToString() {
+		t.Fatalf("build_status after threshold termination = %q, want settled out of QUEUED/STARTED", state.BuildStatus)
+	}
+}
+
 func TestIntegrationFailureThresholdFaultsRollBackAllEffects(t *testing.T) {
 	cases := []struct {
 		name, table, event, message           string
@@ -116,7 +166,7 @@ func TestIntegrationFailureThresholdFaultsRollBackAllEffects(t *testing.T) {
 				)
 			}
 			installFailureEffectFault(ctx, t, pg, tc.table, tc.event, condition, "", tc.deferred, tc.skip)
-			reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID)
+			reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID, fixture.Generation)
 			if reached || status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), tc.message) {
 				t.Fatalf("increment = (%v, %v), want Internal containing %q", reached, err, tc.message)
 			}
@@ -145,7 +195,7 @@ func TestIntegrationFailureThresholdInterruptedCounterRollsBack(t *testing.T) {
 			lock := lockWorkflowWrite("%SET consecutive_job_failures_count = consecutive_job_failures_count + 1%")
 			callerCtx, step := callerStopPlan(ctx, t, pg, stop, lock)
 			err := runWhileBlocked(callerCtx, t, pg, lock, step, func(commandCtx context.Context) error {
-				reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(commandCtx, fixture.WorkflowID, fixture.UserID, jobID)
+				reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(commandCtx, fixture.WorkflowID, fixture.UserID, jobID, fixture.Generation)
 				if reached {
 					return fmt.Errorf("interrupted increment incorrectly reached its threshold")
 				}
@@ -176,7 +226,7 @@ func TestIntegrationFailureThresholdCanceledBeforeTransaction(t *testing.T) {
 	repo := newTestRepository(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, uuid.NewString(), uuid.NewString(), uuid.NewString())
+	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, uuid.NewString(), uuid.NewString(), uuid.NewString(), 1)
 	if reached || status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), "failed to start transaction") {
 		t.Fatalf("canceled increment = (%v,%v), want transaction failure", reached, err)
 	}
@@ -197,7 +247,7 @@ func TestIntegrationFailureRejectsCompletedJobIdentity(t *testing.T) {
 		t.Fatalf("completed effect = %+v, exists=%v; want COMPLETED with NULL threshold", effectBefore, exists)
 	}
 	eventsBefore := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
-	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID)
+	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID, fixture.Generation)
 	if reached || status.Code(err) != codes.AlreadyExists {
 		t.Fatalf("failure after completion = (%v, %v), want false and AlreadyExists", reached, err)
 	}

@@ -14,11 +14,14 @@ func TestWorkflowHashGoldenValue(t *testing.T) {
 	t.Parallel()
 	fields := map[string]any{
 		"workflow_id": "550e8400-e29b-41d4-a716-446655440000", "user_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "workflow",
-		"payload": `{ "timeout": 5, "endpoint": "https://example.com" }`, "interval": int32(60), "max_consecutive_job_failures_allowed": int32(3),
+		"payload": `{ "timeout": 5, "endpoint": "https://example.com" }`, "cron_expression": "0 * * * *", "timezone": "UTC", "max_consecutive_job_failures_allowed": int32(3),
 	}
 	hash, err := workflowRequestHash(fields)
 	require.NoError(t, err)
-	require.Equal(t, "91d5eefbf647c0581a301a44b20f068fb086940a9809a3aa0df07052ca935ba3", hash)
+	// The schedule enters the hash in canonical form (see
+	// TestWorkflowRequestHashCanonicalizesSchedule), so equivalent
+	// spellings replay instead of conflicting.
+	require.Equal(t, "33b1dcc77bc93ca1eb7dcd8a6fe5d37f1c1620838c7c2443b2b6f4c3e031861a", hash)
 	require.Equal(t, `{ "timeout": 5, "endpoint": "https://example.com" }`, fields["payload"])
 	require.Equal(t, "550e8400-e29b-41d4-a716-446655440000", fields["workflow_id"])
 }
@@ -30,7 +33,7 @@ func TestWorkflowHashRejectsInvalidPayloadAndUnserializableScalar(t *testing.T) 
 		code   codes.Code
 	}{
 		{map[string]any{"payload": "{"}, codes.InvalidArgument},
-		{map[string]any{"interval": math.Inf(1)}, codes.Internal},
+		{map[string]any{"cron_expression": math.Inf(1)}, codes.Internal},
 	} {
 		hash, err := workflowRequestHash(tc.fields)
 		require.Equal(t, tc.code, status.Code(err))

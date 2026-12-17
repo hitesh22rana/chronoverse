@@ -183,8 +183,9 @@ func (r *Repository) CreateWorkflow(
 	userID,
 	name,
 	payload,
-	kind string,
-	interval,
+	kind,
+	cronExpression,
+	timezone string,
 	maxConsecutiveJobFailuresAllowed int32,
 	logRetention bool,
 	idempotencyKey string,
@@ -218,7 +219,8 @@ func (r *Repository) CreateWorkflow(
 		workflowRequestNameField:                      name,
 		workflowRequestPayloadField:                   payload,
 		"kind":                                        kind,
-		workflowRequestIntervalField:                  interval,
+		workflowRequestCronExpressionField:            cronExpression,
+		workflowRequestTimezoneField:                  timezone,
 		workflowRequestMaxConsecutiveJobFailuresField: maxConsecutiveJobFailuresAllowed,
 		"log_retention":                               logRetention,
 	})
@@ -258,20 +260,22 @@ func (r *Repository) CreateWorkflow(
 				name,
 				payload,
 				kind,
-				interval,
+				cron_expression,
+				timezone,
 				max_consecutive_job_failures_allowed,
 				log_retention,
 				build_hash
 			)
 		VALUES
-			($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING
 			id,
 			name,
 			payload,
 			kind,
 			build_status,
-			interval,
+			cron_expression,
+			timezone,
 			consecutive_job_failures_count,
 			max_consecutive_job_failures_allowed,
 			created_at,
@@ -283,7 +287,7 @@ func (r *Repository) CreateWorkflow(
 			resolved_image_ref,
 			resolved_image_digest;
 	`, postgres.TableWorkflows)
-	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
+	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
 
 	rows, err := tx.Query(ctx, query, args...)
 	if err == nil {
@@ -376,8 +380,9 @@ func (r *Repository) UpdateWorkflow(
 	workflowID,
 	userID,
 	name,
-	payload string,
-	interval,
+	payload,
+	cronExpression,
+	timezone string,
 	maxConsecutiveJobFailuresAllowed int32,
 	idempotencyKey string,
 ) (err error) {
@@ -406,7 +411,8 @@ func (r *Repository) UpdateWorkflow(
 		workflowRequestUserIDField:                    userID,
 		workflowRequestNameField:                      name,
 		workflowRequestPayloadField:                   payload,
-		workflowRequestIntervalField:                  interval,
+		workflowRequestCronExpressionField:            cronExpression,
+		workflowRequestTimezoneField:                  timezone,
 		workflowRequestMaxConsecutiveJobFailuresField: maxConsecutiveJobFailuresAllowed,
 	})
 	if err != nil {
@@ -454,13 +460,15 @@ func (r *Repository) UpdateWorkflow(
 	decision := decideWorkflowUpdateAction(
 		current.buildHash,
 		current.generation,
-		current.interval,
+		current.cronExpression,
+		current.timezone,
 		current.buildStatus,
 		current.terminatedAt.Valid,
 		decryptErr != nil,
 		newBuildHash,
 		newBuildHashValid,
-		interval,
+		cronExpression,
+		timezone,
 	)
 	buildStatus := "build_status"
 	var buildHashArg any
@@ -476,10 +484,11 @@ func (r *Repository) UpdateWorkflow(
 		SET
 			name = $1,
 			payload = $2,
-			interval = $3,
-			max_consecutive_job_failures_allowed = $4,
-			build_hash = $5,
-			generation = $6,
+			cron_expression = $3,
+			timezone = $4,
+			max_consecutive_job_failures_allowed = $5,
+			build_hash = $6,
+			generation = $7,
 			build_status = %s,
 			resolved_image_ref = CASE
 				WHEN %s THEN NULL
@@ -492,10 +501,10 @@ func (r *Repository) UpdateWorkflow(
 			consecutive_job_failures_count = 0,
 			terminated_at = NULL
 		WHERE
-			id = $7
-			AND user_id = $8;
+			id = $8
+			AND user_id = $9;
 	`, postgres.TableWorkflows, buildStatus, boolSQL(decision.buildRequired), boolSQL(decision.buildRequired))
-	ct, err := tx.Exec(ctx, query, name, encryptedPayload, interval, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
+	ct, err := tx.Exec(ctx, query, name, encryptedPayload, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
 	if err != nil {
 		return mapWorkflowWriteError(err, "failed to update workflow")
 	}
@@ -677,7 +686,8 @@ func (r *Repository) GetWorkflow(ctx context.Context, workflowID, userID string)
 			payload,
 			kind,
 			build_status,
-			interval,
+			cron_expression,
+			timezone,
 			consecutive_job_failures_count,
 			max_consecutive_job_failures_allowed,
 			created_at,
@@ -735,7 +745,8 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 			payload,
 			kind,
 			build_status,
-			interval,
+			cron_expression,
+			timezone,
 			consecutive_job_failures_count,
 			max_consecutive_job_failures_allowed,
 			created_at,
@@ -796,7 +807,8 @@ func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID, userID
 			log_retention,
 			generation,
 			build_status,
-			interval,
+			cron_expression,
+			timezone,
 			max_consecutive_job_failures_allowed
 		FROM
 			%s
@@ -1335,8 +1347,6 @@ func (r *Repository) DeleteWorkflow(ctx context.Context, workflowID, userID stri
 }
 
 // ListWorkflows returns workflows by user ID.
-//
-//nolint:gocyclo // The filter matrix and payload decryption share one query build.
 func (r *Repository) ListWorkflows(
 	ctx context.Context,
 	userID,
@@ -1362,7 +1372,8 @@ func (r *Repository) ListWorkflows(
 			payload,
 			kind,
 			build_status,
-			interval,
+			cron_expression,
+			timezone,
 			consecutive_job_failures_count,
 			max_consecutive_job_failures_allowed,
 			created_at,
@@ -1381,7 +1392,6 @@ func (r *Repository) ListWorkflows(
 	args := []any{userID}
 	paramIndex := 2 // Start from $2 since $1 is already used for userID
 
-	//nolint:nestif // The filters are applied in the next lines
 	if filters != nil {
 		if filters.Query != "" {
 			query += fmt.Sprintf(` AND name ILIKE $%d ESCAPE '\'`, paramIndex)
@@ -1402,18 +1412,6 @@ func (r *Repository) ListWorkflows(
 			query += ` AND terminated_at IS NULL`
 		} else if filters.IsTerminated {
 			query += ` AND terminated_at IS NOT NULL`
-		}
-
-		if filters.IntervalMin > 0 {
-			query += fmt.Sprintf(` AND interval >= $%d`, paramIndex)
-			args = append(args, filters.IntervalMin)
-			paramIndex++
-		}
-
-		if filters.IntervalMax > 0 {
-			query += fmt.Sprintf(` AND interval <= $%d`, paramIndex)
-			args = append(args, filters.IntervalMax)
-			paramIndex++
 		}
 	}
 
@@ -1631,13 +1629,14 @@ func workflowBuildTransitionAllowed(kind, currentStatus, buildStatus string) boo
 }
 
 type workflowUpdateState struct {
-	kind         string
-	buildHash    sql.NullString
-	generation   int64
-	interval     int32
-	buildStatus  string
-	terminatedAt sql.NullTime
-	payload      string
+	kind           string
+	buildHash      sql.NullString
+	generation     int64
+	cronExpression string
+	timezone       string
+	buildStatus    string
+	terminatedAt   sql.NullTime
+	payload        string
 }
 
 // loadWorkflowUpdateState reads UUIDs already canonicalized by UpdateWorkflow.
@@ -1649,7 +1648,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 			kind,
 			build_hash,
 			generation,
-			interval,
+			cron_expression,
+			timezone,
 			build_status,
 			terminated_at,
 			payload
@@ -1666,7 +1666,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 		&state.kind,
 		&state.buildHash,
 		&state.generation,
-		&state.interval,
+		&state.cronExpression,
+		&state.timezone,
 		&state.buildStatus,
 		&state.terminatedAt,
 		&state.payload,

@@ -40,7 +40,7 @@ func TestIntegrationWorkflowPayloadEncryptedAtRest(t *testing.T) {
 
 	userID := seedUser(ctx, t, pg)
 	payload := `{"env":{"API_KEY":"super-secret-value"},"image":"alpine:3.24.2"}`
-	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", 60, 3, true, "payload-encryption-"+t.Name())
+	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-encryption-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestIntegrationWorkflowPayloadEncryptedAtRest(t *testing.T) {
 	}
 
 	// Ciphertext transplanted from another workflow must not decrypt here.
-	other, err := repo.CreateWorkflow(ctx, userID, "other-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-encryption-other-"+t.Name())
+	other, err := repo.CreateWorkflow(ctx, userID, "other-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-encryption-other-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow (other): %v", err)
 	}
@@ -101,14 +101,14 @@ func TestIntegrationWorkflowPayloadEncryptionFailurePaths(t *testing.T) {
 
 	userID := seedUser(ctx, t, pg)
 	payload := `{"env":{"API_KEY":"super-secret-value"},"image":"alpine:3.24.2"}`
-	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", 60, 3, true, "payload-encryption-failure-"+t.Name())
+	created, err := repo.CreateWorkflow(ctx, userID, "secret-payload", payload, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-encryption-failure-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
 
 	brokenRepo := New(&Config{FetchLimit: 20}, pg, &crypto.Crypto{})
 
-	_, createErr := brokenRepo.CreateWorkflow(ctx, userID, "zero-cipher-create", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-encryption-zero-"+t.Name())
+	_, createErr := brokenRepo.CreateWorkflow(ctx, userID, "zero-cipher-create", `{"image":"alpine:3.24.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-encryption-zero-"+t.Name())
 	if status.Code(createErr) != codes.Internal {
 		t.Fatalf("CreateWorkflow with broken cipher code = %v, want Internal (err: %v)", status.Code(createErr), createErr)
 	}
@@ -121,7 +121,7 @@ func TestIntegrationWorkflowPayloadEncryptionFailurePaths(t *testing.T) {
 		t.Fatalf("zero-cipher create persisted %d rows, want 0", zeroCipherRows)
 	}
 
-	updateErr := brokenRepo.UpdateWorkflow(ctx, created.ID, userID, "secret-payload", payload, 60, 3, "payload-encryption-zero-update-"+t.Name())
+	updateErr := brokenRepo.UpdateWorkflow(ctx, created.ID, userID, "secret-payload", payload, "0 * * * *", "UTC", 3, "payload-encryption-zero-update-"+t.Name())
 	if status.Code(updateErr) != codes.Internal {
 		t.Fatalf("UpdateWorkflow with broken cipher code = %v, want Internal (err: %v)", status.Code(updateErr), updateErr)
 	}
@@ -174,7 +174,7 @@ WHEN (NEW.user_id = '%s'::uuid AND NEW.name = 'tampered-payload') EXECUTE FUNCTI
 		}
 	})
 
-	_, err := repo.CreateWorkflow(ctx, userID, "tampered-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-tamper-"+t.Name())
+	_, err := repo.CreateWorkflow(ctx, userID, "tampered-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-tamper-"+t.Name())
 	if status.Code(err) != codes.DataLoss {
 		t.Fatalf("CreateWorkflow with tampered payload code = %v, want DataLoss (err: %v)", status.Code(err), err)
 	}
@@ -200,7 +200,7 @@ func TestIntegrationUpdateRepairsUndecryptablePayloadDuringBuild(t *testing.T) {
 
 	userID := seedUser(ctx, t, pg)
 	payload := `{"image":"alpine:3.24.2","cmd":["echo","hello"]}`
-	created, err := repo.CreateWorkflow(ctx, userID, "repair-payload", payload, "CONTAINER", 60, 3, true, "payload-repair-"+t.Name())
+	created, err := repo.CreateWorkflow(ctx, userID, "repair-payload", payload, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-repair-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestIntegrationUpdateRepairsUndecryptablePayloadDuringBuild(t *testing.T) {
 
 	// The owner re-saves the same workflow (same image): this repairs the
 	// stored ciphertext and must queue a fresh build at a new generation.
-	if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "repair-payload", payload, 60, 3, "payload-repair-update-"+t.Name()); updateErr != nil {
+	if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "repair-payload", payload, "0 * * * *", "UTC", 3, "payload-repair-update-"+t.Name()); updateErr != nil {
 		t.Fatalf("UpdateWorkflow(repair): %v", updateErr)
 	}
 
@@ -276,11 +276,11 @@ func TestIntegrationListDecryptsOnlyReturnedPage(t *testing.T) {
 	userID := seedUser(ctx, t, pg)
 	olderPayload := `{"env":{"API_KEY":"older-secret"},"image":"alpine:3.24.2"}`
 	newerPayload := `{"env":{"API_KEY":"newer-secret"},"image":"alpine:3.24.2"}`
-	older, err := repo.CreateWorkflow(ctx, userID, "page-older-payload", olderPayload, "CONTAINER", 60, 3, true, "payload-page-older-"+t.Name())
+	older, err := repo.CreateWorkflow(ctx, userID, "page-older-payload", olderPayload, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-page-older-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow (older): %v", err)
 	}
-	newer, err := repo.CreateWorkflow(ctx, userID, "page-newer-payload", newerPayload, "CONTAINER", 60, 3, true, "payload-page-newer-"+t.Name())
+	newer, err := repo.CreateWorkflow(ctx, userID, "page-newer-payload", newerPayload, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-page-newer-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow (newer): %v", err)
 	}
@@ -316,7 +316,7 @@ func TestIntegrationWorkflowPayloadCanonicalizesEscapedJSON(t *testing.T) {
 	userID := seedUser(ctx, t, pg)
 	payload := `{"image":"alpine:3.24.2","env":{"GREETING":"\u0048\u0065\u006c\u006c\u006f"}}`
 	want := `{"env":{"GREETING":"Hello"},"image":"alpine:3.24.2"}`
-	created, err := repo.CreateWorkflow(ctx, userID, "escaped-payload", payload, "CONTAINER", 60, 3, true, "payload-canonical-"+t.Name())
+	created, err := repo.CreateWorkflow(ctx, userID, "escaped-payload", payload, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-canonical-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestIntegrationWorkflowPayloadCanonicalizesEscapedJSON(t *testing.T) {
 	// Literal HTML-significant characters must stay literal in the sealed
 	// form, never expand to six-byte Unicode escapes.
 	htmlPayload := `{"env":{"HTML":"<b>&amp;</b>"},"image":"alpine:3.24.2"}`
-	htmlCreated, err := repo.CreateWorkflow(ctx, userID, "html-payload", htmlPayload, "CONTAINER", 60, 3, true, "payload-canonical-html-"+t.Name())
+	htmlCreated, err := repo.CreateWorkflow(ctx, userID, "html-payload", htmlPayload, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-canonical-html-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow (html): %v", err)
 	}
@@ -366,8 +366,8 @@ func TestIntegrationGetWorkflowMetadataIgnoresCorruptPayload(t *testing.T) {
 	userID := seedUser(ctx, t, pg)
 	var workflowID string
 	if err := pg.QueryRow(ctx, fmt.Sprintf(`
-		INSERT INTO %s (user_id, name, payload, kind, interval, log_retention, generation)
-		VALUES ($1, 'metadata-only', 'not-ciphertext', 'CONTAINER', 60, TRUE, 7)
+		INSERT INTO %s (user_id, name, payload, kind, cron_expression, timezone, log_retention, generation)
+		VALUES ($1, 'metadata-only', 'not-ciphertext', 'CONTAINER', '0 * * * *', 'UTC', TRUE, 7)
 		RETURNING id::text
 	`, postgres.TableWorkflows), userID).Scan(&workflowID); err != nil {
 		t.Fatalf("seed corrupt-payload workflow: %v", err)
@@ -405,7 +405,7 @@ func TestIntegrationGetWorkflowMetadataErrors(t *testing.T) {
 	repo := newTestRepository(t)
 
 	userID := seedUser(ctx, t, pg)
-	created, err := repo.CreateWorkflow(ctx, userID, "metadata-errors", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "metadata-errors-"+t.Name())
+	created, err := repo.CreateWorkflow(ctx, userID, "metadata-errors", `{"image":"alpine:3.24.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "metadata-errors-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
@@ -434,16 +434,16 @@ func TestIntegrationWorkflowPayloadSizeLimit(t *testing.T) {
 	userID := seedUser(ctx, t, pg)
 	oversized := `{"env":{"DATA":"` + strings.Repeat("a", maxWorkflowPayloadBytes) + `"},"image":"alpine:3.24.2"}`
 
-	if _, err := repo.CreateWorkflow(ctx, userID, "oversized-payload", oversized, "CONTAINER", 60, 3, true, "payload-size-"+t.Name()); status.Code(err) != codes.InvalidArgument {
+	if _, err := repo.CreateWorkflow(ctx, userID, "oversized-payload", oversized, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-size-"+t.Name()); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("CreateWorkflow oversized code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
 	}
 
 	small := `{"image":"alpine:3.24.2"}`
-	created, err := repo.CreateWorkflow(ctx, userID, "small-payload", small, "CONTAINER", 60, 3, true, "payload-size-small-"+t.Name())
+	created, err := repo.CreateWorkflow(ctx, userID, "small-payload", small, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-size-small-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow small: %v", err)
 	}
-	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", oversized, 60, 3, "payload-size-update-"+t.Name())
+	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", oversized, "0 * * * *", "UTC", 3, "payload-size-update-"+t.Name())
 	if status.Code(updateErr) != codes.InvalidArgument {
 		t.Fatalf("UpdateWorkflow oversized code = %v, want InvalidArgument (err: %v)", status.Code(updateErr), updateErr)
 	}
@@ -468,9 +468,9 @@ func insertBigWorkflows(ctx context.Context, t *testing.T, pg *postgres.Postgres
 		}
 		if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO
-				%s (id, user_id, name, payload, kind, interval)
+				%s (id, user_id, name, payload, kind, cron_expression, timezone)
 			VALUES
-				($1, $2, $3, $4, 'CONTAINER', 60)
+				($1, $2, $3, $4, 'CONTAINER', '0 * * * *', 'UTC')
 		`, postgres.TableWorkflows), id, userID, fmt.Sprintf("big-%d", i), encrypted); execErr != nil {
 			t.Fatalf("insert big workflow %d: %v", i, execErr)
 		}
@@ -540,15 +540,15 @@ func TestIntegrationWorkflowPayloadRejectsMalformedSurrogates(t *testing.T) {
 	userID := seedUser(ctx, t, pg)
 	malformed := `{"env":{"GREETING":"a\ud800b"},"image":"alpine:3.24.2"}`
 
-	if _, err := repo.CreateWorkflow(ctx, userID, "surrogate-payload", malformed, "CONTAINER", 60, 3, true, "payload-surrogate-"+t.Name()); status.Code(err) != codes.InvalidArgument {
+	if _, err := repo.CreateWorkflow(ctx, userID, "surrogate-payload", malformed, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-surrogate-"+t.Name()); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("CreateWorkflow malformed surrogate code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
 	}
 
-	created, err := repo.CreateWorkflow(ctx, userID, "small-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", 60, 3, true, "payload-surrogate-small-"+t.Name())
+	created, err := repo.CreateWorkflow(ctx, userID, "small-payload", `{"image":"alpine:3.24.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "payload-surrogate-small-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow small: %v", err)
 	}
-	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", malformed, 60, 3, "payload-surrogate-update-"+t.Name())
+	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", malformed, "0 * * * *", "UTC", 3, "payload-surrogate-update-"+t.Name())
 	if status.Code(updateErr) != codes.InvalidArgument {
 		t.Fatalf("UpdateWorkflow malformed surrogate code = %v, want InvalidArgument (err: %v)", status.Code(updateErr), updateErr)
 	}
@@ -565,7 +565,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 
 	created, err := repo.CreateWorkflow(
 		ctx, userID, "nightly-backup", `{"image":"alpine:3.24.2"}`, "CONTAINER",
-		3600, 3, true, idempotencyKey,
+		"0 0 * * *", "UTC", 3, true, idempotencyKey,
 	)
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
@@ -583,7 +583,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	// Replaying the same idempotency key returns the same workflow.
 	replayed, err := repo.CreateWorkflow(
 		ctx, userID, "nightly-backup", `{"image":"alpine:3.24.2"}`, "CONTAINER",
-		3600, 3, true, idempotencyKey,
+		"0 0 * * *", "UTC", 3, true, idempotencyKey,
 	)
 	if err != nil {
 		t.Fatalf("CreateWorkflow (idempotent replay): %v", err)
@@ -601,16 +601,16 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 		t.Fatalf("name = %q, want %q", got.Name, "nightly-backup")
 	}
 
-	// UpdateWorkflow changes the payload and interval.
-	if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "nightly-backup", `{"image":"alpine:3.24.2","tag":"v2"}`, 7200, 5, idempotencyKey); updateErr != nil {
+	// UpdateWorkflow changes the payload and schedule.
+	if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "nightly-backup", `{"image":"alpine:3.24.2","tag":"v2"}`, "0 0 * * 0", "UTC", 5, idempotencyKey); updateErr != nil {
 		t.Fatalf("UpdateWorkflow: %v", updateErr)
 	}
 	updated, err := repo.GetWorkflow(ctx, created.ID, userID)
 	if err != nil {
 		t.Fatalf("GetWorkflow after update: %v", err)
 	}
-	if updated.Interval != 7200 {
-		t.Fatalf("interval = %d, want %d", updated.Interval, 7200)
+	if updated.CronExpression != "0 0 * * 0" || updated.Timezone != "UTC" {
+		t.Fatalf("schedule = %q %q, want %q UTC", updated.CronExpression, updated.Timezone, "0 0 * * 0")
 	}
 
 	// UpdateWorkflowBuildStatus transitions the build pipeline. The payload
@@ -759,13 +759,17 @@ func TestIntegrationUpdateWorkflowRejectsCrossKindPayload(t *testing.T) {
 
 			created, err := repo.CreateWorkflow(
 				ctx, userID, tc.origName, tc.origPayload, tc.kind,
-				3600, 3, true, "workflow-cross-kind-"+tc.kind+"-"+t.Name(),
+				"0 0 * * *", "UTC", 3, true, "workflow-cross-kind-"+tc.kind+"-"+t.Name(),
 			)
 			if err != nil {
 				t.Fatalf("CreateWorkflow: %v", err)
 			}
 
-			if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, tc.crossName, tc.crossPayload, 7200, 3, "workflow-cross-kind-update-"+t.Name()); status.Code(updateErr) != codes.InvalidArgument {
+			updateErr := repo.UpdateWorkflow(
+				ctx, created.ID, userID, tc.crossName, tc.crossPayload,
+				"0 0 * * 0", "UTC", 3, "workflow-cross-kind-update-"+t.Name(),
+			)
+			if status.Code(updateErr) != codes.InvalidArgument {
 				t.Fatalf("UpdateWorkflow cross-kind code = %v, want %v (err: %v)", status.Code(updateErr), codes.InvalidArgument, updateErr)
 			}
 
@@ -786,8 +790,8 @@ func TestIntegrationUpdateWorkflowRejectsCrossKindPayload(t *testing.T) {
 			if !reflect.DeepEqual(gotPayload, wantPayload) {
 				t.Fatalf("payload = %s, want %s (rejected update must not persist)", updated.Payload, tc.origPayload)
 			}
-			if updated.Interval != 3600 {
-				t.Fatalf("interval = %d, want %d (rejected update must not persist)", updated.Interval, 3600)
+			if updated.CronExpression != "0 0 * * *" {
+				t.Fatalf("cron_expression = %q, want %q (rejected update must not persist)", updated.CronExpression, "0 0 * * *")
 			}
 		})
 	}

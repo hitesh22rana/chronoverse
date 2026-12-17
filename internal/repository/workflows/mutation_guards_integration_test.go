@@ -54,7 +54,8 @@ const (
 type workflowMutationState struct {
 	Name                   string
 	Payload                string
-	Interval               int32
+	CronExpression         string
+	Timezone               string
 	MaxConsecutiveFailures int32
 	ConsecutiveFailures    int32
 	BuildStatus            string
@@ -77,7 +78,8 @@ func readWorkflowMutationState(ctx context.Context, t *testing.T, pg *postgres.P
 		SELECT
 			name,
 			payload::text,
-			interval,
+			cron_expression,
+			timezone,
 			max_consecutive_job_failures_allowed,
 			consecutive_job_failures_count,
 			build_status,
@@ -93,7 +95,8 @@ func readWorkflowMutationState(ctx context.Context, t *testing.T, pg *postgres.P
 	`, postgres.TableWorkflows), workflowID).Scan(
 		&state.Name,
 		&state.Payload,
-		&state.Interval,
+		&state.CronExpression,
+		&state.Timezone,
 		&state.MaxConsecutiveFailures,
 		&state.ConsecutiveFailures,
 		&state.BuildStatus,
@@ -513,7 +516,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	updateKey := "cv-update-replay-" + fixtureTag()
 	updateName := "cv-replayed-" + fixtureTag()
 	updatePayload := `{"image":"alpine:3.23.0"}`
-	updateInterval := fixture.Interval * 2
+	updateCronExpression := "0 */2 * * *"
 	buildAction := workflowsmodel.ActionBuild.ToString()
 	// Queued automatic work the update invalidates, so the replays also have to
 	// prove they cancel nothing a second time.
@@ -540,7 +543,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	update := func() error {
 		return repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, updateName, updatePayload,
-			updateInterval, fixture.MaxConsecutiveJobFailures, updateKey,
+			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 		)
 	}
 
@@ -618,7 +621,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 		"UpdateWorkflow (same key, different request)",
 		repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, updateName, fixturePayload,
-			updateInterval, fixture.MaxConsecutiveJobFailures, updateKey,
+			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 		),
 		codes.AlreadyExists,
 	)
@@ -647,7 +650,7 @@ func TestIntegrationUpdateWorkflowReplayMustResolveToTheSameWorkflow(t *testing.
 
 	if err := repo.UpdateWorkflow(
 		ctx, owner.WorkflowID, owner.UserID, updateName, fixturePayload,
-		owner.Interval*2, owner.MaxConsecutiveJobFailures, updateKey,
+		"0 */2 * * *", owner.Timezone, owner.MaxConsecutiveJobFailures, updateKey,
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}
@@ -662,7 +665,7 @@ func TestIntegrationUpdateWorkflowReplayMustResolveToTheSameWorkflow(t *testing.
 		"UpdateWorkflow (replay naming another workflow)",
 		repo.UpdateWorkflow(
 			ctx, owner.WorkflowID, owner.UserID, updateName, fixturePayload,
-			owner.Interval*2, owner.MaxConsecutiveJobFailures, updateKey,
+			"0 */2 * * *", owner.Timezone, owner.MaxConsecutiveJobFailures, updateKey,
 		),
 		codes.AlreadyExists,
 	)
@@ -706,7 +709,7 @@ func TestIntegrationUpdateWorkflowRefusesForeignAndMalformedRequests(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			key := "cv-refused-" + fixtureTag()
 			updateErr := repo.UpdateWorkflow(
-				ctx, tc.workflowID, tc.userID, "cv-refused-"+fixtureTag(), tc.payload, 120, 3, key,
+				ctx, tc.workflowID, tc.userID, "cv-refused-"+fixtureTag(), tc.payload, "0 */2 * * *", "UTC", 3, key,
 			)
 			assertCode(t, tc.name, updateErr, tc.wantCode)
 			if count := countCommandKeys(ctx, t, pg, key); count != 0 {
@@ -742,7 +745,7 @@ func TestIntegrationUpdateWorkflowRefusesCallerThatWentAway(t *testing.T) {
 		"UpdateWorkflow (caller already gone)",
 		repo.UpdateWorkflow(
 			goneCtx, fixture.WorkflowID, fixture.UserID, "cv-gone", `{"image":"alpine:3.23.0"}`,
-			fixture.Interval*2, fixture.MaxConsecutiveJobFailures, key,
+			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, key,
 		),
 		codes.Canceled,
 	)
@@ -778,7 +781,7 @@ func TestIntegrationUpdateWorkflowRollsBackWhenStaleWorkInvalidationIsInterrupte
 		func(commandCtx context.Context) error {
 			return repo.UpdateWorkflow(
 				commandCtx, fixture.WorkflowID, fixture.UserID, "cv-contended", `{"image":"alpine:3.23.0"}`,
-				fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
+				"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 			)
 		},
 	)
@@ -810,13 +813,13 @@ func TestIntegrationUpdateWorkflowRollsBackWhenStaleWorkInvalidationIsInterrupte
 // alike.
 func TestIntegrationUpdateWorkflowDoesNotMutateWhenPublishIntentCannotBeRecorded(t *testing.T) {
 	cases := []struct {
-		name      string
-		completed bool
-		action    workflowsmodel.Action
-		interval  int32
+		name           string
+		completed      bool
+		action         workflowsmodel.Action
+		cronExpression string
 	}{
-		{name: "BuildPath", completed: false, action: workflowsmodel.ActionBuild, interval: 120},
-		{name: "ReschedulePath", completed: true, action: workflowsmodel.ActionReschedule, interval: 120},
+		{name: "BuildPath", completed: false, action: workflowsmodel.ActionBuild, cronExpression: "0 */2 * * *"},
+		{name: "ReschedulePath", completed: true, action: workflowsmodel.ActionReschedule, cronExpression: "0 */2 * * *"},
 	}
 
 	for _, tc := range cases {
@@ -847,7 +850,7 @@ func TestIntegrationUpdateWorkflowDoesNotMutateWhenPublishIntentCannotBeRecorded
 				func(commandCtx context.Context) error {
 					return repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-blocked-"+fixtureTag(), fixturePayload,
-						tc.interval, fixture.MaxConsecutiveJobFailures, updateKey,
+						tc.cronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 					)
 				},
 			)

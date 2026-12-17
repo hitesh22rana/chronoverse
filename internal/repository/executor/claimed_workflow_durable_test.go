@@ -420,7 +420,8 @@ type durableFixture struct {
 	IntentID        string
 	RuntimeInstance string
 	Generation      int64
-	Interval        int32
+	CronExpression  string
+	Timezone        string
 	LastScheduledAt time.Time
 }
 
@@ -456,7 +457,8 @@ func seedDurableClaim(
 		}
 	})
 
-	const interval = 5
+	const cronExpression = "*/5 * * * *"
+	const timezone = "UTC"
 	seededID, err := uuid.NewV7()
 	if err != nil {
 		t.Fatalf("generate workflow id: %v", err)
@@ -475,15 +477,16 @@ func seedDurableClaim(
 				payload,
 				kind,
 				build_status,
-				interval,
+				cron_expression,
+				timezone,
 				generation,
 				log_retention
 			)
 		VALUES
-			($1, $2, $3, $4, 'HEARTBEAT', $5, $6, $7, FALSE)
+			($1, $2, $3, $4, 'HEARTBEAT', $5, $6, $7, $8, FALSE)
 		RETURNING
 			id
-	`, workflowID, userID, "cv-durable-"+tag, encryptedPayload, buildStatus, interval, generation).Scan(&workflowID); scanErr != nil {
+	`, workflowID, userID, "cv-durable-"+tag, encryptedPayload, buildStatus, cronExpression, timezone, generation).Scan(&workflowID); scanErr != nil {
 		t.Fatalf("seed workflow: %v", scanErr)
 	}
 
@@ -518,7 +521,8 @@ func seedDurableClaim(
 		JobID:           jobID,
 		LeaseToken:      claimed.LeaseToken,
 		Generation:      generation,
-		Interval:        interval,
+		CronExpression:  cronExpression,
+		Timezone:        timezone,
 		LastScheduledAt: lastScheduledAt,
 	}
 }
@@ -985,8 +989,8 @@ func TestIntegrationClaimedRunAutomaticFollowUpRespectsWorkflowGeneration(t *tes
 }
 
 // assertDurableFollowUp proves the committed follow-up belongs to the workflow
-// owner, carries the claimed generation, and is scheduled exactly one interval
-// after the occurrence that was dispatched.
+// owner, carries the claimed generation, and is scheduled at the next cron
+// occurrence after the dispatched run (missed occurrences coalesce).
 func assertDurableFollowUp(ctx context.Context, t *testing.T, pg *postgres.Postgres, fixture *durableFixture) {
 	t.Helper()
 
@@ -1031,8 +1035,14 @@ func assertDurableFollowUp(ctx context.Context, t *testing.T, pg *postgres.Postg
 	if status != jobsmodel.JobStatusPending.ToString() {
 		t.Fatalf("follow-up status = %q, want %q", status, jobsmodel.JobStatusPending.ToString())
 	}
-	if want := fixture.LastScheduledAt.Add(time.Duration(fixture.Interval) * time.Minute); !scheduledAt.UTC().Equal(want) {
-		t.Fatalf("follow-up scheduled_at = %s, want %s", scheduledAt.UTC(), want)
+	// The dispatched occurrence is in the past, so the follow-up is the
+	// next */5 boundary after the claim ran: aligned to a five-minute
+	// boundary, after the dispatched run, and no more than five minutes
+	// beyond the assertion time.
+	if scheduledAt.UTC().Minute()%5 != 0 || scheduledAt.UTC().Second() != 0 ||
+		!scheduledAt.UTC().After(fixture.LastScheduledAt) ||
+		scheduledAt.UTC().After(time.Now().UTC().Add(5*time.Minute)) {
+		t.Fatalf("follow-up scheduled_at = %s, want next */5 boundary after %s", scheduledAt.UTC(), fixture.LastScheduledAt)
 	}
 	if observedJobs != 2 {
 		t.Fatalf("automatic job rows = %d, want 2 (the dispatched run plus its follow-up)", observedJobs)

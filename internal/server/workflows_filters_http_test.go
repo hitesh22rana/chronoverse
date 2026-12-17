@@ -146,36 +146,6 @@ func TestHandleListWorkflowsRejectsMalformedFilters(t *testing.T) {
 			wantMsg: "terminated cannot be true when build status is provided\n",
 		},
 		{
-			name:    "negative interval_min",
-			target:  "/workflows?interval_min=-1",
-			wantMsg: "invalid interval_min\n",
-		},
-		{
-			name:    "non numeric interval_min",
-			target:  "/workflows?interval_min=hourly",
-			wantMsg: "invalid interval_min\n",
-		},
-		{
-			name:    "interval_min overflows int32",
-			target:  "/workflows?interval_min=2147483648",
-			wantMsg: "invalid interval_min\n",
-		},
-		{
-			name:    "negative interval_max",
-			target:  "/workflows?interval_max=-30",
-			wantMsg: "invalid interval_max\n",
-		},
-		{
-			name:    "interval_max below interval_min",
-			target:  "/workflows?interval_min=60&interval_max=30",
-			wantMsg: "invalid interval_max\n",
-		},
-		{
-			name:    "interval_max overflows int32",
-			target:  "/workflows?interval_max=2147483648",
-			wantMsg: "invalid interval_max\n",
-		},
-		{
 			name:    "kind is rejected before build status",
 			target:  "/workflows?kind=BATCH&build_status=DONE",
 			wantMsg: "invalid kind\n",
@@ -186,8 +156,8 @@ func TestHandleListWorkflowsRejectsMalformedFilters(t *testing.T) {
 			wantMsg: "invalid build status\n",
 		},
 		{
-			name:    "terminated is rejected before interval bounds",
-			target:  "/workflows?terminated=maybe&interval_min=-5",
+			name:    "terminated is rejected",
+			target:  "/workflows?terminated=maybe",
 			wantMsg: "invalid terminated\n",
 		},
 		{
@@ -231,7 +201,7 @@ func TestHandleListWorkflowsForwardsAcceptedFilters(t *testing.T) {
 			name:   "no filters defaults to live workflows",
 			target: "/workflows",
 			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "", IsTerminated: false, IntervalMin: 0, IntervalMax: 0,
+				Query: "", Kind: "", BuildStatus: "", IsTerminated: false,
 			},
 			wantCursor: "",
 		},
@@ -239,7 +209,7 @@ func TestHandleListWorkflowsForwardsAcceptedFilters(t *testing.T) {
 			name:   "terminated true has no build status",
 			target: "/workflows?terminated=true",
 			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "", IsTerminated: true, IntervalMin: 0, IntervalMax: 0,
+				Query: "", Kind: "", BuildStatus: "", IsTerminated: true,
 			},
 			wantCursor: "",
 		},
@@ -247,7 +217,7 @@ func TestHandleListWorkflowsForwardsAcceptedFilters(t *testing.T) {
 			name:   "explicit terminated false is preserved",
 			target: "/workflows?terminated=false",
 			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "", IsTerminated: false, IntervalMin: 0, IntervalMax: 0,
+				Query: "", Kind: "", BuildStatus: "", IsTerminated: false,
 			},
 			wantCursor: "",
 		},
@@ -255,31 +225,15 @@ func TestHandleListWorkflowsForwardsAcceptedFilters(t *testing.T) {
 			name:   "build status with terminated false is accepted",
 			target: "/workflows?build_status=FAILED&terminated=false",
 			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "FAILED", IsTerminated: false, IntervalMin: 0, IntervalMax: 0,
+				Query: "", Kind: "", BuildStatus: "FAILED", IsTerminated: false,
 			},
 			wantCursor: "",
 		},
 		{
 			name:   "every filter is forwarded",
-			target: "/workflows?query=nightly&kind=HEARTBEAT&build_status=COMPLETED&interval_min=30&interval_max=90",
+			target: "/workflows?query=nightly&kind=HEARTBEAT&build_status=COMPLETED",
 			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "nightly", Kind: "HEARTBEAT", BuildStatus: "COMPLETED", IsTerminated: false, IntervalMin: 30, IntervalMax: 90,
-			},
-			wantCursor: "",
-		},
-		{
-			name:   "equal interval bounds are accepted",
-			target: "/workflows?interval_min=60&interval_max=60",
-			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "", IsTerminated: false, IntervalMin: 60, IntervalMax: 60,
-			},
-			wantCursor: "",
-		},
-		{
-			name:   "interval_max without interval_min is accepted",
-			target: "/workflows?interval_max=120",
-			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "", IsTerminated: false, IntervalMin: 0, IntervalMax: 120,
+				Query: "nightly", Kind: "HEARTBEAT", BuildStatus: "COMPLETED", IsTerminated: false,
 			},
 			wantCursor: "",
 		},
@@ -287,7 +241,7 @@ func TestHandleListWorkflowsForwardsAcceptedFilters(t *testing.T) {
 			name:   "opaque cursor is forwarded verbatim",
 			target: "/workflows?cursor=eyJvIjoyMH0%3D%3D",
 			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "", IsTerminated: false, IntervalMin: 0, IntervalMax: 0,
+				Query: "", Kind: "", BuildStatus: "", IsTerminated: false,
 			},
 			wantCursor: "eyJvIjoyMH0==",
 		},
@@ -295,7 +249,7 @@ func TestHandleListWorkflowsForwardsAcceptedFilters(t *testing.T) {
 			name:   "empty cursor value behaves like an absent cursor",
 			target: "/workflows?cursor=",
 			wantFilters: &workflowspb.ListWorkflowsFilters{
-				Query: "", Kind: "", BuildStatus: "", IsTerminated: false, IntervalMin: 0, IntervalMax: 0,
+				Query: "", Kind: "", BuildStatus: "", IsTerminated: false,
 			},
 			wantCursor: "",
 		},
@@ -343,12 +297,6 @@ func assertWorkflowFilters(t *testing.T, got, want *workflowspb.ListWorkflowsFil
 	}
 	if got.GetIsTerminated() != want.GetIsTerminated() {
 		t.Fatalf("is_terminated = %v, want %v", got.GetIsTerminated(), want.GetIsTerminated())
-	}
-	if got.GetIntervalMin() != want.GetIntervalMin() {
-		t.Fatalf("interval_min = %d, want %d", got.GetIntervalMin(), want.GetIntervalMin())
-	}
-	if got.GetIntervalMax() != want.GetIntervalMax() {
-		t.Fatalf("interval_max = %d, want %d", got.GetIntervalMax(), want.GetIntervalMax())
 	}
 }
 

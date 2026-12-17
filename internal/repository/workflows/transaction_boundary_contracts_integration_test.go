@@ -194,7 +194,7 @@ func TestIntegrationWorkflowUpdateRequiresOneChangedRow(t *testing.T) {
 	events := countWorkflowEvents(t.Context(), t, pg, fixture.WorkflowID)
 	command := "metadata-rowcount-" + fixtureTag()
 	remove := skipWorkflowWrite(t, fixture, "NEW.name='metadata update'")
-	err := repo.UpdateWorkflow(t.Context(), fixture.WorkflowID, fixture.UserID, "metadata update", fixturePayload, fixture.Interval, fixture.MaxConsecutiveJobFailures, command)
+	err := repo.UpdateWorkflow(t.Context(), fixture.WorkflowID, fixture.UserID, "metadata update", fixturePayload, fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures, command)
 	require.Equal(t, codes.Internal, status.Code(err))
 	require.Contains(t, err.Error(), "workflow update invariant violated")
 	assertMutationState(t, "skipped metadata write", readWorkflowMutationState(t.Context(), t, pg, fixture.WorkflowID), before)
@@ -204,7 +204,10 @@ func TestIntegrationWorkflowUpdateRequiresOneChangedRow(t *testing.T) {
 	expected := *before
 	expected.Name = "metadata update"
 	for range 2 {
-		require.NoError(t, repo.UpdateWorkflow(t.Context(), fixture.WorkflowID, fixture.UserID, "metadata update", fixturePayload, fixture.Interval, fixture.MaxConsecutiveJobFailures, command))
+		require.NoError(t, repo.UpdateWorkflow(
+			t.Context(), fixture.WorkflowID, fixture.UserID, "metadata update", fixturePayload,
+			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures, command,
+		))
 		assertMutationState(t, "metadata retry/replay", readWorkflowMutationState(t.Context(), t, pg, fixture.WorkflowID), &expected)
 		require.Equal(t, 1, countCommandKeys(t.Context(), t, pg, command))
 		require.Equal(t, events, countWorkflowEvents(t.Context(), t, pg, fixture.WorkflowID))

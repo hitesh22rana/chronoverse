@@ -52,8 +52,10 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 
 	const (
 		currentGeneration int64 = 3
-		currentInterval   int32 = 5
-		newInterval       int32 = 10
+		currentCron             = "*/5 * * * *"
+		newCron                 = "*/10 * * * *"
+		currentTimezone         = "UTC"
+		newTimezone             = "America/New_York"
 		buildHash               = "build-hash"
 	)
 
@@ -65,7 +67,8 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 		currentPayloadUndecryptable    bool
 		newBuildHash                   string
 		newBuildHashValid              bool
-		newInterval                    int32
+		newCronExpression              string
+		newTimezone                    string
 		want                           updateWorkflowActionDecision
 	}{
 		{
@@ -78,7 +81,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			reactivatingTerminatedWorkflow: true,
 			newBuildHash:                   buildHash,
 			newBuildHashValid:              true,
-			newInterval:                    currentInterval,
+			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
 				buildRequired:      true,
 				rescheduleRequired: false,
@@ -96,7 +99,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			reactivatingTerminatedWorkflow: true,
 			newBuildHash:                   buildHash,
 			newBuildHashValid:              true,
-			newInterval:                    currentInterval,
+			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
 				buildRequired:      true,
 				rescheduleRequired: false,
@@ -105,7 +108,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			},
 		},
 		{
-			name: "active completed interval change reschedules",
+			name: "active completed schedule change reschedules",
 			currentBuildHash: sql.NullString{
 				String: buildHash,
 				Valid:  true,
@@ -114,7 +117,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			reactivatingTerminatedWorkflow: false,
 			newBuildHash:                   buildHash,
 			newBuildHashValid:              true,
-			newInterval:                    newInterval,
+			newCronExpression:              newCron,
 			want: updateWorkflowActionDecision{
 				buildRequired:      false,
 				rescheduleRequired: true,
@@ -122,7 +125,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			},
 		},
 		{
-			name: "active started interval change waits for build completion",
+			name: "active started schedule change waits for build completion",
 			currentBuildHash: sql.NullString{
 				String: buildHash,
 				Valid:  true,
@@ -131,7 +134,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			reactivatingTerminatedWorkflow: false,
 			newBuildHash:                   buildHash,
 			newBuildHashValid:              true,
-			newInterval:                    newInterval,
+			newCronExpression:              newCron,
 			want: updateWorkflowActionDecision{
 				buildRequired:      false,
 				rescheduleRequired: false,
@@ -148,7 +151,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			reactivatingTerminatedWorkflow: false,
 			newBuildHash:                   "new-build-hash",
 			newBuildHashValid:              true,
-			newInterval:                    currentInterval,
+			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
 				buildRequired:      true,
 				rescheduleRequired: false,
@@ -170,7 +173,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			currentPayloadUndecryptable:    true,
 			newBuildHash:                   buildHash,
 			newBuildHashValid:              true,
-			newInterval:                    currentInterval,
+			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
 				buildRequired:      true,
 				rescheduleRequired: false,
@@ -189,12 +192,30 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			currentPayloadUndecryptable:    true,
 			newBuildHash:                   buildHash,
 			newBuildHashValid:              true,
-			newInterval:                    currentInterval,
+			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
 				buildRequired:      true,
 				rescheduleRequired: false,
 				nextGeneration:     currentGeneration + 1,
 				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+			},
+		},
+		{
+			name: "active completed timezone change reschedules",
+			currentBuildHash: sql.NullString{
+				String: buildHash,
+				Valid:  true,
+			},
+			currentBuildStatus:             workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+			reactivatingTerminatedWorkflow: false,
+			newBuildHash:                   buildHash,
+			newBuildHashValid:              true,
+			newCronExpression:              currentCron,
+			newTimezone:                    newTimezone,
+			want: updateWorkflowActionDecision{
+				buildRequired:      false,
+				rescheduleRequired: true,
+				nextGeneration:     currentGeneration + 1,
 			},
 		},
 	}
@@ -203,16 +224,21 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			if tt.newTimezone == "" {
+				tt.newTimezone = currentTimezone
+			}
 			if got := decideWorkflowUpdateAction(
 				tt.currentBuildHash,
 				currentGeneration,
-				currentInterval,
+				currentCron,
+				currentTimezone,
 				tt.currentBuildStatus,
 				tt.reactivatingTerminatedWorkflow,
 				tt.currentPayloadUndecryptable,
 				tt.newBuildHash,
 				tt.newBuildHashValid,
-				tt.newInterval,
+				tt.newCronExpression,
+				tt.newTimezone,
 			); got != tt.want {
 				t.Fatalf("decideWorkflowUpdateAction() = %+v, want %+v", got, tt.want)
 			}
@@ -313,5 +339,180 @@ func TestMapTerminalLookupError(t *testing.T) {
 	}
 	if !strings.Contains(canceledErr.Error(), context.Canceled.Error()) {
 		t.Fatalf("mapTerminalLookupError() message = %q", canceledErr)
+	}
+}
+
+func TestWorkflowRequestHashCanonicalizesSchedule(t *testing.T) {
+	t.Parallel()
+
+	hash := func(cronExpression, timezone string) string {
+		t.Helper()
+		got, err := workflowRequestHash(map[string]any{
+			"payload":         `{"image":"alpine"}`,
+			"cron_expression": cronExpression,
+			"timezone":        timezone,
+		})
+		if err != nil {
+			t.Fatalf("workflowRequestHash(%q, %q): %v", cronExpression, timezone, err)
+		}
+		return got
+	}
+
+	equivalent := [][2][2]string{
+		{{"@daily", "UTC"}, {"0 0 * * *", "Etc/UTC"}},
+		{{"0 0 * * MON", "UTC"}, {"0 0 * * 1", ""}},
+		{{"0 9 * * MON-FRI", "US/Eastern"}, {"00 09 * * 1-5", "America/New_York"}},
+	}
+	for _, pair := range equivalent {
+		if a, b := hash(pair[0][0], pair[0][1]), hash(pair[1][0], pair[1][1]); a != b {
+			t.Errorf("hash(%q, %q) != hash(%q, %q), want equivalent schedules to hash identically",
+				pair[0][0], pair[0][1], pair[1][0], pair[1][1])
+		}
+	}
+	if a, b := hash("0 0 * * 1", "UTC"), hash("0 0 1-31 * 1", "UTC"); a == b {
+		t.Errorf("hash of star and restricted day-of-month schedules collide: %q", a)
+	}
+
+	// A request without a timezone field hashes as the default timezone,
+	// matching an explicit empty or UTC spelling.
+	withoutTimezone, err := workflowRequestHash(map[string]any{
+		"payload":         `{"image":"alpine"}`,
+		"cron_expression": "@daily",
+	})
+	if err != nil {
+		t.Fatalf("workflowRequestHash without timezone: %v", err)
+	}
+	if want := hash("@daily", "UTC"); withoutTimezone != want {
+		t.Errorf("hash without timezone = %q, want %q (UTC default)", withoutTimezone, want)
+	}
+
+	// An unparseable schedule is rejected rather than hashed verbatim, so
+	// it can never alias a stored schedule's idempotency hash.
+	if _, err := workflowRequestHash(map[string]any{
+		"cron_expression": "not a cron expression",
+		"timezone":        "UTC",
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("workflowRequestHash invalid schedule code = %s, want %s: %v", status.Code(err), codes.InvalidArgument, err)
+	}
+}
+
+func TestSchedulesEquivalentInvalidSchedule(t *testing.T) {
+	t.Parallel()
+
+	// An invalid schedule is never equivalent, not even to itself
+	// verbatim: every case counts as a change and takes the update path.
+	tests := []struct {
+		name                                               string
+		currentCron, currentTimezone, newCron, newTimezone string
+		want                                               bool
+	}{
+		{"identical unparseable schedule", "not-a-cron-expression", "UTC", "not-a-cron-expression", "UTC", false},
+		{"unparseable schedule respelled timezone", "not-a-cron-expression", "UTC", "not-a-cron-expression", "Etc/UTC", false},
+		{"unparseable schedule replaced", "not-a-cron-expression", "UTC", "0 0 * * *", "UTC", false},
+		{"valid schedule replaced by unparseable", "0 0 * * *", "UTC", "not-a-cron-expression", "UTC", false},
+		{"identical invalid timezone", "0 0 * * *", "Mars/Olympus", "0 0 * * *", "Mars/Olympus", false},
+		{"invalid timezone corrected", "0 0 * * *", "Mars/Olympus", "0 0 * * *", "UTC", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := schedulesEquivalent(tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone); got != tc.want {
+				t.Fatalf("schedulesEquivalent(%q, %q, %q, %q) = %v, want %v",
+					tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
+	t.Parallel()
+
+	decide := func(currentCron, currentTimezone, newCron, newTimezone string) updateWorkflowActionDecision {
+		return decideWorkflowUpdateAction(
+			sql.NullString{String: "build-hash", Valid: true},
+			3,
+			currentCron,
+			currentTimezone,
+			workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+			false,
+			false,
+			"build-hash",
+			true,
+			newCron,
+			newTimezone,
+		)
+	}
+
+	// Equivalent spellings must not reschedule or bump the generation.
+	for _, tc := range []struct{ currentCron, currentTimezone, newCron, newTimezone string }{
+		{"@daily", "UTC", "0 0 * * *", "Etc/UTC"},
+		{"0 0 * * MON", "UTC", "0 0 * * 1", "GMT"},
+		{"0 9 * * MON-FRI", "US/Eastern", "0 9 * * 1-5", "America/New_York"},
+	} {
+		got := decide(tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone)
+		want := updateWorkflowActionDecision{nextGeneration: 3}
+		if got != want {
+			t.Errorf("decide(%q/%q -> %q/%q) = %+v, want %+v (no reschedule, no generation bump)",
+				tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone, got, want)
+		}
+	}
+
+	// The star/restricted distinction is semantic: it must reschedule.
+	got := decide("0 0 * * 1", "UTC", "0 0 1-31 * 1", "UTC")
+	want := updateWorkflowActionDecision{rescheduleRequired: true, nextGeneration: 4}
+	if got != want {
+		t.Errorf("decide(star -> restricted) = %+v, want %+v", got, want)
+	}
+}
+
+func TestWorkflowBuildTransitionAllowed(t *testing.T) {
+	t.Parallel()
+
+	container := workflowsmodel.KindContainer.ToString()
+	heartbeat := workflowsmodel.KindHeartbeat.ToString()
+	queued := workflowsmodel.WorkflowBuildStatusQueued.ToString()
+	started := workflowsmodel.WorkflowBuildStatusStarted.ToString()
+	completed := workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+	failed := workflowsmodel.WorkflowBuildStatusFailed.ToString()
+	canceled := workflowsmodel.WorkflowBuildStatusCanceled.ToString()
+
+	tests := []struct {
+		name          string
+		kind          string
+		currentStatus string
+		buildStatus   string
+		want          bool
+	}{
+		{"queued container starts", container, queued, started, true},
+		{"queued container cannot complete before starting", container, queued, completed, false},
+		{"queued container fails", container, queued, failed, true},
+		{"queued container cancels", container, queued, canceled, true},
+		{"queued container cannot requeue", container, queued, queued, false},
+		{"queued heartbeat completes", heartbeat, queued, completed, true},
+		{"queued heartbeat cannot start", heartbeat, queued, started, false},
+		{"queued heartbeat fails", heartbeat, queued, failed, true},
+		{"queued heartbeat cancels", heartbeat, queued, canceled, true},
+		{"started container completes", container, started, completed, true},
+		{"started container fails", container, started, failed, true},
+		{"started container cancels", container, started, canceled, true},
+		{"started container cannot restart", container, started, started, false},
+		{"started container cannot requeue", container, started, queued, false},
+		{"started heartbeat cannot transition", heartbeat, started, completed, false},
+		{"completed build is terminal", container, completed, failed, false},
+		{"failed build is terminal", container, failed, started, false},
+		{"canceled build is terminal", heartbeat, canceled, completed, false},
+		{"unknown current status is rejected", container, "UNKNOWN", started, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := workflowBuildTransitionAllowed(tc.kind, tc.currentStatus, tc.buildStatus); got != tc.want {
+				t.Fatalf(
+					"workflowBuildTransitionAllowed(%q, %q, %q) = %v, want %v",
+					tc.kind, tc.currentStatus, tc.buildStatus, got, tc.want,
+				)
+			}
+		})
 	}
 }

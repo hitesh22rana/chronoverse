@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/heartbeat"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
@@ -25,12 +26,12 @@ import (
 type Repository interface {
 	CreateWorkflow(
 		ctx context.Context,
-		userID, name, payload, kind string,
-		interval, maxConsecutiveJobFailuresAllowed int32,
+		userID, name, payload, kind, cronExpression, timezone string,
+		maxConsecutiveJobFailuresAllowed int32,
 		logRetention bool,
 		idempotencyKey string,
 	) (*workflowsmodel.GetWorkflowResponse, error)
-	UpdateWorkflow(ctx context.Context, workflowID, userID, name, payload string, interval, maxConsecutiveJobFailuresAllowed int32, idempotencyKey string) error
+	UpdateWorkflow(ctx context.Context, workflowID, userID, name, payload, cronExpression, timezone string, maxConsecutiveJobFailuresAllowed int32, idempotencyKey string) error
 	UpdateWorkflowBuildStatus(ctx context.Context, workflowID, userID, buildStatus string, generation int64, resolvedImageRef, resolvedImageDigest string) error
 	GetWorkflow(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowByIDResponse, error)
@@ -64,9 +65,10 @@ type CreateWorkflowRequest struct {
 	Name                             string `validate:"required,min=1,max=255"`
 	Payload                          string `validate:"required"`
 	Kind                             string `validate:"required"`
-	Interval                         int32  `validate:"required,min=1,max=10080"` // Interval in minutes, max 1 week (10080 minutes)
-	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"`   // Max consecutive job failures allowed
-	LogRetention                     bool   `validate:"omitempty"`                // Whether to retain logs for the workflow. Optional, defaults to false.
+	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.Parse
+	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; normalized length capped by cronschedule.Parse
+	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
+	LogRetention                     bool   `validate:"omitempty"`              // Whether to retain logs for the workflow. Optional, defaults to false.
 	IdempotencyKey                   string `validate:"required"`
 }
 
@@ -91,7 +93,8 @@ func (s *Service) CreateWorkflow(ctx context.Context, req *workflowspb.CreateWor
 		Name:                             req.GetName(),
 		Payload:                          req.GetPayload(),
 		Kind:                             req.GetKind(),
-		Interval:                         req.GetInterval(),
+		CronExpression:                   req.GetCronExpression(),
+		Timezone:                         req.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: req.GetMaxConsecutiveJobFailuresAllowed(),
 		LogRetention:                     logRetentionEnabled,
 		IdempotencyKey:                   req.GetIdempotencyKey(),
@@ -99,6 +102,11 @@ func (s *Service) CreateWorkflow(ctx context.Context, req *workflowspb.CreateWor
 	if err != nil {
 		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
 		return "", status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	normalizedCronExpression, normalizedTimezone, err := normalizeSchedule(req.GetCronExpression(), req.GetTimezone())
+	if err != nil {
+		return "", err
 	}
 
 	switch req.GetKind() {
@@ -128,7 +136,8 @@ func (s *Service) CreateWorkflow(ctx context.Context, req *workflowspb.CreateWor
 		req.GetName(),
 		req.GetPayload(),
 		req.GetKind(),
-		req.GetInterval(),
+		normalizedCronExpression,
+		normalizedTimezone,
 		req.GetMaxConsecutiveJobFailuresAllowed(),
 		logRetentionEnabled,
 		req.GetIdempotencyKey(),
@@ -146,8 +155,9 @@ type UpdateWorkflowRequest struct {
 	UserID                           string `validate:"required"`
 	Name                             string `validate:"required,min=1,max=255"`
 	Payload                          string `validate:"required"`
-	Interval                         int32  `validate:"required,min=1,max=10080"` // Interval in minutes, max 1 week (10080 minutes)
-	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"`   // Max consecutive job failures allowed
+	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.Parse
+	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; normalized length capped by cronschedule.Parse
+	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
 	IdempotencyKey                   string `validate:"required"`
 }
 
@@ -167,11 +177,17 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWor
 		UserID:                           req.GetUserId(),
 		Name:                             req.GetName(),
 		Payload:                          req.GetPayload(),
-		Interval:                         req.GetInterval(),
+		CronExpression:                   req.GetCronExpression(),
+		Timezone:                         req.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: req.GetMaxConsecutiveJobFailuresAllowed(),
 		IdempotencyKey:                   req.GetIdempotencyKey(),
 	}); err != nil {
 		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
+		return err
+	}
+
+	normalizedCronExpression, normalizedTimezone, err := normalizeSchedule(req.GetCronExpression(), req.GetTimezone())
+	if err != nil {
 		return err
 	}
 
@@ -189,7 +205,8 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWor
 		req.GetUserId(),
 		req.GetName(),
 		req.GetPayload(),
-		req.GetInterval(),
+		normalizedCronExpression,
+		normalizedTimezone,
 		req.GetMaxConsecutiveJobFailuresAllowed(),
 		req.GetIdempotencyKey(),
 	)
@@ -536,8 +553,6 @@ func (s *Service) ListWorkflows(
 			Kind:         req.GetFilters().GetKind(),
 			BuildStatus:  req.GetFilters().GetBuildStatus(),
 			IsTerminated: req.GetFilters().GetIsTerminated(),
-			IntervalMin:  req.GetFilters().GetIntervalMin(),
-			IntervalMax:  req.GetFilters().GetIntervalMax(),
 		}
 	} else {
 		filters = &workflowsmodel.ListWorkflowsFilters{}
@@ -614,18 +629,6 @@ func validateFilters(filters *workflowsmodel.ListWorkflowsFilters) error {
 		}
 	}
 
-	if filters.IntervalMin < 0 {
-		return status.Errorf(codes.InvalidArgument, "invalid interval_min: %d", filters.IntervalMin)
-	}
-
-	if filters.IntervalMax < 0 {
-		return status.Errorf(codes.InvalidArgument, "invalid interval_max: %d", filters.IntervalMax)
-	}
-
-	if filters.IntervalMax > 0 && filters.IntervalMin > filters.IntervalMax {
-		return status.Errorf(codes.InvalidArgument, "invalid interval_min and interval_max: %d > %d", filters.IntervalMin, filters.IntervalMax)
-	}
-
 	return nil
 }
 
@@ -636,4 +639,14 @@ func decodeCursor(token string) (string, error) {
 	}
 
 	return string(decoded), nil
+}
+
+// normalizeSchedule validates a cron expression and timezone, returning the
+// normalized expression and canonical timezone that get stored.
+func normalizeSchedule(cronExpression, timezone string) (normalizedExpression, normalizedTimezone string, err error) {
+	schedule, err := cronschedule.Parse(cronExpression, timezone)
+	if err != nil {
+		return "", "", status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
+	}
+	return schedule.Expression(), schedule.Timezone(), nil
 }

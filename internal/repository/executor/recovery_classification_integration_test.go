@@ -186,7 +186,8 @@ func seedDurableRecovery(
 		RuntimeInstance: runtimeInstance,
 		LastScheduledAt: scheduled,
 		Generation:      1,
-		Interval:        1,
+		CronExpression:  "* * * * *",
+		Timezone:        "UTC",
 	}, recovered[0].ToProto()
 }
 

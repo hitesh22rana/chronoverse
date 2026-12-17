@@ -44,10 +44,16 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 
 	lockKey := fmt.Sprintf("%s:%s:%s", lockKeyPrefix, workflowsmodel.ActionReschedule.ToString(), workflowID)
 	return r.withLifecycleLock(ctx, lockKey, rescheduleWorkflowExpirationTimeout, func(ctx context.Context) error {
+		// A schedule change takes effect from the next occurrence strictly
+		// after now; occurrences under the old schedule are not replayed.
+		scheduledAt, nextErr := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
+		if nextErr != nil {
+			return nextErr
+		}
 		_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 			WorkflowId:         workflowID,
 			UserId:             userID,
-			ScheduledAt:        time.Now().Add(time.Minute * time.Duration(workflow.GetInterval())).Format(time.RFC3339Nano),
+			ScheduledAt:        scheduledAt,
 			Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
 			IdempotencyKey:     idempotency.AutomaticScheduleEventKey(workflowEvent.EventKey),
 			WorkflowGeneration: workflowEvent.Generation,

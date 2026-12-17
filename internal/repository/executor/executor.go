@@ -20,6 +20,7 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/joblogevents"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
@@ -471,10 +472,22 @@ func (r *Repository) scheduleNextAutomaticJob(
 	lastScheduledAt time.Time,
 	workflowGeneration int64,
 ) error {
-	_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
+	// Anchor to the later of the previous scheduled time and now: cadence
+	// does not drift with execution delays, and occurrences missed during
+	// downtime or long delays coalesce into the next future occurrence
+	// instead of bursting as back-to-back catch-up runs.
+	anchor := lastScheduledAt
+	if now := time.Now(); now.After(anchor) {
+		anchor = now
+	}
+	next, err := cronschedule.NextAfter(workflow.GetCronExpression(), workflow.GetTimezone(), anchor)
+	if err != nil {
+		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+	}
+	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 		WorkflowId:         claim.GetWorkflowId(),
 		UserId:             workflow.GetUserId(),
-		ScheduledAt:        lastScheduledAt.Add(time.Minute * time.Duration(workflow.GetInterval())).Format(time.RFC3339Nano),
+		ScheduledAt:        next.Format(time.RFC3339Nano),
 		Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
 		IdempotencyKey:     idempotency.AutomaticScheduleEventKey("job:" + idempotency.CanonicalUUIDText(claim.GetId())),
 		WorkflowGeneration: workflowGeneration,

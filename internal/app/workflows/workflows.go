@@ -203,7 +203,6 @@ func (w *Workflows) CreateWorkflow(
 			attribute.String("user_id", req.GetUserId()),
 			attribute.String("name", req.GetName()),
 			attribute.String("kind", req.GetKind()),
-			attribute.Int("interval", int(req.GetInterval())),
 			attribute.Int("max_consecutive_job_failures_allowed", int(req.GetMaxConsecutiveJobFailuresAllowed())),
 			attribute.Bool("log_retention_set", req.LogRetention != nil),
 			attribute.Bool("log_retention", req.GetLogRetention()),
@@ -243,7 +242,6 @@ func (w *Workflows) UpdateWorkflow(
 			attribute.String("id", req.GetId()),
 			attribute.String("user_id", req.GetUserId()),
 			attribute.String("name", req.GetName()),
-			attribute.Int("interval", int(req.GetInterval())),
 			attribute.Int("max_consecutive_job_failures_allowed", int(req.GetMaxConsecutiveJobFailuresAllowed())),
 		),
 	)

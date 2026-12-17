@@ -265,8 +265,8 @@ func TestIntegrationDatabaseOperationsPreserveRowCollectionDeadline(t *testing.T
 			_, readErr := analyticsrepo.New(nil, jobs.pg).GetWorkflowAnalytics(ctx, userID, workflowID)
 			return readErr
 		}},
-		{"create workflow returning", 0, 16, func(ctx context.Context, _ *Repository, workflows *workflowsrepo.Repository) error {
-			_, readErr := workflows.CreateWorkflow(ctx, userID, "deadline-write", `{"image":"alpine:3.22.2"}`, "CONTAINER", 60, 3, true, "deadline-write")
+		{"create workflow returning", 0, 17, func(ctx context.Context, _ *Repository, workflows *workflowsrepo.Repository) error {
+			_, readErr := workflows.CreateWorkflow(ctx, userID, "deadline-write", `{"image":"alpine:3.22.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "deadline-write")
 			return readErr
 		}},
 	} {

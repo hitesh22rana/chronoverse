@@ -8,7 +8,7 @@ import (
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 )
 
-func TestValidateFiltersIntervalRange(t *testing.T) {
+func TestValidateFilters(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -17,41 +17,6 @@ func TestValidateFiltersIntervalRange(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "omitted filters", filters: nil},
-		{
-			name:    "minimum only",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMin: 5},
-		},
-		{
-			name:    "maximum only",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMax: 5},
-		},
-		{
-			name:    "zero bounds are unset",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMin: 0, IntervalMax: 0},
-		},
-		{
-			name:    "bounded range",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMin: 5, IntervalMax: 10},
-		},
-		{
-			name:    "equal bounds",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMin: 5, IntervalMax: 5},
-		},
-		{
-			name:    "reversed range",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMin: 10, IntervalMax: 5},
-			wantErr: true,
-		},
-		{
-			name:    "negative minimum",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMin: -1},
-			wantErr: true,
-		},
-		{
-			name:    "negative maximum",
-			filters: &workflowsmodel.ListWorkflowsFilters{IntervalMax: -1},
-			wantErr: true,
-		},
 		{
 			name:    "query at 100 characters",
 			filters: &workflowsmodel.ListWorkflowsFilters{Query: strings.Repeat("a", 100)},

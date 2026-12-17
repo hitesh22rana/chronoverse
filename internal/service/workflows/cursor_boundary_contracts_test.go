@@ -35,10 +35,10 @@ func TestListWorkflowsDecodesCursorAndPreservesCaller(t *testing.T) {
 			raw := cursorBoundaryWorkflow + "$2026-11-05T01:02:03.123456Z"
 			req := &workflowspb.ListWorkflowsRequest{
 				UserId: cursorBoundaryOwner, Cursor: base64.StdEncoding.EncodeToString([]byte(raw)),
-				Filters: &workflowspb.ListWorkflowsFilters{Kind: kind, BuildStatus: "COMPLETED", IsTerminated: true, Query: strings.Repeat("界", 100), IntervalMin: 1, IntervalMax: 5},
+				Filters: &workflowspb.ListWorkflowsFilters{Kind: kind, BuildStatus: "COMPLETED", IsTerminated: true, Query: strings.Repeat("界", 100)},
 			}
 			original := proto.Clone(req)
-			filters := &model.ListWorkflowsFilters{Kind: kind, BuildStatus: "COMPLETED", IsTerminated: true, Query: strings.Repeat("界", 100), IntervalMin: 1, IntervalMax: 5}
+			filters := &model.ListWorkflowsFilters{Kind: kind, BuildStatus: "COMPLETED", IsTerminated: true, Query: strings.Repeat("界", 100)}
 			svc := service.New(validator.New(), repo)
 			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), cursorBoundaryKey{}, "caller"), 5*time.Second)
 			defer cancel()
@@ -61,7 +61,7 @@ func TestListWorkflowsDecodesCursorAndPreservesCaller(t *testing.T) {
 }
 
 func TestListWorkflowsRejectsBadInputsBeforeRepository(t *testing.T) {
-	for _, name := range []string{"cursor", "owner", "kind", "build status", "query", "interval", "negative minimum", "negative maximum"} {
+	for _, name := range []string{"cursor", "owner", "kind", "build status", "query"} {
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			repo := mocks.NewMockRepository(ctrl)
@@ -74,17 +74,10 @@ func TestListWorkflowsRejectsBadInputsBeforeRepository(t *testing.T) {
 				req.UserId = ""
 			case "build status":
 				req.Filters.BuildStatus = "NOT_A_STATUS"
-			case "negative minimum":
-				req.Filters.IntervalMin = -1
-			case "negative maximum":
-				req.Filters.IntervalMax = -1
 			case "kind":
 				req.Filters.Kind = "NOT_A_KIND"
 			case "query":
 				req.Filters.Query = strings.Repeat("界", 101)
-			case "interval":
-				req.Filters.IntervalMin = 5
-				req.Filters.IntervalMax = 1
 			}
 			before := proto.Clone(req)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

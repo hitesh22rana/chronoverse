@@ -45,7 +45,8 @@ type GetWorkflowResponse struct {
 	Payload                          string         `db:"payload"`
 	Kind                             string         `db:"kind"`
 	WorkflowBuildStatus              string         `db:"build_status"`
-	Interval                         int32          `db:"interval"`
+	CronExpression                   string         `db:"cron_expression"`
+	Timezone                         string         `db:"timezone"`
 	ConsecutiveJobFailuresCount      int32          `db:"consecutive_job_failures_count"`
 	MaxConsecutiveJobFailuresAllowed int32          `db:"max_consecutive_job_failures_allowed"`
 	CreatedAt                        time.Time      `db:"created_at"`
@@ -71,7 +72,8 @@ func (r *GetWorkflowResponse) ToProto() *workflowspb.GetWorkflowResponse {
 		Payload:                          r.Payload,
 		Kind:                             r.Kind,
 		BuildStatus:                      r.WorkflowBuildStatus,
-		Interval:                         r.Interval,
+		CronExpression:                   r.CronExpression,
+		Timezone:                         r.Timezone,
 		ConsecutiveJobFailuresCount:      r.ConsecutiveJobFailuresCount,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
 		CreatedAt:                        r.CreatedAt.Format(time.RFC3339Nano),
@@ -92,7 +94,8 @@ type GetWorkflowByIDResponse struct {
 	Payload                          string         `db:"payload"`
 	Kind                             string         `db:"kind"`
 	WorkflowBuildStatus              string         `db:"build_status"`
-	Interval                         int32          `db:"interval"`
+	CronExpression                   string         `db:"cron_expression"`
+	Timezone                         string         `db:"timezone"`
 	ConsecutiveJobFailuresCount      int32          `db:"consecutive_job_failures_count"`
 	MaxConsecutiveJobFailuresAllowed int32          `db:"max_consecutive_job_failures_allowed"`
 	CreatedAt                        time.Time      `db:"created_at"`
@@ -119,7 +122,8 @@ func (r *GetWorkflowByIDResponse) ToProto() *workflowspb.GetWorkflowByIDResponse
 		Payload:                          r.Payload,
 		Kind:                             r.Kind,
 		BuildStatus:                      r.WorkflowBuildStatus,
-		Interval:                         r.Interval,
+		CronExpression:                   r.CronExpression,
+		Timezone:                         r.Timezone,
 		ConsecutiveJobFailuresCount:      r.ConsecutiveJobFailuresCount,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
 		CreatedAt:                        r.CreatedAt.Format(time.RFC3339Nano),
@@ -144,7 +148,8 @@ type GetWorkflowMetadataResponse struct {
 	LogRetention                     bool         `db:"log_retention"`
 	Generation                       int64        `db:"generation"`
 	WorkflowBuildStatus              string       `db:"build_status"`
-	Interval                         int32        `db:"interval"`
+	CronExpression                   string       `db:"cron_expression"`
+	Timezone                         string       `db:"timezone"`
 	MaxConsecutiveJobFailuresAllowed int32        `db:"max_consecutive_job_failures_allowed"`
 }
 
@@ -164,7 +169,8 @@ func (r *GetWorkflowMetadataResponse) ToProto() *workflowspb.GetWorkflowMetadata
 		LogRetention:                     r.LogRetention,
 		Generation:                       r.Generation,
 		BuildStatus:                      r.WorkflowBuildStatus,
-		Interval:                         r.Interval,
+		CronExpression:                   r.CronExpression,
+		Timezone:                         r.Timezone,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
 	}
 }
@@ -176,7 +182,8 @@ type WorkflowByUserIDResponse struct {
 	Payload                          string         `db:"payload"`
 	Kind                             string         `db:"kind"`
 	WorkflowBuildStatus              string         `db:"build_status"`
-	Interval                         int32          `db:"interval"`
+	CronExpression                   string         `db:"cron_expression"`
+	Timezone                         string         `db:"timezone"`
 	ConsecutiveJobFailuresCount      int32          `db:"consecutive_job_failures_count"`
 	MaxConsecutiveJobFailuresAllowed int32          `db:"max_consecutive_job_failures_allowed"`
 	CreatedAt                        time.Time      `db:"created_at"`
@@ -212,7 +219,8 @@ func (r *ListWorkflowsResponse) ToProto() *workflowspb.ListWorkflowsResponse {
 			Payload:                          j.Payload,
 			Kind:                             j.Kind,
 			BuildStatus:                      j.WorkflowBuildStatus,
-			Interval:                         j.Interval,
+			CronExpression:                   j.CronExpression,
+			Timezone:                         j.Timezone,
 			ConsecutiveJobFailuresCount:      j.ConsecutiveJobFailuresCount,
 			MaxConsecutiveJobFailuresAllowed: j.MaxConsecutiveJobFailuresAllowed,
 			CreatedAt:                        j.CreatedAt.Format(time.RFC3339Nano),
@@ -236,6 +244,4 @@ type ListWorkflowsFilters struct {
 	Kind         string `validate:"omitempty"`
 	BuildStatus  string `validate:"omitempty"`
 	IsTerminated bool   `validate:"omitempty"`
-	IntervalMin  int32  `validate:"omitempty"`
-	IntervalMax  int32  `validate:"omitempty"`
 }

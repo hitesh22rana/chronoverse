@@ -424,7 +424,8 @@ func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
 		LogRetention:                     c.flow.GetLogRetention(),
 		Generation:                       c.flow.GetGeneration(),
 		BuildStatus:                      c.flow.GetBuildStatus(),
-		Interval:                         c.flow.GetInterval(),
+		CronExpression:                   c.flow.GetCronExpression(),
+		Timezone:                         c.flow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: c.flow.GetMaxConsecutiveJobFailuresAllowed(),
 	}, nil
 }
@@ -783,14 +784,15 @@ func claimedJob(attempts int32) *jobspb.ClaimJobResponse {
 // generation it was dispatched under.
 func heartbeatWorkflow() *workflowspb.GetWorkflowByIDResponse {
 	return &workflowspb.GetWorkflowByIDResponse{
-		Id:           claimedWorkflowID,
-		UserId:       "user-1",
-		Kind:         workflowsmodel.KindHeartbeat.ToString(),
-		BuildStatus:  workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		Interval:     5,
-		Generation:   1,
-		Payload:      claimedHeartbeatPayload,
-		LogRetention: false,
+		Id:             claimedWorkflowID,
+		UserId:         "user-1",
+		Kind:           workflowsmodel.KindHeartbeat.ToString(),
+		BuildStatus:    workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+		CronExpression: "*/5 * * * *",
+		Timezone:       "UTC",
+		Generation:     1,
+		Payload:        claimedHeartbeatPayload,
+		LogRetention:   false,
 	}
 }
 
@@ -801,7 +803,8 @@ func containerWorkflow() *workflowspb.GetWorkflowByIDResponse {
 		UserId:              "user-1",
 		Kind:                workflowsmodel.KindContainer.ToString(),
 		BuildStatus:         workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		Interval:            5,
+		CronExpression:      "*/5 * * * *",
+		Timezone:            "UTC",
 		Generation:          1,
 		Payload:             claimedContainerPayload,
 		LogRetention:        false,
@@ -1118,7 +1121,8 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			Kind:                             workflowsmodel.KindContainer.ToString(),
 			BuildStatus:                      workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
 			Generation:                       4,
-			Interval:                         5,
+			CronExpression:                   "*/5 * * * *",
+			Timezone:                         "UTC",
 			MaxConsecutiveJobFailuresAllowed: 3,
 		}
 	}
@@ -1298,12 +1302,13 @@ func TestRunClaimedWorkflowSnapshotGateFailsAsSystemAtRetryLimit(t *testing.T) {
 	t.Parallel()
 
 	readyMetadata := &workflowspb.GetWorkflowMetadataResponse{
-		Id:          claimedWorkflowID,
-		UserId:      "user-1",
-		Kind:        workflowsmodel.KindContainer.ToString(),
-		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		Generation:  4,
-		Interval:    5,
+		Id:             claimedWorkflowID,
+		UserId:         "user-1",
+		Kind:           workflowsmodel.KindContainer.ToString(),
+		BuildStatus:    workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+		Generation:     4,
+		CronExpression: "*/5 * * * *",
+		Timezone:       "UTC",
 	}
 	flow := containerWorkflow()
 	flow.Generation = 4
@@ -1475,11 +1480,14 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 	t.Parallel()
 
 	const claimGeneration = 7
-	lastScheduledAt := time.Now().UTC().Truncate(time.Second)
+	// Aligned to a five-minute boundary in the future so the follow-up is
+	// deterministically the next boundary, five minutes later.
+	lastScheduledAt := time.Now().UTC().Truncate(5 * time.Minute).Add(10 * time.Minute)
 
 	flow := containerWorkflow()
 	flow.Generation = claimGeneration
-	flow.Interval = 5
+	flow.CronExpression = "*/5 * * * *"
+	flow.Timezone = "UTC"
 	flow.UserId = "user-owner"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 
@@ -1512,14 +1520,50 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 	if err != nil {
 		t.Fatalf("follow-up scheduled_at %q is not RFC3339Nano: %v", schedule.ScheduledAt, err)
 	}
-	if want := lastScheduledAt.UTC().Add(time.Duration(flow.GetInterval()) * time.Minute); !scheduledAt.UTC().Equal(want) {
-		t.Fatalf("follow-up scheduled_at = %s, want %s (one interval after the dispatched run)", scheduledAt.UTC(), want)
+	if want := lastScheduledAt.UTC().Add(5 * time.Minute); !scheduledAt.UTC().Equal(want) {
+		t.Fatalf("follow-up scheduled_at = %s, want %s (next cron occurrence after the dispatched run)", scheduledAt.UTC(), want)
 	}
 
 	assertSingleSettlement(t, fixture.log, commandCompleteJob)
 	assertNoOwnershipStealing(t, fixture.log)
 	if got := fixture.container.executionCount(); got != 1 {
 		t.Fatalf("container executions = %d, want 1", got)
+	}
+}
+
+// TestRunClaimedWorkflowAutomaticScheduleCoalescesMissedOccurrences proves a
+// claim dispatched long after its scheduled time schedules one follow-up at
+// the next future cron occurrence, not a burst of catch-up runs for every
+// occurrence missed during the delay.
+func TestRunClaimedWorkflowAutomaticScheduleCoalescesMissedOccurrences(t *testing.T) {
+	t.Parallel()
+
+	flow := containerWorkflow()
+	flow.CronExpression = "*/5 * * * *"
+	flow.Timezone = "UTC"
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+
+	lastScheduledAt := time.Now().UTC().Add(-2 * time.Hour)
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), lastScheduledAt, flow.GetGeneration()); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil", err)
+	}
+
+	commands := fixture.log.snapshot()
+	if got := countOp(commands, commandScheduleJob); got != 1 {
+		t.Fatalf("follow-up schedules = %d, want exactly 1", got)
+	}
+	schedule, ok := firstOp(commands, commandScheduleJob)
+	if !ok {
+		t.Fatal("no follow-up ScheduleJob command was recorded")
+	}
+	scheduledAt, err := time.Parse(time.RFC3339Nano, schedule.ScheduledAt)
+	if err != nil {
+		t.Fatalf("follow-up scheduled_at %q is not RFC3339Nano: %v", schedule.ScheduledAt, err)
+	}
+	if scheduledAt.UTC().Minute()%5 != 0 || scheduledAt.UTC().Second() != 0 ||
+		!scheduledAt.UTC().After(lastScheduledAt.Add(time.Hour)) ||
+		scheduledAt.UTC().After(time.Now().UTC().Add(5*time.Minute)) {
+		t.Fatalf("follow-up scheduled_at = %s, want next */5 boundary in the future (missed occurrences coalesced)", scheduledAt.UTC())
 	}
 }
 
@@ -1613,6 +1657,39 @@ func TestRunClaimedWorkflowAutomaticScheduleSurvivesExistingFollowUp(t *testing.
 	if got := fixture.container.executionCount(); got != 1 {
 		t.Fatalf("container executions = %d, want 1: an existing follow-up must not skip the run", got)
 	}
+}
+
+// TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim proves a stored
+// schedule that does not parse is a system failure: the claim is released
+// for retry with an Internal cause, and neither a follow-up job nor the
+// workload runs, so the cadence cannot silently stop or execute unscheduled.
+func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
+	t.Parallel()
+
+	flow := containerWorkflow()
+	flow.CronExpression = "not a cron expression"
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+	}
+
+	assertSingleSettlement(t, fixture.log, commandReleaseRetry)
+	commands := fixture.log.snapshot()
+	released, ok := firstOp(commands, commandReleaseRetry)
+	if !ok {
+		t.Fatal("no ReleaseJobForRetry command was recorded")
+	}
+	if got := released.ErrorCode; got != codes.Internal.String() {
+		t.Fatalf("release error code = %q, want %q", got, codes.Internal.String())
+	}
+	if got := countOp(commands, commandScheduleJob); got != 0 {
+		t.Fatalf("follow-up schedules = %d, want 0 for an invalid stored schedule", got)
+	}
+	if got := fixture.container.executionCount(); got != 0 {
+		t.Fatalf("container executions = %d, want 0 when the follow-up cannot be scheduled", got)
+	}
+	assertNoOwnershipStealing(t, fixture.log)
 }
 
 // TestRunClaimedWorkflowRejectsUnknownTriggerWithoutScheduling proves an

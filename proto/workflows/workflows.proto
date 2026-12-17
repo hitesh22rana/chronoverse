@@ -10,10 +10,23 @@ message CreateWorkflowRequest {
   string        name                                 = 2; // Name of the workflow
   string        payload                              = 3; // JSON string for payload (canonical size limit 256 KiB)
   string        kind                                 = 4; // Kind of workflow
-  int32         interval                             = 5; // Interval measured in minutes
-  int32         max_consecutive_job_failures_allowed = 6; // Maximum number of consecutive job failures allowed
-  optional bool log_retention                        = 7; // Indicates log retention status
-  string        idempotency_key                      = 8; // Idempotency key for retry-safe creation
+  // Five-field cron expression (minute hour day-of-month month day-of-week,
+  // day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+  // month/weekday names) or a descriptor (@yearly, @annually, @monthly,
+  // @weekly, @daily, @midnight, @hourly), at most 256 characters after
+  // whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
+  // and "?" are rejected, as are expressions that can never occur (for
+  // example February 30). Wall-clock times in a daylight-saving gap are
+  // skipped; ambiguous fall-back times run once, at their first instant.
+  string        cron_expression                      = 5;
+  // IANA timezone the cron expression is evaluated in, at most 64 characters
+  // after trimming; empty means UTC. Aliases are canonicalized (for example
+  // Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+  // rejected.
+  string        timezone                             = 6;
+  int32         max_consecutive_job_failures_allowed = 7; // Maximum number of consecutive job failures allowed
+  optional bool log_retention                        = 8; // Indicates log retention status
+  string        idempotency_key                      = 9; // Idempotency key for retry-safe creation
 }
 
 // CreateWorkflowResponse contains the result of a workflow creation attempt.
@@ -27,9 +40,22 @@ message UpdateWorkflowRequest {
   string user_id                              = 2; // ID of the user
   string name                                 = 3; // Name of the workflow
   string payload                              = 4; // JSON string for payload (canonical size limit 256 KiB)
-  int32  interval                             = 5; // Interval measured in minutes
-  int32  max_consecutive_job_failures_allowed = 6; // Maximum number of consecutive job failures allowed
-  string idempotency_key                      = 7; // Idempotency key for retry-safe update
+  // Five-field cron expression (minute hour day-of-month month day-of-week,
+  // day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+  // month/weekday names) or a descriptor (@yearly, @annually, @monthly,
+  // @weekly, @daily, @midnight, @hourly), at most 256 characters after
+  // whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
+  // and "?" are rejected, as are expressions that can never occur (for
+  // example February 30). Wall-clock times in a daylight-saving gap are
+  // skipped; ambiguous fall-back times run once, at their first instant.
+  string cron_expression                      = 5;
+  // IANA timezone the cron expression is evaluated in, at most 64 characters
+  // after trimming; empty means UTC. Aliases are canonicalized (for example
+  // Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+  // rejected.
+  string timezone                             = 6;
+  int32  max_consecutive_job_failures_allowed = 7; // Maximum number of consecutive job failures allowed
+  string idempotency_key                      = 8; // Idempotency key for retry-safe update
 }
 
 // UpdateWorkflowResponse contains the result of a workflow update attempt.
@@ -61,16 +87,17 @@ message GetWorkflowResponse {
   string payload                              = 3; // JSON string for payload
   string kind                                 = 4; // Kind of workflow
   string build_status                         = 5; // Build Status of the workflow
-  int32  interval                             = 6; // Interval measured in minutes
-  int32  consecutive_job_failures_count       = 7; // Number of consecutive job failures
-  int32  max_consecutive_job_failures_allowed = 8; // Maximum number of consecutive job failures allowed
-  string created_at                           = 9; // Time the workflow was created
-  string updated_at                           = 10; // Time the workflow was last updated
-  string terminated_at                        = 11; // Time the workflow was terminated
-  bool   log_retention                        = 12; // Indicates log retention status
-  int64  generation                           = 13; // Workflow generation
-  string resolved_image_ref                   = 14; // Resolved source image ref for container workflows
-  string resolved_image_digest                = 15; // Immutable image digest for container workflows
+  string cron_expression                      = 6; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+  string timezone                             = 7; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+  int32  consecutive_job_failures_count       = 8; // Number of consecutive job failures
+  int32  max_consecutive_job_failures_allowed = 9; // Maximum number of consecutive job failures allowed
+  string created_at                           = 10; // Time the workflow was created
+  string updated_at                           = 11; // Time the workflow was last updated
+  string terminated_at                        = 12; // Time the workflow was terminated
+  bool   log_retention                        = 13; // Indicates log retention status
+  int64  generation                           = 14; // Workflow generation
+  string resolved_image_ref                   = 15; // Resolved source image ref for container workflows
+  string resolved_image_digest                = 16; // Immutable image digest for container workflows
 }
 
 // GetWorkflowByIDRequest contains the details needed to get a workflow by workflow_id.
@@ -96,8 +123,9 @@ message GetWorkflowMetadataResponse {
   bool   log_retention                        = 6; // Indicates log retention status
   int64  generation                           = 7; // Workflow generation
   string build_status                         = 8; // Build Status of the workflow
-  int32  interval                             = 9; // Interval measured in minutes
-  int32  max_consecutive_job_failures_allowed = 10; // Maximum number of consecutive job failures allowed
+  string cron_expression                      = 9; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+  string timezone                             = 10; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+  int32  max_consecutive_job_failures_allowed = 11; // Maximum number of consecutive job failures allowed
 }
 
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
@@ -108,16 +136,17 @@ message GetWorkflowByIDResponse {
   string payload                              = 4; // JSON string for payload
   string kind                                 = 5; // Kind of workflow
   string build_status                         = 6; // Build Status of the workflow
-  int32  interval                             = 7; // Interval measured in minutes
-  int32  consecutive_job_failures_count       = 8; // Number of consecutive job failures
-  int32  max_consecutive_job_failures_allowed = 9; // Maximum number of consecutive job failures allowed
-  string created_at                           = 10; // Time the workflow was created
-  string updated_at                           = 11; // Time the workflow was last updated
-  string terminated_at                        = 12; // Time the workflow was terminated
-  bool   log_retention                        = 13; // Indicates log retention status
-  int64  generation                           = 14; // Workflow generation
-  string resolved_image_ref                   = 15; // Resolved source image ref for container workflows
-  string resolved_image_digest                = 16; // Immutable image digest for container workflows
+  string cron_expression                      = 7; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+  string timezone                             = 8; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+  int32  consecutive_job_failures_count       = 9; // Number of consecutive job failures
+  int32  max_consecutive_job_failures_allowed = 10; // Maximum number of consecutive job failures allowed
+  string created_at                           = 11; // Time the workflow was created
+  string updated_at                           = 12; // Time the workflow was last updated
+  string terminated_at                        = 13; // Time the workflow was terminated
+  bool   log_retention                        = 14; // Indicates log retention status
+  int64  generation                           = 15; // Workflow generation
+  string resolved_image_ref                   = 16; // Resolved source image ref for container workflows
+  string resolved_image_digest                = 17; // Immutable image digest for container workflows
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest contains the details needed to increment the consecutive job failures count of a workflow.
@@ -166,8 +195,6 @@ message ListWorkflowsFilters {
   string kind          = 2; // Kind of workflow
   string build_status  = 3; // Build Status of the workflow
   bool   is_terminated = 4; // Filter for terminated workflows
-  int32  interval_min  = 5; // Filter for workflows with a specific interval
-  int32  interval_max  = 6; // Filter for workflows with a specific interval
 }
 
 // ListWorkflowsRequest contains the details needed to list all workflows.
@@ -184,15 +211,16 @@ message WorkflowsByUserIDResponse {
   string payload                              = 3; // JSON string for payload
   string kind                                 = 4; // Kind of workflow
   string build_status                         = 5; // Build Status of the workflow
-  int32  interval                             = 6; // Interval measured in minutes
-  int32  consecutive_job_failures_count       = 7; // Number of consecutive job failures
-  int32  max_consecutive_job_failures_allowed = 8; // Maximum number of consecutive job failures allowed
-  string created_at                           = 9; // Time the workflow was created
-  string updated_at                           = 10; // Time the workflow was last updated
+  string cron_expression                      = 6; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+  string timezone                             = 7; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+  int32  consecutive_job_failures_count       = 8; // Number of consecutive job failures
+  int32  max_consecutive_job_failures_allowed = 9; // Maximum number of consecutive job failures allowed
+  string created_at                           = 10; // Time the workflow was created
+  string updated_at                           = 11; // Time the workflow was last updated
   string terminated_at                        = 12; // Time the workflow was terminated
-  bool   log_retention                        = 11; // Indicates log retention status
-  string resolved_image_ref                   = 13; // Resolved source image ref for container workflows
-  string resolved_image_digest                = 14; // Immutable image digest for container workflows
+  bool   log_retention                        = 13; // Indicates log retention status
+  string resolved_image_ref                   = 14; // Resolved source image ref for container workflows
+  string resolved_image_digest                = 15; // Immutable image digest for container workflows
 }
 
 // ListWorkflowsResponse contains the result of a workflow listing attempt.

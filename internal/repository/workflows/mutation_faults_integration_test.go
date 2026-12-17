@@ -299,7 +299,7 @@ func TestIntegrationUpdateWorkflowStateReadReportsEachOutcome(t *testing.T) {
 				func(commandCtx context.Context) error {
 					return repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-interrupted-"+fixtureTag(), fixturePayload,
-						fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
+						"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 					)
 				},
 			)
@@ -351,7 +351,7 @@ func TestIntegrationUpdateWorkflowWriteRefusedRollsBackTheUpdate(t *testing.T) {
 				func(commandCtx context.Context) error {
 					return repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-blocked-"+fixtureTag(), fixturePayload,
-						fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
+						"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 					)
 				},
 			)
@@ -384,7 +384,7 @@ func TestIntegrationUpdateWorkflowLedgerWriteRefusedRollsBackTheUpdate(t *testin
 			t, "UpdateWorkflow (completion refused)",
 			repo.UpdateWorkflow(
 				ctx, fixture.WorkflowID, fixture.UserID, "cv-uncompletable", fixturePayload,
-				fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
+				"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 			),
 			codes.Internal,
 		)
@@ -413,7 +413,7 @@ func TestIntegrationUpdateWorkflowCommitRefusedRollsBackTheUpdate(t *testing.T) 
 		t, "UpdateWorkflow (commit refused)",
 		repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, "cv-uncommittable", fixturePayload,
-			fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
+			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, updateKey,
 		),
 		codes.Internal,
 	)

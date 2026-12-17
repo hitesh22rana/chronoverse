@@ -468,7 +468,7 @@ func durableTerminalSeed(t *testing.T, maxConsecutiveFailures int32) *durableTer
 	name := "durable-terminal-" + tag
 	created, err := workflowsRepo.CreateWorkflow(
 		ctx, userID, name, `{"image":"alpine:3.24.2"}`,
-		workflowsmodel.KindContainer.ToString(), 60, maxConsecutiveFailures, true,
+		workflowsmodel.KindContainer.ToString(), "0 * * * *", "UTC", maxConsecutiveFailures, true,
 		"durable-terminal-create-"+tag,
 	)
 	if err != nil {

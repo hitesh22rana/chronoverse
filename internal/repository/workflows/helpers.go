@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
@@ -26,7 +27,8 @@ const (
 	workflowRequestUserIDField                    = "user_id"
 	workflowRequestNameField                      = "name"
 	workflowRequestPayloadField                   = "payload"
-	workflowRequestIntervalField                  = "interval"
+	workflowRequestCronExpressionField            = "cron_expression"
+	workflowRequestTimezoneField                  = "timezone"
 	workflowRequestMaxConsecutiveJobFailuresField = "max_consecutive_job_failures_allowed"
 )
 
@@ -60,16 +62,18 @@ func validateWorkflowPayloadKind(kind, payload string) error {
 func decideWorkflowUpdateAction(
 	currentBuildHash sql.NullString,
 	currentGeneration int64,
-	currentInterval int32,
+	currentCronExpression string,
+	currentTimezone string,
 	currentBuildStatus string,
 	reactivatingTerminatedWorkflow bool,
 	currentPayloadUndecryptable bool,
 	newBuildHash string,
 	newBuildHashValid bool,
-	newInterval int32,
+	newCronExpression string,
+	newTimezone string,
 ) updateWorkflowActionDecision {
 	buildHashChanged := currentBuildHash.Valid != newBuildHashValid || currentBuildHash.String != newBuildHash
-	intervalChanged := currentInterval != newInterval
+	scheduleChanged := !schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone)
 	workflowNeedsBuild := currentBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() &&
 		currentBuildStatus != workflowsmodel.WorkflowBuildStatusStarted.ToString()
 	// Replacing an undecryptable stored payload is a repair: the in-flight
@@ -79,7 +83,7 @@ func decideWorkflowUpdateAction(
 	// status transition, and emits the build event for the repaired payload.
 	buildRequired := buildHashChanged || workflowNeedsBuild || reactivatingTerminatedWorkflow || currentPayloadUndecryptable
 	rescheduleRequired := !buildRequired &&
-		intervalChanged &&
+		scheduleChanged &&
 		currentBuildStatus == workflowsmodel.WorkflowBuildStatusCompleted.ToString()
 
 	decision := updateWorkflowActionDecision{
@@ -97,6 +101,24 @@ func decideWorkflowUpdateAction(
 	return decision
 }
 
+// schedulesEquivalent reports whether two stored/requested schedules are
+// equivalent spellings of the same fields (see cronschedule.Canonical),
+// so rewriting "@daily" as "0 0 * * *" (or Etc/UTC as UTC) neither bumps
+// the generation nor reschedules. The comparison is conservative:
+// semantically equal schedules with different expanded field sets or
+// day-field star flags (for example "0 0 1-31 * *" vs "0 0 * * *") report
+// not equivalent and take the update path. An invalid schedule is never
+// equivalent, not even to itself verbatim, so it always takes the update
+// path.
+func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone string) bool {
+	current, currentErr := cronschedule.Canonical(currentCronExpression, currentTimezone)
+	next, nextErr := cronschedule.Canonical(newCronExpression, newTimezone)
+	if currentErr != nil || nextErr != nil {
+		return false
+	}
+	return current == next
+}
+
 // workflowRequestHash hashes canonical workflow request fields without changing the input.
 func workflowRequestHash(fields map[string]any) (string, error) {
 	canonicalFields := make(map[string]any, len(fields))
@@ -109,6 +131,22 @@ func workflowRequestHash(fields map[string]any) (string, error) {
 			return "", status.Errorf(codes.InvalidArgument, "invalid workflow payload JSON: %v", err)
 		}
 		canonicalFields[workflowRequestPayloadField] = string(canonicalPayload)
+	}
+	// Equivalent spellings of the same schedule fields hash identically
+	// (see cronschedule.Canonical for the conservative limits), so an
+	// idempotent replay that respells the schedule (@daily vs
+	// "0 0 * * *", Etc/UTC vs UTC) replays instead of conflicting.
+	if cronExpression, ok := canonicalFields[workflowRequestCronExpressionField].(string); ok {
+		timezone, timezoneOK := canonicalFields[workflowRequestTimezoneField].(string)
+		if !timezoneOK {
+			timezone = ""
+		}
+		canonicalSchedule, err := cronschedule.Canonical(cronExpression, timezone)
+		if err != nil {
+			return "", status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %v", err)
+		}
+		canonicalFields[workflowRequestCronExpressionField] = canonicalSchedule
+		delete(canonicalFields, workflowRequestTimezoneField)
 	}
 	hash, err := idempotency.HashCanonical(canonicalFields)
 	if err != nil {

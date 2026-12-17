@@ -23,15 +23,28 @@ const (
 
 // CreateWorkflowRequest contains the details needed to create a new workflow.
 type CreateWorkflowRequest struct {
-	state                            protoimpl.MessageState `protogen:"open.v1"`
-	UserId                           string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                      // ID of the user
-	Name                             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`                                                                                                        // Name of the workflow
-	Payload                          string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload (canonical size limit 256 KiB)
-	Kind                             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                        // Kind of workflow
-	Interval                         int32                  `protobuf:"varint,5,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
-	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,6,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
-	LogRetention                     *bool                  `protobuf:"varint,7,opt,name=log_retention,json=logRetention,proto3,oneof" json:"log_retention,omitempty"`                                                             // Indicates log retention status
-	IdempotencyKey                   string                 `protobuf:"bytes,8,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe creation
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	UserId  string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // ID of the user
+	Name    string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`                   // Name of the workflow
+	Payload string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`             // JSON string for payload (canonical size limit 256 KiB)
+	Kind    string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                   // Kind of workflow
+	// Five-field cron expression (minute hour day-of-month month day-of-week,
+	// day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+	// month/weekday names) or a descriptor (@yearly, @annually, @monthly,
+	// @weekly, @daily, @midnight, @hourly), at most 256 characters after
+	// whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
+	// and "?" are rejected, as are expressions that can never occur (for
+	// example February 30). Wall-clock times in a daylight-saving gap are
+	// skipped; ambiguous fall-back times run once, at their first instant.
+	CronExpression string `protobuf:"bytes,5,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`
+	// IANA timezone the cron expression is evaluated in, at most 64 characters
+	// after trimming; empty means UTC. Aliases are canonicalized (for example
+	// Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+	// rejected.
+	Timezone                         string `protobuf:"bytes,6,opt,name=timezone,proto3" json:"timezone,omitempty"`
+	MaxConsecutiveJobFailuresAllowed int32  `protobuf:"varint,7,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	LogRetention                     *bool  `protobuf:"varint,8,opt,name=log_retention,json=logRetention,proto3,oneof" json:"log_retention,omitempty"`                                                             // Indicates log retention status
+	IdempotencyKey                   string `protobuf:"bytes,9,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe creation
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -94,11 +107,18 @@ func (x *CreateWorkflowRequest) GetKind() string {
 	return ""
 }
 
-func (x *CreateWorkflowRequest) GetInterval() int32 {
+func (x *CreateWorkflowRequest) GetCronExpression() string {
 	if x != nil {
-		return x.Interval
+		return x.CronExpression
 	}
-	return 0
+	return ""
+}
+
+func (x *CreateWorkflowRequest) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 func (x *CreateWorkflowRequest) GetMaxConsecutiveJobFailuresAllowed() int32 {
@@ -169,14 +189,27 @@ func (x *CreateWorkflowResponse) GetId() string {
 
 // UpdateWorkflowRequest contains the details needed to update a workflow.
 type UpdateWorkflowRequest struct {
-	state                            protoimpl.MessageState `protogen:"open.v1"`
-	Id                               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                                                            // ID of the workflow
-	UserId                           string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                      // ID of the user
-	Name                             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                                                                                        // Name of the workflow
-	Payload                          string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload (canonical size limit 256 KiB)
-	Interval                         int32                  `protobuf:"varint,5,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
-	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,6,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
-	IdempotencyKey                   string                 `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe update
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Id      string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                       // ID of the workflow
+	UserId  string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // ID of the user
+	Name    string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                   // Name of the workflow
+	Payload string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`             // JSON string for payload (canonical size limit 256 KiB)
+	// Five-field cron expression (minute hour day-of-month month day-of-week,
+	// day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+	// month/weekday names) or a descriptor (@yearly, @annually, @monthly,
+	// @weekly, @daily, @midnight, @hourly), at most 256 characters after
+	// whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
+	// and "?" are rejected, as are expressions that can never occur (for
+	// example February 30). Wall-clock times in a daylight-saving gap are
+	// skipped; ambiguous fall-back times run once, at their first instant.
+	CronExpression string `protobuf:"bytes,5,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`
+	// IANA timezone the cron expression is evaluated in, at most 64 characters
+	// after trimming; empty means UTC. Aliases are canonicalized (for example
+	// Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+	// rejected.
+	Timezone                         string `protobuf:"bytes,6,opt,name=timezone,proto3" json:"timezone,omitempty"`
+	MaxConsecutiveJobFailuresAllowed int32  `protobuf:"varint,7,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	IdempotencyKey                   string `protobuf:"bytes,8,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe update
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -239,11 +272,18 @@ func (x *UpdateWorkflowRequest) GetPayload() string {
 	return ""
 }
 
-func (x *UpdateWorkflowRequest) GetInterval() int32 {
+func (x *UpdateWorkflowRequest) GetCronExpression() string {
 	if x != nil {
-		return x.Interval
+		return x.CronExpression
 	}
-	return 0
+	return ""
+}
+
+func (x *UpdateWorkflowRequest) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 func (x *UpdateWorkflowRequest) GetMaxConsecutiveJobFailuresAllowed() int32 {
@@ -480,16 +520,17 @@ type GetWorkflowResponse struct {
 	Payload                          string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload
 	Kind                             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                        // Kind of workflow
 	BuildStatus                      string                 `protobuf:"bytes,5,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`                                                                       // Build Status of the workflow
-	Interval                         int32                  `protobuf:"varint,6,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
-	ConsecutiveJobFailuresCount      int32                  `protobuf:"varint,7,opt,name=consecutive_job_failures_count,json=consecutiveJobFailuresCount,proto3" json:"consecutive_job_failures_count,omitempty"`                  // Number of consecutive job failures
-	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,8,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
-	CreatedAt                        string                 `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`                                                                             // Time the workflow was created
-	UpdatedAt                        string                 `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`                                                                            // Time the workflow was last updated
-	TerminatedAt                     string                 `protobuf:"bytes,11,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`                                                                   // Time the workflow was terminated
-	LogRetention                     bool                   `protobuf:"varint,12,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                  // Indicates log retention status
-	Generation                       int64                  `protobuf:"varint,13,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                          // Workflow generation
-	ResolvedImageRef                 string                 `protobuf:"bytes,14,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                     // Resolved source image ref for container workflows
-	ResolvedImageDigest              string                 `protobuf:"bytes,15,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                            // Immutable image digest for container workflows
+	CronExpression                   string                 `protobuf:"bytes,6,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`                                                              // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+	Timezone                         string                 `protobuf:"bytes,7,opt,name=timezone,proto3" json:"timezone,omitempty"`                                                                                                // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+	ConsecutiveJobFailuresCount      int32                  `protobuf:"varint,8,opt,name=consecutive_job_failures_count,json=consecutiveJobFailuresCount,proto3" json:"consecutive_job_failures_count,omitempty"`                  // Number of consecutive job failures
+	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,9,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	CreatedAt                        string                 `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`                                                                            // Time the workflow was created
+	UpdatedAt                        string                 `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`                                                                            // Time the workflow was last updated
+	TerminatedAt                     string                 `protobuf:"bytes,12,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`                                                                   // Time the workflow was terminated
+	LogRetention                     bool                   `protobuf:"varint,13,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                  // Indicates log retention status
+	Generation                       int64                  `protobuf:"varint,14,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                          // Workflow generation
+	ResolvedImageRef                 string                 `protobuf:"bytes,15,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                     // Resolved source image ref for container workflows
+	ResolvedImageDigest              string                 `protobuf:"bytes,16,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                            // Immutable image digest for container workflows
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -559,11 +600,18 @@ func (x *GetWorkflowResponse) GetBuildStatus() string {
 	return ""
 }
 
-func (x *GetWorkflowResponse) GetInterval() int32 {
+func (x *GetWorkflowResponse) GetCronExpression() string {
 	if x != nil {
-		return x.Interval
+		return x.CronExpression
 	}
-	return 0
+	return ""
+}
+
+func (x *GetWorkflowResponse) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 func (x *GetWorkflowResponse) GetConsecutiveJobFailuresCount() int32 {
@@ -740,8 +788,9 @@ type GetWorkflowMetadataResponse struct {
 	LogRetention                     bool                   `protobuf:"varint,6,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                    // Indicates log retention status
 	Generation                       int64                  `protobuf:"varint,7,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                            // Workflow generation
 	BuildStatus                      string                 `protobuf:"bytes,8,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`                                                                        // Build Status of the workflow
-	Interval                         int32                  `protobuf:"varint,9,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                                // Interval measured in minutes
-	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,10,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	CronExpression                   string                 `protobuf:"bytes,9,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`                                                               // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+	Timezone                         string                 `protobuf:"bytes,10,opt,name=timezone,proto3" json:"timezone,omitempty"`                                                                                                // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,11,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -832,11 +881,18 @@ func (x *GetWorkflowMetadataResponse) GetBuildStatus() string {
 	return ""
 }
 
-func (x *GetWorkflowMetadataResponse) GetInterval() int32 {
+func (x *GetWorkflowMetadataResponse) GetCronExpression() string {
 	if x != nil {
-		return x.Interval
+		return x.CronExpression
 	}
-	return 0
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 func (x *GetWorkflowMetadataResponse) GetMaxConsecutiveJobFailuresAllowed() int32 {
@@ -849,22 +905,23 @@ func (x *GetWorkflowMetadataResponse) GetMaxConsecutiveJobFailuresAllowed() int3
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
 type GetWorkflowByIDResponse struct {
 	state                            protoimpl.MessageState `protogen:"open.v1"`
-	Id                               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                                                            // ID of the workflow
-	UserId                           string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                      // ID of the user
-	Name                             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                                                                                        // Name of the workflow
-	Payload                          string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload
-	Kind                             string                 `protobuf:"bytes,5,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                        // Kind of workflow
-	BuildStatus                      string                 `protobuf:"bytes,6,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`                                                                       // Build Status of the workflow
-	Interval                         int32                  `protobuf:"varint,7,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
-	ConsecutiveJobFailuresCount      int32                  `protobuf:"varint,8,opt,name=consecutive_job_failures_count,json=consecutiveJobFailuresCount,proto3" json:"consecutive_job_failures_count,omitempty"`                  // Number of consecutive job failures
-	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,9,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
-	CreatedAt                        string                 `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`                                                                            // Time the workflow was created
-	UpdatedAt                        string                 `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`                                                                            // Time the workflow was last updated
-	TerminatedAt                     string                 `protobuf:"bytes,12,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`                                                                   // Time the workflow was terminated
-	LogRetention                     bool                   `protobuf:"varint,13,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                  // Indicates log retention status
-	Generation                       int64                  `protobuf:"varint,14,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                          // Workflow generation
-	ResolvedImageRef                 string                 `protobuf:"bytes,15,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                     // Resolved source image ref for container workflows
-	ResolvedImageDigest              string                 `protobuf:"bytes,16,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                            // Immutable image digest for container workflows
+	Id                               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                                                             // ID of the workflow
+	UserId                           string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                       // ID of the user
+	Name                             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                                                                                         // Name of the workflow
+	Payload                          string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                   // JSON string for payload
+	Kind                             string                 `protobuf:"bytes,5,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                         // Kind of workflow
+	BuildStatus                      string                 `protobuf:"bytes,6,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`                                                                        // Build Status of the workflow
+	CronExpression                   string                 `protobuf:"bytes,7,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`                                                               // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+	Timezone                         string                 `protobuf:"bytes,8,opt,name=timezone,proto3" json:"timezone,omitempty"`                                                                                                 // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+	ConsecutiveJobFailuresCount      int32                  `protobuf:"varint,9,opt,name=consecutive_job_failures_count,json=consecutiveJobFailuresCount,proto3" json:"consecutive_job_failures_count,omitempty"`                   // Number of consecutive job failures
+	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,10,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	CreatedAt                        string                 `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`                                                                             // Time the workflow was created
+	UpdatedAt                        string                 `protobuf:"bytes,12,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`                                                                             // Time the workflow was last updated
+	TerminatedAt                     string                 `protobuf:"bytes,13,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`                                                                    // Time the workflow was terminated
+	LogRetention                     bool                   `protobuf:"varint,14,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                   // Indicates log retention status
+	Generation                       int64                  `protobuf:"varint,15,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                           // Workflow generation
+	ResolvedImageRef                 string                 `protobuf:"bytes,16,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                      // Resolved source image ref for container workflows
+	ResolvedImageDigest              string                 `protobuf:"bytes,17,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                             // Immutable image digest for container workflows
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -941,11 +998,18 @@ func (x *GetWorkflowByIDResponse) GetBuildStatus() string {
 	return ""
 }
 
-func (x *GetWorkflowByIDResponse) GetInterval() int32 {
+func (x *GetWorkflowByIDResponse) GetCronExpression() string {
 	if x != nil {
-		return x.Interval
+		return x.CronExpression
 	}
-	return 0
+	return ""
+}
+
+func (x *GetWorkflowByIDResponse) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 func (x *GetWorkflowByIDResponse) GetConsecutiveJobFailuresCount() int32 {
@@ -1409,8 +1473,6 @@ type ListWorkflowsFilters struct {
 	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`                                      // Kind of workflow
 	BuildStatus   string                 `protobuf:"bytes,3,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`     // Build Status of the workflow
 	IsTerminated  bool                   `protobuf:"varint,4,opt,name=is_terminated,json=isTerminated,proto3" json:"is_terminated,omitempty"` // Filter for terminated workflows
-	IntervalMin   int32                  `protobuf:"varint,5,opt,name=interval_min,json=intervalMin,proto3" json:"interval_min,omitempty"`    // Filter for workflows with a specific interval
-	IntervalMax   int32                  `protobuf:"varint,6,opt,name=interval_max,json=intervalMax,proto3" json:"interval_max,omitempty"`    // Filter for workflows with a specific interval
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1471,20 +1533,6 @@ func (x *ListWorkflowsFilters) GetIsTerminated() bool {
 		return x.IsTerminated
 	}
 	return false
-}
-
-func (x *ListWorkflowsFilters) GetIntervalMin() int32 {
-	if x != nil {
-		return x.IntervalMin
-	}
-	return 0
-}
-
-func (x *ListWorkflowsFilters) GetIntervalMax() int32 {
-	if x != nil {
-		return x.IntervalMax
-	}
-	return 0
 }
 
 // ListWorkflowsRequest contains the details needed to list all workflows.
@@ -1556,15 +1604,16 @@ type WorkflowsByUserIDResponse struct {
 	Payload                          string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload
 	Kind                             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                        // Kind of workflow
 	BuildStatus                      string                 `protobuf:"bytes,5,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`                                                                       // Build Status of the workflow
-	Interval                         int32                  `protobuf:"varint,6,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
-	ConsecutiveJobFailuresCount      int32                  `protobuf:"varint,7,opt,name=consecutive_job_failures_count,json=consecutiveJobFailuresCount,proto3" json:"consecutive_job_failures_count,omitempty"`                  // Number of consecutive job failures
-	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,8,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
-	CreatedAt                        string                 `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`                                                                             // Time the workflow was created
-	UpdatedAt                        string                 `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`                                                                            // Time the workflow was last updated
+	CronExpression                   string                 `protobuf:"bytes,6,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`                                                              // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
+	Timezone                         string                 `protobuf:"bytes,7,opt,name=timezone,proto3" json:"timezone,omitempty"`                                                                                                // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
+	ConsecutiveJobFailuresCount      int32                  `protobuf:"varint,8,opt,name=consecutive_job_failures_count,json=consecutiveJobFailuresCount,proto3" json:"consecutive_job_failures_count,omitempty"`                  // Number of consecutive job failures
+	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,9,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	CreatedAt                        string                 `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`                                                                            // Time the workflow was created
+	UpdatedAt                        string                 `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`                                                                            // Time the workflow was last updated
 	TerminatedAt                     string                 `protobuf:"bytes,12,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`                                                                   // Time the workflow was terminated
-	LogRetention                     bool                   `protobuf:"varint,11,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                  // Indicates log retention status
-	ResolvedImageRef                 string                 `protobuf:"bytes,13,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                     // Resolved source image ref for container workflows
-	ResolvedImageDigest              string                 `protobuf:"bytes,14,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                            // Immutable image digest for container workflows
+	LogRetention                     bool                   `protobuf:"varint,13,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                  // Indicates log retention status
+	ResolvedImageRef                 string                 `protobuf:"bytes,14,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                     // Resolved source image ref for container workflows
+	ResolvedImageDigest              string                 `protobuf:"bytes,15,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                            // Immutable image digest for container workflows
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -1634,11 +1683,18 @@ func (x *WorkflowsByUserIDResponse) GetBuildStatus() string {
 	return ""
 }
 
-func (x *WorkflowsByUserIDResponse) GetInterval() int32 {
+func (x *WorkflowsByUserIDResponse) GetCronExpression() string {
 	if x != nil {
-		return x.Interval
+		return x.CronExpression
 	}
-	return 0
+	return ""
+}
+
+func (x *WorkflowsByUserIDResponse) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
 }
 
 func (x *WorkflowsByUserIDResponse) GetConsecutiveJobFailuresCount() int32 {
@@ -1754,27 +1810,29 @@ var File_workflows_workflows_proto protoreflect.FileDescriptor
 
 const file_workflows_workflows_proto_rawDesc = "" +
 	"\n" +
-	"\x19workflows/workflows.proto\x12\tworkflows\"\xc3\x02\n" +
+	"\x19workflows/workflows.proto\x12\tworkflows\"\xec\x02\n" +
 	"\x15CreateWorkflowRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
 	"\apayload\x18\x03 \x01(\tR\apayload\x12\x12\n" +
-	"\x04kind\x18\x04 \x01(\tR\x04kind\x12\x1a\n" +
-	"\binterval\x18\x05 \x01(\x05R\binterval\x12N\n" +
-	"$max_consecutive_job_failures_allowed\x18\x06 \x01(\x05R maxConsecutiveJobFailuresAllowed\x12(\n" +
-	"\rlog_retention\x18\a \x01(\bH\x00R\flogRetention\x88\x01\x01\x12'\n" +
-	"\x0fidempotency_key\x18\b \x01(\tR\x0eidempotencyKeyB\x10\n" +
+	"\x04kind\x18\x04 \x01(\tR\x04kind\x12'\n" +
+	"\x0fcron_expression\x18\x05 \x01(\tR\x0ecronExpression\x12\x1a\n" +
+	"\btimezone\x18\x06 \x01(\tR\btimezone\x12N\n" +
+	"$max_consecutive_job_failures_allowed\x18\a \x01(\x05R maxConsecutiveJobFailuresAllowed\x12(\n" +
+	"\rlog_retention\x18\b \x01(\bH\x00R\flogRetention\x88\x01\x01\x12'\n" +
+	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKeyB\x10\n" +
 	"\x0e_log_retention\"(\n" +
 	"\x16CreateWorkflowResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\x83\x02\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xac\x02\n" +
 	"\x15UpdateWorkflowRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\tR\apayload\x12\x1a\n" +
-	"\binterval\x18\x05 \x01(\x05R\binterval\x12N\n" +
-	"$max_consecutive_job_failures_allowed\x18\x06 \x01(\x05R maxConsecutiveJobFailuresAllowed\x12'\n" +
-	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\"\x18\n" +
+	"\apayload\x18\x04 \x01(\tR\apayload\x12'\n" +
+	"\x0fcron_expression\x18\x05 \x01(\tR\x0ecronExpression\x12\x1a\n" +
+	"\btimezone\x18\x06 \x01(\tR\btimezone\x12N\n" +
+	"$max_consecutive_job_failures_allowed\x18\a \x01(\x05R maxConsecutiveJobFailuresAllowed\x12'\n" +
+	"\x0fidempotency_key\x18\b \x01(\tR\x0eidempotencyKey\"\x18\n" +
 	"\x16UpdateWorkflowResponse\"\xf0\x01\n" +
 	" UpdateWorkflowBuildStatusRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
@@ -1788,55 +1846,15 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"!UpdateWorkflowBuildStatusResponse\"=\n" +
 	"\x12GetWorkflowRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xc5\x04\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xee\x04\n" +
 	"\x13GetWorkflowResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
 	"\apayload\x18\x03 \x01(\tR\apayload\x12\x12\n" +
 	"\x04kind\x18\x04 \x01(\tR\x04kind\x12!\n" +
-	"\fbuild_status\x18\x05 \x01(\tR\vbuildStatus\x12\x1a\n" +
-	"\binterval\x18\x06 \x01(\x05R\binterval\x12C\n" +
-	"\x1econsecutive_job_failures_count\x18\a \x01(\x05R\x1bconsecutiveJobFailuresCount\x12N\n" +
-	"$max_consecutive_job_failures_allowed\x18\b \x01(\x05R maxConsecutiveJobFailuresAllowed\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\t \x01(\tR\tcreatedAt\x12\x1d\n" +
-	"\n" +
-	"updated_at\x18\n" +
-	" \x01(\tR\tupdatedAt\x12#\n" +
-	"\rterminated_at\x18\v \x01(\tR\fterminatedAt\x12#\n" +
-	"\rlog_retention\x18\f \x01(\bR\flogRetention\x12\x1e\n" +
-	"\n" +
-	"generation\x18\r \x01(\x03R\n" +
-	"generation\x12,\n" +
-	"\x12resolved_image_ref\x18\x0e \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x0f \x01(\tR\x13resolvedImageDigest\"(\n" +
-	"\x16GetWorkflowByIDRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"E\n" +
-	"\x1aGetWorkflowMetadataRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xe7\x02\n" +
-	"\x1bGetWorkflowMetadataResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x12\n" +
-	"\x04kind\x18\x04 \x01(\tR\x04kind\x12#\n" +
-	"\rterminated_at\x18\x05 \x01(\tR\fterminatedAt\x12#\n" +
-	"\rlog_retention\x18\x06 \x01(\bR\flogRetention\x12\x1e\n" +
-	"\n" +
-	"generation\x18\a \x01(\x03R\n" +
-	"generation\x12!\n" +
-	"\fbuild_status\x18\b \x01(\tR\vbuildStatus\x12\x1a\n" +
-	"\binterval\x18\t \x01(\x05R\binterval\x12N\n" +
-	"$max_consecutive_job_failures_allowed\x18\n" +
-	" \x01(\x05R maxConsecutiveJobFailuresAllowed\"\xe2\x04\n" +
-	"\x17GetWorkflowByIDResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\tR\apayload\x12\x12\n" +
-	"\x04kind\x18\x05 \x01(\tR\x04kind\x12!\n" +
-	"\fbuild_status\x18\x06 \x01(\tR\vbuildStatus\x12\x1a\n" +
-	"\binterval\x18\a \x01(\x05R\binterval\x12C\n" +
+	"\fbuild_status\x18\x05 \x01(\tR\vbuildStatus\x12'\n" +
+	"\x0fcron_expression\x18\x06 \x01(\tR\x0ecronExpression\x12\x1a\n" +
+	"\btimezone\x18\a \x01(\tR\btimezone\x12C\n" +
 	"\x1econsecutive_job_failures_count\x18\b \x01(\x05R\x1bconsecutiveJobFailuresCount\x12N\n" +
 	"$max_consecutive_job_failures_allowed\x18\t \x01(\x05R maxConsecutiveJobFailuresAllowed\x12\x1d\n" +
 	"\n" +
@@ -1850,7 +1868,50 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"generation\x18\x0e \x01(\x03R\n" +
 	"generation\x12,\n" +
 	"\x12resolved_image_ref\x18\x0f \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\"\x95\x01\n" +
+	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\"(\n" +
+	"\x16GetWorkflowByIDRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"E\n" +
+	"\x1aGetWorkflowMetadataRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\x90\x03\n" +
+	"\x1bGetWorkflowMetadataResponse\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x04 \x01(\tR\x04kind\x12#\n" +
+	"\rterminated_at\x18\x05 \x01(\tR\fterminatedAt\x12#\n" +
+	"\rlog_retention\x18\x06 \x01(\bR\flogRetention\x12\x1e\n" +
+	"\n" +
+	"generation\x18\a \x01(\x03R\n" +
+	"generation\x12!\n" +
+	"\fbuild_status\x18\b \x01(\tR\vbuildStatus\x12'\n" +
+	"\x0fcron_expression\x18\t \x01(\tR\x0ecronExpression\x12\x1a\n" +
+	"\btimezone\x18\n" +
+	" \x01(\tR\btimezone\x12N\n" +
+	"$max_consecutive_job_failures_allowed\x18\v \x01(\x05R maxConsecutiveJobFailuresAllowed\"\x8b\x05\n" +
+	"\x17GetWorkflowByIDResponse\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
+	"\apayload\x18\x04 \x01(\tR\apayload\x12\x12\n" +
+	"\x04kind\x18\x05 \x01(\tR\x04kind\x12!\n" +
+	"\fbuild_status\x18\x06 \x01(\tR\vbuildStatus\x12'\n" +
+	"\x0fcron_expression\x18\a \x01(\tR\x0ecronExpression\x12\x1a\n" +
+	"\btimezone\x18\b \x01(\tR\btimezone\x12C\n" +
+	"\x1econsecutive_job_failures_count\x18\t \x01(\x05R\x1bconsecutiveJobFailuresCount\x12N\n" +
+	"$max_consecutive_job_failures_allowed\x18\n" +
+	" \x01(\x05R maxConsecutiveJobFailuresAllowed\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\v \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\f \x01(\tR\tupdatedAt\x12#\n" +
+	"\rterminated_at\x18\r \x01(\tR\fterminatedAt\x12#\n" +
+	"\rlog_retention\x18\x0e \x01(\bR\flogRetention\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x0f \x01(\x03R\n" +
+	"generation\x12,\n" +
+	"\x12resolved_image_ref\x18\x10 \x01(\tR\x10resolvedImageRef\x122\n" +
+	"\x15resolved_image_digest\x18\x11 \x01(\tR\x13resolvedImageDigest\"\x95\x01\n" +
 	"3IncrementWorkflowConsecutiveJobFailuresCountRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x15\n" +
@@ -1872,38 +1933,37 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x15DeleteWorkflowRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\"\x18\n" +
-	"\x16DeleteWorkflowResponse\"\xce\x01\n" +
+	"\x16DeleteWorkflowResponse\"\x88\x01\n" +
 	"\x14ListWorkflowsFilters\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12!\n" +
 	"\fbuild_status\x18\x03 \x01(\tR\vbuildStatus\x12#\n" +
-	"\ris_terminated\x18\x04 \x01(\bR\fisTerminated\x12!\n" +
-	"\finterval_min\x18\x05 \x01(\x05R\vintervalMin\x12!\n" +
-	"\finterval_max\x18\x06 \x01(\x05R\vintervalMax\"\x93\x01\n" +
+	"\ris_terminated\x18\x04 \x01(\bR\fisTerminated\"\x93\x01\n" +
 	"\x14ListWorkflowsRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor\x12>\n" +
 	"\afilters\x18\x03 \x01(\v2\x1f.workflows.ListWorkflowsFiltersH\x00R\afilters\x88\x01\x01B\n" +
 	"\n" +
-	"\b_filters\"\xab\x04\n" +
+	"\b_filters\"\xd4\x04\n" +
 	"\x19WorkflowsByUserIDResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
 	"\apayload\x18\x03 \x01(\tR\apayload\x12\x12\n" +
 	"\x04kind\x18\x04 \x01(\tR\x04kind\x12!\n" +
-	"\fbuild_status\x18\x05 \x01(\tR\vbuildStatus\x12\x1a\n" +
-	"\binterval\x18\x06 \x01(\x05R\binterval\x12C\n" +
-	"\x1econsecutive_job_failures_count\x18\a \x01(\x05R\x1bconsecutiveJobFailuresCount\x12N\n" +
-	"$max_consecutive_job_failures_allowed\x18\b \x01(\x05R maxConsecutiveJobFailuresAllowed\x12\x1d\n" +
+	"\fbuild_status\x18\x05 \x01(\tR\vbuildStatus\x12'\n" +
+	"\x0fcron_expression\x18\x06 \x01(\tR\x0ecronExpression\x12\x1a\n" +
+	"\btimezone\x18\a \x01(\tR\btimezone\x12C\n" +
+	"\x1econsecutive_job_failures_count\x18\b \x01(\x05R\x1bconsecutiveJobFailuresCount\x12N\n" +
+	"$max_consecutive_job_failures_allowed\x18\t \x01(\x05R maxConsecutiveJobFailuresAllowed\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\t \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"created_at\x18\n" +
+	" \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\n" +
-	" \x01(\tR\tupdatedAt\x12#\n" +
+	"updated_at\x18\v \x01(\tR\tupdatedAt\x12#\n" +
 	"\rterminated_at\x18\f \x01(\tR\fterminatedAt\x12#\n" +
-	"\rlog_retention\x18\v \x01(\bR\flogRetention\x12,\n" +
-	"\x12resolved_image_ref\x18\r \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x0e \x01(\tR\x13resolvedImageDigest\"s\n" +
+	"\rlog_retention\x18\r \x01(\bR\flogRetention\x12,\n" +
+	"\x12resolved_image_ref\x18\x0e \x01(\tR\x10resolvedImageRef\x122\n" +
+	"\x15resolved_image_digest\x18\x0f \x01(\tR\x13resolvedImageDigest\"s\n" +
 	"\x15ListWorkflowsResponse\x12B\n" +
 	"\tworkflows\x18\x01 \x03(\v2$.workflows.WorkflowsByUserIDResponseR\tworkflows\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor2\xbf\t\n" +

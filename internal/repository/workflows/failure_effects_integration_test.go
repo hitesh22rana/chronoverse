@@ -62,7 +62,8 @@ type workflowFixture struct {
 	UserID                    string
 	WorkflowID                string
 	MaxConsecutiveJobFailures int32
-	Interval                  int32
+	CronExpression            string
+	Timezone                  string
 	BuildStatus               string
 	Generation                int64
 	ResolvedImageRef          string
@@ -178,9 +179,10 @@ func createFixtureWorkflow(
 ) *workflowFixture {
 	t.Helper()
 
-	const interval = int32(60)
+	const cronExpression = "0 * * * *"
+	const timezone = "UTC"
 	tag := fixtureTag()
-	created, err := repo.CreateWorkflow(ctx, userID, "cv-"+tag, payload, kind, interval, maxFailures, true, "cv-create-"+tag)
+	created, err := repo.CreateWorkflow(ctx, userID, "cv-"+tag, payload, kind, cronExpression, timezone, maxFailures, true, "cv-create-"+tag)
 	if err != nil {
 		t.Fatalf("CreateWorkflow (%s): %v", kind, err)
 	}
@@ -189,7 +191,8 @@ func createFixtureWorkflow(
 		UserID:                    userID,
 		WorkflowID:                created.ID,
 		MaxConsecutiveJobFailures: maxFailures,
-		Interval:                  interval,
+		CronExpression:            cronExpression,
+		Timezone:                  timezone,
 		BuildStatus:               created.WorkflowBuildStatus,
 		Generation:                created.Generation,
 	}
@@ -1285,7 +1288,7 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 	// An explicit update reactivates the workflow and starts a new generation.
 	if err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-reactivated", fixturePayload,
-		fixture.Interval*2, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
+		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}
@@ -1428,10 +1431,10 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	assertSeededTime(t, "automatic job lease_expires_at before the reschedule", queuedBefore.LeaseExpiresAt)
 	assertSeededTime(t, "automatic job last_heartbeat_at before the reschedule", queuedBefore.LastHeartbeatAt)
 
-	// A reschedule-only update: unchanged payload, new interval, completed build.
+	// A reschedule-only update: unchanged payload, new schedule, completed build.
 	if err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-rescheduled", fixturePayload,
-		fixture.Interval*2, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
+		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}
@@ -1452,8 +1455,8 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 			afterUpdate.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted,
 		)
 	}
-	if afterUpdate.Interval != fixture.Interval*2 {
-		t.Fatalf("interval = %d, want %d", afterUpdate.Interval, fixture.Interval*2)
+	if afterUpdate.CronExpression != "0 */2 * * *" {
+		t.Fatalf("cron_expression = %q, want %q", afterUpdate.CronExpression, "0 */2 * * *")
 	}
 	if afterUpdate.ResolvedImageRef.String != fixtureImage || afterUpdate.ResolvedImageDigest.String != fixtureImageDigest {
 		t.Fatalf("resolved image identity = %q/%q, want the completed build preserved", afterUpdate.ResolvedImageRef.String, afterUpdate.ResolvedImageDigest.String)

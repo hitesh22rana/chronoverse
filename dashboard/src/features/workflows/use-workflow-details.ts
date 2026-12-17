@@ -41,12 +41,15 @@ export function useWorkflowDetails(
         enabled: scope.readable,
         refetchInterval: (query) => {
             const workflow = query.state.data
-            if (workflow?.terminated_at) {
+            if (workflow?.build_status !== "QUEUED" && workflow?.build_status !== "STARTED") {
                 return false
             }
-            return workflow?.build_status === "QUEUED" || workflow?.build_status === "STARTED"
-                ? queryRefetchIntervals.activeWorkflowBuild
-                : false
+            // A terminated workflow can only show an active build status on
+            // rows written before termination settled the build: poll those
+            // at the idle rate so the badge still resolves, never fast.
+            return workflow?.terminated_at
+                ? queryRefetchIntervals.idleWorkflowList
+                : queryRefetchIntervals.activeWorkflowBuild
         },
         staleTime: queryStaleTimes.workflowDetails,
     })

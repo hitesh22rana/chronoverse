@@ -73,7 +73,7 @@ afterEach(cleanup)
 
 type WorkflowDetails = ReturnType<typeof useWorkflowDetails>
 
-it("does not poll builds for a terminated workflow still reporting STARTED", async () => {
+it("polls a terminated workflow still reporting STARTED at the idle rate only", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
         mocks.workflow = workflow({ build_status: "STARTED", terminated_at: "2026-01-03T00:00:00Z" })
@@ -84,8 +84,12 @@ it("does not poll builds for a terminated workflow still reporting STARTED", asy
         await act(async () => {
             await vi.advanceTimersByTimeAsync(15_000)
         })
-
         expect(mocks.fetchApiJson.mock.calls.length).toBe(fetches)
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(55_000)
+        })
+        expect(mocks.fetchApiJson.mock.calls.length).toBe(fetches + 1)
     } finally {
         vi.useRealTimers()
     }

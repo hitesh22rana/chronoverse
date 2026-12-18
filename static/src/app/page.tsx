@@ -304,10 +304,10 @@ export default function Home() {
                 <div className="eyebrow"><RadioTower /> Event flow</div>
                 <h3>Who owns each of the 5 stages, and where does recovery start?</h3>
               </div>
-              <div className="execution-timeline" role="list">
-                <span className="lifecycle-track" aria-hidden="true"><span className="lifecycle-progress" /></span>
-                {timeline.map(([number, title, text]) => <div key={number} role="listitem" data-stage><span>{number}</span><div><strong>{title}</strong><p>{text}</p></div></div>)}
-              </div>
+              <ol className="execution-timeline">
+                <li className="lifecycle-track" aria-hidden="true"><span className="lifecycle-progress" /></li>
+                {timeline.map(([number, title, text]) => <li key={number} data-stage><span>{number}</span><div><strong>{title}</strong><p>{text}</p></div></li>)}
+              </ol>
             </div>
 
             <Separator />

@@ -662,7 +662,7 @@ spec:
         - secretRef:
             name: meilisearch-secret
         env:
-        - name: MEILI_EXPERIMENTAL_DUMPLESS_UPGRADE
+        - name: MEILI_UPGRADE_DB
           value: "true"
         - name: MEILI_SSL_AUTH_PATH
           value: /certs/ca/ca.crt

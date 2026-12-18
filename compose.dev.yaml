@@ -119,7 +119,7 @@ services:
       MEILI_SSL_REQUIRE_AUTH: true
       MEILI_SSL_CERT_PATH: /certs/meilisearch/meilisearch.crt
       MEILI_SSL_KEY_PATH: /certs/meilisearch/meilisearch.key
-      MEILI_EXPERIMENTAL_DUMPLESS_UPGRADE: true
+      MEILI_UPGRADE_DB: true
     volumes:
       - meilisearch:/meili_data
       - ./certs/ca/ca.crt:/certs/ca/ca.crt:ro

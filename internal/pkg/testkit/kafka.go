@@ -47,7 +47,6 @@ func startKafkaWith(ctx context.Context, s *suite, startup kafkaStartup) (string
 		Image:        kafkaImage,
 		ExposedPorts: []string{"9092/tcp"},
 		Env: map[string]string{
-			"KAFKA_KRAFT_MODE":                               "true",
 			"KAFKA_NODE_ID":                                  "1",
 			"KAFKA_PROCESS_ROLES":                            "controller,broker",
 			"KAFKA_CONTROLLER_QUORUM_VOTERS":                 "1@localhost:9093",

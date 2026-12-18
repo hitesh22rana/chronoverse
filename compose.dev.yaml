@@ -162,12 +162,10 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_ADVERTISED_LISTENERS: SSL://kafka:9094
 
-      KAFKA_SSL_KEYSTORE_LOCATION: /etc/kafka/secrets
       KAFKA_SSL_KEYSTORE_FILENAME: kafka.keystore.jks
       KAFKA_SSL_KEYSTORE_CREDENTIALS: keystore_creds.txt
       KAFKA_SSL_TRUSTSTORE_CREDENTIALS: truststore_creds.txt
       KAFKA_SSL_KEY_CREDENTIALS: key_creds.txt
-      KAFKA_SSL_TRUSTSTORE_LOCATION: /etc/kafka/secrets
       KAFKA_SSL_TRUSTSTORE_FILENAME: kafka.truststore.jks
       KAFKA_SSL_CLIENT_AUTH: required
       KAFKA_SSL_ENABLED_PROTOCOLS: TLSv1.2,TLSv1.3

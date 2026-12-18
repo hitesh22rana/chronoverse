@@ -190,7 +190,7 @@ func parse(expression, timezone string, checkOccurrence bool) (*Schedule, error)
 		fields:     parsed,
 	}
 	if checkOccurrence && schedule.Next(time.Now()).IsZero() {
-		return nil, fmt.Errorf("cron expression %q has no occurrence; check the day-of-month and month fields", normalized)
+		return nil, fmt.Errorf("cron expression %q has no occurrence in timezone %s; check the scheduled time as well as the day-of-month and month fields", normalized, zone)
 	}
 	return schedule, nil
 }

@@ -1,6 +1,8 @@
 package cronschedule_test
 
 import (
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -523,8 +525,14 @@ func TestNextTransitionEdgeZones(t *testing.T) {
 // and 02:30 on the first Sunday of April, when Sydney falls back
 // 03:00 to 02:00, occurs at its first (daylight) instant.
 func TestNextAllGapHourNeverOccurs(t *testing.T) {
-	if _, err := cronschedule.Parse("* 2 1-7 10 */7", "Australia/Sydney"); err == nil {
-		t.Errorf("Parse all-gap hour succeeded, want no-occurrence error")
+	// The dates match; the hour is what the spring-forward gap swallows,
+	// so the error must name the timezone and point at the scheduled
+	// time as well as the date fields.
+	_, err := cronschedule.Parse("* 2 1-7 10 */7", "Australia/Sydney")
+	wantMessage := `cron expression "* 2 1-7 10 */7" has no occurrence in timezone Australia/Sydney; ` +
+		"check the scheduled time as well as the day-of-month and month fields"
+	if err == nil || err.Error() != wantMessage {
+		t.Errorf("Parse all-gap hour error = %v, want %q", err, wantMessage)
 	}
 	if _, err := cronschedule.NextAfter("* 2 1-7 10 */7", "Australia/Sydney", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err == nil {
 		t.Errorf("NextAfter all-gap hour succeeded, want no-occurrence error")
@@ -1113,4 +1121,90 @@ func oracleMatches(fields []oracleField, local time.Time) bool {
 		return dayOfMonthMatches && dayOfWeekMatches
 	}
 	return dayOfMonthMatches || dayOfWeekMatches
+}
+
+// TestDashboardTimezoneCatalogAlignment pins the dashboard's generated
+// timezone catalog to the server: every canonical name must be accepted
+// and stored as itself, and every alias must canonicalize to the name
+// the catalog claims. A tzdata bump that regenerates one side without
+// the other (or a catalog entry the server's tzdata cannot load) fails
+// here instead of making a stored zone uneditable in the dashboard.
+func TestDashboardTimezoneCatalogAlignment(t *testing.T) {
+	contents, err := os.ReadFile(
+		"../../../dashboard/src/features/workflows/timezone-catalog.ts",
+	)
+	if err != nil {
+		t.Fatalf("read dashboard timezone catalog: %v", err)
+	}
+	text := string(contents)
+	canonicalSection := text[strings.Index(text, "export const canonicalTimezones"):]
+	canonicalSection = canonicalSection[:strings.Index(canonicalSection, "\n]")]
+	aliasSection := text[strings.Index(text, "export const timezoneAliasEntries"):]
+
+	quoted := regexp.MustCompile(`"([^"]+)"`)
+	// Exact counts and version: a regeneration that drops zones or
+	// drifts from the deployment image tzdata floor must update these
+	// deliberately, not slip through.
+	version := regexp.MustCompile(`timezoneCatalogVersion = "([^"]+)"`).
+		FindStringSubmatch(text)
+	dockerfile, err := os.ReadFile("../../../Dockerfile")
+	if err != nil {
+		t.Fatalf("read Dockerfile: %v", err)
+	}
+	floor := regexp.MustCompile(`"tzdata>=([0-9]{4}[a-z])-r[0-9]+"`).
+		FindStringSubmatch(string(dockerfile))
+	if version == nil || floor == nil || version[1] != floor[1] {
+		t.Fatalf("catalog version %v does not match Dockerfile tzdata floor %v", version, floor)
+	}
+	canonical := quoted.FindAllStringSubmatch(canonicalSection, -1)
+	if len(canonical) != 445 {
+		t.Fatalf("parsed %d canonical zones from catalog, want 445 (tzdata %s)", len(canonical), version[1])
+	}
+	for _, match := range canonical {
+		zone := match[1]
+		schedule, err := cronschedule.Parse("@daily", zone)
+		if err != nil {
+			t.Errorf("Parse canonical catalog zone %q: %v", zone, err)
+			continue
+		}
+		if got := schedule.Timezone(); got != zone {
+			t.Errorf("canonical catalog zone %q stored as %q", zone, got)
+		}
+	}
+
+	aliasPairs := regexp.MustCompile(`\["([^"]+)", "([^"]+)"\]`).
+		FindAllStringSubmatch(aliasSection, -1)
+	if len(aliasPairs) != 152 {
+		t.Fatalf("parsed %d aliases from catalog, want 152 (tzdata %s)", len(aliasPairs), version[1])
+	}
+	// No duplicates and no lowercase collisions: the dashboard folds
+	// names through a lowercase map, so case-variants must agree.
+	storedByLowerCase := make(map[string]string)
+	seenNames := make(map[string]bool)
+	record := func(name, stored string) {
+		if seenNames[name] {
+			t.Errorf("duplicate catalog name %q", name)
+		}
+		seenNames[name] = true
+		if previous, ok := storedByLowerCase[strings.ToLower(name)]; ok && previous != stored {
+			t.Errorf("lowercase collision: %q denotes both %q and %q", name, previous, stored)
+		}
+		storedByLowerCase[strings.ToLower(name)] = stored
+	}
+	for _, match := range canonical {
+		record(match[1], match[1])
+	}
+	for _, pair := range aliasPairs {
+		record(pair[1], pair[2])
+	}
+	for _, pair := range aliasPairs {
+		schedule, err := cronschedule.Parse("@daily", pair[1])
+		if err != nil {
+			t.Errorf("Parse catalog alias %q: %v", pair[1], err)
+			continue
+		}
+		if got := schedule.Timezone(); got != pair[2] {
+			t.Errorf("catalog alias %q stored as %q, catalog claims %q", pair[1], got, pair[2])
+		}
+	}
 }

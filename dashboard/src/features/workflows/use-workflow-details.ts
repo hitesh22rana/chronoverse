@@ -90,15 +90,24 @@ export function useWorkflowDetails(
             const result = await response.json() as UpdateWorkflowResponse
             return result.config_revision
         },
-        onSuccess: (configRevision, submitted) => {
+        onSuccess: (_, submitted) => {
             const scope = submitted.scope
             if (!scope.isCurrent()) return
-            // Adopt the returned revision into the cached workflow before
-            // refreshing, so a consecutive edit opened from this cache
-            // expects the revision this save produced instead of
-            // conflicting with itself if the refresh has not landed yet.
-            queryClient.setQueryData<Workflow>(scope.queryKey(detailKey), (cached) =>
-                cached ? { ...cached, config_revision: configRevision } : cached)
+            // The PUT returns only the revision it produced, not the
+            // stored configuration, so the cache is left untouched
+            // until the refresh GET replaces it whole. Writing the new
+            // revision onto the pre-save fields would pair them with a
+            // revision they do not belong to: an editor initialized
+            // from that mixed snapshot could submit the old
+            // configuration under a valid revision, which the server
+            // guard cannot tell from an intentional edit. Keeping the
+            // pre-save fields with their own revision is safe instead:
+            // once the refresh fetch starts, the editor's opening-fetch
+            // gate waits for it, and an editor opened from the still
+            // fresh cache before that holds the consistent stale
+            // snapshot, whose save is refused for explicit review. The
+            // caller still receives the produced revision for its own
+            // snapshot via the mutate callback.
             void refreshWorkflowEdit(queryClient, scope.id, true, scope.isCurrent)
             toast.success("Workflow updated")
         },

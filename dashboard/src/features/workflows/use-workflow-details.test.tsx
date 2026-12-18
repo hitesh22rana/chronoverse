@@ -479,36 +479,69 @@ it("restores a temporarily hidden workflow only after its scoped detail read suc
     expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
 })
 
-it("adopts the returned config_revision into the cache and reports it to the caller", async () => {
-    const { result, queryClient } = renderUseWorkflowDetails()
-    await waitFor(() => expect(result.current.workflow?.config_revision).toBe(1))
+it.each(["pending", "failed"] as const)(
+    "keeps cached fields paired with their config_revision while the post-edit refresh is %s",
+    async (refreshOutcome) => {
+        const { result, queryClient } = renderUseWorkflowDetails()
+        await waitFor(() => expect(result.current.workflow?.config_revision).toBe(1))
+        const listKey = queryKeys.workflows.list("", "", "", "")
+        queryClient.setQueryDefaults(listKey, { gcTime: Infinity })
+        queryClient.setQueryData(listKey, { workflows: [workflow()] })
 
-    // Hold the post-edit refresh open: the cache must already carry
-    // the revision the save produced, so a consecutive edit opened
-    // from it does not conflict with this save.
-    const refresh = Promise.withResolvers<Workflow>()
-    mocks.fetchApiJson.mockReturnValue(refresh.promise)
-    mocks.fetchApi.mockResolvedValue(new Response(JSON.stringify({ config_revision: 5 }), { status: 200 }))
-    const onSuccess = vi.fn()
-    act(() => {
-        result.current.updateWorkflow(
-            { name: "Renamed", expected_config_revision: 1 } as Parameters<WorkflowDetails["updateWorkflow"]>[0],
-            { onSuccess },
-        )
-    })
+        // The PUT returns only the revision it produced. Until the
+        // refresh GET lands, the cache must keep the pre-save fields
+        // paired with the pre-save revision: adopting the new
+        // revision onto the old fields would let an editor opened
+        // from this cache submit the old configuration under a valid
+        // revision, which the server guard cannot tell from intent.
+        const refresh = Promise.withResolvers<Workflow>()
+        mocks.fetchApiJson.mockReturnValue(refresh.promise)
+        mocks.fetchApi.mockResolvedValue(new Response(JSON.stringify({ config_revision: 2 }), { status: 200 }))
+        const onSuccess = vi.fn()
+        act(() => {
+            result.current.updateWorkflow(
+                { name: "Renamed", cron_expression: "0 9 * * *", expected_config_revision: 1 } as Parameters<WorkflowDetails["updateWorkflow"]>[0],
+                { onSuccess },
+            )
+        })
 
-    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(5))
-    expect(queryClient.getQueryData<Workflow>(queryKeys.workflow.detail("w1"))?.config_revision).toBe(5)
-    const [, , init] = mocks.fetchApi.mock.calls[0] as [string, string, RequestInit]
-    expect(init.method).toBe("PUT")
-    expect(JSON.parse(String(init.body)).expected_config_revision).toBe(1)
-    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
+        // The caller still learns the produced revision immediately.
+        await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(2))
+        expect(queryClient.getQueryData<Workflow>(queryKeys.workflow.detail("w1"))).toEqual(workflow())
+        expect(queryClient.getQueryData<{ workflows: Workflow[] }>(listKey)?.workflows).toEqual([workflow()])
+        const [, , init] = mocks.fetchApi.mock.calls[0] as [string, string, RequestInit]
+        expect(init.method).toBe("PUT")
+        expect(JSON.parse(String(init.body))).toMatchObject({
+            cron_expression: "0 9 * * *",
+            expected_config_revision: 1,
+        })
+        expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
 
-    await act(async () => {
-        refresh.resolve(workflow({ name: "Renamed", config_revision: 5 }))
-    })
-    await waitFor(() => expect(result.current.workflow?.name).toBe("Renamed"))
-})
+        if (refreshOutcome === "failed") {
+            await act(async () => {
+                refresh.reject(new Error("failed to fetch workflow details: offline"))
+            })
+            await waitFor(() => expect(result.current.error?.message).toBe("failed to fetch workflow details: offline"))
+            // A failed refresh leaves the consistent pre-save snapshot
+            // in place, never the new revision over the old fields.
+            expect(queryClient.getQueryData<Workflow>(queryKeys.workflow.detail("w1"))).toEqual(workflow())
+            expect(queryClient.getQueryData<{ workflows: Workflow[] }>(listKey)?.workflows).toEqual([workflow()])
+            return
+        }
+
+        const saved = workflow({
+            name: "Renamed",
+            cron_expression: "0 9 * * *",
+            updated_at: "2026-01-03T00:00:00Z",
+            config_revision: 2,
+        })
+        await act(async () => {
+            refresh.resolve(saved)
+        })
+        // The refresh replaces fields and revision together.
+        await waitFor(() => expect(result.current.workflow).toEqual(saved))
+    },
+)
 
 it.each([true, false])("routes a stale-revision 409 to the conflict handler when one is given (handled=%s)", async (handled) => {
     const conflict = Object.assign(new Error("failed to update workflow: configuration changed"), { status: 409 })

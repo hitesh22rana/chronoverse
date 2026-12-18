@@ -1103,3 +1103,93 @@ it("reviews a refused save whose edits already match the latest version", async 
     expect(JSON.parse(String(mocks.updateCalls[1].init?.body)).expected_config_revision).toBe(2)
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
 })
+
+it("never pairs the pre-save schedule with the revision a save produced while its refresh is pending", async () => {
+    // The server's stored revision moves to 2 when the schedule save
+    // lands; a later save expecting anything else is refused, exactly
+    // like the optimistic-concurrency guard.
+    let storedRevision = 1
+    mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
+        mocks.updateCalls.push({ url, init })
+        const submitted = JSON.parse(String(init?.body))
+        if (submitted.expected_config_revision !== storedRevision) {
+            throw Object.assign(new Error("failed to update workflow: configuration changed"), { status: 409 })
+        }
+        storedRevision += 1
+        mocks.workflow = containerWorkflow({
+            name: submitted.name,
+            cron_expression: submitted.cron_expression,
+            updated_at: "2026-01-06T00:00:00Z",
+            config_revision: storedRevision,
+        })
+        return { ok: true, status: 200, json: async () => ({ config_revision: storedRevision }) }
+    })
+    const user = userEvent.setup()
+    const { onOpenChange, queryClient, rerender } = renderDialog()
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Nightly container")
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "0 9 * * *" } })
+    })
+
+    // Hold the post-save refresh in its cancellation phase, before the
+    // invalidation (and its GET) starts: the detail cache is what a
+    // reopened editor initializes from in this window.
+    const refreshHeld = Promise.withResolvers<void>()
+    const cancelQueries = queryClient.cancelQueries.bind(queryClient)
+    vi.spyOn(queryClient, "cancelQueries").mockImplementationOnce(async (...args) => {
+        await cancelQueries(...args)
+        await refreshHeld.promise
+    })
+    await user.click(saveButton())
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
+        cron_expression: "0 9 * * *",
+        expected_config_revision: 1,
+    })
+    onOpenChange.mockClear()
+
+    // Reopen the editor while the refresh is still pending. It may
+    // show the consistent pre-save snapshot, but it must not pair
+    // that snapshot's schedule with the revision the save produced.
+    // Separate acts so the closed state commits and the editor truly
+    // remounts, but no timer runs between them: the cached detail
+    // query (kept alive by the details page in the real app) must
+    // survive the close/reopen.
+    act(() => {
+        rerender(
+            <QueryClientProvider client={queryClient}>
+                <UpdateWorkflowDialog workflowId="w1" open={false} onOpenChange={onOpenChange} />
+            </QueryClientProvider>,
+        )
+    })
+    act(() => {
+        rerender(
+            <QueryClientProvider client={queryClient}>
+                <UpdateWorkflowDialog workflowId="w1" open onOpenChange={onOpenChange} />
+            </QueryClientProvider>,
+        )
+    })
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Nightly container")
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/15 * * * *")
+
+    // A name-only edit from this snapshot must carry the snapshot's
+    // own revision, so the server refuses it for review instead of
+    // silently restoring the old schedule over the saved one.
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed from stale snapshot" } })
+    })
+    await user.click(saveButton())
+
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(mocks.updateCalls).toHaveLength(2)
+    expect(JSON.parse(String(mocks.updateCalls[1].init?.body))).toMatchObject({
+        cron_expression: "*/15 * * * *",
+        expected_config_revision: 1,
+    })
+    expect(screen.getByText(/Latest: 0 9 \* \* \*/)).toBeTruthy()
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    await act(async () => {
+        refreshHeld.resolve()
+    })
+})

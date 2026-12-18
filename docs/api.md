@@ -288,10 +288,10 @@ dashboard details-card preview labelled next cron occurrence is the
 theoretical first occurrence after the current time, computed with the
 browser's timezone data (the card says so; that data can lag the
 server's tzdata), not a queued job; it
-is hidden on the details card for non-runnable workflows. That hiding is
-details-card only: the create/update form preview describes the typed
-expression and timezone prospectively — in the update dialog without
-claiming a non-runnable workflow currently runs. Form validation
+is hidden for non-runnable workflows on both the details card and in the
+edit dialog, which shows the configured schedule instead. Only the create
+form preview is prospective, describing the typed expression and timezone
+for a workflow that does not exist yet. Form validation
 hard-blocks only syntax errors, an invalid timezone, and
 timezone-independent impossible calendar dates; a calendar-possible
 schedule that the browser's timezone data shows never occurring in the

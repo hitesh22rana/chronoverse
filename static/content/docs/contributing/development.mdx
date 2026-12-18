@@ -11,7 +11,7 @@ make tools
 make dependencies
 ```
 
-`make tools` installs the repository's Go generators and linter into `.bin`; Buf itself must also be installed and available on `PATH`. `make dependencies` runs `make generate` and then `go mod tidy -v`. Generation removes and recreates `pkg/proto`, updates `buf.lock`, and compiles the protobuf contracts. Keep `proto/`, `pkg/proto/go/`, `buf.lock`, `go.mod`, and `go.sum` changes together when applicable.
+`make tools` installs the repository's Go generators, linter, and the pinned Buf version into `.bin`; `make generate` fails early if the Buf on `PATH` does not match that pin. `make dependencies` runs `make generate` and then `go mod tidy -v`. Generation removes and recreates `pkg/proto`, updates `buf.lock`, and compiles the protobuf contracts. Keep `proto/`, `pkg/proto/go/`, `buf.lock`, `go.mod`, and `go.sum` changes together when applicable.
 
 `make lint`, `make test/short` and `make test/integration` depend on this
 regeneration/tidy step too. They can change tracked generated files and dependency

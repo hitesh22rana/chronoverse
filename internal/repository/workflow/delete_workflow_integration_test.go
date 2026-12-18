@@ -102,7 +102,7 @@ func deleteWorkflowSeedMeiliLog(
 ) {
 	t.Helper()
 
-	task, err := ms.Index(meilisearchpkg.IndexJobLogs).AddDocumentsWithContext(ctx, []map[string]any{{
+	task, err := ms.Index(meilisearchpkg.IndexJobLogs).AddDocuments(ctx, []map[string]any{{
 		"id":           docID,
 		"event_id":     docID,
 		"user_id":      userID,
@@ -116,7 +116,7 @@ func deleteWorkflowSeedMeiliLog(
 	if err != nil {
 		t.Fatalf("seed meilisearch document %q: %v", docID, err)
 	}
-	info, err := ms.WaitForTaskWithContext(ctx, task.TaskUID, 100*time.Millisecond)
+	info, err := ms.WaitForTask(ctx, task.TaskUID, 100*time.Millisecond)
 	if err != nil || info.Status != meilisearch.TaskStatusSucceeded {
 		t.Fatalf("wait for meilisearch seed task %d: info=%+v error=%v", task.TaskUID, info, err)
 	}
@@ -132,7 +132,7 @@ func deleteWorkflowMeiliLogCount(
 ) int {
 	t.Helper()
 
-	result, err := ms.Index(meilisearchpkg.IndexJobLogs).SearchWithContext(ctx, "", &meilisearch.SearchRequest{
+	result, err := ms.Index(meilisearchpkg.IndexJobLogs).Search(ctx, "", &meilisearch.SearchRequest{
 		Filter: fmt.Sprintf("workflow_id = %q AND user_id = %q", workflowID, userID),
 		Limit:  100,
 	})

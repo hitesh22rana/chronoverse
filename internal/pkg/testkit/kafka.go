@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	kafkaImage = "confluentinc/cp-kafka:8.3.1"
+	kafkaImage = "confluentinc/cp-kafka:8.3.3"
 	// kafkaClusterID must be a base64-encoded UUID (exactly 16 decoded bytes,
 	// 22 unpadded base64 characters); the Confluent entrypoint refuses to
 	// format KRaft storage with anything else and exits with code 1.
@@ -47,7 +47,6 @@ func startKafkaWith(ctx context.Context, s *suite, startup kafkaStartup) (string
 		Image:        kafkaImage,
 		ExposedPorts: []string{"9092/tcp"},
 		Env: map[string]string{
-			"KAFKA_KRAFT_MODE":                               "true",
 			"KAFKA_NODE_ID":                                  "1",
 			"KAFKA_PROCESS_ROLES":                            "controller,broker",
 			"KAFKA_CONTROLLER_QUORUM_VOTERS":                 "1@localhost:9093",

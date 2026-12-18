@@ -396,7 +396,8 @@ svg { flex: none; }
 .architecture-arrow-wrap { position: relative; display: grid; place-items: center; min-width: 2.75rem; min-height: 1rem; }
 .flow-pulse { position: absolute; left: 0; top: 50%; width: .5rem; height: .5rem; margin-top: -.25rem; border-radius: 50%; background: var(--primary); box-shadow: 0 0 .8rem var(--primary); }
 
-.execution-timeline-wrap { position: relative; }
+.execution-timeline { position: relative; }
+.execution-timeline > li.lifecycle-track { display: block; padding: 0; border-bottom: 0; }
 .lifecycle-track { position: absolute; top: .6rem; bottom: .6rem; left: calc(1.5rem - 1px); width: 2px; background: var(--border); }
 .lifecycle-progress { display: block; width: 100%; height: 100%; background: var(--primary); transform-origin: top; }
 .execution-timeline > li { transition: transform .35s cubic-bezier(.32, .72, 0, 1); }

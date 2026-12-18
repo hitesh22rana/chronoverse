@@ -106,7 +106,7 @@ func TestIntegrationProcessesJobLogsEndToEnd(t *testing.T) {
 	// are searchable rather than on an exact hit count.
 	index := ms.Index("job_logs")
 	testkit.Eventually(t, 30*time.Second, 500*time.Millisecond, func() bool {
-		res, err := index.Search("log message 1", &meilisearch.SearchRequest{
+		res, err := index.Search(t.Context(), "log message 1", &meilisearch.SearchRequest{
 			Filter: fmt.Sprintf("job_id = %q", jobID),
 			Limit:  1,
 		})

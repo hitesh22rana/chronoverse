@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +39,10 @@ func TestHTTPHandlerRecordsRouteMetrics(t *testing.T) {
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /workflows/{workflow_id}", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /workflows/{workflow_id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Fatalf("failed to read request body: %v", err)
+		}
 		w.WriteHeader(http.StatusAccepted)
 		if _, err := io.WriteString(w, "accepted"); err != nil {
 			t.Fatalf("failed to write response: %v", err)
@@ -50,7 +55,7 @@ func TestHTTPHandlerRecordsRouteMetrics(t *testing.T) {
 		otelhttp.WithTracerProvider(tracerProvider),
 	)
 
-	request := httptest.NewRequest(http.MethodGet, "/workflows/workflow-123", http.NoBody)
+	request := httptest.NewRequest(http.MethodPost, "/workflows/workflow-123", strings.NewReader("request-body"))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
@@ -64,18 +69,26 @@ func TestHTTPHandlerRecordsRouteMetrics(t *testing.T) {
 	}
 
 	attrs := duration.DataPoints[0].Attributes
-	assertStringAttribute(t, attrs, "http.request.method", http.MethodGet)
+	assertStringAttribute(t, attrs, "http.request.method", http.MethodPost)
 	assertStringAttribute(t, attrs, "http.route", "/workflows/{workflow_id}")
 	assertInt64Attribute(t, attrs, "http.response.status_code", http.StatusAccepted)
 	if strings.Contains(attrs.Encoded(attribute.DefaultEncoder()), "workflow-123") {
 		t.Fatal("metric attributes contain a concrete workflow ID")
 	}
 
-	assertMetricExists(t, reader, "http.server.request.body.size")
-	assertMetricExists(t, reader, "http.server.response.body.size")
+	requestBodySize := collectInt64Histogram(t, reader, "http.server.request.body.size")
+	if len(requestBodySize.DataPoints) != 1 || requestBodySize.DataPoints[0].Count != 1 ||
+		requestBodySize.DataPoints[0].Sum != int64(len("request-body")) {
+		t.Fatalf("expected one server request body-size measurement of %d bytes, got %#v", len("request-body"), requestBodySize.DataPoints)
+	}
+	responseBodySize := collectInt64Histogram(t, reader, "http.server.response.body.size")
+	if len(responseBodySize.DataPoints) != 1 || responseBodySize.DataPoints[0].Count != 1 ||
+		responseBodySize.DataPoints[0].Sum != int64(len("accepted")) {
+		t.Fatalf("expected one server response body-size measurement of %d bytes, got %#v", len("accepted"), responseBodySize.DataPoints)
+	}
 
 	spans := spanRecorder.Ended()
-	if len(spans) != 1 || spans[0].Name() != "GET /workflows/{workflow_id}" {
+	if len(spans) != 1 || spans[0].Name() != "POST /workflows/{workflow_id}" {
 		t.Fatalf("unexpected spans: %#v", spans)
 	}
 }
@@ -177,6 +190,9 @@ func TestHTTPTransportPropagatesTraceAndRecordsMetrics(t *testing.T) {
 	traceparent := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		traceparent <- r.Header.Get("traceparent")
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("failed to read request body: %v", err)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
@@ -188,7 +204,7 @@ func TestHTTPTransportPropagatesTraceAndRecordsMetrics(t *testing.T) {
 		otelhttp.WithPropagators(propagation.TraceContext{}),
 	)}
 	ctx, span := tracerProvider.Tracer("test").Start(context.Background(), "parent")
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, http.NoBody)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("request-body"))
 	if err != nil {
 		t.Fatalf("failed to create request: %v", err)
 	}
@@ -205,6 +221,10 @@ func TestHTTPTransportPropagatesTraceAndRecordsMetrics(t *testing.T) {
 		t.Fatal("expected traceparent header")
 	}
 	assertMetricExists(t, reader, "http.client.request.duration")
+	bodySize := collectInt64Histogram(t, reader, "http.client.request.body.size")
+	if len(bodySize.DataPoints) != 1 || bodySize.DataPoints[0].Count != 1 || bodySize.DataPoints[0].Sum != int64(len("request-body")) {
+		t.Fatalf("expected one client request body-size measurement of %d bytes, got %#v", len("request-body"), bodySize.DataPoints)
+	}
 }
 
 func TestGRPCHandlersRecordUnaryAndStreamingMetrics(t *testing.T) {
@@ -295,6 +315,26 @@ func collectFloatHistogram(t *testing.T, reader *sdkmetric.ManualReader, name st
 
 	t.Fatalf("metric %s not found", name)
 	return metricdata.Histogram[float64]{}
+}
+
+func collectInt64Histogram(t *testing.T, reader *sdkmetric.ManualReader, name string) metricdata.Histogram[int64] {
+	t.Helper()
+
+	metrics := collectMetrics(t, reader)
+	for _, scope := range metrics.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			if metric.Name == name {
+				histogram, ok := metric.Data.(metricdata.Histogram[int64])
+				if !ok {
+					t.Fatalf("metric %s has type %T", name, metric.Data)
+				}
+				return histogram
+			}
+		}
+	}
+
+	t.Fatalf("metric %s not found", name)
+	return metricdata.Histogram[int64]{}
 }
 
 func assertMetricExists(t *testing.T, reader *sdkmetric.ManualReader, name string) {
@@ -390,4 +430,66 @@ func TestHTTPHandlerUsesAlreadyMatchedOuterRoute(t *testing.T) {
 	if len(spans) != 1 || spans[0].Name() != "GET /mounted/{id}" {
 		t.Fatalf("outer route span: %#v", spans)
 	}
+}
+
+func TestHTTPConstructorsConcurrentOptIns(t *testing.T) {
+	// Not parallel: constructors mutate the process-wide opt-in env var.
+	// Clear it first so prior tests cannot pre-populate the entries, and
+	// restore the original value afterwards.
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "")
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = otelpkg.HTTPHandler(http.NotFoundHandler(), "concurrent-server")
+		}()
+		go func() {
+			defer wg.Done()
+			_ = otelpkg.HTTPTransport(nil)
+		}()
+	}
+	wg.Wait()
+
+	// Assert before constructing anything new: a fresh construction would
+	// re-merge and repair a lost update, masking a missing mutex.
+	optIns := os.Getenv("OTEL_GO_X_HTTP_METRICS_OPTIN")
+	for _, name := range []string{
+		"http.server.request.body.size",
+		"http.server.response.body.size",
+		"http.client.request.body.size",
+	} {
+		if !strings.Contains(optIns, name) {
+			t.Fatalf("opt-in %q missing after concurrent construction: %q", name, optIns)
+		}
+	}
+
+	// Both server and client opt-ins must survive concurrent construction:
+	// a fresh handler/transport pair records all three body-size metrics.
+	reader := sdkmetric.NewManualReader()
+	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	handler := otelpkg.HTTPHandler(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := io.WriteString(w, "ok"); err != nil {
+				t.Errorf("failed to write response: %v", err)
+			}
+		}),
+		"concurrent-server",
+		otelhttp.WithMeterProvider(meterProvider),
+	)
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("body")))
+	assertMetricExists(t, reader, "http.server.request.body.size")
+	assertMetricExists(t, reader, "http.server.response.body.size")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: otelpkg.HTTPTransport(nil, otelhttp.WithMeterProvider(meterProvider))}
+	response, err := client.Post(server.URL, "text/plain", strings.NewReader("body"))
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = response.Body.Close()
+	assertMetricExists(t, reader, "http.client.request.body.size")
 }

@@ -1152,7 +1152,7 @@ func (r *Repository) searchJobLogHits(
 ) (*meilisearch.SearchResponse, error) {
 	index := r.ms.Index(meilisearchpkg.IndexJobLogs)
 	for {
-		result, err := index.SearchWithContext(ctx, query, request)
+		result, err := index.Search(ctx, query, request)
 		if err == nil {
 			return result, nil
 		}

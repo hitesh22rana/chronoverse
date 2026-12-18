@@ -20,7 +20,7 @@ import (
 func TestIntegrationStoreOperations(t *testing.T) {
 	requireStoreDocker(t)
 	ctx := t.Context()
-	container, err := tcredis.Run(ctx, "redis:8.10.2-alpine3.23")
+	container, err := tcredis.Run(ctx, "redis:8.12.2-alpine3.23")
 	if err != nil {
 		t.Fatalf("start Redis: %v", err)
 	}

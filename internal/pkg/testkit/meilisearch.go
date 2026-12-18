@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	meilisearchImage = "getmeili/meilisearch:v1.55.0"
+	meilisearchImage = "getmeili/meilisearch:v1.60.2"
 	meilisearchKey   = "chronoverse-test-master-key"
 )
 

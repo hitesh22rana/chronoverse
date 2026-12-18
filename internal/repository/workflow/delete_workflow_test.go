@@ -17,7 +17,7 @@ import (
 	meilisearchpkg "github.com/hitesh22rana/chronoverse/internal/pkg/meilisearch"
 )
 
-// deleteWorkflowMeiliEnqueueCall records one DeleteDocumentsByFilterWithContext
+// deleteWorkflowMeiliEnqueueCall records one DeleteDocumentsByFilter
 // call so a test can pin the index and the exact tenant-scoped filter the
 // helper sent to the SDK.
 type deleteWorkflowMeiliEnqueueCall struct {
@@ -42,7 +42,7 @@ func (f *deleteWorkflowMeiliFake) Index(uid string) meilisearch.IndexManager {
 	return &deleteWorkflowMeiliIndexFake{parent: f, uid: uid}
 }
 
-func (f *deleteWorkflowMeiliFake) WaitForTaskWithContext(ctx context.Context, taskUID int64, _ time.Duration) (*meilisearch.Task, error) {
+func (f *deleteWorkflowMeiliFake) WaitForTask(ctx context.Context, taskUID int64, _ time.Duration) (*meilisearch.Task, error) {
 	f.waitCalls = append(f.waitCalls, taskUID)
 	return f.wait(ctx, taskUID)
 }
@@ -55,7 +55,7 @@ type deleteWorkflowMeiliIndexFake struct {
 	uid    string
 }
 
-func (f *deleteWorkflowMeiliIndexFake) DeleteDocumentsByFilterWithContext(
+func (f *deleteWorkflowMeiliIndexFake) DeleteDocumentsByFilter(
 	ctx context.Context,
 	filter any,
 	_ *meilisearch.DocumentOptions,

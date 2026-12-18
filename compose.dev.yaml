@@ -120,6 +120,7 @@ services:
       MEILI_SSL_CERT_PATH: /certs/meilisearch/meilisearch.crt
       MEILI_SSL_KEY_PATH: /certs/meilisearch/meilisearch.key
       MEILI_UPGRADE_DB: true
+      MEILI_ENV: development
     volumes:
       - meilisearch:/meili_data
       - ./certs/ca/ca.crt:/certs/ca/ca.crt:ro
@@ -152,7 +153,6 @@ services:
       - "127.0.0.1:9093:9093"
     restart: on-failure
     environment:
-      KAFKA_KRAFT_MODE: "true"
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: controller,broker
       KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"

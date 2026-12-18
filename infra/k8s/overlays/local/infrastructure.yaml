@@ -522,8 +522,6 @@ spec:
         env:
         - name: CLUSTER_ID
           value: eCkcIadWQ-6iYFZWSxNJag
-        - name: KAFKA_KRAFT_MODE
-          value: "true"
         - name: KAFKA_NODE_ID
           value: "1"
         - name: KAFKA_PROCESS_ROLES
@@ -662,6 +660,8 @@ spec:
         - secretRef:
             name: meilisearch-secret
         env:
+        - name: MEILI_ENV
+          value: development
         - name: MEILI_UPGRADE_DB
           value: "true"
         - name: MEILI_SSL_AUTH_PATH

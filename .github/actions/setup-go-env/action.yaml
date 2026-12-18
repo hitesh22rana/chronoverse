@@ -42,12 +42,8 @@ runs:
       run: |
         mkdir -p ./.bin
         echo "Installing tools (make tools)..."
-        make tools
+        BUF_VERSION=${{ inputs.buf-version }} make tools
         echo "Tools installed."
-
-        echo "Installing buf to ./.bin..."
-        GOBIN=$(pwd)/.bin go install github.com/bufbuild/buf/cmd/buf@${{ inputs.buf-version }}
-        echo "Buf installed to ./.bin."
 
         echo "$(pwd)/.bin" >> $GITHUB_PATH
         echo "buf version: $(buf --version)"

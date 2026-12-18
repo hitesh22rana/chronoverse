@@ -94,7 +94,7 @@ services:
 
   clickhouse:
     <<: *database-limits
-    image: clickhouse/clickhouse-server:26.11.23.9
+    image: clickhouse/clickhouse-server:26.11.24.18
     container_name: clickhouse
     environment:
       CLICKHOUSE_USER: chronoverse-client
@@ -229,7 +229,6 @@ services:
       KAFKA_MIN_INSYNC_REPLICAS: 1
 
       KAFKA_CONFLUENT_BALANCER_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_CLUSTER_LINK_METADATA_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_CONFLUENT_CLUSTER_LINK_METADATA_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_CONFLUENT_DURABILITY_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_CONFLUENT_TIER_METADATA_REPLICATION_FACTOR: 1
@@ -357,7 +356,7 @@ services:
       - chronoverse
 
   lgtm:
-    image: grafana/otel-lgtm:0.43.0
+    image: grafana/otel-lgtm:0.44.0
     container_name: lgtm
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "false"

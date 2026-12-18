@@ -132,7 +132,7 @@ jobs:
       - name: Pull container images for integration tests
         run: |
           docker pull postgres:18.7-alpine3.24
-          docker pull clickhouse/clickhouse-server:26.11.23.9
+          docker pull clickhouse/clickhouse-server:26.11.24.18
           docker pull redis:8.12.2-alpine3.23
           docker pull getmeili/meilisearch:v1.60.2
           docker pull confluentinc/cp-kafka:8.3.3

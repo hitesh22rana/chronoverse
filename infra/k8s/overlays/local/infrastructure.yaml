@@ -376,7 +376,7 @@ spec:
           mountPath: /clickhouse-client
       containers:
       - name: clickhouse
-        image: clickhouse/clickhouse-server:26.11.23.9-alpine
+        image: clickhouse/clickhouse-server:26.11.24.18-alpine
         imagePullPolicy: IfNotPresent
         ports:
         - name: clickhouse
@@ -735,7 +735,7 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: lgtm
-        image: grafana/otel-lgtm:0.43.0
+        image: grafana/otel-lgtm:0.44.0
         imagePullPolicy: IfNotPresent
         ports:
         - name: grafana

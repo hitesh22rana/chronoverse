@@ -35,7 +35,7 @@ data:
       server dockersocket /var/run/docker.sock
 
     frontend dockerfrontend
-      bind :2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required
+      bind :2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required alpn http/1.1
 
       # Only trusted workers receive this generated token. Keeping it out of
       # the registered endpoint also prevents accidental disclosure in jobs.

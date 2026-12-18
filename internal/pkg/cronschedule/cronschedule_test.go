@@ -1,8 +1,10 @@
 package cronschedule_test
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -555,6 +557,13 @@ func TestNextAllGapHourNeverOccurs(t *testing.T) {
 // behind Next where it is easiest to get wrong: transitions only days
 // apart, dateline moves that skip or repeat a whole date with offsets
 // far from UTC, and a midnight schedule across a spring-forward day.
+// Every fixture zone is canonical in the deployment tzdata profile
+// (scripts/timezone), so the expectations hold under both the host
+// zoneinfo and the Alpine image data: the profile compiles canonical
+// zones with zic -b fat and no -r truncation, keeping the pre-1970
+// Manila and Metlakatla transitions, while merged-name history such
+// as Africa/Freetown in 1939 exists only in backzone, which the image
+// does not ship (and Freetown canonicalizes to Africa/Abidjan).
 func TestNextOffsetSegmentEdgeCases(t *testing.T) {
 	utc := time.UTC
 	tests := []struct {
@@ -565,25 +574,26 @@ func TestNextOffsetSegmentEdgeCases(t *testing.T) {
 		want       time.Time
 	}{
 		{
-			// Africa/Freetown moved -01:00 to -00:40 on 1939-09-01
-			// at 01:00Z, skipping 00:00-00:19 local, then back on
-			// 1939-09-05, the closest pair of transitions in the
-			// IANA database. The first occurring minute that day is
-			// 00:20, at the transition instant.
-			name:       "freetown gap minutes skipped",
-			expression: "* 0 1 9 *",
-			timezone:   "Africa/Freetown",
-			after:      time.Date(1939, 8, 31, 12, 0, 0, 0, utc),
-			want:       time.Date(1939, 9, 1, 1, 0, 0, 0, utc), // Sep 1 00:20-00:40
+			// America/Boa_Vista sprang forward -04:00 to -03:00 on
+			// 2000-10-08 at 04:00Z, skipping 00:00-00:59 local, then
+			// fell back a week later when the change was undone.
+			// The first occurring selected minute that day is
+			// 01:00, at the transition instant.
+			name:       "boa vista gap hour skipped",
+			expression: "* 0,1 8 10 *",
+			timezone:   "America/Boa_Vista",
+			after:      time.Date(2000, 10, 7, 12, 0, 0, 0, utc),
+			want:       time.Date(2000, 10, 8, 4, 0, 0, 0, utc), // Oct 8 01:00-03:00
 		},
 		{
-			// The return transition repeats 23:40-23:59 on
-			// 1939-09-04; 23:50 runs at its first instant.
-			name:       "freetown fold first instant",
-			expression: "50 23 4 9 *",
-			timezone:   "Africa/Freetown",
-			after:      time.Date(1939, 9, 1, 12, 0, 0, 0, utc),
-			want:       time.Date(1939, 9, 5, 0, 30, 0, 0, utc), // Sep 4 23:50-00:40
+			// The return transition on 2000-10-15 repeats
+			// 23:00-23:59 on 2000-10-14; 23:30 runs at its first
+			// instant, in daylight time.
+			name:       "boa vista fold first instant",
+			expression: "30 23 14 10 *",
+			timezone:   "America/Boa_Vista",
+			after:      time.Date(2000, 10, 10, 12, 0, 0, 0, utc),
+			want:       time.Date(2000, 10, 15, 2, 30, 0, 0, utc), // Oct 14 23:30-03:00
 		},
 		{
 			// Asia/Manila crossed the dateline at the end of 1844,
@@ -771,6 +781,12 @@ func TestCanonicalEquivalence(t *testing.T) {
 		{{"0 0 1 JAN *", "UTC"}, {"0 0 1 1 *", "UTC"}},
 		{{"0 0 * * *", "US/Eastern"}, {"0 0 * * *", "America/New_York"}},
 		{{"0 0 * * *", "Asia/Calcutta"}, {"0 0 * * *", "Asia/Kolkata"}},
+		// Merged names are links in the deployment tzdata profile, so
+		// an alias-only respelling is the same schedule: Accra and
+		// Abidjan share one canonical key, as do Oslo and Berlin.
+		{{"0 0 * * *", "Africa/Accra"}, {"0 0 * * *", "Africa/Abidjan"}},
+		{{"0 0 * * *", "Africa/Freetown"}, {"@midnight", "Africa/Abidjan"}},
+		{{"0 0 * * *", "Europe/Oslo"}, {"0 0 * * *", "Europe/Berlin"}},
 		{{"0 0 */2 * *", "UTC"}, {"0 0 1-31/2 * *", "UTC"}},
 		{{"2/15 * * * *", "UTC"}, {"2,17,32,47 * * * *", "UTC"}},
 		// All-covering day sets collapse to the unrestricted predicate.
@@ -870,21 +886,38 @@ func TestCanonicalEquivalence(t *testing.T) {
 
 func TestTimezoneCanonicalization(t *testing.T) {
 	tests := map[string]string{
-		"":                 "UTC",
-		"UTC":              "UTC",
-		"Etc/UTC":          "UTC",
-		"GMT":              "UTC",
-		"Etc/GMT":          "UTC",
-		"UCT":              "UTC",
-		"Universal":        "UTC",
-		"Zulu":             "UTC",
-		"Etc/UCT":          "UTC",
-		"Greenwich":        "UTC",
-		"GMT+0":            "UTC",
-		"US/Eastern":       "America/New_York",
-		"Asia/Calcutta":    "Asia/Kolkata",
-		"America/New_York": "America/New_York",
-		"  Asia/Kolkata  ": "Asia/Kolkata",
+		"":              "UTC",
+		"UTC":           "UTC",
+		"Etc/UTC":       "UTC",
+		"GMT":           "UTC",
+		"Etc/GMT":       "UTC",
+		"UCT":           "UTC",
+		"Universal":     "UTC",
+		"Zulu":          "UTC",
+		"Etc/UCT":       "UTC",
+		"Greenwich":     "UTC",
+		"GMT+0":         "UTC",
+		"US/Eastern":    "America/New_York",
+		"Asia/Calcutta": "Asia/Kolkata",
+		// Merged names canonicalize to the zone the deployment image
+		// links them to, including names a backzone-built host
+		// tzdata.zi would keep as separate canonical zones (Accra,
+		// Freetown, Reykjavik, Oslo) and the fixed-offset names
+		// (CET, EST). Aliases of merged names resolve through to
+		// the same canonical zone (Asmera, Timbuktu, Iceland).
+		"Africa/Accra":       "Africa/Abidjan",
+		"Africa/Freetown":    "Africa/Abidjan",
+		"Africa/Timbuktu":    "Africa/Abidjan",
+		"Atlantic/Reykjavik": "Africa/Abidjan",
+		"Iceland":            "Africa/Abidjan",
+		"Africa/Asmara":      "Africa/Nairobi",
+		"Africa/Asmera":      "Africa/Nairobi",
+		"Europe/Oslo":        "Europe/Berlin",
+		"CET":                "Europe/Brussels",
+		"EST":                "America/Panama",
+		"America/New_York":   "America/New_York",
+		"Africa/Abidjan":     "Africa/Abidjan",
+		"  Asia/Kolkata  ":   "Asia/Kolkata",
 	}
 	for input, want := range tests {
 		schedule, err := cronschedule.Parse("0 0 * * *", input)
@@ -1123,67 +1156,71 @@ func oracleMatches(fields []oracleField, local time.Time) bool {
 	return dayOfMonthMatches || dayOfWeekMatches
 }
 
-// TestDashboardTimezoneCatalogAlignment pins the dashboard's generated
-// timezone catalog to the server: every canonical name must be accepted
-// and stored as itself, and every alias must canonicalize to the name
-// the catalog claims. A tzdata bump that regenerates one side without
-// the other (or a catalog entry the server's tzdata cannot load) fails
-// here instead of making a stored zone uneditable in the dashboard.
-func TestDashboardTimezoneCatalogAlignment(t *testing.T) {
-	contents, err := os.ReadFile(
-		"../../../dashboard/src/features/workflows/timezone-catalog.ts",
+// TestTimezoneManifestAndDashboardCatalogAlignment pins the server,
+// the shared timezone manifest, and the dashboard catalog to one
+// another and to the deployment image tzdata floor, offline. The
+// manifest (scripts/timezone/timezone-manifest.json) is generated from
+// the Alpine tzdata build profile -- IANA release files including
+// backward, excluding backzone -- so merged names such as Africa/Accra
+// are aliases of Africa/Abidjan exactly as the image links them; a
+// table generated from a host tzdata.zi built with backzone would
+// split them into separate canonical zones and fail here. Every
+// manifest canonical name must be accepted and stored as itself, and
+// every alias must canonicalize to the claimed name, so the Go alias
+// table cannot drift from the manifest. The dashboard catalog must
+// equal the manifest exactly (version, canonical names, alias pairs),
+// so regenerating one side without the other fails here instead of
+// making a stored zone uneditable or splitting a schedule key.
+func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
+	manifestContents, err := os.ReadFile(
+		"../../../scripts/timezone/timezone-manifest.json",
 	)
 	if err != nil {
-		t.Fatalf("read dashboard timezone catalog: %v", err)
+		t.Fatalf("read timezone manifest: %v", err)
 	}
-	text := string(contents)
-	canonicalSection := text[strings.Index(text, "export const canonicalTimezones"):]
-	canonicalSection = canonicalSection[:strings.Index(canonicalSection, "\n]")]
-	aliasSection := text[strings.Index(text, "export const timezoneAliasEntries"):]
+	var manifest struct {
+		Version   string      `json:"version"`
+		Canonical []string    `json:"canonical"`
+		Aliases   [][2]string `json:"aliases"`
+	}
+	if err := json.Unmarshal(manifestContents, &manifest); err != nil {
+		t.Fatalf("parse timezone manifest: %v", err)
+	}
 
-	quoted := regexp.MustCompile(`"([^"]+)"`)
-	// Exact counts and version: a regeneration that drops zones or
-	// drifts from the deployment image tzdata floor must update these
-	// deliberately, not slip through.
-	version := regexp.MustCompile(`timezoneCatalogVersion = "([^"]+)"`).
-		FindStringSubmatch(text)
 	dockerfile, err := os.ReadFile("../../../Dockerfile")
 	if err != nil {
 		t.Fatalf("read Dockerfile: %v", err)
 	}
 	floor := regexp.MustCompile(`"tzdata>=([0-9]{4}[a-z])-r[0-9]+"`).
 		FindStringSubmatch(string(dockerfile))
-	if version == nil || floor == nil || version[1] != floor[1] {
-		t.Fatalf("catalog version %v does not match Dockerfile tzdata floor %v", version, floor)
+	if floor == nil || manifest.Version != floor[1] {
+		t.Fatalf(
+			"manifest version %q does not match Dockerfile tzdata floor %v",
+			manifest.Version, floor,
+		)
 	}
-	canonical := quoted.FindAllStringSubmatch(canonicalSection, -1)
-	if len(canonical) != 445 {
-		t.Fatalf("parsed %d canonical zones from catalog, want 445 (tzdata %s)", len(canonical), version[1])
+	// Exact counts: a regeneration that drops zones or changes the
+	// build profile must update these deliberately, not slip through.
+	if len(manifest.Canonical) != 343 {
+		t.Fatalf(
+			"manifest has %d canonical zones, want 343 (tzdata %s, Alpine profile)",
+			len(manifest.Canonical), manifest.Version,
+		)
 	}
-	for _, match := range canonical {
-		zone := match[1]
-		schedule, err := cronschedule.Parse("@daily", zone)
-		if err != nil {
-			t.Errorf("Parse canonical catalog zone %q: %v", zone, err)
-			continue
-		}
-		if got := schedule.Timezone(); got != zone {
-			t.Errorf("canonical catalog zone %q stored as %q", zone, got)
-		}
+	if len(manifest.Aliases) != 254 {
+		t.Fatalf(
+			"manifest has %d aliases, want 254 (tzdata %s, Alpine profile)",
+			len(manifest.Aliases), manifest.Version,
+		)
 	}
 
-	aliasPairs := regexp.MustCompile(`\["([^"]+)", "([^"]+)"\]`).
-		FindAllStringSubmatch(aliasSection, -1)
-	if len(aliasPairs) != 152 {
-		t.Fatalf("parsed %d aliases from catalog, want 152 (tzdata %s)", len(aliasPairs), version[1])
-	}
 	// No duplicates and no lowercase collisions: the dashboard folds
 	// names through a lowercase map, so case-variants must agree.
 	storedByLowerCase := make(map[string]string)
 	seenNames := make(map[string]bool)
 	record := func(name, stored string) {
 		if seenNames[name] {
-			t.Errorf("duplicate catalog name %q", name)
+			t.Errorf("duplicate manifest name %q", name)
 		}
 		seenNames[name] = true
 		if previous, ok := storedByLowerCase[strings.ToLower(name)]; ok && previous != stored {
@@ -1191,20 +1228,71 @@ func TestDashboardTimezoneCatalogAlignment(t *testing.T) {
 		}
 		storedByLowerCase[strings.ToLower(name)] = stored
 	}
-	for _, match := range canonical {
-		record(match[1], match[1])
-	}
-	for _, pair := range aliasPairs {
-		record(pair[1], pair[2])
-	}
-	for _, pair := range aliasPairs {
-		schedule, err := cronschedule.Parse("@daily", pair[1])
+	for _, zone := range manifest.Canonical {
+		record(zone, zone)
+		schedule, err := cronschedule.Parse("@daily", zone)
 		if err != nil {
-			t.Errorf("Parse catalog alias %q: %v", pair[1], err)
+			t.Errorf("Parse canonical manifest zone %q: %v", zone, err)
 			continue
 		}
-		if got := schedule.Timezone(); got != pair[2] {
-			t.Errorf("catalog alias %q stored as %q, catalog claims %q", pair[1], got, pair[2])
+		if got := schedule.Timezone(); got != zone {
+			t.Errorf("canonical manifest zone %q stored as %q", zone, got)
 		}
+	}
+	for _, pair := range manifest.Aliases {
+		record(pair[0], pair[1])
+		schedule, err := cronschedule.Parse("@daily", pair[0])
+		if err != nil {
+			t.Errorf("Parse manifest alias %q: %v", pair[0], err)
+			continue
+		}
+		if got := schedule.Timezone(); got != pair[1] {
+			t.Errorf("manifest alias %q stored as %q, manifest claims %q", pair[0], got, pair[1])
+		}
+	}
+
+	contents, err := os.ReadFile(
+		"../../../dashboard/src/features/workflows/timezone-catalog.ts",
+	)
+	if err != nil {
+		t.Fatalf("read dashboard timezone catalog: %v", err)
+	}
+	text := string(contents)
+	version := regexp.MustCompile(`timezoneCatalogVersion = "([^"]+)"`).
+		FindStringSubmatch(text)
+	if version == nil || version[1] != manifest.Version {
+		t.Fatalf(
+			"dashboard catalog version %v does not match manifest version %q; "+
+				"regenerate the catalog from scripts/timezone/timezone-manifest.json",
+			version, manifest.Version,
+		)
+	}
+	canonicalSection := text[strings.Index(text, "export const canonicalTimezones"):]
+	canonicalSection = canonicalSection[:strings.Index(canonicalSection, "\n]")]
+	aliasSection := text[strings.Index(text, "export const timezoneAliasEntries"):]
+
+	var catalogCanonical []string
+	for _, match := range regexp.MustCompile(`"([^"]+)"`).
+		FindAllStringSubmatch(canonicalSection, -1) {
+		catalogCanonical = append(catalogCanonical, match[1])
+	}
+	if !slices.Equal(catalogCanonical, manifest.Canonical) {
+		t.Errorf(
+			"dashboard catalog has %d canonical zones, manifest has %d; "+
+				"regenerate the catalog from scripts/timezone/timezone-manifest.json",
+			len(catalogCanonical), len(manifest.Canonical),
+		)
+	}
+	var catalogAliases [][2]string
+	for _, match := range regexp.MustCompile(`\["([^"]+)", "([^"]+)"\]`).
+		FindAllStringSubmatch(aliasSection, -1) {
+		catalogAliases = append(catalogAliases, [2]string{match[1], match[2]})
+	}
+	if !slices.Equal(catalogAliases, manifest.Aliases) {
+		t.Errorf(
+			"dashboard catalog has %d aliases, manifest has %d; "+
+				"regenerate the catalog from scripts/timezone/timezone-manifest.json",
+			len(catalogAliases), len(manifest.Aliases),
+		)
 	}
 }

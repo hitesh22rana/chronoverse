@@ -708,6 +708,7 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 		consecutiveFailures: 2,
 		pendingJobID:        pendingJobID,
 		pendingScheduledAt:  pendingScheduledAt,
+		jobs:                1,
 		events:              eventsBefore,
 	}
 	// Equivalent respelling only: same name, payload and threshold.
@@ -740,6 +741,63 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
 		t.Fatalf("ledger rows for the respelling key %q = %d, want the original 1", updateKey, count)
 	}
+
+	// Alias-only timezone respelling: move the schedule to the
+	// canonical Africa/Abidjan with a genuine update (which
+	// reschedules and resets the failure count), record two fresh
+	// failures, then respell the timezone as Africa/Accra -- a link
+	// to Abidjan in the deployment tzdata profile. Nothing durable
+	// may move, and retrying under the same key as Africa/Freetown,
+	// another link to Abidjan, must replay rather than conflict.
+	if err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"0 0-23 * * *", "Africa/Abidjan", fixture.MaxConsecutiveJobFailures,
+		"cv-update-abidjan-"+fixtureTag(),
+	); err != nil {
+		t.Fatalf("UpdateWorkflow (genuine move to Africa/Abidjan): %v", err)
+	}
+	moved := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	for range 2 {
+		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
+			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), moved.Generation,
+		)
+		if incrementErr != nil || reached {
+			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)
+		}
+	}
+	aliasPendingJobID, aliasPendingScheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+	aliasBefore := respellingUnchangedState{
+		generation:          moved.Generation,
+		consecutiveFailures: 2,
+		pendingJobID:        aliasPendingJobID,
+		pendingScheduledAt:  aliasPendingScheduledAt,
+		jobs:                countWorkflowJobs(ctx, t, pg, fixture.WorkflowID),
+		events:              countWorkflowEvents(ctx, t, pg, fixture.WorkflowID),
+	}
+	aliasKey := "cv-update-accra-" + fixtureTag()
+	if err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"0 0-23 * * *", "Africa/Accra", fixture.MaxConsecutiveJobFailures, aliasKey,
+	); err != nil {
+		t.Fatalf("UpdateWorkflow (alias-only respelling): %v", err)
+	}
+	aliasBefore.assertUnchanged(ctx, t, pg, repo, fixture, "alias-only respelling")
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.Timezone != "Africa/Accra" {
+		t.Fatalf("stored timezone = %q, want the respelled %q", state.Timezone, "Africa/Accra")
+	}
+	if err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"0 0-23 * * *", "Africa/Freetown", fixture.MaxConsecutiveJobFailures, aliasKey,
+	); err != nil {
+		t.Fatalf("UpdateWorkflow (same-key alias retry): %v", err)
+	}
+	aliasBefore.assertUnchanged(ctx, t, pg, repo, fixture, "same-key alias retry")
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.Timezone != "Africa/Accra" {
+		t.Fatalf("stored timezone after retry = %q, want the first respelling kept", state.Timezone)
+	}
+	if count := countCommandKeys(ctx, t, pg, aliasKey); count != 1 {
+		t.Fatalf("ledger rows for the alias key %q = %d, want the original 1", aliasKey, count)
+	}
 }
 
 // respellingUnchangedState is the durable state a pure schedule
@@ -751,6 +809,7 @@ type respellingUnchangedState struct {
 	consecutiveFailures int32
 	pendingJobID        string
 	pendingScheduledAt  time.Time
+	jobs                int
 	events              int
 }
 
@@ -784,8 +843,8 @@ func (s respellingUnchangedState) assertUnchanged(
 			stage, jobID, scheduledAt.UTC(), s.pendingJobID, s.pendingScheduledAt.UTC(),
 		)
 	}
-	if count := countWorkflowJobs(ctx, t, pg, fixture.WorkflowID); count != 1 {
-		t.Errorf("jobs after %s = %d, want the original pending job only", stage, count)
+	if count := countWorkflowJobs(ctx, t, pg, fixture.WorkflowID); count != s.jobs {
+		t.Errorf("jobs after %s = %d, want unchanged %d", stage, count, s.jobs)
 	}
 	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != s.events {
 		t.Errorf("outbox events after %s = %d, want unchanged %d", stage, count, s.events)

@@ -128,8 +128,9 @@ type Schedule struct {
 // Parse validates and normalizes a cron expression and timezone. The
 // expression is trimmed with internal whitespace collapsed to single spaces;
 // an empty timezone becomes UTC. The timezone must be a valid IANA name and
-// is canonicalized through the IANA alias links (for example Etc/UTC and
-// US/Eastern become UTC and America/New_York); host-dependent names such as
+// is canonicalized through the IANA alias links (for example Etc/UTC,
+// US/Eastern and Africa/Accra become UTC, America/New_York and
+// Africa/Abidjan); host-dependent names such as
 // "Local" are rejected. An expression with no occurrence within the search
 // horizon (for example February 30) is rejected.
 func Parse(expression, timezone string) (*Schedule, error) {
@@ -468,14 +469,6 @@ func joinValues(values []int) string {
 	return strings.Join(parts, ",")
 }
 
-// utcAliases are the IANA link targets that denote UTC itself; alias
-// resolution lands on one of them (GMT, UCT, Universal and Zulu resolve
-// through the alias table first), and they canonicalize to "UTC".
-var utcAliases = map[string]bool{
-	"Etc/UTC": true, //nolint:goconst // Zone name data; other occurrences are the generated alias table.
-	"Etc/GMT": true, //nolint:goconst // Zone name data; other occurrences are the generated alias table.
-}
-
 // hostTimezones depend on the host or carry no schedule meaning and are
 // rejected in any letter case.
 var hostTimezones = map[string]bool{
@@ -509,7 +502,12 @@ func validTimezoneSpelling(zone string) bool {
 
 // canonicalTimezone validates a timezone name and resolves IANA aliases to
 // the canonical zone name that gets stored, so equivalent inputs (empty,
-// UTC, Etc/UTC) store and compare identically.
+// UTC, Etc/UTC; Africa/Accra, Africa/Abidjan) store and compare
+// identically. The alias table is generated from the deployment image's
+// tzdata build profile (see scripts/timezone), under which merged names
+// are links to their canonical zone; a name the table does not know is
+// stored as itself if the image tzdata can load it, so a zone added by
+// a newer tzdata than the table still works.
 func canonicalTimezone(timezone string) (string, *time.Location, error) {
 	zone := strings.TrimSpace(timezone)
 	if zone == "" {
@@ -534,9 +532,6 @@ func canonicalTimezone(timezone string) (string, *time.Location, error) {
 		}
 		seen[canonical] = true
 		canonical = target
-	}
-	if utcAliases[canonical] || canonical == DefaultTimezone {
-		canonical = DefaultTimezone
 	}
 	// No second length check: canonical is the bounded input, UTC, or an
 	// alias target from the generated table (all well under the bound).
@@ -724,10 +719,11 @@ type offsetSegment struct {
 // (historically about -16h to +15h, including dateline moves), so
 // those instants lie between 24h before and 48h after dayStart. The
 // offset is probed every 12h across that window: a 12h probe
-// interval can contain at most one offset transition in the IANA
-// database, whose closest transitions are about four days apart
-// (Africa/Freetown in 1939), and an interval whose endpoint offsets
-// differ is binary-searched for the transition instant. A transition that only
+// interval can contain at most one offset transition in a canonical
+// zone of the deployment tzdata profile, whose closest transitions
+// are about a week apart (America/Cambridge_Bay in 2000), and an
+// interval whose endpoint offsets differ is binary-searched for the
+// transition instant. A transition that only
 // renames the zone, keeping the offset, does not affect wall times
 // and needs no segment.
 func dayOffsetSegments(dayStart time.Time, location *time.Location) []offsetSegment {

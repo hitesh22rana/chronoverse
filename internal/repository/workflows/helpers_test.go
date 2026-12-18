@@ -372,6 +372,11 @@ func TestWorkflowRequestHashCanonicalizesSchedule(t *testing.T) {
 		{{"@daily", "UTC"}, {"0 0 * * *", "Etc/UTC"}},
 		{{"0 0 * * MON", "UTC"}, {"0 0 * * 1", ""}},
 		{{"0 9 * * MON-FRI", "US/Eastern"}, {"00 09 * * 1-5", "America/New_York"}},
+		// Merged timezone names are aliases in the deployment tzdata
+		// profile, so Accra and Abidjan hash as the same schedule and
+		// a same-key retry respelling one as the other replays.
+		{{"0 9 * * *", "Africa/Accra"}, {"0 9 * * *", "Africa/Abidjan"}},
+		{{"0 9 * * *", "Africa/Freetown"}, {"0 9 * * *", "Africa/Abidjan"}},
 		// All-covering and OR-simplified spellings of the same calendar
 		// predicate replay under the same idempotency key.
 		{{"0 0 1-31 * *", "UTC"}, {"@daily", "UTC"}},
@@ -500,6 +505,9 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 		{"@daily", "UTC", "0 0 * * *", "Etc/UTC"},
 		{"0 0 * * MON", "UTC", "0 0 * * 1", "GMT"},
 		{"0 9 * * MON-FRI", "US/Eastern", "0 9 * * 1-5", "America/New_York"},
+		// Alias-only timezone respelling: Accra is a link to Abidjan
+		// in the deployment tzdata profile.
+		{"0 9 * * *", "Africa/Abidjan", "0 9 * * *", "Africa/Accra"},
 		{"0 0 1-31 * *", "UTC", "@daily", "UTC"},
 		{"0 0 * * *", "UTC", "0 0 * * SUN-SAT", "UTC"},
 		{"0 0 1-29 2 *", "UTC", "0 0 * 2 *", "UTC"},
@@ -522,6 +530,15 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 		got := decide(buildStatus, false, false, false, "@daily", "UTC", "0 0 1-31 * *", "Etc/UTC")
 		if got != noop {
 			t.Errorf("decide(pure respelling, %s) = %+v, want %+v (no rebuild, no generation bump, no reschedule)",
+				buildStatus, got, noop)
+		}
+		// An alias-only timezone respelling is likewise a no-op in
+		// every state, failure count included (noop pins the reset
+		// flag false).
+		got = decide(buildStatus, false, false, false,
+			"0 9 * * *", "Africa/Abidjan", "0 9 * * *", "Africa/Accra")
+		if got != noop {
+			t.Errorf("decide(alias-only respelling, %s) = %+v, want %+v (no rebuild, no generation bump, no reschedule)",
 				buildStatus, got, noop)
 		}
 	}

@@ -82,6 +82,7 @@ coverage/crap:
 .PHONY: coverage/tooling
 coverage/tooling:
 	@$(PYTHON) -m coverage run -m unittest discover -s scripts/coverage -t scripts/coverage
+	@$(PYTHON) -m coverage run --append -m unittest discover -s scripts/timezone -t scripts/timezone
 	@$(PYTHON) -m coverage lcov
 	@$(PYTHON) -m coverage json
 

@@ -1048,6 +1048,158 @@ func TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts(t *testing.T) {
 	}
 }
 
+// TestIntegrationUpdateWorkflowStaleNameOnlySaveDoesNotRestoreOlderCron
+// proves the stale-save guard against the schedule-restoring shape: one
+// editor genuinely changes the cron expression, moving the config
+// revision and generation and publishing a reschedule, and a second
+// editor that loaded the workflow before that change then saves only a
+// new name while still carrying the cron expression it loaded. Without
+// the revision guard that save is itself a genuine schedule change back
+// to the older cron, so it would restore the old schedule, bump the
+// generation again, publish a second reschedule, cancel the pending
+// work the newer schedule produced and apply the stale name. The guard
+// must instead refuse it with Aborted and leave the newer schedule, its
+// generation, its reschedule intent, its pending job and the stale
+// editor's idempotency key untouched, so the editor can reload and
+// reapply the rename on the current schedule under the same key.
+//
+//nolint:gocyclo // One flow proves the schedule change, the refused stale save, its lack of side effects and the reloaded retry.
+func TestIntegrationUpdateWorkflowStaleNameOnlySaveDoesNotRestoreOlderCron(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	fixture := seedWorkflowFixture(ctx, t, pg, repo, 3)
+	completeFixtureBuild(ctx, t, repo, fixture)
+	built, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after build: %v", err)
+	}
+	// Pending automatic work under the loaded schedule: the first
+	// editor's genuine schedule change invalidates it.
+	supersededJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+
+	// The first editor changes only the cron expression, from the hourly
+	// fixture schedule to every two hours.
+	firstKey := "cv-update-cron-editor-" + fixtureTag()
+	firstCronExpression := "0 */2 * * *"
+	firstRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		firstCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, firstKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (first editor changes cron): %v", err)
+	}
+	if firstRevision != built.ConfigRevision+1 {
+		t.Fatalf("config_revision after first editor = %d, want %d", firstRevision, built.ConfigRevision+1)
+	}
+	settled := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if settled.CronExpression != firstCronExpression || settled.Generation != built.Generation+1 {
+		t.Fatalf(
+			"settled cron/generation = %q/%d, want the first editor's %q at generation %d",
+			settled.CronExpression, settled.Generation, firstCronExpression, built.Generation+1,
+		)
+	}
+	rescheduleAction := workflowsmodel.ActionReschedule.ToString()
+	assertEventKeys(
+		t,
+		"reschedule intents after the first editor",
+		workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, rescheduleAction),
+		idempotency.WorkflowEventKey(fixture.WorkflowID, rescheduleAction, settled.Generation),
+	)
+	settledEvents := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
+	supersededJob, ok := readFixtureJobState(ctx, t, pg, supersededJobID)
+	if !ok {
+		t.Fatal("pending job under the loaded schedule disappeared after the first editor")
+	}
+	if supersededJob.Status != "CANCELED" {
+		t.Fatalf("pending job under the loaded schedule status = %q, want CANCELED by the reschedule", supersededJob.Status)
+	}
+	// Pending work the scheduler materializes from the newer schedule: a
+	// stale save that restored the older cron would cancel it as part of
+	// its own reschedule.
+	seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 1)
+	pendingJobID, pendingScheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+
+	// The stale editor loaded the workflow at the same revision as the
+	// first editor and changes only the name, so its save still carries
+	// the older cron expression.
+	staleKey := "cv-update-stale-rename-" + fixtureTag()
+	staleName := "cv-stale-rename-" + fixtureTag()
+	assertCode(
+		t,
+		"UpdateWorkflow (stale name-only save carrying the older cron)",
+		updateWorkflowError(repo.UpdateWorkflow(
+			ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
+			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			built.ConfigRevision, staleKey,
+		)),
+		codes.Aborted,
+	)
+	refused := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if refused.CronExpression != firstCronExpression {
+		t.Fatalf("stored cron after the refused stale save = %q, want the first editor's %q, not the restored %q",
+			refused.CronExpression, firstCronExpression, fixture.CronExpression)
+	}
+	if refused.Name != built.Name {
+		t.Fatalf("stored name after the refused stale save = %q, want unchanged %q, not the stale editor's %q",
+			refused.Name, built.Name, staleName)
+	}
+	assertMutationState(t, "refused stale name-only save", refused, settled)
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != settledEvents {
+		t.Fatalf("outbox events after the refused stale save = %d, want unchanged %d", count, settledEvents)
+	}
+	assertEventKeys(
+		t,
+		"reschedule intents after the refused stale save",
+		workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, rescheduleAction),
+		idempotency.WorkflowEventKey(fixture.WorkflowID, rescheduleAction, settled.Generation),
+	)
+	if jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID); jobID != pendingJobID || !scheduledAt.Equal(pendingScheduledAt) {
+		t.Fatalf("pending job after the refused stale save = (%q, %s), want unchanged (%q, %s)",
+			jobID, scheduledAt.UTC(), pendingJobID, pendingScheduledAt.UTC())
+	}
+	if job, ok := readFixtureJobState(ctx, t, pg, supersededJobID); !ok || job != supersededJob {
+		t.Fatalf("superseded job after the refused stale save = (%+v, %v), want unchanged %+v", job, ok, supersededJob)
+	}
+	if count := countCommandKeys(ctx, t, pg, staleKey); count != 0 {
+		t.Fatalf("ledger rows for the refused stale key %q = %d, want 0 so the editor can retry after reloading", staleKey, count)
+	}
+
+	// The stale editor reloads, reapplies only its rename on the current
+	// schedule and revision under its unconsumed key, and moves the
+	// revision once more without rescheduling.
+	retriedRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
+		firstCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		firstRevision, staleKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (stale editor after reload): %v", err)
+	}
+	if retriedRevision != firstRevision+1 {
+		t.Fatalf("config_revision after reloaded retry = %d, want %d", retriedRevision, firstRevision+1)
+	}
+	retried := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if retried.Name != staleName || retried.CronExpression != firstCronExpression || retried.Generation != settled.Generation {
+		t.Fatalf(
+			"retried name/cron/generation = %q/%q/%d, want the rename %q on the first editor's cron %q at generation %d",
+			retried.Name, retried.CronExpression, retried.Generation, staleName, firstCronExpression, settled.Generation,
+		)
+	}
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != settledEvents {
+		t.Fatalf("outbox events after the reloaded retry = %d, want unchanged %d", count, settledEvents)
+	}
+	if jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID); jobID != pendingJobID || !scheduledAt.Equal(pendingScheduledAt) {
+		t.Fatalf("pending job after the reloaded retry = (%q, %s), want unchanged (%q, %s)",
+			jobID, scheduledAt.UTC(), pendingJobID, pendingScheduledAt.UTC())
+	}
+	if count := countCommandKeys(ctx, t, pg, staleKey); count != 1 {
+		t.Fatalf("ledger rows for the retried stale key %q = %d, want the retry's 1", staleKey, count)
+	}
+}
+
 // TestIntegrationUpdateWorkflowReplayMustResolveToTheSameWorkflow proves a
 // completed ledger row that resolves to a different workflow is not replayed as
 // this workflow's update: the guard refuses it, and neither the workflow being

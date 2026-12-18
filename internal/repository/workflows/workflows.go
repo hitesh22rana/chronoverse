@@ -455,7 +455,7 @@ func (r *Repository) UpdateWorkflow(
 	// A stored payload that no longer decrypts is being repaired by this
 	// update; deciding under the same row lock makes the rebuild fence
 	// atomic against a late build-failure transition for the old payload.
-	_, decryptErr := r.decryptPayload(current.payload, workflowID)
+	currentPayload, decryptErr := r.decryptPayload(current.payload, workflowID)
 
 	decision := decideWorkflowUpdateAction(
 		current.buildHash,
@@ -465,6 +465,15 @@ func (r *Repository) UpdateWorkflow(
 		current.buildStatus,
 		current.terminatedAt.Valid,
 		decryptErr != nil,
+		workflowUpdateOtherFieldsChanged(
+			current.name,
+			currentPayload,
+			decryptErr != nil,
+			current.maxConsecutiveJobFailuresAllowed,
+			name,
+			payload,
+			maxConsecutiveJobFailuresAllowed,
+		),
 		newBuildHash,
 		newBuildHashValid,
 		cronExpression,
@@ -1629,14 +1638,16 @@ func workflowBuildTransitionAllowed(kind, currentStatus, buildStatus string) boo
 }
 
 type workflowUpdateState struct {
-	kind           string
-	buildHash      sql.NullString
-	generation     int64
-	cronExpression string
-	timezone       string
-	buildStatus    string
-	terminatedAt   sql.NullTime
-	payload        string
+	kind                             string
+	buildHash                        sql.NullString
+	generation                       int64
+	cronExpression                   string
+	timezone                         string
+	buildStatus                      string
+	terminatedAt                     sql.NullTime
+	payload                          string
+	name                             string
+	maxConsecutiveJobFailuresAllowed int32
 }
 
 // loadWorkflowUpdateState reads UUIDs already canonicalized by UpdateWorkflow.
@@ -1652,7 +1663,9 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 			timezone,
 			build_status,
 			terminated_at,
-			payload
+			payload,
+			name,
+			max_consecutive_job_failures_allowed
 		FROM
 			%s
 		WHERE
@@ -1671,6 +1684,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 		&state.buildStatus,
 		&state.terminatedAt,
 		&state.payload,
+		&state.name,
+		&state.maxConsecutiveJobFailuresAllowed,
 	); err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):

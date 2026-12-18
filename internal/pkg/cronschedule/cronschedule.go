@@ -602,6 +602,16 @@ func Canonical(expression, timezone string) (string, error) {
 // Troll), midnight transitions (Beirut, Cairo) and full-day skips
 // (Pacific/Apia in 2011) correct, where instant-stepping searches return
 // past, non-matching or second-fold occurrences or never terminate.
+//
+// The timezone's UTC-offset segments are resolved once per matching
+// date (see dayOffsetSegments) and every hour/minute combination that
+// date is then evaluated arithmetically against them. Probing the zone
+// per combination instead made a schedule whose matching hour falls in
+// a daylight-saving gap every year (for example "* 2 1-7 10 */7" in
+// Australia/Sydney, whose first Sunday of October springs forward
+// 02:00 to 03:00) walk the full horizon at sixty probed wall times per
+// matching date, each probe re-evaluating the zone rules for a
+// far-future year.
 func (s *Schedule) Next(after time.Time) time.Time {
 	reference := after.In(s.location)
 	year, month, day := reference.Date()
@@ -626,14 +636,8 @@ func (s *Schedule) Next(after time.Time) time.Time {
 			continue
 		}
 		if s.matchesDay(day, weekday) {
-			for _, hour := range s.fields[hourField].values {
-				for _, minute := range s.fields[minuteField].values {
-					wall := time.Date(year, month, day, hour, minute, 0, 0, time.UTC)
-					instant, ok := firstInstant(wall, s.location)
-					if ok && instant.After(after) {
-						return instant.UTC()
-					}
-				}
+			if instant, ok := s.nextOnDay(year, month, day, after); ok {
+				return instant
 			}
 		}
 		offset++
@@ -685,35 +689,104 @@ func containsValue(values []int, value int) bool {
 	return index < len(values) && values[index] == value
 }
 
-// firstInstant converts a wall-clock time (carried in a UTC container)
-// to the first instant at which the location's local fields equal it.
-// It probes the UTC offsets in effect either side of the wall time and
-// keeps every candidate instant whose local fields round-trip to the
-// wall time: a wall time in a spring-forward gap (or on a skipped day)
-// yields no candidate, an ambiguous fall-back wall time yields two and
-// the earlier wins. Probing two days either side covers shifts up to a
-// full day, such as Pacific/Apia skipping 2011-12-30.
-func firstInstant(wall time.Time, location *time.Location) (time.Time, bool) {
-	var earliest time.Time
-	found := false
-	for delta := -48 * time.Hour; delta <= 48*time.Hour; delta += 12 * time.Hour {
-		_, offset := wall.Add(delta).In(location).Zone()
-		candidate := wall.Add(-time.Duration(offset) * time.Second)
-		if !sameWallClock(candidate.In(location), wall) {
-			continue
-		}
-		if !found || candidate.Before(earliest) {
-			earliest = candidate
-			found = true
+// nextOnDay returns the first occurrence on one matching wall-clock
+// date strictly after after, in UTC. The date's offset segments are
+// resolved once, so the hour/minute combinations cost only arithmetic
+// however many of them fall in a gap or at or before after.
+func (s *Schedule) nextOnDay(year int, month time.Month, day int, after time.Time) (time.Time, bool) {
+	dayStart := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	segments := dayOffsetSegments(dayStart, s.location)
+	for _, hour := range s.fields[hourField].values {
+		for _, minute := range s.fields[minuteField].values {
+			wall := dayStart.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
+			if instant, ok := firstInstant(wall, segments); ok && instant.After(after) {
+				return instant.UTC(), true
+			}
 		}
 	}
-	return earliest, found
+	return time.Time{}, false
 }
 
-func sameWallClock(a, b time.Time) bool {
-	return a.Year() == b.Year() && a.Month() == b.Month() && a.Day() == b.Day() &&
-		a.Hour() == b.Hour() && a.Minute() == b.Minute() &&
-		a.Second() == b.Second() && a.Nanosecond() == b.Nanosecond()
+// offsetSegment is a span of instants over which a location's UTC
+// offset is constant: offset applies from start until the next
+// segment's start. The first segment's start is the probe window's
+// start and it is treated as extending before it; the last segment
+// extends indefinitely.
+type offsetSegment struct {
+	start  time.Time
+	offset int
+}
+
+// dayOffsetSegments resolves the UTC-offset segments covering every
+// instant a wall time on the date starting at dayStart (a UTC
+// container for the wall date) can map to. A wall time w at offset o
+// is the instant w-o, and IANA offsets lie within a day of UTC
+// (historically about -16h to +15h, including dateline moves), so
+// those instants lie between 24h before and 48h after dayStart. The
+// offset is probed every 12h across that window: a 12h probe
+// interval can contain at most one offset transition in the IANA
+// database, whose closest transitions are about four days apart
+// (Africa/Freetown in 1939), and an interval whose endpoint offsets
+// differ is binary-searched for the transition instant. A transition that only
+// renames the zone, keeping the offset, does not affect wall times
+// and needs no segment.
+func dayOffsetSegments(dayStart time.Time, location *time.Location) []offsetSegment {
+	probe := dayStart.Add(-24 * time.Hour)
+	_, offset := probe.In(location).Zone()
+	segments := make([]offsetSegment, 1, 2)
+	segments[0] = offsetSegment{start: probe, offset: offset}
+	for delta := -12 * time.Hour; delta <= 48*time.Hour; delta += 12 * time.Hour {
+		next := dayStart.Add(delta)
+		_, nextOffset := next.In(location).Zone()
+		if nextOffset != offset {
+			transition := offsetTransition(probe, next, offset, location)
+			segments = append(segments, offsetSegment{start: transition, offset: nextOffset})
+		}
+		probe, offset = next, nextOffset
+	}
+	return segments
+}
+
+// offsetTransition returns the first instant in (lo, hi] whose UTC
+// offset differs from loOffset, the offset at lo. Transition instants
+// in the IANA database are whole seconds, so the search runs on whole
+// seconds and lands exactly on the transition: a wall time at the
+// first skipped minute maps to the transition instant itself under
+// the old offset, and must not be classified as occurring.
+func offsetTransition(lo, hi time.Time, loOffset int, location *time.Location) time.Time {
+	loSecond, hiSecond := lo.Unix(), hi.Unix()
+	for hiSecond-loSecond > 1 {
+		midSecond := loSecond + (hiSecond-loSecond)/2
+		if _, offset := time.Unix(midSecond, 0).In(location).Zone(); offset == loOffset {
+			loSecond = midSecond
+		} else {
+			hiSecond = midSecond
+		}
+	}
+	return time.Unix(hiSecond, 0).UTC()
+}
+
+// firstInstant converts a wall-clock time (carried in a UTC container)
+// to the first instant at which the location's local fields equal it,
+// given the offset segments covering the wall date. Under each
+// segment's offset the wall time maps to one candidate instant, which
+// occurs exactly when it lies inside that segment: a wall time in a
+// spring-forward gap (or on a skipped day) yields no candidate, and
+// an ambiguous fall-back wall time yields one per segment. Candidates
+// lie in their segments, whose intervals are ordered, so the first
+// occurring candidate is the earliest instant.
+func firstInstant(wall time.Time, segments []offsetSegment) (time.Time, bool) {
+	for i, segment := range segments {
+		candidate := wall.Add(-time.Duration(segment.offset) * time.Second)
+		if i > 0 && candidate.Before(segment.start) {
+			continue
+		}
+		if i+1 < len(segments) && !candidate.Before(segments[i+1].start) {
+			continue
+		}
+		return candidate, true
+	}
+	return time.Time{}, false
 }
 
 // NextAfter parses the schedule and returns the first occurrence strictly

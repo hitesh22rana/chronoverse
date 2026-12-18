@@ -512,6 +512,126 @@ func TestNextTransitionEdgeZones(t *testing.T) {
 	}
 }
 
+// TestNextAllGapHourNeverOccurs pins a schedule whose matching hour
+// falls in a daylight-saving gap every year: Australia/Sydney springs
+// forward 02:00 to 03:00 on the first Sunday of October, which is
+// exactly the date "* 2 1-7 10 */7" selects (the stepped day-of-week
+// star ANDs with day-of-month 1-7, giving Sundays only). No minute of
+// hour 2 ever occurs, so Parse and NextAfter walk the full horizon
+// and reject. The neighboring wall times pin the transition
+// boundaries: 03:00 on that Sunday is the transition instant itself,
+// and 02:30 on the first Sunday of April, when Sydney falls back
+// 03:00 to 02:00, occurs at its first (daylight) instant.
+func TestNextAllGapHourNeverOccurs(t *testing.T) {
+	if _, err := cronschedule.Parse("* 2 1-7 10 */7", "Australia/Sydney"); err == nil {
+		t.Errorf("Parse all-gap hour succeeded, want no-occurrence error")
+	}
+	if _, err := cronschedule.NextAfter("* 2 1-7 10 */7", "Australia/Sydney", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err == nil {
+		t.Errorf("NextAfter all-gap hour succeeded, want no-occurrence error")
+	}
+	// 2026-10-04 is the first Sunday of October 2026; 03:00 AEDT is
+	// the spring-forward transition instant.
+	got := mustNext(t, "0 3 1-7 10 */7", "Australia/Sydney", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, 10, 3, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("next after gap = %s, want %s (Oct 4 03:00+11:00)", got, want)
+	}
+	// 2026-04-05 is the first Sunday of April 2026; 02:30 is
+	// ambiguous and runs at its first instant, in AEDT.
+	got = mustNext(t, "30 2 1-7 4 */7", "Australia/Sydney", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, 4, 4, 15, 30, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("next in fold = %s, want %s (Apr 5 02:30+11:00)", got, want)
+	}
+}
+
+// TestNextOffsetSegmentEdgeCases covers the offset-segment resolution
+// behind Next where it is easiest to get wrong: transitions only days
+// apart, dateline moves that skip or repeat a whole date with offsets
+// far from UTC, and a midnight schedule across a spring-forward day.
+func TestNextOffsetSegmentEdgeCases(t *testing.T) {
+	utc := time.UTC
+	tests := []struct {
+		name       string
+		expression string
+		timezone   string
+		after      time.Time
+		want       time.Time
+	}{
+		{
+			// Africa/Freetown moved -01:00 to -00:40 on 1939-09-01
+			// at 01:00Z, skipping 00:00-00:19 local, then back on
+			// 1939-09-05, the closest pair of transitions in the
+			// IANA database. The first occurring minute that day is
+			// 00:20, at the transition instant.
+			name:       "freetown gap minutes skipped",
+			expression: "* 0 1 9 *",
+			timezone:   "Africa/Freetown",
+			after:      time.Date(1939, 8, 31, 12, 0, 0, 0, utc),
+			want:       time.Date(1939, 9, 1, 1, 0, 0, 0, utc), // Sep 1 00:20-00:40
+		},
+		{
+			// The return transition repeats 23:40-23:59 on
+			// 1939-09-04; 23:50 runs at its first instant.
+			name:       "freetown fold first instant",
+			expression: "50 23 4 9 *",
+			timezone:   "Africa/Freetown",
+			after:      time.Date(1939, 9, 1, 12, 0, 0, 0, utc),
+			want:       time.Date(1939, 9, 5, 0, 30, 0, 0, utc), // Sep 4 23:50-00:40
+		},
+		{
+			// Asia/Manila crossed the dateline at the end of 1844,
+			// jumping from -15:56:08 to +08:03:52 and skipping
+			// 1844-12-31 entirely, so December 31 waits a year.
+			name:       "manila skipped date waits a year",
+			expression: "0 0 31 12 *",
+			timezone:   "Asia/Manila",
+			after:      time.Date(1844, 12, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(1845, 12, 30, 15, 56, 8, 0, utc), // Dec 31 1845 00:00+08:03:52
+		},
+		{
+			// America/Metlakatla crossed the other way in 1867,
+			// from +15:13:42 to -08:46:18, repeating 1867-10-19;
+			// midnight runs at its first instant.
+			name:       "metlakatla repeated date first instant",
+			expression: "0 0 19 10 *",
+			timezone:   "America/Metlakatla",
+			after:      time.Date(1867, 10, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(1867, 10, 18, 8, 46, 18, 0, utc), // Oct 19 00:00+15:13:42
+		},
+		{
+			// America/Winnipeg springs forward 02:00 to 03:00 on
+			// 2026-03-08; midnight that day is still standard time
+			// and the next midnight is daylight time.
+			name:       "winnipeg midnight on spring forward day",
+			expression: "0 0 * * *",
+			timezone:   "America/Winnipeg",
+			after:      time.Date(2026, 3, 7, 12, 0, 0, 0, utc),
+			want:       time.Date(2026, 3, 8, 6, 0, 0, 0, utc), // Mar 8 00:00-06:00
+		},
+		{
+			name:       "winnipeg midnight after spring forward",
+			expression: "0 0 * * *",
+			timezone:   "America/Winnipeg",
+			after:      time.Date(2026, 3, 8, 6, 0, 0, 0, utc),
+			want:       time.Date(2026, 3, 9, 5, 0, 0, 0, utc), // Mar 9 00:00-05:00
+		},
+		{
+			name:       "winnipeg gap hour skipped",
+			expression: "30 2 * * *",
+			timezone:   "America/Winnipeg",
+			after:      time.Date(2026, 3, 7, 12, 0, 0, 0, utc),
+			want:       time.Date(2026, 3, 9, 7, 30, 0, 0, utc), // Mar 9 02:30-05:00
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustNext(t, tc.expression, tc.timezone, tc.after)
+			if !got.Equal(tc.want) {
+				t.Fatalf("next = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseRejectsImpossibleDates(t *testing.T) {
 	for _, expression := range []string{
 		"0 0 30 2 *",

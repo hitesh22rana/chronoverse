@@ -67,6 +67,7 @@ func decideWorkflowUpdateAction(
 	currentBuildStatus string,
 	reactivatingTerminatedWorkflow bool,
 	currentPayloadUndecryptable bool,
+	otherFieldsChanged bool,
 	newBuildHash string,
 	newBuildHashValid bool,
 	newCronExpression string,
@@ -81,7 +82,14 @@ func decideWorkflowUpdateAction(
 	// failure must not land on the repaired workflow unscheduled. Forcing
 	// a rebuild bumps the generation, which fences the stale build's
 	// status transition, and emits the build event for the repaired payload.
-	buildRequired := buildHashChanged || workflowNeedsBuild || reactivatingTerminatedWorkflow || currentPayloadUndecryptable
+	// A workflow that still needs a build only queues one when the update
+	// actually changes something: a pure schedule respelling (equivalent
+	// expression and timezone, nothing else changed) must not replace a
+	// queued build intent, retry a failed or canceled build, or bump the
+	// generation in any state. Reactivation and payload repair above are
+	// genuine changes, so they queue a build even for a respelling.
+	buildRequired := buildHashChanged || reactivatingTerminatedWorkflow || currentPayloadUndecryptable ||
+		(workflowNeedsBuild && (scheduleChanged || otherFieldsChanged))
 	rescheduleRequired := !buildRequired &&
 		scheduleChanged &&
 		currentBuildStatus == workflowsmodel.WorkflowBuildStatusCompleted.ToString()
@@ -101,13 +109,36 @@ func decideWorkflowUpdateAction(
 	return decision
 }
 
+// workflowUpdateOtherFieldsChanged reports whether an update changes
+// anything besides the schedule: the name, the payload or the failure
+// threshold. The payload is compared in its canonical stored form, so
+// respelling the JSON whitespace, key order or escapes is not a change
+// (numeric tokens are preserved, as in storage and the request hash).
+// An undecryptable current payload counts as changed, because the
+// update replaces ciphertext whose plaintext cannot be compared. The requested payload must already be
+// validated JSON, as UpdateWorkflow guarantees before deciding.
+func workflowUpdateOtherFieldsChanged(
+	currentName string,
+	currentPayload string,
+	currentPayloadUndecryptable bool,
+	currentMaxConsecutiveJobFailuresAllowed int32,
+	name string,
+	payload string,
+	maxConsecutiveJobFailuresAllowed int32,
+) bool {
+	return currentPayloadUndecryptable ||
+		currentName != name ||
+		currentMaxConsecutiveJobFailuresAllowed != maxConsecutiveJobFailuresAllowed ||
+		currentPayload != mustCanonicalPayload(payload)
+}
+
 // schedulesEquivalent reports whether two stored/requested schedules have
 // the same wall-clock predicate (see cronschedule.Canonical), so
 // rewriting "@daily" as "0 0 * * *", "0 0 1-31 * *" as "0 0 * * *" (or
-// Etc/UTC as UTC) neither bumps the generation nor reschedules, and the
-// pending automatic job is preserved. An invalid schedule is never
-// equivalent, not even to itself verbatim, so it always takes the update
-// path.
+// Etc/UTC as UTC) neither rebuilds, bumps the generation nor
+// reschedules, and the pending automatic job is preserved. An invalid
+// schedule is never equivalent, not even to itself verbatim, so it
+// always takes the update path.
 func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone string) bool {
 	current, currentErr := cronschedule.Canonical(currentCronExpression, currentTimezone)
 	next, nextErr := cronschedule.Canonical(newCronExpression, newTimezone)

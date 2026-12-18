@@ -142,6 +142,30 @@ func countCommandKeys(ctx context.Context, t *testing.T, pg *postgres.Postgres, 
 	return count
 }
 
+// readPendingFixtureJob returns the identity and scheduled instant of a
+// workflow's one pending job. A respelling or replay that rescheduled
+// would replace or move that job, so comparing both values proves the
+// pending automatic work survived untouched.
+func readPendingFixtureJob(ctx context.Context, t *testing.T, pg *postgres.Postgres, workflowID string) (string, time.Time) {
+	t.Helper()
+
+	var jobID string
+	var scheduledAt time.Time
+	if err := pg.QueryRow(ctx, fmt.Sprintf(`
+		SELECT
+			id::text,
+			scheduled_at
+		FROM
+			%s
+		WHERE
+			workflow_id = $1
+			AND status::text = 'PENDING'
+	`, postgres.TableJobs), workflowID).Scan(&jobID, &scheduledAt); err != nil {
+		t.Fatalf("read pending fixture job for workflow %q: %v", workflowID, err)
+	}
+	return jobID, scheduledAt
+}
+
 // repointCommandResource makes one completed ledger row resolve to another
 // workflow. It is fixture SQL for a row whose recorded resource does not belong
 // to the operation it is filed under, which is exactly what the replay guard
@@ -631,6 +655,117 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	}
 	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
 		t.Fatalf("ledger rows for the reused key %q = %d, want the original 1", updateKey, count)
+	}
+}
+
+// TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay proves a
+// completed workflow edited to a predicate-equivalent schedule spelling
+// keeps its generation, pending automatic job and outbox untouched, and
+// that retrying under the same idempotency key with yet another
+// equivalent spelling replays instead of conflicting or rescheduling:
+// the request hash canonicalizes the schedule, so both spellings are
+// the same command.
+func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	fixture := seedWorkflowFixture(ctx, t, pg, repo, 3)
+	completeFixtureBuild(ctx, t, repo, fixture)
+	built, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after build: %v", err)
+	}
+	if built.WorkflowBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		t.Fatalf("build_status = %q, want %q before the respelling", built.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
+	}
+	// The fixture schedule is "0 * * * *" in UTC; the pending automatic
+	// job is the work a reschedule would cancel and replace.
+	seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+	pendingJobID, pendingScheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+	eventsBefore := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
+	updateKey := "cv-update-respelling-" + fixtureTag()
+
+	before := respellingUnchangedState{
+		generation:         built.Generation,
+		pendingJobID:       pendingJobID,
+		pendingScheduledAt: pendingScheduledAt,
+		events:             eventsBefore,
+	}
+	// Equivalent respelling only: same name, payload and threshold.
+	if err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"0 0-23 * * *", "Etc/UTC", fixture.MaxConsecutiveJobFailures, updateKey,
+	); err != nil {
+		t.Fatalf("UpdateWorkflow (equivalent respelling): %v", err)
+	}
+	before.assertUnchanged(ctx, t, pg, repo, fixture, "equivalent respelling")
+	// The new spelling is stored, so the edit applied rather than being
+	// mistaken for a replay of the creation command.
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "0 0-23 * * *" || state.Timezone != "Etc/UTC" {
+		t.Fatalf("stored schedule = %q/%q, want the respelled %q/%q", state.CronExpression, state.Timezone, "0 0-23 * * *", "Etc/UTC")
+	}
+
+	// Retry under the same key with another equivalent spelling: the
+	// canonical request hash matches, so this replays the recorded
+	// command and leaves even the stored spelling alone.
+	if err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"@hourly", "UTC", fixture.MaxConsecutiveJobFailures, updateKey,
+	); err != nil {
+		t.Fatalf("UpdateWorkflow (same-key equivalent retry): %v", err)
+	}
+	before.assertUnchanged(ctx, t, pg, repo, fixture, "same-key equivalent retry")
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "0 0-23 * * *" || state.Timezone != "Etc/UTC" {
+		t.Fatalf("stored schedule after retry = %q/%q, want the first respelling kept", state.CronExpression, state.Timezone)
+	}
+	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
+		t.Fatalf("ledger rows for the respelling key %q = %d, want the original 1", updateKey, count)
+	}
+}
+
+// respellingUnchangedState is the durable state a pure schedule
+// respelling (or its same-key replay) must leave alone: generation,
+// build status, the pending automatic job and the outbox.
+type respellingUnchangedState struct {
+	generation         int64
+	pendingJobID       string
+	pendingScheduledAt time.Time
+	events             int
+}
+
+func (s respellingUnchangedState) assertUnchanged(
+	ctx context.Context,
+	t *testing.T,
+	pg *postgres.Postgres,
+	repo *Repository,
+	fixture *workflowFixture,
+	stage string,
+) {
+	t.Helper()
+
+	after, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after %s: %v", stage, err)
+	}
+	if after.Generation != s.generation {
+		t.Errorf("generation after %s = %d, want unchanged %d", stage, after.Generation, s.generation)
+	}
+	if after.WorkflowBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		t.Errorf("build_status after %s = %q, want %q", stage, after.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
+	}
+	jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+	if jobID != s.pendingJobID || !scheduledAt.Equal(s.pendingScheduledAt) {
+		t.Errorf(
+			"pending job after %s = (%q, %s), want unchanged (%q, %s)",
+			stage, jobID, scheduledAt.UTC(), s.pendingJobID, s.pendingScheduledAt.UTC(),
+		)
+	}
+	if count := countWorkflowJobs(ctx, t, pg, fixture.WorkflowID); count != 1 {
+		t.Errorf("jobs after %s = %d, want the original pending job only", stage, count)
+	}
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != s.events {
+		t.Errorf("outbox events after %s = %d, want unchanged %d", stage, count, s.events)
 	}
 }
 

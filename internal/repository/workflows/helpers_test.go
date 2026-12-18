@@ -65,6 +65,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 		currentBuildStatus             string
 		reactivatingTerminatedWorkflow bool
 		currentPayloadUndecryptable    bool
+		otherFieldsChanged             bool
 		newBuildHash                   string
 		newBuildHashValid              bool
 		newCronExpression              string
@@ -235,6 +236,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				tt.currentBuildStatus,
 				tt.reactivatingTerminatedWorkflow,
 				tt.currentPayloadUndecryptable,
+				tt.otherFieldsChanged,
 				tt.newBuildHash,
 				tt.newBuildHashValid,
 				tt.newCronExpression,
@@ -440,20 +442,40 @@ func TestSchedulesEquivalentInvalidSchedule(t *testing.T) {
 func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	t.Parallel()
 
-	decide := func(currentCron, currentTimezone, newCron, newTimezone string) updateWorkflowActionDecision {
+	queued := workflowsmodel.WorkflowBuildStatusQueued.ToString()
+	started := workflowsmodel.WorkflowBuildStatusStarted.ToString()
+	completed := workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+	failed := workflowsmodel.WorkflowBuildStatusFailed.ToString()
+	canceled := workflowsmodel.WorkflowBuildStatusCanceled.ToString()
+	allStatuses := []string{queued, started, completed, failed, canceled}
+
+	decide := func(
+		buildStatus string,
+		reactivatingTerminatedWorkflow bool,
+		currentPayloadUndecryptable bool,
+		otherFieldsChanged bool,
+		currentCron, currentTimezone, newCron, newTimezone string,
+	) updateWorkflowActionDecision {
 		return decideWorkflowUpdateAction(
 			sql.NullString{String: "build-hash", Valid: true},
 			3,
 			currentCron,
 			currentTimezone,
-			workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-			false,
-			false,
+			buildStatus,
+			reactivatingTerminatedWorkflow,
+			currentPayloadUndecryptable,
+			otherFieldsChanged,
 			"build-hash",
 			true,
 			newCron,
 			newTimezone,
 		)
+	}
+	noop := updateWorkflowActionDecision{nextGeneration: 3}
+	build := updateWorkflowActionDecision{
+		buildRequired:  true,
+		nextGeneration: 4,
+		buildStatus:    queued,
 	}
 
 	// Equivalent spellings must not reschedule or bump the generation:
@@ -468,24 +490,167 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 		{"0 0 1-29 2 *", "UTC", "0 0 * 2 *", "UTC"},
 		{"0 0 */2 * MON", "UTC", "0 0 */2 * 1", "UTC"},
 	} {
-		got := decide(tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone)
-		want := updateWorkflowActionDecision{nextGeneration: 3}
-		if got != want {
+		got := decide(completed, false, false, false, tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone)
+		if got != noop {
 			t.Errorf("decide(%q/%q -> %q/%q) = %+v, want %+v (no reschedule, no generation bump)",
-				tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone, got, want)
+				tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone, got, noop)
+		}
+	}
+
+	// A pure respelling with nothing else changed must not rebuild, bump
+	// the generation or reschedule in any build state: on a queued
+	// workflow it would otherwise replace the pending build intent and
+	// fence it with a new generation, and on a failed or canceled one it
+	// would silently retry a build the edit never asked for.
+	for _, buildStatus := range allStatuses {
+		got := decide(buildStatus, false, false, false, "@daily", "UTC", "0 0 1-31 * *", "Etc/UTC")
+		if got != noop {
+			t.Errorf("decide(pure respelling, %s) = %+v, want %+v (no rebuild, no generation bump, no reschedule)",
+				buildStatus, got, noop)
+		}
+	}
+
+	// Controls: reactivating a terminated workflow and repairing an
+	// undecryptable payload are genuine changes even when the schedule
+	// is only respelled, so both still queue a build in every state.
+	for _, buildStatus := range allStatuses {
+		if got := decide(buildStatus, true, false, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != build {
+			t.Errorf("decide(terminated respelling, %s) = %+v, want %+v (reactivation build)", buildStatus, got, build)
+		}
+		if got := decide(buildStatus, false, true, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != build {
+			t.Errorf("decide(undecryptable respelling, %s) = %+v, want %+v (repair build)", buildStatus, got, build)
+		}
+	}
+
+	// A real schedule change keeps its per-state behavior: queued,
+	// failed and canceled workflows queue a build, a started build
+	// finishes first, and a completed workflow reschedules.
+	for buildStatus, want := range map[string]updateWorkflowActionDecision{
+		queued:    build,
+		started:   noop,
+		completed: {rescheduleRequired: true, nextGeneration: 4},
+		failed:    build,
+		canceled:  build,
+	} {
+		if got := decide(buildStatus, false, false, false, "@daily", "UTC", "0 1 * * *", "UTC"); got != want {
+			t.Errorf("decide(real schedule change, %s) = %+v, want %+v", buildStatus, got, want)
+		}
+	}
+
+	// Another meaningful change alongside a respelling keeps its
+	// per-state behavior too: queued, failed and canceled workflows
+	// queue a build, while a started or completed workflow neither
+	// rebuilds nor reschedules on that change alone.
+	for buildStatus, want := range map[string]updateWorkflowActionDecision{
+		queued:    build,
+		started:   noop,
+		completed: noop,
+		failed:    build,
+		canceled:  build,
+	} {
+		if got := decide(buildStatus, false, false, true, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != want {
+			t.Errorf("decide(other change with respelling, %s) = %+v, want %+v", buildStatus, got, want)
 		}
 	}
 
 	// The star/restricted distinction is semantic: it must reschedule.
-	got := decide("0 0 * * 1", "UTC", "0 0 1-31 * 1", "UTC")
+	got := decide(completed, false, false, false, "0 0 * * 1", "UTC", "0 0 1-31 * 1", "UTC")
 	want := updateWorkflowActionDecision{rescheduleRequired: true, nextGeneration: 4}
 	if got != want {
 		t.Errorf("decide(star -> restricted) = %+v, want %+v", got, want)
 	}
 	// So is stepped-star AND versus restricted OR over the same sets.
-	got = decide("0 0 */2 * MON", "UTC", "0 0 1-31/2 * MON", "UTC")
+	got = decide(completed, false, false, false, "0 0 */2 * MON", "UTC", "0 0 1-31/2 * MON", "UTC")
 	if got != want {
 		t.Errorf("decide(stepped-star AND -> restricted OR) = %+v, want %+v", got, want)
+	}
+}
+
+func TestWorkflowUpdateOtherFieldsChanged(t *testing.T) {
+	t.Parallel()
+
+	// The current payload is the canonical stored form, as decryption
+	// returns it; only a respelling of the same JSON compares equal.
+	const currentPayload = `{"cmd":["echo","hello"],"image":"alpine:3.24.2"}`
+
+	tests := []struct {
+		name                        string
+		currentPayloadUndecryptable bool
+		newName                     string
+		payload                     string
+		maxConsecutiveFailures      int32
+		want                        bool
+	}{
+		{
+			name:                   "identical fields",
+			newName:                "workflow",
+			payload:                currentPayload,
+			maxConsecutiveFailures: 3,
+		},
+		{
+			name:                   "payload JSON respelled",
+			newName:                "workflow",
+			payload:                `{ "image" : "alpine:3.24.2", "cmd" : [ "echo", "hello" ] }`,
+			maxConsecutiveFailures: 3,
+		},
+		{
+			name:                   "name changed",
+			newName:                "renamed",
+			payload:                currentPayload,
+			maxConsecutiveFailures: 3,
+			want:                   true,
+		},
+		{
+			name:                   "payload command changed",
+			newName:                "workflow",
+			payload:                `{"cmd":["echo","goodbye"],"image":"alpine:3.24.2"}`,
+			maxConsecutiveFailures: 3,
+			want:                   true,
+		},
+		{
+			name:                   "payload image changed",
+			newName:                "workflow",
+			payload:                `{"cmd":["echo","hello"],"image":"alpine:3.23.0"}`,
+			maxConsecutiveFailures: 3,
+			want:                   true,
+		},
+		{
+			name:                   "failure threshold changed",
+			newName:                "workflow",
+			payload:                currentPayload,
+			maxConsecutiveFailures: 5,
+			want:                   true,
+		},
+		{
+			name:                        "undecryptable current payload",
+			currentPayloadUndecryptable: true,
+			newName:                     "workflow",
+			payload:                     currentPayload,
+			maxConsecutiveFailures:      3,
+			want:                        true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			currentPayloadArg := currentPayload
+			if tt.currentPayloadUndecryptable {
+				currentPayloadArg = ""
+			}
+			if got := workflowUpdateOtherFieldsChanged(
+				"workflow",
+				currentPayloadArg,
+				tt.currentPayloadUndecryptable,
+				3,
+				tt.newName,
+				tt.payload,
+				tt.maxConsecutiveFailures,
+			); got != tt.want {
+				t.Fatalf("workflowUpdateOtherFieldsChanged() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

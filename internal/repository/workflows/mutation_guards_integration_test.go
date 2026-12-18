@@ -660,11 +660,11 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 
 // TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay proves a
 // completed workflow edited to a predicate-equivalent schedule spelling
-// keeps its generation, pending automatic job and outbox untouched, and
-// that retrying under the same idempotency key with yet another
-// equivalent spelling replays instead of conflicting or rescheduling:
-// the request hash canonicalizes the schedule, so both spellings are
-// the same command.
+// keeps its generation, pending automatic job, outbox and consecutive
+// failure count untouched, and that retrying under the same idempotency
+// key with yet another equivalent spelling replays instead of
+// conflicting or rescheduling: the request hash canonicalizes the
+// schedule, so both spellings are the same command.
 func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.T) {
 	ctx := context.Background()
 	pg := testkit.Postgres(t)
@@ -679,6 +679,23 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	if built.WorkflowBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
 		t.Fatalf("build_status = %q, want %q before the respelling", built.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
 	}
+	// Two failures against the threshold of three: a respelling that
+	// cleared the count would move the workflow away from termination
+	// without anything about it actually changing.
+	for range 2 {
+		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
+			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), built.Generation,
+		)
+		if incrementErr != nil || reached {
+			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)
+		}
+	}
+	if seeded := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); seeded.ConsecutiveFailures != 2 {
+		t.Fatalf(
+			"consecutive_job_failures_count = %d before the respelling, want 2 so preservation has something to keep",
+			seeded.ConsecutiveFailures,
+		)
+	}
 	// The fixture schedule is "0 * * * *" in UTC; the pending automatic
 	// job is the work a reschedule would cancel and replace.
 	seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
@@ -687,10 +704,11 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	updateKey := "cv-update-respelling-" + fixtureTag()
 
 	before := respellingUnchangedState{
-		generation:         built.Generation,
-		pendingJobID:       pendingJobID,
-		pendingScheduledAt: pendingScheduledAt,
-		events:             eventsBefore,
+		generation:          built.Generation,
+		consecutiveFailures: 2,
+		pendingJobID:        pendingJobID,
+		pendingScheduledAt:  pendingScheduledAt,
+		events:              eventsBefore,
 	}
 	// Equivalent respelling only: same name, payload and threshold.
 	if err := repo.UpdateWorkflow(
@@ -726,12 +744,14 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 
 // respellingUnchangedState is the durable state a pure schedule
 // respelling (or its same-key replay) must leave alone: generation,
-// build status, the pending automatic job and the outbox.
+// build status, the consecutive failure count, the pending automatic
+// job and the outbox.
 type respellingUnchangedState struct {
-	generation         int64
-	pendingJobID       string
-	pendingScheduledAt time.Time
-	events             int
+	generation          int64
+	consecutiveFailures int32
+	pendingJobID        string
+	pendingScheduledAt  time.Time
+	events              int
 }
 
 func (s respellingUnchangedState) assertUnchanged(
@@ -753,6 +773,9 @@ func (s respellingUnchangedState) assertUnchanged(
 	}
 	if after.WorkflowBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
 		t.Errorf("build_status after %s = %q, want %q", stage, after.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
+	}
+	if after.ConsecutiveJobFailuresCount != s.consecutiveFailures {
+		t.Errorf("consecutive_job_failures_count after %s = %d, want unchanged %d", stage, after.ConsecutiveJobFailuresCount, s.consecutiveFailures)
 	}
 	jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
 	if jobID != s.pendingJobID || !scheduledAt.Equal(s.pendingScheduledAt) {

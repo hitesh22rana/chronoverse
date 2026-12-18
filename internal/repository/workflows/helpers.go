@@ -33,10 +33,11 @@ const (
 )
 
 type updateWorkflowActionDecision struct {
-	buildRequired      bool
-	rescheduleRequired bool
-	nextGeneration     int64
-	buildStatus        string
+	buildRequired            bool
+	rescheduleRequired       bool
+	resetConsecutiveFailures bool
+	nextGeneration           int64
+	buildStatus              string
 }
 
 // validateWorkflowPayloadKind rejects payloads that do not match the
@@ -93,11 +94,28 @@ func decideWorkflowUpdateAction(
 	rescheduleRequired := !buildRequired &&
 		scheduleChanged &&
 		currentBuildStatus == workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+	// The consecutive failure count is cleared only by a genuine change:
+	// a new name, payload, threshold or schedule predicate, a rebuild, a
+	// reactivation or a payload repair. A pure respelling (equivalent
+	// schedule, nothing else changed) is the same workflow that recorded
+	// those failures, so clearing the count would silently move it away
+	// from the termination threshold. Reactivation resets because the
+	// terminated workflow is being deliberately revived — preserving a
+	// count at the threshold would re-terminate it on its next failure.
+	// Repair resets because the undecryptable payload being replaced
+	// cannot be shown to be the payload that accumulated the failures,
+	// so it counts as changed, as in workflowUpdateOtherFieldsChanged.
+	// This is deliberately not buildRequired||rescheduleRequired: a
+	// genuine change on a started or completed workflow may queue
+	// neither, yet still resets, as it did before respellings existed.
+	resetConsecutiveFailures := buildHashChanged || scheduleChanged || otherFieldsChanged ||
+		reactivatingTerminatedWorkflow || currentPayloadUndecryptable
 
 	decision := updateWorkflowActionDecision{
-		buildRequired:      buildRequired,
-		rescheduleRequired: rescheduleRequired,
-		nextGeneration:     currentGeneration,
+		buildRequired:            buildRequired,
+		rescheduleRequired:       rescheduleRequired,
+		resetConsecutiveFailures: resetConsecutiveFailures,
+		nextGeneration:           currentGeneration,
 	}
 	if buildRequired || rescheduleRequired {
 		decision.nextGeneration++
@@ -136,9 +154,10 @@ func workflowUpdateOtherFieldsChanged(
 // the same wall-clock predicate (see cronschedule.Canonical), so
 // rewriting "@daily" as "0 0 * * *", "0 0 1-31 * *" as "0 0 * * *" (or
 // Etc/UTC as UTC) neither rebuilds, bumps the generation nor
-// reschedules, and the pending automatic job is preserved. An invalid
-// schedule is never equivalent, not even to itself verbatim, so it
-// always takes the update path.
+// reschedules, and the pending automatic job is preserved; with
+// nothing else changed it also keeps the consecutive failure count.
+// An invalid schedule is never equivalent, not even to itself
+// verbatim, so it always takes the update path.
 func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone string) bool {
 	current, currentErr := cronschedule.Canonical(currentCronExpression, currentTimezone)
 	next, nextErr := cronschedule.Canonical(newCronExpression, newTimezone)

@@ -507,12 +507,15 @@ func (r *Repository) UpdateWorkflow(
 				WHEN %s THEN NULL
 				ELSE resolved_image_digest
 			END,
-			consecutive_job_failures_count = 0,
+			consecutive_job_failures_count = CASE
+				WHEN %s THEN 0
+				ELSE consecutive_job_failures_count
+			END,
 			terminated_at = NULL
 		WHERE
 			id = $8
 			AND user_id = $9;
-	`, postgres.TableWorkflows, buildStatus, boolSQL(decision.buildRequired), boolSQL(decision.buildRequired))
+	`, postgres.TableWorkflows, buildStatus, boolSQL(decision.buildRequired), boolSQL(decision.buildRequired), boolSQL(decision.resetConsecutiveFailures))
 	ct, err := tx.Exec(ctx, query, name, encryptedPayload, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
 	if err != nil {
 		return mapWorkflowWriteError(err, "failed to update workflow")

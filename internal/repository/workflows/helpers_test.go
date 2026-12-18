@@ -84,10 +84,11 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newBuildHashValid:              true,
 			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
-				buildRequired:      true,
-				rescheduleRequired: false,
-				nextGeneration:     currentGeneration + 1,
-				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+				buildRequired:            true,
+				rescheduleRequired:       false,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration + 1,
+				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
 		{
@@ -102,10 +103,11 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newBuildHashValid:              true,
 			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
-				buildRequired:      true,
-				rescheduleRequired: false,
-				nextGeneration:     currentGeneration + 1,
-				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+				buildRequired:            true,
+				rescheduleRequired:       false,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration + 1,
+				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
 		{
@@ -120,9 +122,10 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newBuildHashValid:              true,
 			newCronExpression:              newCron,
 			want: updateWorkflowActionDecision{
-				buildRequired:      false,
-				rescheduleRequired: true,
-				nextGeneration:     currentGeneration + 1,
+				buildRequired:            false,
+				rescheduleRequired:       true,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration + 1,
 			},
 		},
 		{
@@ -137,9 +140,10 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newBuildHashValid:              true,
 			newCronExpression:              newCron,
 			want: updateWorkflowActionDecision{
-				buildRequired:      false,
-				rescheduleRequired: false,
-				nextGeneration:     currentGeneration,
+				buildRequired:            false,
+				rescheduleRequired:       false,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration,
 			},
 		},
 		{
@@ -154,10 +158,11 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newBuildHashValid:              true,
 			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
-				buildRequired:      true,
-				rescheduleRequired: false,
-				nextGeneration:     currentGeneration + 1,
-				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+				buildRequired:            true,
+				rescheduleRequired:       false,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration + 1,
+				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
 		{
@@ -176,10 +181,11 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newBuildHashValid:              true,
 			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
-				buildRequired:      true,
-				rescheduleRequired: false,
-				nextGeneration:     currentGeneration + 1,
-				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+				buildRequired:            true,
+				rescheduleRequired:       false,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration + 1,
+				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
 		{
@@ -195,10 +201,11 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newBuildHashValid:              true,
 			newCronExpression:              currentCron,
 			want: updateWorkflowActionDecision{
-				buildRequired:      true,
-				rescheduleRequired: false,
-				nextGeneration:     currentGeneration + 1,
-				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+				buildRequired:            true,
+				rescheduleRequired:       false,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration + 1,
+				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
 		{
@@ -214,9 +221,10 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			newCronExpression:              currentCron,
 			newTimezone:                    newTimezone,
 			want: updateWorkflowActionDecision{
-				buildRequired:      false,
-				rescheduleRequired: true,
-				nextGeneration:     currentGeneration + 1,
+				buildRequired:            false,
+				rescheduleRequired:       true,
+				resetConsecutiveFailures: true,
+				nextGeneration:           currentGeneration + 1,
 			},
 		},
 	}
@@ -471,17 +479,24 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 			newTimezone,
 		)
 	}
+	// noop also pins resetConsecutiveFailures false: a pure respelling
+	// keeps the consecutive failure count, in every build state.
 	noop := updateWorkflowActionDecision{nextGeneration: 3}
+	// A genuine change that queues neither a build nor a reschedule
+	// (started/completed workflow) still resets the failure count.
+	resetOnly := updateWorkflowActionDecision{resetConsecutiveFailures: true, nextGeneration: 3}
 	build := updateWorkflowActionDecision{
-		buildRequired:  true,
-		nextGeneration: 4,
-		buildStatus:    queued,
+		buildRequired:            true,
+		resetConsecutiveFailures: true,
+		nextGeneration:           4,
+		buildStatus:              queued,
 	}
 
 	// Equivalent spellings must not reschedule or bump the generation:
 	// with neither build nor reschedule required, the update path leaves
 	// the pending automatic job in place.
 	for _, tc := range []struct{ currentCron, currentTimezone, newCron, newTimezone string }{
+		{"@daily", "UTC", "@daily", "UTC"},
 		{"@daily", "UTC", "0 0 * * *", "Etc/UTC"},
 		{"0 0 * * MON", "UTC", "0 0 * * 1", "GMT"},
 		{"0 9 * * MON-FRI", "US/Eastern", "0 9 * * 1-5", "America/New_York"},
@@ -498,10 +513,11 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	}
 
 	// A pure respelling with nothing else changed must not rebuild, bump
-	// the generation or reschedule in any build state: on a queued
-	// workflow it would otherwise replace the pending build intent and
-	// fence it with a new generation, and on a failed or canceled one it
-	// would silently retry a build the edit never asked for.
+	// the generation, reschedule or clear the consecutive failure count
+	// in any build state: on a queued workflow it would otherwise
+	// replace the pending build intent and fence it with a new
+	// generation, and on a failed or canceled one it would silently
+	// retry a build the edit never asked for.
 	for _, buildStatus := range allStatuses {
 		got := decide(buildStatus, false, false, false, "@daily", "UTC", "0 0 1-31 * *", "Etc/UTC")
 		if got != noop {
@@ -512,7 +528,8 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 
 	// Controls: reactivating a terminated workflow and repairing an
 	// undecryptable payload are genuine changes even when the schedule
-	// is only respelled, so both still queue a build in every state.
+	// is only respelled, so both still queue a build and reset the
+	// consecutive failure count in every state.
 	for _, buildStatus := range allStatuses {
 		if got := decide(buildStatus, true, false, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != build {
 			t.Errorf("decide(terminated respelling, %s) = %+v, want %+v (reactivation build)", buildStatus, got, build)
@@ -527,8 +544,8 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	// finishes first, and a completed workflow reschedules.
 	for buildStatus, want := range map[string]updateWorkflowActionDecision{
 		queued:    build,
-		started:   noop,
-		completed: {rescheduleRequired: true, nextGeneration: 4},
+		started:   resetOnly,
+		completed: {rescheduleRequired: true, resetConsecutiveFailures: true, nextGeneration: 4},
 		failed:    build,
 		canceled:  build,
 	} {
@@ -543,8 +560,8 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	// rebuilds nor reschedules on that change alone.
 	for buildStatus, want := range map[string]updateWorkflowActionDecision{
 		queued:    build,
-		started:   noop,
-		completed: noop,
+		started:   resetOnly,
+		completed: resetOnly,
 		failed:    build,
 		canceled:  build,
 	} {
@@ -555,7 +572,7 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 
 	// The star/restricted distinction is semantic: it must reschedule.
 	got := decide(completed, false, false, false, "0 0 * * 1", "UTC", "0 0 1-31 * 1", "UTC")
-	want := updateWorkflowActionDecision{rescheduleRequired: true, nextGeneration: 4}
+	want := updateWorkflowActionDecision{rescheduleRequired: true, resetConsecutiveFailures: true, nextGeneration: 4}
 	if got != want {
 		t.Errorf("decide(star -> restricted) = %+v, want %+v", got, want)
 	}

@@ -228,7 +228,15 @@ zoneinfo is absent. The dashboard preview instead uses the browser's
 timezone data, so around a timezone-rule change the preview may differ
 from the server's result. Form validation hard-blocks only syntax errors,
 an invalid timezone, and timezone-independent impossible calendar dates
-(such as February 30, which never occurs in any zone). If the browser's
+(such as February 30, which never occurs in any zone). Timezone names are
+validated and offered for selection from a server-aligned catalog generated
+from tzdata `2026e`, not from the browser's Intl data: a zone the server
+knows but an older browser does not (such as `America/Coyhaique`, added in
+tzdata 2025b) remains selectable and submittable, and only its preview is
+unavailable, with an advisory saying so. A stored zone from a server on
+tzdata newer than the catalog is likewise retained through editing (the
+server revalidates on save); unknown names that were never stored still
+reject in the form. If the browser's
 timezone data shows no occurrence in the chosen zone for a
 calendar-possible schedule — for example, every occurrence falls in a
 spring-forward gap as far as that data knows — the form shows an

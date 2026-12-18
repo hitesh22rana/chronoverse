@@ -502,8 +502,12 @@ The schedule-computing services — `workflows-service`, `workflow-worker`,
 and `execution-worker` — compute occurrences with the deployment image's
 `tzdata` package (`2026e` or newer; embedded Go tzdata is only a fallback
 if system zoneinfo is absent). Roll those three together so they share the
-same tzdata. The dashboard preview uses browser timezone data and may
-differ from the server around a timezone-rule change. Form validation
+same tzdata. The dashboard validates and offers timezone names from a
+server-aligned catalog generated from tzdata `2026e` (regenerate it with
+the Go alias table when the image tzdata floor moves); only its preview
+uses browser timezone data and may differ from the server around a
+timezone-rule change, and a zone the browser does not know yet still
+saves, with an advisory instead of a preview. Form validation
 hard-blocks only syntax errors, an invalid timezone, and
 timezone-independent impossible calendar dates; a calendar-possible
 schedule that the browser's timezone data shows never occurring in its

@@ -667,8 +667,17 @@ components:
         Etc/GMT+5, count as a schedule change. The server computes schedules
         with the deployment image's tzdata package (2026e or newer), with
         embedded Go tzdata only as a fallback if system zoneinfo is absent.
-        The dashboard preview uses browser timezone data and may differ
-        around a timezone-rule change. Dashboard form validation
+        The dashboard validates and offers timezone names from a
+        server-aligned catalog generated from tzdata 2026e, not from the
+        browser's Intl data: a zone the server knows but an older browser
+        does not (such as America/Coyhaique, added in tzdata 2025b) remains
+        selectable and submittable, and only its preview is unavailable,
+        with an advisory saying so. A stored zone from a server on tzdata
+        newer than the catalog is likewise retained through editing (the
+        server revalidates on save); unknown names that were never stored
+        still reject in the form. The dashboard preview otherwise uses
+        browser timezone data and may differ around a timezone-rule
+        change. Dashboard form validation
         hard-blocks only syntax errors, an invalid timezone, and
         timezone-independent impossible calendar dates (such as
         February 30); a calendar-possible schedule that the browser's

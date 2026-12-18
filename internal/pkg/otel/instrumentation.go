@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -20,7 +21,8 @@ import (
 // span names and metric attributes to avoid recording high-cardinality paths.
 func HTTPHandler(handler http.Handler, operation string, opts ...otelhttp.Option) http.Handler {
 	// otelhttp v0.73 made body-size histograms opt-in; Chronoverse documents
-	// and dashboards them, so keep them enabled unless already configured.
+	// and dashboards them, so they are force-enabled below, restoring the
+	// pre-v0.73 behaviour. There is no operator opt-out.
 	ensureHTTPMetricOptIns("http.server.request.body.size", "http.server.response.body.size")
 	defaultOpts := make([]otelhttp.Option, 0, 3+len(opts))
 	defaultOpts = append(defaultOpts,
@@ -120,9 +122,18 @@ func GRPCClientHandler(opts ...otelgrpc.Option) stats.Handler {
 	return otelgrpc.NewClientHandler(append(defaultOpts, opts...)...)
 }
 
+// httpMetricOptInsMu serialises the read-merge-write of the otelhttp opt-in
+// environment variable so concurrent handler/transport construction cannot
+// overwrite each other's entries.
+var httpMetricOptInsMu sync.Mutex
+
 // ensureHTTPMetricOptIns merges metric names into the otelhttp opt-in
-// environment variable, preserving any operator-provided entries.
+// environment variable, preserving any operator-provided entries and
+// force-enabling the named metrics.
 func ensureHTTPMetricOptIns(names ...string) {
+	httpMetricOptInsMu.Lock()
+	defer httpMetricOptInsMu.Unlock()
+
 	const envKey = "OTEL_GO_X_HTTP_METRICS_OPTIN"
 	enabled := strings.Split(os.Getenv(envKey), ",")
 	for i := range enabled {

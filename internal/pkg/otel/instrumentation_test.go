@@ -177,6 +177,9 @@ func TestHTTPTransportPropagatesTraceAndRecordsMetrics(t *testing.T) {
 	traceparent := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		traceparent <- r.Header.Get("traceparent")
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("failed to read request body: %v", err)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
@@ -188,7 +191,7 @@ func TestHTTPTransportPropagatesTraceAndRecordsMetrics(t *testing.T) {
 		otelhttp.WithPropagators(propagation.TraceContext{}),
 	)}
 	ctx, span := tracerProvider.Tracer("test").Start(context.Background(), "parent")
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, http.NoBody)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("request-body"))
 	if err != nil {
 		t.Fatalf("failed to create request: %v", err)
 	}
@@ -205,6 +208,10 @@ func TestHTTPTransportPropagatesTraceAndRecordsMetrics(t *testing.T) {
 		t.Fatal("expected traceparent header")
 	}
 	assertMetricExists(t, reader, "http.client.request.duration")
+	bodySize := collectInt64Histogram(t, reader, "http.client.request.body.size")
+	if len(bodySize.DataPoints) != 1 || bodySize.DataPoints[0].Count != 1 || bodySize.DataPoints[0].Sum != int64(len("request-body")) {
+		t.Fatalf("expected one client request body-size measurement of %d bytes, got %#v", len("request-body"), bodySize.DataPoints)
+	}
 }
 
 func TestGRPCHandlersRecordUnaryAndStreamingMetrics(t *testing.T) {
@@ -295,6 +302,26 @@ func collectFloatHistogram(t *testing.T, reader *sdkmetric.ManualReader, name st
 
 	t.Fatalf("metric %s not found", name)
 	return metricdata.Histogram[float64]{}
+}
+
+func collectInt64Histogram(t *testing.T, reader *sdkmetric.ManualReader, name string) metricdata.Histogram[int64] {
+	t.Helper()
+
+	metrics := collectMetrics(t, reader)
+	for _, scope := range metrics.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			if metric.Name == name {
+				histogram, ok := metric.Data.(metricdata.Histogram[int64])
+				if !ok {
+					t.Fatalf("metric %s has type %T", name, metric.Data)
+				}
+				return histogram
+			}
+		}
+	}
+
+	t.Fatalf("metric %s not found", name)
+	return metricdata.Histogram[int64]{}
 }
 
 func assertMetricExists(t *testing.T, reader *sdkmetric.ManualReader, name string) {

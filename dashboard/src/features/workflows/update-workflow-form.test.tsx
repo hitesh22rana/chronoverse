@@ -395,6 +395,41 @@ it("keeps the dialog open and reports a rejected save", async () => {
     expect(screen.getByRole("button", { name: /Save changes/ })).toHaveProperty("disabled", false)
 })
 
+it("submits a schedule browser data shows never occurring and reports the server rejection", async () => {
+    // 02:30 on October 1 when it is a Sunday always falls in the
+    // Australia/Sydney spring-forward gap. Browser timezone data can lag
+    // the server's, so the form warns advisedly but must let the save
+    // through for the server to decide; when the server rejects it as
+    // never occurring, its message reaches the user and the dialog stays
+    // open with the edit intact.
+    mocks.workflow = heartbeatWorkflow({ timezone: "Australia/Sydney" })
+    const rejection = "failed to update workflow: invalid schedule: cron expression \"30 2 */100 10 */7\" has no occurrence; check the day-of-month and month fields"
+    mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
+        mocks.updateCalls.push({ url, init })
+        throw new Error(rejection)
+    })
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "API heartbeat")
+
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "30 2 */100 10 */7" } })
+    })
+    expect(await screen.findByText(/may never run there\. You can still save/)).toBeTruthy()
+
+    await user.click(saveButton())
+
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith(rejection))
+    expect(mocks.updateCalls).toHaveLength(1)
+    expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
+        cron_expression: "30 2 */100 10 */7",
+        timezone: "Australia/Sydney",
+    })
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "30 2 */100 10 */7")
+    expect(screen.getByRole("button", { name: /Save changes/ })).toHaveProperty("disabled", false)
+})
+
 it("keeps the dialog open and reports invalid edits on the section that failed", async () => {
     mocks.workflow = containerWorkflow()
     const user = userEvent.setup()

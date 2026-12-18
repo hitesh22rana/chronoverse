@@ -4,8 +4,12 @@
  * @yearly/@annually/@monthly/@weekly/@daily/@midnight/@hourly descriptors,
  * evaluated as wall-clock time in an IANA timezone. @every, TZ=/CRON_TZ=
  * prefixes and a seconds field are rejected, as are steps over 10000,
- * schedules with no occurrence (e.g. February 30) and the timezones
- * "Local", "Factory" and "localtime". Descriptors are exact-case. A day
+ * schedules with no calendar occurrence (e.g. February 30) and the
+ * timezones "Local", "Factory" and "localtime". Whether a schedule with
+ * a calendar occurrence ever occurs in its timezone depends on that
+ * zone's transition rules, and the browser's timezone data can lag the
+ * server's, so that judgement is the server's alone: the form warns but
+ * does not block on it. Descriptors are exact-case. A day
  * field starting with "*" carries the Vixie star bit, stepped or not:
  * when either day field is a star field both must match, and only when
  * both are restricted does either matching suffice.
@@ -81,6 +85,17 @@ function matchesEveryDay(parsed: ParsedCron): boolean {
     return parsed.dayOfMonthStar || parsed.dayOfWeekStar
         ? dayOfMonthFull && dayOfWeekFull
         : dayOfMonthFull || dayOfWeekFull
+}
+
+/**
+ * The Vixie day rule: when both day fields are restricted (neither starts
+ * with "*") a day matches if either field does; when either is a star
+ * field, stepped or not, both must match.
+ */
+function cronDayMatches(parsed: ParsedCron, dayOfMonthMatch: boolean, dayOfWeekMatch: boolean): boolean {
+    return parsed.dayOfMonthStar || parsed.dayOfWeekStar
+        ? dayOfMonthMatch && dayOfWeekMatch
+        : dayOfMonthMatch || dayOfWeekMatch
 }
 
 /** Expands a descriptor and collapses whitespace; other input is returned trimmed. */
@@ -214,8 +229,8 @@ const cronHelp = "Use five fields (minute hour day-of-month month day-of-week) o
 
 /**
  * Returns a user-facing syntax error, or null when the expression parses.
- * Occurrence is not checked here: whether a parsed schedule ever occurs
- * depends on the timezone it is evaluated in (see validateCronExpression).
+ * Occurrence is not checked here: calendar occurrence is timezone-independent
+ * and in-zone occurrence depends on the timezone (see validateCronExpression).
  */
 export function validateCronExpressionSyntax(expression: string): string | null {
     const trimmed = expression.trim()
@@ -241,32 +256,80 @@ export function validateCronExpressionSyntax(expression: string): string | null 
     return null
 }
 
-/** The shared message for a schedule with no occurrence in a timezone. */
+/**
+ * The definitive message for a schedule with no calendar occurrence: it
+ * never runs in any timezone, whatever the timezone data says.
+ */
 export function cronScheduleNeverOccursMessage(timezone: string): string {
     return `This schedule never runs in ${timezone}. Check the day-of-month, month and time fields`
 }
 
 /**
- * Returns a user-facing validation error, or null when the expression is
- * valid in `timezone` (empty means UTC; any-case names are canonicalized).
- * The server also rejects schedules that can never occur in their
- * timezone: February 30 and April 31 anywhere, and schedules whose every
- * occurrence falls in a spring-forward gap in that zone (e.g. 02:30 on
- * the first Sunday of October in Australia/Sydney, which is when that
- * zone springs forward). Like the server, the occurrence search anchors
- * on now and covers a full 400-year Gregorian cycle, so no real schedule
- * is rejected for sparsity: the longest gap is the forty years between
- * February 29 Sundays, and the OR rule still rescues
- * e.g. "0 0 31 4 1" (Mondays in April).
+ * The advisory message for a schedule the browser's timezone data shows
+ * no occurrence of in its timezone (every occurrence inside a
+ * spring-forward gap, as far as that data knows). Not definitive: the
+ * server's timezone data can be newer and show an occurrence the browser
+ * misses, so saving stays allowed and the server decides.
+ */
+export function cronScheduleOccurrenceWarningMessage(timezone: string): string {
+    return `Your browser's timezone data shows no occurrence of this schedule in ${timezone}, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.`
+}
+
+/**
+ * Whether some calendar date matches the schedule's month and day rule,
+ * ignoring timezone transitions. This is the timezone-independent half
+ * of occurrence: February 30 and April 31 under the AND rule match no
+ * date and can never occur anywhere, while the OR rule rescues e.g.
+ * "0 0 31 4 1" (Mondays in April). A schedule with a matching date can
+ * still never occur in a particular timezone when every occurrence
+ * falls in a spring-forward gap there, but that depends on the zone's
+ * transition rules, which the browser's timezone data may not have
+ * caught up with. Under the OR rule (both day fields restricted) a
+ * weekday match alone suffices, and every month contains every weekday,
+ * so a calendar occurrence always exists. Under the AND rule the
+ * candidate dates (allowed month, allowed day-of-month that exists in
+ * it) are checked over a full 400-year Gregorian cycle, after which
+ * dates and weekdays repeat exactly, so no real schedule misses for
+ * sparsity: the longest gap is the forty years between February 29
+ * Sundays. Returns false for an expression that does not parse.
+ */
+export function hasCronCalendarOccurrence(expression: string): boolean {
+    const parsed = parseCronExpression(expression)
+    if (!parsed) return false
+    if (!parsed.dayOfMonthStar && !parsed.dayOfWeekStar) return true
+    const daysOfWeek = new Set(parsed.daysOfWeek)
+    for (let year = 2000; year < 2400; year++) {
+        for (const month of parsed.months) {
+            const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+            for (const day of parsed.daysOfMonth) {
+                if (day > daysInMonth) continue
+                if (daysOfWeek.has(new Date(Date.UTC(year, month - 1, day)).getUTCDay())) return true
+            }
+        }
+    }
+    return false
+}
+
+/**
+ * Returns a user-facing validation error, or null when the expression
+ * may be submitted for `timezone` (empty means UTC; any-case names are
+ * canonicalized). Only timezone-independent failures block: syntax, an
+ * invalid timezone, and a schedule with no calendar occurrence. A
+ * schedule whose every occurrence falls in a spring-forward gap in its
+ * timezone (e.g. 02:30 on the first Sunday of October in
+ * Australia/Sydney, which is when that zone springs forward) is not
+ * rejected here, because the browser's timezone data can lag the
+ * server's and show no occurrence for a schedule the server accepts;
+ * the server is authoritative on save and rejects a schedule that
+ * genuinely never occurs in its timezone.
  */
 export function validateCronExpression(expression: string, timezone = "UTC"): string | null {
     const syntaxError = validateCronExpressionSyntax(expression)
     if (syntaxError) return syntaxError
     const timezoneError = validateTimezone(timezone)
     if (timezoneError) return timezoneError
-    const zone = canonicalizeTimezone(timezone)
-    if (!nextCronRun(expression.trim(), zone, new Date())) {
-        return cronScheduleNeverOccursMessage(zone)
+    if (!hasCronCalendarOccurrence(expression.trim())) {
+        return cronScheduleNeverOccursMessage(canonicalizeTimezone(timezone))
     }
     return null
 }
@@ -739,15 +802,7 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
         }
         dayOffset++
 
-        // Vixie day rule: when both day fields are restricted (neither
-        // starts with "*") a day matches if either does; when either is a
-        // star field, stepped or not, both must match.
-        const dayOfMonthMatch = daysOfMonth.has(day)
-        const dayOfWeekMatch = daysOfWeek.has(date.getUTCDay())
-        const dayMatch = parsed.dayOfMonthStar || parsed.dayOfWeekStar
-            ? dayOfMonthMatch && dayOfWeekMatch
-            : dayOfMonthMatch || dayOfWeekMatch
-        if (!dayMatch) continue
+        if (!cronDayMatches(parsed, daysOfMonth.has(day), daysOfWeek.has(date.getUTCDay()))) continue
 
         const dayStartMs = date.getTime()
         const daySegments = dayOffsetSegments(dayStartMs, formatter, cachedSegments)

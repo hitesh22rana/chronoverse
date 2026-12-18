@@ -195,17 +195,35 @@ it("refreshes the next-run preview on the minute tick", () => {
     expect(screen.getByText(/Next cron occurrence:/).textContent).toContain("00:30")
 })
 
-it("previews a never-occurring schedule as never running in its timezone", () => {
+it("warns advisedly, without blocking, when browser data shows no occurrence in the timezone", () => {
     installSelectStubs()
     // October 1 is a Sunday only in years when it is the first Sunday of
     // October, which is exactly when Australia/Sydney springs forward
     // 02:00 -> 03:00, so 02:30 that day never occurs in that zone and
     // the server rejects the combination. The preview must not claim it
-    // runs or name a next occurrence.
+    // runs or name a next occurrence, but also must not claim
+    // definitively that it never runs: browser timezone data can lag
+    // the server's, so the warning is advisory and saving stays allowed
+    // for the server to decide.
     render(<ScheduleHarness cronExpression="30 2 */100 10 */7" timezone="Australia/Sydney" />)
+    expect(screen.getByText(
+        "Your browser's timezone data shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
+    )).toBeTruthy()
+    expect(screen.queryByText(/This schedule never runs/)).toBeNull()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("previews a calendar-impossible schedule as definitively never running", () => {
+    installSelectStubs()
+    // February 30 occurs on no calendar, in any timezone and whatever
+    // the timezone data says, so this claim stays definitive (and the
+    // schema blocks it on submit).
+    render(<ScheduleHarness cronExpression="0 0 30 2 *" timezone="Australia/Sydney" />)
     expect(screen.getByText(
         "This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields",
     )).toBeTruthy()
+    expect(screen.queryByText(/may never run/)).toBeNull()
     expect(screen.queryByText(/Runs /)).toBeNull()
     expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
 })

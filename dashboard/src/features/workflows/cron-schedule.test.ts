@@ -1,7 +1,9 @@
 import { expect, it, vi } from "vitest"
 import {
     canonicalizeTimezone,
+    cronScheduleOccurrenceWarningMessage,
     describeCronExpression,
+    hasCronCalendarOccurrence,
     isValidTimezone,
     nextCronRun,
     parseCronExpression,
@@ -95,7 +97,7 @@ it("parses nothing for an empty, unknown-descriptor or timezone-prefixed express
     expect(parseCronExpression("CRON_TZ=UTC 0 9 * * *")).toBeNull()
 })
 
-it("rejects schedules with no occurrence, unless the day OR rule rescues them", () => {
+it("rejects schedules with no calendar occurrence, unless the day OR rule rescues them", () => {
     for (const expression of [
         "0 0 30 2 *", "0 0 31 2 *", "0 0 31 4 *", "0 0 31 4,6,9,11 *",
         // A stepped star day-of-week is a star field, so the AND rule
@@ -103,37 +105,48 @@ it("rejects schedules with no occurrence, unless the day OR rule rescues them", 
         // no 31st on a Sunday (*/7) or any day, February no 30th.
         "0 0 31 4 */7", "0 0 30 2 */2", "0 0 31 2,4,6,9,11 */7",
     ]) {
+        expect(hasCronCalendarOccurrence(expression), expression).toBe(false)
         expect(validateCronExpression(expression), expression).toMatch(/never runs/)
+        // Calendar impossibility is timezone-independent: the same
+        // rejection in any zone, naming that zone.
+        expect(validateCronExpression(expression, "Australia/Sydney"), expression)
+            .toMatch(/never runs in Australia\/Sydney/)
     }
     // Both day fields restricted: Mondays in April/February occur even
     // though April 31 and February 30 do not.
     for (const expression of ["0 0 31 4 1", "0 0 30 2 MON", "0 0 29 2 *", "0 0 31 1,4 *"]) {
+        expect(hasCronCalendarOccurrence(expression), expression).toBe(true)
         expect(validateCronExpression(expression), expression).toBeNull()
     }
     // Sparse but real under the AND rule: February 29 Sundays are up to
     // forty years apart, and February 1 Mondays occur (2027, then 2038).
     for (const expression of ["0 0 29 2 */7", "0 0 */31 2 MON"]) {
+        expect(hasCronCalendarOccurrence(expression), expression).toBe(true)
         expect(validateCronExpression(expression), expression).toBeNull()
     }
+    expect(hasCronCalendarOccurrence("not cron")).toBe(false)
 })
 
-it("rejects schedules that never occur in their timezone, even when they occur in UTC", () => {
+it("does not reject schedules that never occur in their timezone per browser data", () => {
     // October 1 is a Sunday only in years when it is the first Sunday of
     // October, which is exactly when Australia/Sydney springs forward
-    // 02:00 -> 03:00, so 02:30 that day never occurs in that zone. The
-    // server checks occurrence in the workflow timezone and rejects it;
-    // UTC and syntax-only validation both accept it.
+    // 02:00 -> 03:00, so 02:30 that day never occurs in that zone. That
+    // judgement rests on timezone data, which can lag the server's: a
+    // browser with older data can show no occurrence for a schedule the
+    // server accepts, so validation must not block it. The calendar
+    // occurrence exists, the preview warns advisedly, and the server
+    // rejects it on save if it genuinely never occurs there.
     const expression = "30 2 */100 10 */7"
     expect(validateCronExpressionSyntax(expression)).toBeNull()
+    expect(hasCronCalendarOccurrence(expression)).toBe(true)
     expect(validateCronExpression(expression)).toBeNull()
     expect(validateCronExpression(expression, "UTC")).toBeNull()
     expect(nextCronRun(expression, "Australia/Sydney")).toBeNull()
-    expect(validateCronExpression(expression, "Australia/Sydney"))
-        .toBe("This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields")
-    // Any-case zone names are canonicalized before the check and in the
-    // message, matching what submission sends.
-    expect(validateCronExpression(expression, "australia/sydney"))
-        .toMatch(/never runs in Australia\/Sydney/)
+    expect(validateCronExpression(expression, "Australia/Sydney")).toBeNull()
+    expect(validateCronExpression(expression, "australia/sydney")).toBeNull()
+    expect(cronScheduleOccurrenceWarningMessage("Australia/Sydney")).toBe(
+        "Your browser's timezone data shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
+    )
     // The same wall time on an ordinary Sydney day does occur, and an
     // invalid zone is a timezone error, not a never-runs claim.
     expect(validateCronExpression("30 2 * * *", "Australia/Sydney")).toBeNull()
@@ -144,14 +157,16 @@ it("rejects schedules that never occur in their timezone, even when they occur i
     expect(validateCronExpressionSyntax("60 * * * *")).toMatch(/Invalid minute field/)
 })
 
-it("rejects an all-gap schedule whose every minute falls in the spring-forward gap", () => {
+it("does not reject an all-gap schedule whose every minute falls in the spring-forward gap", () => {
     // Every minute of 02:00 on the first Sunday of October (day-of-month
     // 1-7 AND Sunday under the stepped star field) is inside Sydney's
-    // 02:00 -> 03:00 spring-forward gap, every year of the search.
+    // 02:00 -> 03:00 spring-forward gap, every year of the search. The
+    // dates occur on the calendar, so this is timezone-dependent and
+    // left to the server, not blocked by browser timezone data.
     const expression = "* 2 1-7 10 */7"
     expect(nextCronRun(expression, "Australia/Sydney", new Date("2026-01-01T00:00:00Z"))).toBeNull()
-    expect(validateCronExpression(expression, "Australia/Sydney"))
-        .toBe("This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields")
+    expect(hasCronCalendarOccurrence(expression)).toBe(true)
+    expect(validateCronExpression(expression, "Australia/Sydney")).toBeNull()
     expect(validateCronExpression(expression, "UTC")).toBeNull()
 })
 

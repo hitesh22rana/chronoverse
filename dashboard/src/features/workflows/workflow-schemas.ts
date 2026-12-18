@@ -9,8 +9,8 @@ import {
 
 const baseWorkflowSchema = z.object({
     name: z.string().trim().min(3, "Name must be at least 3 characters").max(50, "Name must be at most 50 characters"),
-    // Syntax only at field level: occurrence depends on the timezone, so
-    // it is checked combined with the canonicalized zone below.
+    // Syntax only at field level: the calendar-occurrence check below
+    // names the canonicalized zone, so it runs combined with it.
     cronExpression: z.string()
         .transform(val => val.trim().split(/\s+/).filter(Boolean).join(" "))
         .superRefine((val, ctx) => {
@@ -30,17 +30,22 @@ const baseWorkflowSchema = z.object({
 })
 
 /**
- * Adds the combined expression+timezone occurrence check the server
- * performs: a schedule can parse and occur in UTC yet never occur in its
- * own timezone (every occurrence inside a spring-forward gap), and the
- * server rejects it. Runs on the parsed values, so the timezone is
- * already canonicalized. Syntax and timezone errors are reported by
- * their fields, so this only adds the occurrence issue, once, on the
- * cron expression. Applied to the final create/update schemas rather
- * than the base object, whose pick/extend the step schemas rely on
- * (pick rejects refined objects).
+ * Adds the combined expression+timezone calendar check: a schedule with
+ * no calendar occurrence (February 30, April 31 under the AND day rule)
+ * never runs in any timezone, so it blocks here. A schedule that occurs
+ * on the calendar but never in its own timezone (every occurrence
+ * inside a spring-forward gap) does not block: that judgement depends
+ * on timezone data, the browser's can lag the server's, and blocking on
+ * it would refuse schedules the server accepts. The form preview warns
+ * instead, and the server, which is authoritative, rejects a schedule
+ * that genuinely never occurs in its timezone on save. Runs on the
+ * parsed values, so the timezone is already canonicalized. Syntax and
+ * timezone errors are reported by their fields, so this only adds the
+ * calendar issue, once, on the cron expression. Applied to the final
+ * create/update schemas rather than the base object, whose pick/extend
+ * the step schemas rely on (pick rejects refined objects).
  */
-function withScheduleOccurrenceCheck<T extends z.ZodType<{ cronExpression: string, timezone: string }>>(schema: T) {
+function withScheduleCalendarCheck<T extends z.ZodType<{ cronExpression: string, timezone: string }>>(schema: T) {
     return schema.superRefine((data, ctx) => {
         if (validateTimezone(data.timezone) || validateCronExpressionSyntax(data.cronExpression)) return
         const error = validateCronExpression(data.cronExpression, data.timezone)
@@ -106,7 +111,7 @@ const heartbeatWorkflowFields = baseCreateWorkflowSchema.extend({
     }),
 })
 
-const heartbeatWorkflowSchema = withScheduleOccurrenceCheck(heartbeatWorkflowFields).transform(data => ({
+const heartbeatWorkflowSchema = withScheduleCalendarCheck(heartbeatWorkflowFields).transform(data => ({
     ...data,
     retainLogs: false // HEARTBEAT workflows always have log_retention as false
 }))
@@ -116,7 +121,7 @@ const containerWorkflowFields = baseCreateWorkflowSchema.extend({
     containerPayload: containerPayloadSchema,
 })
 
-const containerWorkflowSchema = withScheduleOccurrenceCheck(containerWorkflowFields)
+const containerWorkflowSchema = withScheduleCalendarCheck(containerWorkflowFields)
 
 export const createWorkflowSchema = z.discriminatedUnion("kind", [
     heartbeatWorkflowSchema,
@@ -132,7 +137,7 @@ export const createWorkflowStepSchemas = [
     createWorkflowSchema,
 ]
 
-export const updateWorkflowSchema = withScheduleOccurrenceCheck(baseWorkflowSchema.extend({
+export const updateWorkflowSchema = withScheduleCalendarCheck(baseWorkflowSchema.extend({
     maxConsecutiveJobFailuresAllowed: baseWorkflowSchema.shape.maxConsecutiveJobFailuresAllowed.refine(val => val >= 3, {
         message: "Maximum consecutive job failures allowed must be at least 3"
     }),

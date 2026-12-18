@@ -18,7 +18,9 @@ import {
     canonicalizeTimezone,
     cronPresets,
     cronScheduleNeverOccursMessage,
+    cronScheduleOccurrenceWarningMessage,
     describeCronExpression,
+    hasCronCalendarOccurrence,
     presetForCronExpression,
     timezoneOptions,
     validateCronExpressionSyntax,
@@ -105,13 +107,20 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
     const preview = useMemo(() => {
         if (validateCronExpressionSyntax(cronExpression) || validateTimezone(timezone)) return null
         const zone = canonicalizeTimezone(timezone)
-        // Occurrence is judged in this zone, as the server judges it: a
-        // schedule whose every occurrence falls in a spring-forward gap
-        // here (or on a day that does not occur) has no next occurrence
-        // and must not be previewed as running. The schema reports the
-        // same message as a field error on submit.
+        // A schedule with no next occurrence here must not be previewed
+        // as running, but only a calendar-impossible one (February 30)
+        // is definitively never-running, and the schema reports that as
+        // a field error on submit. One whose occurrences all fall in a
+        // spring-forward gap in this zone, as far as the browser's
+        // timezone data knows, gets an advisory warning instead: that
+        // data can lag the server's, so saving stays allowed and the
+        // server confirms or rejects the schedule on save.
         const next = formatNextCronOccurrence(cronExpression, zone, now)
-        if (!next) return cronScheduleNeverOccursMessage(zone)
+        if (!next) {
+            return hasCronCalendarOccurrence(cronExpression)
+                ? cronScheduleOccurrenceWarningMessage(zone)
+                : cronScheduleNeverOccursMessage(zone)
+        }
         const schedule = `${describeCronExpression(cronExpression)} (${zone})`
         return runnable
             ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}). Preview uses your browser's timezone data; the server confirms the schedule on save.`

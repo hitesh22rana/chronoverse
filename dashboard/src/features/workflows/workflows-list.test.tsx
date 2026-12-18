@@ -296,23 +296,21 @@ it("skips the card entrance when the reader prefers reduced motion", async () =>
     expect(await screen.findByText("Nightly container")).toBeTruthy()
 })
 
-it("renders a workflow whose timezone the API omitted as UTC", async () => {
-    const bare = workflow()
-    delete (bare as Partial<Workflow>).timezone
-    mocks.list = { workflows: [bare] } as WorkflowsResponse
+it("does not claim a non-runnable workflow runs on its schedule", async () => {
+    mocks.list = {
+        workflows: [
+            workflow({ build_status: "FAILED" }),
+            workflow({ id: "w2", name: "API heartbeat", kind: "HEARTBEAT" }),
+        ],
+    } as WorkflowsResponse
     renderList()
 
     expect(await screen.findByText("Nightly container")).toBeTruthy()
-    expect(screen.getByText(/Runs every 15 minutes \(UTC\)/)).toBeTruthy()
-})
-
-it("shows a placeholder instead of a run cadence when the expression is absent", async () => {
-    mocks.list = { workflows: [workflow({ cron_expression: "" })] } as WorkflowsResponse
-    renderList()
-
-    expect(await screen.findByText("Nightly container")).toBeTruthy()
-    expect(screen.getByText("No schedule")).toBeTruthy()
-    expect(screen.queryByText(/Runs No schedule/)).toBeNull()
+    const failedCard = within(screen.getByRole("link", { name: /Nightly container/ }))
+    const activeCard = within(screen.getByRole("link", { name: /API heartbeat/ }))
+    expect(failedCard.getByText("every 15 minutes (UTC)")).toBeTruthy()
+    expect(failedCard.queryByText(/^Runs /)).toBeNull()
+    expect(activeCard.getByText("Runs every 15 minutes (UTC)")).toBeTruthy()
 })
 
 it("badges a terminated workflow and marks whether each card retains logs", async () => {
@@ -329,6 +327,7 @@ it("badges a terminated workflow and marks whether each card retains logs", asyn
     const heartbeatCard = within(screen.getByRole("link", { name: /API heartbeat/ }))
     // The lifecycle drives the badge, not the stale build status.
     expect(containerCard.getByText("Terminated")).toBeTruthy()
+    expect(containerCard.queryByText(/^Runs /)).toBeNull()
     expect(containerCard.getByText("Logs retained")).toBeTruthy()
     expect(heartbeatCard.getByText("Active")).toBeTruthy()
     expect(heartbeatCard.getByText("Logs not retained")).toBeTruthy()

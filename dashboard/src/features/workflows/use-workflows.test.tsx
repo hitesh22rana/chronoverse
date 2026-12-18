@@ -144,18 +144,6 @@ it.each([
     await waitFor(() => expect(lastListRequest()).toBe(expected))
 })
 
-it("normalizes absent cron expression and timezone from the list response", async () => {
-    const bare = workflow()
-    delete (bare as Partial<Workflow>).cron_expression
-    delete (bare as Partial<Workflow>).timezone
-    mocks.list = { workflows: [bare] }
-    const { result } = renderUseWorkflows()
-
-    await waitFor(() => expect(result.current.workflows).toHaveLength(1))
-    expect(result.current.workflows[0].cron_expression).toBe("")
-    expect(result.current.workflows[0].timezone).toBe("UTC")
-})
-
 it("ignores list filters while the address belongs to another page", async () => {
     mocks.pathname = "/workflows/w1"
     renderUseWorkflows("status=TERMINATED&kind=HEARTBEAT&cursor=c1")
@@ -425,9 +413,15 @@ it("refreshes owner analytics while masking the deleted name and keeping histori
     const ownerData = {
         total_workflows: 2,
         total_jobs: 12,
+        total_joblogs: 0,
+        total_job_execution_duration_ms: 0,
+        total_logged_jobs: 0,
+        total_terminal_duration_ms: 0,
+        total_terminal_logs: 0,
+        workflow_kinds: [],
         top_workflows: [
-            { workflow_id: "w1", workflow_name: "Nightly", total_jobs: 8 },
-            { workflow_id: "w2", workflow_name: "Other", total_jobs: 4 },
+            { workflow_id: "w1", workflow_name: "Nightly", kind: "CONTAINER", total_jobs: 8, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0, total_terminal_duration_ms: 0, total_terminal_logs: 0 },
+            { workflow_id: "w2", workflow_name: "Other", kind: "HEARTBEAT", total_jobs: 4, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0, total_terminal_duration_ms: 0, total_terminal_logs: 0 },
         ],
     }
     let ownerReads = 0

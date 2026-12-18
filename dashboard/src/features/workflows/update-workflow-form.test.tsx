@@ -530,3 +530,58 @@ it("shows the preset matching the stored schedule and saves a changed preset", a
     expect(body.cron_expression).toBe("0 * * * *")
     expect(body.timezone).toBe("Europe/London")
 })
+
+it.each([
+    ["terminated", { terminated_at: "2026-01-03T00:00:00Z" }],
+    ["not yet completed", { build_status: "STARTED" }],
+] as const)("previews only the configured schedule for a %s workflow", async (_label, overrides) => {
+    mocks.workflow = containerWorkflow({ cron_expression: "0 0 * * *", timezone: "Europe/London", ...overrides })
+    const user = userEvent.setup()
+    renderDialog()
+    await screen.findByLabelText("Name")
+    await user.click(screen.getByRole("tab", { name: /Schedule/ }))
+
+    // Consistent with the card and details: no claim that it runs and no
+    // next occurrence for a workflow that cannot run.
+    expect(screen.getByText("Configured schedule: daily at 00:00 (Europe/London).")).toBeTruthy()
+    expect(screen.queryByText(/Runs daily/)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+    expect(screen.getByText(/Choose the configured schedule/)).toBeTruthy()
+})
+
+it("loads and re-saves __proto__ header and env names without dropping them", async () => {
+    // Stored payloads carrying "__proto__" as an own JSON property must
+    // survive parsing into the form and serializing back out.
+    mocks.workflow = heartbeatWorkflow({
+        payload: JSON.stringify({
+            endpoint: "https://example.com/health",
+            expected_status_code: 200,
+            headers: Object.fromEntries([["__proto__", "header-value"]]),
+        }),
+    })
+    const user = userEvent.setup()
+    renderDialog()
+    await screen.findByLabelText("Name")
+    expect(screen.getByLabelText("Header 1 name")).toHaveProperty("value", "__proto__")
+    expect(screen.getByLabelText("Header 1 value")).toHaveProperty("value", "header-value")
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const heartbeatBody = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(Object.entries(JSON.parse(heartbeatBody.payload).headers)).toEqual([["__proto__", "header-value"]])
+    cleanup()
+
+    mocks.workflow = containerWorkflow({
+        payload: JSON.stringify({
+            image: "alpine:latest",
+            env: Object.fromEntries([["__proto__", "env-value"]]),
+        }),
+    })
+    mocks.updateCalls = []
+    renderDialog()
+    await screen.findByLabelText("Name")
+    expect(screen.getByLabelText("Environment variable 1")).toHaveProperty("value", "__proto__=env-value")
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const containerBody = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(Object.entries(JSON.parse(containerBody.payload).env)).toEqual([["__proto__", "env-value"]])
+})

@@ -31,12 +31,12 @@ export function serializeWorkflowPayload(kind: string, data: WorkflowConfigurati
             headers: [],
             timeout: "",
         }
-        const headersObject = headers.reduce((acc, header) => {
-            if (header.key) {
-                acc[header.key] = header.value
-            }
-            return acc
-        }, {} as Record<string, string>)
+        // fromEntries defines own properties, so a "__proto__" header name
+        // round-trips instead of being swallowed by the prototype setter
+        // an assignment on a plain object would invoke.
+        const headersObject = Object.fromEntries(
+            headers.filter((header) => header.key).map((header) => [header.key, header.value]),
+        )
 
         payload = JSON.stringify({
             endpoint,
@@ -51,15 +51,14 @@ export function serializeWorkflowPayload(kind: string, data: WorkflowConfigurati
             env: [],
             timeout: "",
         }
-        const envObject = env.reduce((acc, item) => {
+        // fromEntries, as for headers above: "__proto__=value" is a
+        // variable like any other and must not be silently dropped.
+        const envObject = Object.fromEntries(env.flatMap((item) => {
             const idx = item.indexOf("=")
-            if (idx > 0) {
-                acc[item.slice(0, idx)] = item.slice(idx + 1) || ""
-            } else if (idx < 0 && item) {
-                acc[item] = ""
-            }
-            return acc
-        }, {} as Record<string, string>)
+            if (idx > 0) return [[item.slice(0, idx), item.slice(idx + 1)]]
+            if (idx < 0 && item) return [[item, ""]]
+            return []
+        }))
 
         payload = JSON.stringify({
             image,

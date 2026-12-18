@@ -8,9 +8,10 @@ import {
     presetForCronExpression,
     timezoneOptions,
     validateCronExpression,
+    validateCronExpressionSyntax,
     validateTimezone,
 } from "./cron-schedule"
-import { formatNextWorkflowRun, formatWorkflowSchedule } from "./workflow-schedule"
+import { formatNextCronOccurrence, formatWorkflowSchedule } from "./workflow-schedule"
 
 it("accepts five-field expressions with lists, ranges, steps and names", () => {
     for (const expression of [
@@ -95,13 +96,64 @@ it("parses nothing for an empty, unknown-descriptor or timezone-prefixed express
 })
 
 it("rejects schedules with no occurrence, unless the day OR rule rescues them", () => {
-    for (const expression of ["0 0 30 2 *", "0 0 31 2 *", "0 0 31 4 *", "0 0 31 4,6,9,11 *"]) {
+    for (const expression of [
+        "0 0 30 2 *", "0 0 31 2 *", "0 0 31 4 *", "0 0 31 4,6,9,11 *",
+        // A stepped star day-of-week is a star field, so the AND rule
+        // applies and no weekday rescues the impossible date: April has
+        // no 31st on a Sunday (*/7) or any day, February no 30th.
+        "0 0 31 4 */7", "0 0 30 2 */2", "0 0 31 2,4,6,9,11 */7",
+    ]) {
         expect(validateCronExpression(expression), expression).toMatch(/never runs/)
     }
     // Both day fields restricted: Mondays in April/February occur even
     // though April 31 and February 30 do not.
     for (const expression of ["0 0 31 4 1", "0 0 30 2 MON", "0 0 29 2 *", "0 0 31 1,4 *"]) {
         expect(validateCronExpression(expression), expression).toBeNull()
+    }
+    // Sparse but real under the AND rule: February 29 Sundays are up to
+    // forty years apart, and February 1 Mondays occur (2027, then 2038).
+    for (const expression of ["0 0 29 2 */7", "0 0 */31 2 MON"]) {
+        expect(validateCronExpression(expression), expression).toBeNull()
+    }
+})
+
+it("rejects schedules that never occur in their timezone, even when they occur in UTC", () => {
+    // October 1 is a Sunday only in years when it is the first Sunday of
+    // October, which is exactly when Australia/Sydney springs forward
+    // 02:00 -> 03:00, so 02:30 that day never occurs in that zone. The
+    // server checks occurrence in the workflow timezone and rejects it;
+    // UTC and syntax-only validation both accept it.
+    const expression = "30 2 */100 10 */7"
+    expect(validateCronExpressionSyntax(expression)).toBeNull()
+    expect(validateCronExpression(expression)).toBeNull()
+    expect(validateCronExpression(expression, "UTC")).toBeNull()
+    expect(nextCronRun(expression, "Australia/Sydney")).toBeNull()
+    expect(validateCronExpression(expression, "Australia/Sydney"))
+        .toBe("This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields")
+    // Any-case zone names are canonicalized before the check and in the
+    // message, matching what submission sends.
+    expect(validateCronExpression(expression, "australia/sydney"))
+        .toMatch(/never runs in Australia\/Sydney/)
+    // The same wall time on an ordinary Sydney day does occur, and an
+    // invalid zone is a timezone error, not a never-runs claim.
+    expect(validateCronExpression("30 2 * * *", "Australia/Sydney")).toBeNull()
+    expect(validateCronExpression("0 0 * * *", "Not/AZone")).toMatch(/valid IANA timezone/)
+    expect(validateCronExpression("0 0 * * *", "")).toBeNull()
+    // Syntax alone does not judge occurrence: February 30 parses.
+    expect(validateCronExpressionSyntax("0 0 30 2 *")).toBeNull()
+    expect(validateCronExpressionSyntax("60 * * * *")).toMatch(/Invalid minute field/)
+})
+
+it("treats prototype-chain names as ordinary invalid expressions", () => {
+    // The descriptor lookup must not resolve these through
+    // Object.prototype: each is a validation error, never a TypeError.
+    for (const expression of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) {
+        expect(validateCronExpression(expression), expression).toMatch(/five fields/)
+        expect(parseCronExpression(expression), expression).toBeNull()
+        expect(presetForCronExpression(expression), expression).toBe("custom")
+        expect(describeCronExpression(expression), expression)
+            .toBe(`on cron schedule "${expression}"`)
+        expect(nextCronRun(expression, "UTC"), expression).toBeNull()
     }
 })
 
@@ -198,6 +250,22 @@ it("maps expressions to presets, with anything else custom", () => {
     expect(presetForCronExpression("0 0 * * 0")).toBe("weekly")
     expect(presetForCronExpression("0 0 1 * *")).toBe("monthly")
     expect(presetForCronExpression("*/5 * * * *")).toBe("custom")
+    expect(presetForCronExpression("constructor")).toBe("custom")
+    // A restricted month is no preset, and neither is a fixed day of the
+    // month other than the first.
+    expect(presetForCronExpression("@yearly")).toBe("custom")
+    expect(presetForCronExpression("0 0 2 * *")).toBe("custom")
+    // Full-cover sets are equivalent to "*", subject to the day rule:
+    // 1-31 with a restricted Sunday ORs to daily, while the stepped
+    // Sunday star field ANDs to weekly.
+    expect(presetForCronExpression("* * 1-31 1-12 0-6")).toBe("every-minute")
+    expect(presetForCronExpression("0 0-23 1-31 * 0-6")).toBe("hourly")
+    expect(presetForCronExpression("0 0 1-31 * *")).toBe("daily")
+    expect(presetForCronExpression("0 0 * * 0-6")).toBe("daily")
+    expect(presetForCronExpression("0 0 1-31 * 0")).toBe("daily")
+    expect(presetForCronExpression("0 0 1-31 * */7")).toBe("weekly")
+    expect(presetForCronExpression("0 0 */31 * 0-6")).toBe("monthly")
+    expect(presetForCronExpression("0 0 1 * 0-6")).toBe("daily")
 })
 
 it("describes common schedules and quotes uncommon ones", () => {
@@ -226,6 +294,16 @@ it("describes common schedules and quotes uncommon ones", () => {
     }
     expect(describeCronExpression("30 2 1 * *")).toBe("monthly on day 1 at 02:30")
     expect(describeCronExpression("0 0 1 1 *")).toBe("yearly on January 1 at 00:00")
+    // A yearly cadence needs the date to exist: April 31 and February 30
+    // stay quoted, while month-end dates that do occur (including leap
+    // day) keep their yearly label.
+    for (const expression of ["0 0 31 4 *", "0 0 30 2 *", "0 0 31 2 *", "0 0 31 6 *"]) {
+        expect(describeCronExpression(expression), expression)
+            .toBe(`on cron schedule "${expression}"`)
+    }
+    expect(describeCronExpression("0 0 29 2 *")).toBe("yearly on February 29 at 00:00")
+    expect(describeCronExpression("0 0 30 4 *")).toBe("yearly on April 30 at 00:00")
+    expect(describeCronExpression("0 0 31 1 *")).toBe("yearly on January 31 at 00:00")
     expect(describeCronExpression("*/15 9-17 * * MON-FRI")).toBe('on cron schedule "*/15 9-17 * * MON-FRI"')
     // Steps that do not wrap exactly are not "every N minutes": */7 fires
     // at :56 then :00, and these lists are uneven across the hour.
@@ -235,9 +313,17 @@ it("describes common schedules and quotes uncommon ones", () => {
     }
     expect(describeCronExpression("0,20,40 * * * *")).toBe("every 20 minutes")
     expect(describeCronExpression("*/30 * * * *")).toBe("every 30 minutes")
-    // An absent expression is a placeholder, not a quoted empty schedule.
-    expect(describeCronExpression("")).toBe("No schedule")
-    expect(describeCronExpression("   ")).toBe("No schedule")
+    // A stepped star day field only matches some days, so it is not a
+    // named cadence even though it carries the star bit.
+    for (const expression of ["0 9 */2 * MON", "0 9 1 * */2", "* * */2 * *", "0 9 */2 * *"]) {
+        expect(describeCronExpression(expression), expression)
+            .toBe(`on cron schedule "${expression}"`)
+    }
+    // Full-cover sets describe by their day-rule outcome.
+    expect(describeCronExpression("0 9 1-31 * MON")).toBe("daily at 09:00")
+    expect(describeCronExpression("0 9 * * 0-6")).toBe("daily at 09:00")
+    expect(describeCronExpression("0 9 1-31 * */7")).toBe("weekly on Sunday at 09:00")
+    expect(describeCronExpression("0 9 */31 * 0-6")).toBe("monthly on day 1 at 09:00")
 })
 
 it("finds the next run strictly after the given instant", () => {
@@ -252,9 +338,18 @@ it("finds the next run strictly after the given instant", () => {
         .toBe("2028-02-29T00:00:00.000Z")
     expect(nextCronRun("0 0 31 2 *", "UTC", new Date("2026-01-01T00:00:00Z"))).toBeNull()
     // February 29 across the non-leap century year 2100 is almost eight
-    // years out, within the twelve-year search.
+    // years out.
     expect(nextCronRun("0 0 29 2 *", "UTC", new Date("2096-03-01T00:00:00Z"))?.toISOString())
         .toBe("2104-02-29T00:00:00.000Z")
+    // February 29 Sundays (*/7 is Sundays only, a star field, so AND):
+    // 2032, 2060, 2088, then a forty-year gap to 2128. The preview must
+    // find these instead of going blank beyond a short horizon.
+    expect(nextCronRun("0 0 29 2 */7", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2032-02-29T00:00:00.000Z")
+    expect(nextCronRun("0 0 29 2 */7", "UTC", new Date("2032-03-01T00:00:00Z"))?.toISOString())
+        .toBe("2060-02-29T00:00:00.000Z")
+    expect(nextCronRun("0 0 29 2 */7", "UTC", new Date("2088-03-01T00:00:00Z"))?.toISOString())
+        .toBe("2128-02-29T00:00:00.000Z")
     expect(nextCronRun("not cron", "UTC")).toBeNull()
     expect(nextCronRun("* * * * *", "Not/AZone")).toBeNull()
 })
@@ -271,6 +366,45 @@ it("applies the day-of-month/day-of-week OR rule", () => {
     // not every day under the OR rule.
     expect(nextCronRun("0 0 */1 * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
         .toBe("2026-01-05T00:00:00.000Z")
+})
+
+it("applies the AND rule when either day field starts with a star, stepped or not", () => {
+    // 2026-01-01 is a Thursday. Odd dates that are Mondays: January 5
+    // and 19, then February 9 (not January 3, the first odd date, and not
+    // January 12, an even Monday).
+    expect(nextCronRun("0 0 */2 * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-05T00:00:00.000Z")
+    expect(nextCronRun("0 0 */2 * MON", "UTC", new Date("2026-01-05T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-19T00:00:00.000Z")
+    expect(nextCronRun("0 0 */2 * MON", "UTC", new Date("2026-01-19T00:00:00Z"))?.toISOString())
+        .toBe("2026-02-09T00:00:00.000Z")
+    // The 1st of the month on a Sunday/Tuesday/Thursday/Saturday (*/2):
+    // February 1 2026 is a Sunday; March 1 too, then August 1 (Saturday).
+    expect(nextCronRun("0 0 1 * */2", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-02-01T00:00:00.000Z")
+    expect(nextCronRun("0 0 1 * */2", "UTC", new Date("2026-03-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-08-01T00:00:00.000Z")
+    // Both stepped stars AND: odd dates on Sunday/Wednesday/Saturday
+    // (*/3) start January 3 (Saturday), 7 (Wednesday), 11 (Sunday).
+    expect(nextCronRun("0 0 */2 * */3", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-03T00:00:00.000Z")
+    expect(nextCronRun("0 0 */2 * */3", "UTC", new Date("2026-01-03T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-07T00:00:00.000Z")
+    expect(nextCronRun("0 0 */2 * */3", "UTC", new Date("2026-01-07T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-11T00:00:00.000Z")
+    // Only a leading star carries the bit: "15,*" is restricted, so with
+    // Mondays it ORs to every day, while "*,15" ANDs to Mondays only.
+    expect(parseCronExpression("0 0 15,* * MON")?.dayOfMonthStar).toBe(false)
+    expect(parseCronExpression("0 0 *,15 * MON")?.dayOfMonthStar).toBe(true)
+    expect(nextCronRun("0 0 15,* * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-02T00:00:00.000Z")
+    expect(nextCronRun("0 0 *,15 * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-05T00:00:00.000Z")
+    // February 1 (*/31 is the 1st only) on a Monday: 2027, then 2038.
+    expect(nextCronRun("0 0 */31 2 MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2027-02-01T00:00:00.000Z")
+    expect(nextCronRun("0 0 */31 2 MON", "UTC", new Date("2027-02-01T00:00:00Z"))?.toISOString())
+        .toBe("2038-02-01T00:00:00.000Z")
 })
 
 it("evaluates wall-clock time in the workflow timezone across DST", () => {
@@ -408,15 +542,18 @@ it("does not cache a failed canonicalization, so a later call retries Intl", asy
     }
 })
 
-it("formats schedules and next runs, defaulting an omitted timezone to UTC", () => {
-    expect(formatWorkflowSchedule("0 9 * * *", undefined)).toBe("daily at 09:00 (UTC)")
-    expect(formatWorkflowSchedule("0 9 * * *", "  ")).toBe("daily at 09:00 (UTC)")
-    expect(formatWorkflowSchedule(undefined, undefined)).toBe("No schedule")
-    expect(formatWorkflowSchedule("", "UTC")).toBe("No schedule")
+it("formats schedules and next cron occurrences from the stored fields", () => {
+    expect(formatWorkflowSchedule("0 9 * * *", "UTC")).toBe("daily at 09:00 (UTC)")
+    expect(formatWorkflowSchedule("0 9 * * *", "America/New_York"))
+        .toBe("daily at 09:00 (America/New_York)")
     const from = new Date("2026-01-01T00:00:00Z")
-    expect(formatNextWorkflowRun(undefined, undefined, from)).toBeNull()
-    expect(formatNextWorkflowRun("0 9 * * *", "", from)).toContain("09:00")
-    expect(formatNextWorkflowRun("0 9 * * *", "America/New_York", from)).toContain("09:00")
+    expect(formatNextCronOccurrence("0 9 * * *", "UTC", from)).toContain("09:00")
+    expect(formatNextCronOccurrence("0 9 * * *", "America/New_York", from)).toContain("09:00")
+    // A sparse schedule still previews its occurrence decades out.
+    expect(formatNextCronOccurrence("0 0 29 2 */7", "UTC", new Date("2032-03-01T00:00:00Z")))
+        .toContain("2060")
+    // A schedule that never occurs has no next occurrence to format.
+    expect(formatNextCronOccurrence("0 0 30 2 *", "UTC", from)).toBeNull()
 })
 
 it("falls back to an ISO timestamp when the display formatter cannot be built", () => {
@@ -432,7 +569,7 @@ it("falls back to an ISO timestamp when the display formatter cannot be built", 
         throw new Error("missing locale data")
     }
     try {
-        expect(formatNextWorkflowRun("0 9 * * *", "Europe/London", from))
+        expect(formatNextCronOccurrence("0 9 * * *", "Europe/London", from))
             .toBe("2026-01-01T09:00:00.000Z")
     } finally {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original

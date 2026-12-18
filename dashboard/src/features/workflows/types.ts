@@ -36,16 +36,3 @@ export type UpdateWorkflowDetails = {
     timezone: string
     max_consecutive_job_failures_allowed: number
 }
-
-/**
- * The API omits empty fields, so a stored workflow can arrive without
- * cron_expression or timezone (empty timezone means UTC). Normalize at the
- * API boundary so list/detail rendering can rely on both being strings.
- */
-export function normalizeWorkflow(workflow: Workflow): Workflow {
-    return {
-        ...workflow,
-        cron_expression: workflow.cron_expression ?? "",
-        timezone: workflow.timezone || "UTC",
-    }
-}

@@ -13,6 +13,10 @@ describe("job status", () => {
         expect(normalizeStatus(input)).toBe(expected)
     })
 
+    // No prototype-chain case here: normalizeStatus upper-cases its input,
+    // so "constructor"/"__proto__" could never resolve through
+    // Object.prototype even with a plain-object lookup; such a case would
+    // pass either way and prove nothing about the Map.
     it.each([undefined, null, "", "unexpected"])("falls back to UNKNOWN for %s", (input) => {
         expect(normalizeStatus(input)).toBe("UNKNOWN")
         expect(getStatusMeta(input).key).toBe("UNKNOWN")

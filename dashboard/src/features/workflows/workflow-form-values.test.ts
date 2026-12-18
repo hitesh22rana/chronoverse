@@ -99,6 +99,55 @@ describe("serializeWorkflowPayload", () => {
     })
 })
 
+it("round-trips __proto__ header and env names through serialize and parse", () => {
+    // "__proto__" assigned on a plain object invokes the prototype
+    // setter and silently drops the entry; it must serialize as an own
+    // property and parse back as one, like constructor/toString.
+    const heartbeat = JSON.parse(serializeWorkflowPayload("HEARTBEAT", {
+        heartbeatPayload: {
+            endpoint: "https://example.com/health",
+            expectedStatusCode: 200,
+            headers: [
+                { key: "__proto__", value: "header-value" },
+                { key: "constructor", value: "ctor-value" },
+                { key: "toString", value: "string-value" },
+            ],
+            timeout: "",
+        },
+    }))
+    expect(Object.hasOwn(heartbeat.headers, "__proto__")).toBe(true)
+    expect(Object.entries(heartbeat.headers)).toEqual([
+        ["__proto__", "header-value"],
+        ["constructor", "ctor-value"],
+        ["toString", "string-value"],
+    ])
+
+    const container = JSON.parse(serializeWorkflowPayload("CONTAINER", {
+        containerPayload: {
+            image: "alpine",
+            cmd: [],
+            env: ["__proto__=env-value", "constructor=ctor-value", "toString=string-value"],
+            timeout: "",
+        },
+    }))
+    expect(Object.hasOwn(container.env, "__proto__")).toBe(true)
+    expect(Object.entries(container.env)).toEqual([
+        ["__proto__", "env-value"],
+        ["constructor", "ctor-value"],
+        ["toString", "string-value"],
+    ])
+    // Serializing again from the parsed entries keeps every name.
+    const reserialized = JSON.parse(serializeWorkflowPayload("CONTAINER", {
+        containerPayload: {
+            image: "alpine",
+            cmd: [],
+            env: Object.entries(container.env).map(([key, value]) => `${key}=${value}`),
+            timeout: "",
+        },
+    }))
+    expect(Object.entries(reserialized.env)).toEqual(Object.entries(container.env))
+})
+
 it("parses container env entries without dropping bare names or values", () => {
     const payload = JSON.parse(serializeWorkflowPayload("CONTAINER", {
         containerPayload: {

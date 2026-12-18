@@ -477,15 +477,3 @@ it("restores a temporarily hidden workflow only after its scoped detail read suc
     await waitFor(() => expect(result.current.workflow?.name).toBe("Recovered workflow"))
     expect(mocks.fetchApiJson).toHaveBeenCalledTimes(2)
 })
-
-it("normalizes absent cron expression and timezone from the detail response", async () => {
-    const bare = workflow()
-    delete (bare as Partial<Workflow>).cron_expression
-    delete (bare as Partial<Workflow>).timezone
-    mocks.workflow = bare
-    const { result } = renderUseWorkflowDetails()
-
-    await waitFor(() => expect(result.current.workflow?.name).toBe("Nightly container"))
-    expect(result.current.workflow.cron_expression).toBe("")
-    expect(result.current.workflow.timezone).toBe("UTC")
-})

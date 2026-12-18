@@ -5,18 +5,24 @@
  * evaluated as wall-clock time in an IANA timezone. @every, TZ=/CRON_TZ=
  * prefixes and a seconds field are rejected, as are steps over 10000,
  * schedules with no occurrence (e.g. February 30) and the timezones
- * "Local", "Factory" and "localtime". Descriptors are exact-case.
+ * "Local", "Factory" and "localtime". Descriptors are exact-case. A day
+ * field starting with "*" carries the Vixie star bit, stepped or not:
+ * when either day field is a star field both must match, and only when
+ * both are restricted does either matching suffice.
  */
 
-export const cronDescriptors: Record<string, string> = {
-    "@yearly": "0 0 1 1 *",
-    "@annually": "0 0 1 1 *",
-    "@monthly": "0 0 1 * *",
-    "@weekly": "0 0 * * 0",
-    "@daily": "0 0 * * *",
-    "@midnight": "0 0 * * *",
-    "@hourly": "0 * * * *",
-}
+// A Map, not a plain object: the lookup key is user input, and a plain
+// object would resolve "constructor"/"toString"/"__proto__" through the
+// prototype chain instead of missing.
+const cronDescriptors = new Map<string, string>([
+    ["@yearly", "0 0 1 1 *"],
+    ["@annually", "0 0 1 1 *"],
+    ["@monthly", "0 0 1 * *"],
+    ["@weekly", "0 0 * * 0"],
+    ["@daily", "0 0 * * *"],
+    ["@midnight", "0 0 * * *"],
+    ["@hourly", "0 * * * *"],
+])
 
 export type CronPreset = "every-minute" | "hourly" | "daily" | "weekly" | "monthly" | "custom"
 
@@ -28,12 +34,6 @@ export const cronPresets: { value: CronPreset; label: string; expression: string
     { value: "monthly", label: "Monthly", expression: "0 0 1 * *" },
     { value: "custom", label: "Custom", expression: null },
 ]
-
-export function presetForCronExpression(expression: string): CronPreset {
-    const normalized = normalizeCronExpression(expression)
-    const preset = cronPresets.find((candidate) => candidate.expression === normalized)
-    return preset?.value ?? "custom"
-}
 
 const monthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 const weekdayNames = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
@@ -61,14 +61,32 @@ export type ParsedCron = {
     daysOfMonth: number[]
     months: number[]
     daysOfWeek: number[]
-    dayOfMonthRestricted: boolean
-    dayOfWeekRestricted: boolean
+    /** The field starts with "*", so the day rule is AND, not OR. */
+    dayOfMonthStar: boolean
+    dayOfWeekStar: boolean
+}
+
+function isFullRange(values: number[], spec: FieldSpec): boolean {
+    return values.length === spec.max - spec.min + 1
+}
+
+/**
+ * Whether the day rule matches every date: under AND (either field a star
+ * field) both sets must cover every day, while under OR (both restricted)
+ * either full-cover set (e.g. day-of-month 1-31) already matches daily.
+ */
+function matchesEveryDay(parsed: ParsedCron): boolean {
+    const dayOfMonthFull = isFullRange(parsed.daysOfMonth, fieldSpecs[2])
+    const dayOfWeekFull = isFullRange(parsed.daysOfWeek, fieldSpecs[4])
+    return parsed.dayOfMonthStar || parsed.dayOfWeekStar
+        ? dayOfMonthFull && dayOfWeekFull
+        : dayOfMonthFull || dayOfWeekFull
 }
 
 /** Expands a descriptor and collapses whitespace; other input is returned trimmed. */
 export function normalizeCronExpression(expression: string): string {
     const trimmed = expression.trim()
-    return cronDescriptors[trimmed] ?? trimmed.split(/\s+/).filter(Boolean).join(" ")
+    return cronDescriptors.get(trimmed) ?? trimmed.split(/\s+/).filter(Boolean).join(" ")
 }
 
 function parseFieldValue(token: string, spec: FieldSpec): number | null {
@@ -127,19 +145,18 @@ function parseField(field: string, spec: FieldSpec): number[] | null {
 }
 
 /**
- * A day field is unrestricted when it carries the cron star bit: a bare
- * star, or a star with step 1, anywhere in its list. That decides the
- * day-of-month/day-of-week
- * AND/OR rule, matching the server parser.
+ * A day field carries the cron star bit when it starts with "*", stepped
+ * or not (a stepped star counts, "15,*" does not). That decides the
+ * day-of-month/day-of-week AND/OR rule, matching the server parser.
  */
-function isRestrictedField(field: string): boolean {
-    return !field.split(",").some((item) => item === "*" || /^\*\/0*1$/.test(item))
+function isStarField(field: string): boolean {
+    return field.startsWith("*")
 }
 
 /** Parses an expression, or returns null when the server would reject it. */
 export function parseCronExpression(expression: string): ParsedCron | null {
     const trimmed = expression.trim()
-    if (!trimmed || trimmed.startsWith("@") && !(trimmed in cronDescriptors)) return null
+    if (!trimmed || trimmed.startsWith("@") && !cronDescriptors.has(trimmed)) return null
     if (/^(TZ|CRON_TZ)=/i.test(trimmed)) return null
 
     const normalized = normalizeCronExpression(trimmed)
@@ -157,15 +174,50 @@ export function parseCronExpression(expression: string): ParsedCron | null {
         daysOfMonth,
         months,
         daysOfWeek,
-        dayOfMonthRestricted: isRestrictedField(fields[2]),
-        dayOfWeekRestricted: isRestrictedField(fields[4]),
+        dayOfMonthStar: isStarField(fields[2]),
+        dayOfWeekStar: isStarField(fields[4]),
     }
+}
+
+/**
+ * The preset an expression is equivalent to, comparing expanded value
+ * sets and the day rule rather than spelling: full-cover sets such as
+ * day-of-month 1-31 or day-of-week 0-6 count the same as "*", subject to
+ * the AND/OR rule (so "0 0 1-31 * 0" is daily under OR, while
+ * the same day-of-month with a stepped Sunday field is weekly under AND).
+ */
+export function presetForCronExpression(expression: string): CronPreset {
+    const parsed = parseCronExpression(expression)
+    if (!parsed) return "custom"
+    const [minuteSpec, hourSpec, dayOfMonthSpec, monthSpec, dayOfWeekSpec] = fieldSpecs
+    if (!isFullRange(parsed.months, monthSpec)) return "custom"
+    const everyDay = matchesEveryDay(parsed)
+    if (everyDay && isFullRange(parsed.minutes, minuteSpec) && isFullRange(parsed.hours, hourSpec)) {
+        return "every-minute"
+    }
+    if (everyDay && parsed.minutes.join(",") === "0" && isFullRange(parsed.hours, hourSpec)) {
+        return "hourly"
+    }
+    if (parsed.minutes.join(",") !== "0" || parsed.hours.join(",") !== "0") return "custom"
+    if (everyDay) return "daily"
+    const andRule = parsed.dayOfMonthStar || parsed.dayOfWeekStar
+    if (andRule && isFullRange(parsed.daysOfMonth, dayOfMonthSpec) && parsed.daysOfWeek.join(",") === "0") {
+        return "weekly"
+    }
+    if (andRule && isFullRange(parsed.daysOfWeek, dayOfWeekSpec) && parsed.daysOfMonth.join(",") === "1") {
+        return "monthly"
+    }
+    return "custom"
 }
 
 const cronHelp = "Use five fields (minute hour day-of-month month day-of-week) or a descriptor such as @daily."
 
-/** Returns a user-facing validation error, or null when the expression is valid. */
-export function validateCronExpression(expression: string): string | null {
+/**
+ * Returns a user-facing syntax error, or null when the expression parses.
+ * Occurrence is not checked here: whether a parsed schedule ever occurs
+ * depends on the timezone it is evaluated in (see validateCronExpression).
+ */
+export function validateCronExpressionSyntax(expression: string): string | null {
     const trimmed = expression.trim()
     if (!trimmed) return "Cron expression is required"
     if (trimmed.split(/\s+/).join(" ").length > 256) return "Cron expression must be at most 256 characters"
@@ -173,7 +225,7 @@ export function validateCronExpression(expression: string): string | null {
         return "Set the timezone in the timezone field instead of a TZ= prefix"
     }
     if (trimmed.startsWith("@every")) return "@every is not supported; use a five-field cron expression"
-    if (trimmed.startsWith("@") && !(trimmed in cronDescriptors)) {
+    if (trimmed.startsWith("@") && !cronDescriptors.has(trimmed)) {
         return `Unknown descriptor. ${cronHelp}`
     }
     const fields = normalizeCronExpression(trimmed).split(" ").filter(Boolean)
@@ -186,14 +238,35 @@ export function validateCronExpression(expression: string): string | null {
             return `Invalid ${spec.label} field "${fields[index]}" (allowed ${spec.min}-${spec.max}${names}, with lists, ranges and steps)`
         }
     }
-    // The server also rejects schedules that can never occur (February 30,
-    // April 31). Search a fixed twelve-year window: the longest gap between
-    // occurrences of a real schedule is the eight years between February 29s
-    // across a non-leap century year, and the day-of-month/day-of-week OR
-    // rule rescues e.g. "0 0 31 4 1" (Mondays in April), which the search
-    // honours. A fixed reference keeps validation independent of today.
-    if (!nextCronRun(trimmed, "UTC", new Date(Date.UTC(2024, 0, 1)))) {
-        return "This schedule never runs: that day does not occur in that month. Check the day-of-month and month fields"
+    return null
+}
+
+/** The shared message for a schedule with no occurrence in a timezone. */
+export function cronScheduleNeverOccursMessage(timezone: string): string {
+    return `This schedule never runs in ${timezone}. Check the day-of-month, month and time fields`
+}
+
+/**
+ * Returns a user-facing validation error, or null when the expression is
+ * valid in `timezone` (empty means UTC; any-case names are canonicalized).
+ * The server also rejects schedules that can never occur in their
+ * timezone: February 30 and April 31 anywhere, and schedules whose every
+ * occurrence falls in a spring-forward gap in that zone (e.g. 02:30 on
+ * the first Sunday of October in Australia/Sydney, which is when that
+ * zone springs forward). Like the server, the occurrence search anchors
+ * on now and covers a full 400-year Gregorian cycle, so no real schedule
+ * is rejected for sparsity: the longest gap is the forty years between
+ * February 29 Sundays, and the OR rule still rescues
+ * e.g. "0 0 31 4 1" (Mondays in April).
+ */
+export function validateCronExpression(expression: string, timezone = "UTC"): string | null {
+    const syntaxError = validateCronExpressionSyntax(expression)
+    if (syntaxError) return syntaxError
+    const timezoneError = validateTimezone(timezone)
+    if (timezoneError) return timezoneError
+    const zone = canonicalizeTimezone(timezone)
+    if (!nextCronRun(expression.trim(), zone, new Date())) {
+        return cronScheduleNeverOccursMessage(zone)
     }
     return null
 }
@@ -367,7 +440,6 @@ const monthLabels = [
 const weekdayLabels = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
 const pad = (value: number) => String(value).padStart(2, "0")
-const isFullRange = (values: number[], spec: FieldSpec) => values.length === spec.max - spec.min + 1
 // Only a step that wraps exactly (last + step lands on max + 1, e.g. */15
 // minutes) is "every N": */7 minutes fires at :56 then :00, a four-minute
 // gap, and 0,25,50 / 0,59 are not uniform across the hour either.
@@ -378,15 +450,13 @@ const isStepFrom = (values: number[], spec: FieldSpec) =>
 
 /** A short human-readable summary; falls back to quoting the expression. */
 export function describeCronExpression(expression: string): string {
-    // A stored workflow can arrive without a cron expression at all.
-    if (!expression.trim()) return "No schedule"
     const parsed = parseCronExpression(expression)
     if (!parsed) return `on cron schedule "${expression.trim()}"`
     const { minutes, hours, months } = parsed
     const [minuteSpec, hourSpec, , monthSpec] = fieldSpecs
     const everyMinute = isFullRange(minutes, minuteSpec)
     const everyHour = isFullRange(hours, hourSpec)
-    const everyDay = !parsed.dayOfMonthRestricted && !parsed.dayOfWeekRestricted
+    const everyDay = matchesEveryDay(parsed)
     const everyMonth = isFullRange(months, monthSpec)
     const fixedTime = minutes.length === 1 && hours.length === 1
         ? `${pad(hours[0])}:${pad(minutes[0])}`
@@ -412,22 +482,34 @@ function describeFixedTimeSchedule(
     everyMonth: boolean,
 ): string | null {
     const { daysOfMonth, months, daysOfWeek } = parsed
+    // A named cadence needs the other day field to cover every day under
+    // the AND rule: a stepped star field ("*/2") is a star field but only
+    // matches some days, and a full-cover restricted field under OR
+    // matches every day instead of narrowing to the named cadence.
+    const andRule = parsed.dayOfMonthStar || parsed.dayOfWeekStar
+    const dayOfMonthFull = isFullRange(daysOfMonth, fieldSpecs[2])
+    const dayOfWeekFull = isFullRange(daysOfWeek, fieldSpecs[4])
     if (fixedTime && everyMonth) {
         if (everyDay) return `daily at ${fixedTime}`
-        if (!parsed.dayOfMonthRestricted && daysOfWeek.length === 1) {
+        if (andRule && dayOfMonthFull && daysOfWeek.length === 1) {
             return `weekly on ${weekdayLabels[daysOfWeek[0]]} at ${fixedTime}`
         }
-        if (!parsed.dayOfMonthRestricted && daysOfWeek.join(",") === "1,2,3,4,5") {
+        if (andRule && dayOfMonthFull && daysOfWeek.join(",") === "1,2,3,4,5") {
             return `weekdays at ${fixedTime}`
         }
-        if (!parsed.dayOfMonthRestricted && daysOfWeek.join(",") === "0,6") {
+        if (andRule && dayOfMonthFull && daysOfWeek.join(",") === "0,6") {
             return `weekends at ${fixedTime}`
         }
-        if (!parsed.dayOfWeekRestricted && daysOfMonth.length === 1) {
+        if (andRule && dayOfWeekFull && daysOfMonth.length === 1) {
             return `monthly on day ${daysOfMonth[0]} at ${fixedTime}`
         }
     }
-    if (fixedTime && months.length === 1 && daysOfMonth.length === 1 && !parsed.dayOfWeekRestricted) {
+    // February counts 29: a leap-day yearly schedule does occur, while
+    // April 31 and February 30 never do and stay quoted instead of being
+    // labelled with a cadence they do not have.
+    const monthLengths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if (fixedTime && months.length === 1 && daysOfMonth.length === 1 && andRule && dayOfWeekFull
+        && daysOfMonth[0] <= monthLengths[months[0] - 1]) {
         return `yearly on ${monthLabels[months[0] - 1]} ${daysOfMonth[0]} at ${fixedTime}`
     }
     return null
@@ -519,9 +601,13 @@ function instantsForWallTime(wall: WallTime, formatter: Intl.DateTimeFormat, fix
  * gap are skipped; an ambiguous fall-back time occurs once, at its first
  * instant only, even when `from` is anchored inside the second pass through
  * the repeated wall time, mirroring the server. Returns null for an invalid
- * expression/timezone or when nothing matches within twelve years
- * (e.g. February 31; February 29 across a non-leap century year can be
- * almost eight years out).
+ * expression/timezone or when nothing matches within a full 400-year
+ * Gregorian cycle (146097 days, after which dates and weekdays repeat
+ * exactly), so only truly impossible schedules such as February 31 miss:
+ * the sparsest real gap, February 29 Sundays under the star AND rule,
+ * is forty years. Months outside the month set are
+ * skipped wholesale, so even an impossible February-only schedule scans
+ * only its February days across the cycle.
  */
 export function nextCronRun(expression: string, timezone: string, from: Date = new Date()): Date | null {
     const parsed = parseCronExpression(expression)
@@ -536,20 +622,28 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
     const start = wallTimeAt(fromMs, formatter)
     const fromWallMs = wallAsUtcMs(start)
 
-    for (let dayOffset = 0; dayOffset <= 366 * 12 + 2; dayOffset++) {
-        const date = new Date(Date.UTC(start.year, start.month - 1, start.day + dayOffset))
+    const startDayMs = Date.UTC(start.year, start.month - 1, start.day)
+    for (let dayOffset = 0; dayOffset <= 146097;) {
+        const date = new Date(startDayMs + dayOffset * 86_400_000)
         const year = date.getUTCFullYear()
         const month = date.getUTCMonth() + 1
         const day = date.getUTCDate()
-        if (!months.has(month)) continue
+        if (!months.has(month)) {
+            // Jump to the first of next month (month is 1-based, so
+            // Date.UTC(year, month, 1) is that day, December included).
+            dayOffset += Math.round((Date.UTC(year, month, 1) - date.getTime()) / 86_400_000)
+            continue
+        }
+        dayOffset++
 
-        // Standard cron day rule: when both day fields are restricted a day
-        // matches if either does; otherwise both must match.
+        // Vixie day rule: when both day fields are restricted (neither
+        // starts with "*") a day matches if either does; when either is a
+        // star field, stepped or not, both must match.
         const dayOfMonthMatch = daysOfMonth.has(day)
         const dayOfWeekMatch = daysOfWeek.has(date.getUTCDay())
-        const dayMatch = parsed.dayOfMonthRestricted && parsed.dayOfWeekRestricted
-            ? dayOfMonthMatch || dayOfWeekMatch
-            : dayOfMonthMatch && dayOfWeekMatch
+        const dayMatch = parsed.dayOfMonthStar || parsed.dayOfWeekStar
+            ? dayOfMonthMatch && dayOfWeekMatch
+            : dayOfMonthMatch || dayOfWeekMatch
         if (!dayMatch) continue
 
         const fixedOffset = fixedDayOffset(year, month, day, formatter)

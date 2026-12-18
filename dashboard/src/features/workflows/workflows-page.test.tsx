@@ -165,7 +165,7 @@ beforeEach(() => {
     mocks.fetchApi.mockClear().mockResolvedValue({ ok: true, status: 201 })
     mocks.fetchApiJson.mockReset().mockImplementation(async (url: string) => {
         // The drawer's own query stays out of the way of the list assertions.
-        if (url.startsWith("/analytics")) return { total_workflows: 0, total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0, workflow_kinds: [], top_workflows: [] }
+        if (url.startsWith("/analytics")) return { total_workflows: 0, total_jobs: 0, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0, total_terminal_duration_ms: 0, total_terminal_logs: 0, workflow_kinds: [], top_workflows: [] }
         return mocks.list
     })
     installDomStubs()

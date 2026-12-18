@@ -14,7 +14,7 @@ import { getStatusLabel } from "@/features/jobs/job-status"
 import type { Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
-import { formatNextWorkflowRun, formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
+import { formatNextCronOccurrence, formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
 import { useMinuteTick } from "@/features/workflows/use-minute-tick"
 
 type WorkflowDetailsCardProps = {
@@ -39,10 +39,12 @@ export function WorkflowDetailsCard({
     onRetryAnalytics,
 }: WorkflowDetailsCardProps) {
     const now = useMinuteTick()
-    // A terminated workflow has no future run to preview.
-    const nextRun = workflow.terminated_at
-        ? null
-        : formatNextWorkflowRun(workflow.cron_expression, workflow.timezone, now)
+    // Only a completed, non-terminated workflow is runnable; anything else
+    // has no future occurrence to preview. Even then the preview is the
+    // schedule's next cron occurrence, not a queued job.
+    const nextOccurrence = workflow.build_status === "COMPLETED" && !workflow.terminated_at
+        ? formatNextCronOccurrence(workflow.cron_expression, workflow.timezone, now)
+        : null
     return (
         <Card>
             <CardContent className="space-y-4">
@@ -64,8 +66,8 @@ export function WorkflowDetailsCard({
                             <Clock className="h-4 w-4 shrink-0" />
                             <span>
                                 <span className="block">{formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)}</span>
-                                {workflow.cron_expression?.trim() && <span className="block font-mono text-xs">{workflow.cron_expression}</span>}
-                                {nextRun && <span className="block text-xs">Next run: {nextRun} ({workflow.timezone?.trim() || "UTC"})</span>}
+                                <span className="block font-mono text-xs">{workflow.cron_expression}</span>
+                                {nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone})</span>}
                             </span>
                         </div>
                     </div>

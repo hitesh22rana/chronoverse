@@ -35,6 +35,10 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
     const StatusIcon = statusMeta.icon
 
     const schedule = formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)
+    // Only a completed, non-terminated workflow actually runs on the
+    // schedule; other cards show the configured schedule without claiming
+    // it runs.
+    const runnable = workflow.build_status === "COMPLETED" && !workflow.terminated_at
 
     return (
         <Link href={`/workflows/${workflow.id}`} prefetch={false} className="block h-full">
@@ -76,7 +80,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
                 <CardContent className="px-4">
                     <div className="flex items-center text-xs text-muted-foreground mt-1.5">
                         <Clock className="h-3.5 w-3.5 mr-1.5" />
-                        <span>{workflow.cron_expression?.trim() ? `Runs ${schedule}` : schedule}</span>
+                        <span>{runnable ? `Runs ${schedule}` : schedule}</span>
                     </div>
 
                     {workflow.log_retention ? (

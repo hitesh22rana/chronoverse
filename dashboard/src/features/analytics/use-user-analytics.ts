@@ -7,10 +7,6 @@ import { apiEndpoints } from "@/lib/api/endpoints"
 import { queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
 import type { UserAnalytics } from "@/features/analytics/types"
-import {
-    normalizeUserAnalytics,
-    type UserAnalyticsPayload,
-} from "@/features/analytics/analytics-data"
 
 import { useWorkflowRetirement } from "@/features/workflows/workflow-freshness"
 
@@ -18,12 +14,10 @@ export function useUserAnalytics(enabled: boolean) {
     const { retired } = useWorkflowRetirement()
     const query = useQuery<UserAnalytics, Error>({
         queryKey: queryKeys.userAnalytics,
-        queryFn: async ({ signal }) => normalizeUserAnalytics(
-            await fetchApiJson<UserAnalyticsPayload>(
-                apiEndpoints.analytics.user,
-                "failed to fetch analytics",
-                { signal },
-            ),
+        queryFn: ({ signal }) => fetchApiJson<UserAnalytics>(
+            apiEndpoints.analytics.user,
+            "failed to fetch analytics",
+            { signal },
         ),
         enabled,
         staleTime: queryStaleTimes.analytics,

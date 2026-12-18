@@ -189,9 +189,14 @@ function UpdateWorkflowForm({
                                             <div className="flex flex-col gap-6">
                                                 <div className="flex flex-col gap-1">
                                                     <h3 className="font-semibold">Schedule & failure handling</h3>
-                                                    <p className="text-sm text-muted-foreground">Choose how often this workflow runs and when to pause after failures.</p>
+                                                    <p className="text-sm text-muted-foreground">{workflow.build_status === "COMPLETED" && !workflow.terminated_at
+                                                        ? "Choose how often this workflow runs and when to pause after failures."
+                                                        : "Choose the configured schedule and when to pause after failures."}</p>
                                                 </div>
-                                                <WorkflowScheduleFields />
+                                                {/* Only a completed, non-terminated workflow
+                                                    runs on its schedule; the preview must not
+                                                    claim a run for any other build. */}
+                                                <WorkflowScheduleFields runnable={workflow.build_status === "COMPLETED" && !workflow.terminated_at} />
 
                                                 <WorkflowNumberField name="maxConsecutiveJobFailuresAllowed" />
 
@@ -265,7 +270,6 @@ function initializeWorkflowForm(workflow: Workflow, form: UseFormReturn<UpdateWo
     form.reset({
         name: workflow.name,
         cronExpression: workflow.cron_expression,
-        // normalizeWorkflow has already filled an omitted timezone with UTC.
         timezone: workflow.timezone,
         maxConsecutiveJobFailuresAllowed: workflow.max_consecutive_job_failures_allowed,
         ...(workflow.kind === "HEARTBEAT"

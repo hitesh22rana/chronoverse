@@ -8,13 +8,9 @@ import { apiEndpoints } from "@/lib/api/endpoints"
 import { queryRefetchIntervals, queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
 import type { WorkflowAnalytics } from "@/features/analytics/types"
-import {
-    normalizeWorkflowAnalytics,
-    type WorkflowAnalyticsPayload,
-} from "@/features/analytics/analytics-data"
 import { refreshWorkflowEdit, useWorkflowScope, type WorkflowScope } from "./workflow-freshness"
 import { useDeleteWorkflow } from "./use-delete-workflow"
-import { normalizeWorkflow, type UpdateWorkflowDetails, type Workflow } from "@/features/workflows/types"
+import type { UpdateWorkflowDetails, Workflow } from "@/features/workflows/types"
 
 type UseWorkflowDetailsOptions = {
     analytics?: boolean
@@ -37,7 +33,7 @@ export function useWorkflowDetails(
     const getWorkflowQuery = useQuery<Workflow, Error>({
         queryKey: scope.queryKey(detailKey),
         queryFn: ({ signal }) => scope.read(detailKey, signal, async () =>
-            normalizeWorkflow(await fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal }))),
+            fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal })),
         enabled: scope.readable,
         refetchInterval: (query) => {
             const workflow = query.state.data
@@ -108,9 +104,9 @@ export function useWorkflowDetails(
         queryKey: scope.queryKey(queryKeys.workflow.analytics(workflowId)),
         queryFn: async ({ signal }) => {
             scope.requireCurrent()
-            return normalizeWorkflowAnalytics(await fetchApiJson<WorkflowAnalyticsPayload>(
+            return fetchApiJson<WorkflowAnalytics>(
                 apiEndpoints.analytics.workflow(workflowId), "failed to fetch workflow analytics", { signal },
-            ), workflowId)
+            )
         },
         enabled: analytics && scope.available,
         staleTime: queryStaleTimes.analytics,

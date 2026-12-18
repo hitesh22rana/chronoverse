@@ -36,13 +36,15 @@ import { cn } from "@/lib/utils"
 
 type Severity = "ERROR" | "ALERT" | "INFO" | "SUCCESS"
 
-const KIND_TO_SEVERITY: Record<string, Severity> = {
-    WEB_ERROR: "ERROR",
-    WEB_ALERT: "ALERT",
-    WEB_WARN: "ALERT",
-    WEB_INFO: "INFO",
-    WEB_SUCCESS: "SUCCESS",
-}
+// A Map: kind comes from the payload, and a plain object would resolve
+// "constructor" and friends through the prototype chain.
+const KIND_TO_SEVERITY = new Map<string, Severity>([
+    ["WEB_ERROR", "ERROR"],
+    ["WEB_ALERT", "ALERT"],
+    ["WEB_WARN", "ALERT"],
+    ["WEB_INFO", "INFO"],
+    ["WEB_SUCCESS", "SUCCESS"],
+])
 
 const SEVERITY_META: Record<Severity, { color: string }> = {
     ALERT: {
@@ -227,7 +229,7 @@ function NotificationView({ open, onClose, view }: NotificationsDrawerProps & { 
 
         const n = d.n
         const payload: NotificationPayload = JSON.parse(n.payload)
-        const sev = KIND_TO_SEVERITY[n.kind] ?? "INFO"
+        const sev = KIND_TO_SEVERITY.get(n.kind) ?? "INFO"
         const meta = SEVERITY_META[sev]
 
         return (

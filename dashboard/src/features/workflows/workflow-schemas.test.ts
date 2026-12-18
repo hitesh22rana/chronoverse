@@ -47,6 +47,49 @@ it.each([createWorkflowSchema, updateWorkflowSchema])("defaults an empty or omit
     }
 })
 
+it.each([createWorkflowSchema, updateWorkflowSchema])("rejects a schedule that never occurs in its timezone %#", schema => {
+    const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat }
+    // 02:30 on October 1 when it is a Sunday always falls in the
+    // Australia/Sydney spring-forward gap, so the server rejects this
+    // combination even though the expression occurs in UTC. One issue,
+    // on the cron expression, naming the canonicalized zone.
+    for (const timezone of ["Australia/Sydney", "australia/sydney"]) {
+        const result = schema.safeParse({ ...input, cronExpression: "30 2 */100 10 */7", timezone })
+        expect(result.success).toBe(false)
+        expect(result.error?.issues).toEqual([
+            expect.objectContaining({
+                path: ["cronExpression"],
+                message: "This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields",
+            }),
+        ])
+    }
+    // The same expression in UTC, and an ordinary Sydney schedule, pass.
+    expect(schema.safeParse({ ...input, cronExpression: "30 2 */100 10 */7", timezone: "UTC" }).success).toBe(true)
+    expect(schema.safeParse({ ...input, cronExpression: "30 2 * * *", timezone: "Australia/Sydney" }).success).toBe(true)
+    // An impossible date is also one occurrence issue, in its zone.
+    const impossible = schema.safeParse({ ...input, cronExpression: "0 0 30 2 *", timezone: "America/New_York" })
+    expect(impossible.error?.issues).toEqual([
+        expect.objectContaining({ path: ["cronExpression"], message: expect.stringMatching(/never runs in America\/New_York/) }),
+    ])
+    // With an invalid timezone the timezone field reports alone; the
+    // occurrence check does not pile on a never-runs claim.
+    const badZone = schema.safeParse({ ...input, cronExpression: "0 0 30 2 *", timezone: "Not/AZone" })
+    expect(badZone.error?.issues).toEqual([
+        expect.objectContaining({ path: ["timezone"], message: expect.stringMatching(/valid IANA timezone/) }),
+    ])
+})
+
+it("rejects a never-occurring schedule for container creation too", () => {
+    const result = createWorkflowSchema.safeParse({
+        ...base, kind: "CONTAINER", containerPayload: { image: "alpine" },
+        cronExpression: "30 2 */100 10 */7", timezone: "Australia/Sydney",
+    })
+    expect(result.success).toBe(false)
+    expect(result.error?.issues).toEqual([
+        expect.objectContaining({ path: ["cronExpression"], message: expect.stringMatching(/never runs in Australia\/Sydney/) }),
+    ])
+})
+
 it.each([createWorkflowSchema, updateWorkflowSchema])("preserves shared validation and normalization %#", (schema) => {
     const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat }
     for (const cronExpression of ["* * * * *", "0 9 * * MON-FRI", "@daily", " 0  0 * * * "]) {

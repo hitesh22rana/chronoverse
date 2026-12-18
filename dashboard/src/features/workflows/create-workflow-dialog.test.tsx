@@ -539,7 +539,7 @@ it("refuses to create from the schedule step until the schedule is usable", asyn
     type(cronField(), "*/15 * * * *")
     await waitFor(() => expect(screen.queryByText(/timezone field/)).toBeNull())
     expect(screen.getByText(/Runs every 15 minutes/)).toBeTruthy()
-    expect(screen.getByText(/Next run:/)).toBeTruthy()
+    expect(screen.getByText(/Next cron occurrence:/)).toBeTruthy()
 
     // The API requires at least three allowed failures.
     type(failuresField(), "2")
@@ -579,7 +579,7 @@ it("applies schedule presets and a chosen timezone, and allows a custom expressi
     await user.click(timezoneSelect())
     await user.click(await screen.findByRole("option", { name: "Europe/London" }))
     expect(timezoneSelect().textContent).toContain("Europe/London")
-    expect(screen.getByText(/Europe\/London\)\. Next run:/)).toBeTruthy()
+    expect(screen.getByText(/Europe\/London\)\. Next cron occurrence:/)).toBeTruthy()
 
     await user.click(presetSelect())
     await user.click(await screen.findByRole("option", { name: "Custom" }))

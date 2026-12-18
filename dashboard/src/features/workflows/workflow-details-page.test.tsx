@@ -248,7 +248,7 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(within(screen.getByText("Workflow kind").parentElement!).getByText("CONTAINER")).toBeTruthy()
     expect(screen.getByText("every 15 minutes (UTC)")).toBeTruthy()
     expect(screen.getByText("*/15 * * * *")).toBeTruthy()
-    expect(screen.getByText(/^Next run:/)).toBeTruthy()
+    expect(screen.getByText(/^Next cron occurrence:/)).toBeTruthy()
     expect(within(screen.getByText("Status").parentElement!).getByText("Active")).toBeTruthy()
     expect(screen.getByText("Enabled")).toBeTruthy()
     expect(screen.getByText(/"image": "alpine:latest"/)).toBeTruthy()
@@ -457,7 +457,7 @@ it("swaps terminate for delete once the workflow is terminated", async () => {
     // The header badge reports the lifecycle, not the stale build status.
     expect(within(screen.getByText("Status").parentElement!).getByText("Terminated")).toBeTruthy()
     // A terminated workflow has no future run to preview.
-    expect(screen.queryByText(/^Next run:/)).toBeNull()
+    expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
 })
 
 it("opens the editor for the loaded workflow and closes it again", async () => {

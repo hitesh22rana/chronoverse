@@ -8,7 +8,7 @@ import { createIdempotencyKey, fetchApi, fetchApiJson } from "@/lib/api/client"
 import { apiEndpoints, withQuery } from "@/lib/api/endpoints"
 import { queryRefetchIntervals, queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
-import { normalizeWorkflow, type CreateWorkflowPayload, type Workflow, type WorkflowsResponse } from "@/features/workflows/types"
+import type { CreateWorkflowPayload, Workflow, WorkflowsResponse } from "@/features/workflows/types"
 
 import { refreshQueries, useWorkflowRetirement } from "./workflow-freshness"
 
@@ -182,7 +182,7 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
                 withQuery(apiEndpoints.workflows.list, getWorkflowQueryParams), "failed to fetch workflows", { signal },
             )
             if (signal.aborted || !isSessionCurrent()) throw new DOMException("Workflow list is unavailable", "AbortError")
-            const workflows = (result.workflows ?? []).map(normalizeWorkflow)
+            const workflows = result.workflows ?? []
             state.restore(workflows.map(({ id }) => id.toLowerCase()))
             return { ...result, workflows }
         },

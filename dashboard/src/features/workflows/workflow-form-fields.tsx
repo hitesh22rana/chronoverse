@@ -17,14 +17,15 @@ import {
 import {
     canonicalizeTimezone,
     cronPresets,
+    cronScheduleNeverOccursMessage,
     describeCronExpression,
     presetForCronExpression,
     timezoneOptions,
-    validateCronExpression,
+    validateCronExpressionSyntax,
     validateTimezone,
     type CronPreset,
 } from "./cron-schedule"
-import { formatNextWorkflowRun } from "./workflow-schedule"
+import { formatNextCronOccurrence } from "./workflow-schedule"
 import { useMinuteTick } from "./use-minute-tick"
 
 const numberFields = {
@@ -59,12 +60,18 @@ export function WorkflowNumberField({ name }: { name: keyof typeof numberFields 
 }
 
 /**
- * Schedule preset, cron expression and timezone, with a next-run preview.
+ * Schedule preset, cron expression and timezone, with a schedule preview.
  * The preset is derived from the expression, so editing the expression by
  * hand (or loading a stored workflow) always shows the matching preset;
  * choosing Custom only reveals that the expression is edited directly.
+ * `runnable` is the prospective context: a workflow being created, or an
+ * existing completed, non-terminated one, runs on the schedule and
+ * previews its next cron occurrence. Anything else (a terminated or
+ * not-yet-completed build in the update dialog) only has a configured
+ * schedule, as on the workflow card and details, so the preview claims
+ * neither that it runs nor a next occurrence.
  */
-export function WorkflowScheduleFields() {
+export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean }) {
     const form = useFormContext()
     const [cronExpression = "", timezone = ""] = useWatch({
         control: form.control,
@@ -96,14 +103,20 @@ export function WorkflowScheduleFields() {
     const now = useMinuteTick()
 
     const preview = useMemo(() => {
-        if (validateCronExpression(cronExpression) || validateTimezone(timezone)) return null
+        if (validateCronExpressionSyntax(cronExpression) || validateTimezone(timezone)) return null
         const zone = canonicalizeTimezone(timezone)
-        // Validation above already rejects schedules with no occurrence in
-        // the same twelve-year search, so a valid schedule always previews
-        // a next run here.
-        const next = formatNextWorkflowRun(cronExpression, zone, now)
-        return `Runs ${describeCronExpression(cronExpression)} (${zone}). Next run: ${next} (${zone}).`
-    }, [cronExpression, timezone, now])
+        // Occurrence is judged in this zone, as the server judges it: a
+        // schedule whose every occurrence falls in a spring-forward gap
+        // here (or on a day that does not occur) has no next occurrence
+        // and must not be previewed as running. The schema reports the
+        // same message as a field error on submit.
+        const next = formatNextCronOccurrence(cronExpression, zone, now)
+        if (!next) return cronScheduleNeverOccursMessage(zone)
+        const schedule = `${describeCronExpression(cronExpression)} (${zone})`
+        return runnable
+            ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}).`
+            : `Configured schedule: ${schedule}.`
+    }, [cronExpression, timezone, now, runnable])
 
     const choosePreset = (value: CronPreset) => {
         const expression = cronPresets.find((candidate) => candidate.value === value)?.expression

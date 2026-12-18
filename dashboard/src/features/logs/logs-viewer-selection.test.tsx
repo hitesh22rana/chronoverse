@@ -1277,7 +1277,9 @@ it("keeps json rendering available only while the job has logs", async () => {
         return workflow
     })
 
-    renderViewer("CANCELED")
+    // An unmapped status, including one naming an Object.prototype
+    // member, falls back to the default empty-logs message.
+    renderViewer("constructor")
     await waitFor(() => expect(screen.getByText("This job did not produce any logs")).toBeTruthy())
     expect(screen.getByRole("switch")).toHaveProperty("disabled", true)
 })

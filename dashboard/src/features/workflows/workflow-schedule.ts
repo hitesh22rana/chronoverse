@@ -1,23 +1,24 @@
 import { describeCronExpression, nextCronRun } from "@/features/workflows/cron-schedule"
 
 /** "daily at 09:00 (America/New_York)" for cards and the details page. */
-export function formatWorkflowSchedule(cronExpression: string | undefined, timezone: string | undefined) {
-    if (!cronExpression?.trim()) return "No schedule"
-    return `${describeCronExpression(cronExpression)} (${timezone?.trim() || "UTC"})`
+export function formatWorkflowSchedule(cronExpression: string, timezone: string) {
+    return `${describeCronExpression(cronExpression)} (${timezone})`
 }
 
 const displayFormatters = new Map<string, Intl.DateTimeFormat>()
 
-/** Next run formatted as wall-clock time in the workflow timezone. */
-export function formatNextWorkflowRun(cronExpression: string | undefined, timezone: string | undefined, from: Date = new Date()) {
-    const zone = timezone?.trim() || "UTC"
-    const next = nextCronRun(cronExpression ?? "", zone, from)
+/**
+ * Next cron occurrence formatted as wall-clock time in the workflow
+ * timezone. This is the schedule's next occurrence, not a queued job.
+ */
+export function formatNextCronOccurrence(cronExpression: string, timezone: string, from: Date = new Date()) {
+    const next = nextCronRun(cronExpression, timezone, from)
     if (!next) return null
     try {
-        let formatter = displayFormatters.get(zone)
+        let formatter = displayFormatters.get(timezone)
         if (!formatter) {
             formatter = new Intl.DateTimeFormat(undefined, {
-                timeZone: zone,
+                timeZone: timezone,
                 weekday: "short",
                 year: "numeric",
                 month: "short",
@@ -26,7 +27,7 @@ export function formatNextWorkflowRun(cronExpression: string | undefined, timezo
                 minute: "2-digit",
                 hourCycle: "h23",
             })
-            displayFormatters.set(zone, formatter)
+            displayFormatters.set(timezone, formatter)
         }
         return formatter.format(next)
     } catch {

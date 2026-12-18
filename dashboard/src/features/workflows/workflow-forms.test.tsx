@@ -120,12 +120,12 @@ function ScheduleTouched() {
     return <output>{touchedFields.timezone ? "timezone touched" : "timezone untouched"}</output>
 }
 
-function ScheduleHarness({ cronExpression = "0 0 * * *", timezone = "UTC" } = {}) {
+function ScheduleHarness({ cronExpression = "0 0 * * *", timezone = "UTC", runnable = true } = {}) {
     const form = useForm({ defaultValues: { cronExpression, timezone } })
     return (
         <Form {...form}>
             <form>
-                <WorkflowScheduleFields />
+                <WorkflowScheduleFields runnable={runnable} />
                 <ScheduleTouched />
                 <button type="button" onClick={() => form.setFocus("timezone")}>Focus timezone</button>
                 <button type="button" onClick={() => form.reset({ cronExpression: "0 * * * *", timezone: "UTC" })}>
@@ -187,19 +187,45 @@ it("refreshes the next-run preview on the minute tick", () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-01-01T00:00:30Z"))
     render(<ScheduleHarness cronExpression="*/15 * * * *" />)
-    expect(screen.getByText(/Next run:/).textContent).toContain("00:15")
+    expect(screen.getByText(/Next cron occurrence:/).textContent).toContain("00:15")
 
     act(() => {
         vi.advanceTimersByTime(15 * 60_000)
     })
-    expect(screen.getByText(/Next run:/).textContent).toContain("00:30")
+    expect(screen.getByText(/Next cron occurrence:/).textContent).toContain("00:30")
+})
+
+it("previews a never-occurring schedule as never running in its timezone", () => {
+    installSelectStubs()
+    // October 1 is a Sunday only in years when it is the first Sunday of
+    // October, which is exactly when Australia/Sydney springs forward
+    // 02:00 -> 03:00, so 02:30 that day never occurs in that zone and
+    // the server rejects the combination. The preview must not claim it
+    // runs or name a next occurrence.
+    render(<ScheduleHarness cronExpression="30 2 */100 10 */7" timezone="Australia/Sydney" />)
+    expect(screen.getByText(
+        "This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields",
+    )).toBeTruthy()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("previews only the configured schedule for a workflow that does not run", () => {
+    installSelectStubs()
+    // A terminated or not-yet-completed build in the update dialog: like
+    // the card and details, the preview shows the configured schedule
+    // without claiming it runs or naming a next occurrence.
+    render(<ScheduleHarness runnable={false} />)
+    expect(screen.getByText("Configured schedule: daily at 00:00 (UTC).")).toBeTruthy()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
 })
 
 it("shows an empty timezone as UTC in the select and preview", () => {
     installSelectStubs()
     render(<ScheduleHarness timezone="" />)
     expect(screen.getByRole("combobox", { name: "Timezone" }).textContent).toContain("UTC")
-    expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next run:/)).toBeTruthy()
+    expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next cron occurrence:/)).toBeTruthy()
 })
 
 it("falls back to a free-text timezone field when the browser lists no zones", async () => {
@@ -225,11 +251,11 @@ it("falls back to a free-text timezone field when the browser lists no zones", a
         expect(screen.queryByRole("combobox", { name: "Timezone" })).toBeNull()
         const timezone = screen.getByPlaceholderText("America/New_York") as HTMLInputElement
         expect(timezone.value).toBe("")
-        expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next run:/)).toBeTruthy()
+        expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next cron occurrence:/)).toBeTruthy()
 
         fireEvent.change(timezone, { target: { value: "Europe/London" } })
         expect(timezone.value).toBe("Europe/London")
-        expect(screen.getByText(/Runs daily at 00:00 \(Europe\/London\)\. Next run:/)).toBeTruthy()
+        expect(screen.getByText(/Runs daily at 00:00 \(Europe\/London\)\. Next cron occurrence:/)).toBeTruthy()
     } finally {
         cleanup()
         Intl.supportedValuesOf = original

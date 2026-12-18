@@ -498,6 +498,14 @@ processed promptly does not by itself skip later occurrences. Size the poll
 interval and batch for dispatch promptness, not for replaying missed
 occurrences.
 
+The schedule-computing services — `workflows-service`, `workflow-worker`,
+and `execution-worker` — compute occurrences with the deployment image's
+`tzdata` package (`2026e` or newer; embedded Go tzdata is only a fallback
+if system zoneinfo is absent). Roll those three together so they share the
+same tzdata. The dashboard preview and form validation use browser timezone
+data and may differ from the server around a timezone-rule change; server
+validation on create and update is authoritative.
+
 ### Workflow Workers
 
 - `WORKFLOW_WORKER_IMAGE_PULL_LOCK_TTL` controls how long an image-pull

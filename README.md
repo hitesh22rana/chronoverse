@@ -218,12 +218,11 @@ Important API notes:
   an empty or omitted timezone means `UTC`. A day-of-month or day-of-week
   field starting with `*` is a star field (both day fields must match; the
   OR rule applies only when both are restricted, so `0 0 */2 * MON` runs
-  only on odd-date Mondays), equivalent respellings of the same schedule do
-  not by themselves bump the generation or reschedule when no rebuild is
-  otherwise required (a pure respelling of a `QUEUED`, `FAILED`, or
-  `CANCELED` workflow, or of a terminated workflow, still queues a rebuild
-  and bumps the generation), and run anchors are worker
-  processing times, so occurrences that pass during delayed dispatch or
+  only on odd-date Mondays), a pure equivalent respelling of the same
+  schedule (nothing else changed) is a no-op for build, generation, and
+  reschedule in every build state and stores the new spelling (updating a
+  terminated workflow still reactivates and rebuilds it), and run anchors
+  are worker processing times, so occurrences that pass during delayed dispatch or
   claim processing coalesce into the claimed run. See the
   [scheduling guide](https://hitesh22rana.github.io/chronoverse/docs/concepts/scheduling/).
 - `CONTAINER` workflows can retain and search logs.

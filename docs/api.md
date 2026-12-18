@@ -191,13 +191,16 @@ the same schedule (a descriptor versus its expanded form, `MON` versus `1`,
 reordered or duplicated list items, timezone aliases, and full-cover
 day-field spellings that denote the same schedule in context, such as
 `0 0 1-31 * *` versus `0 0 * * *`) are canonicalized for change detection
-and idempotency hashing, so they are not a schedule change: when no
-rebuild is otherwise required, by themselves they do not bump the workflow
-generation, trigger a reschedule, or move a queued run. A pure respelling
-still queues a rebuild and bumps the generation when the workflow is
-`QUEUED`, `FAILED`, or `CANCELED`, when it is terminated (the update
-reactivates it), or when another rebuild trigger applies, such as a changed
-build hash. Spellings that change the schedule still count, including
+and idempotency hashing, so they are not a schedule change. A pure
+respelling — an equivalent expression and timezone with nothing else
+changed — is a no-op for build, generation, and reschedule in every build
+state (`QUEUED`, `STARTED`, `COMPLETED`, `FAILED`, and `CANCELED`): it does
+not queue or retry a build, bump the generation, trigger a reschedule, or
+move a queued run, and the new spelling is stored. Updating a terminated
+workflow is an explicit reactivation and rebuilds it, repairing an
+undecryptable stored payload rebuilds, and a real schedule or other-field
+change behaves per build state. Spellings that change the schedule still
+count, including
 `0 0 1-31 * MON` (every day) versus `0 0 * * MON` (Mondays only).
 
 `timezone` is an IANA time zone name such as `America/New_York`. An empty or
@@ -215,6 +218,13 @@ spring-forward gap does not occur that day; a local time repeated at fall-back
 fires once, at its first instant — even if the worker processing time that
 anchors the next run falls in the second fold, that day's ambiguous time
 does not fire again.
+
+The server computes schedules with the deployment image's `tzdata` package
+(version `2026e` or newer); embedded Go tzdata is only a fallback if system
+zoneinfo is absent. The dashboard preview and form validation instead use
+the browser's timezone data, so around a timezone-rule change the preview
+may differ from the server's result. Server validation on create and update
+is authoritative.
 
 Anchors are worker processing times, not stored timestamps. The first
 automatic run is the first occurrence strictly after the time the workflow
@@ -366,11 +376,12 @@ and ranges in [Cron schedules](#cron-schedules): `cron_expression` is required
 A schedule-only change to an already-built workflow re-anchors the first run
 to the first occurrence strictly after the workflow worker processes the
 reschedule event (not strictly after the update request); an update that
-neither changes the schedule (an equivalent respelling or timezone alias is
-not a schedule change, and, when no rebuild is otherwise required, by itself
-does not bump the generation or trigger a reschedule; a pure respelling of
-a `QUEUED`, `FAILED`, `CANCELED`, or terminated workflow still rebuilds and
-bumps) nor triggers a rebuild does not move an already queued run.
+neither changes the schedule (a pure equivalent respelling or timezone
+alias, with nothing else changed, is a no-op for build, generation, and
+reschedule in every build state and stores the new spelling; updating a
+terminated workflow still reactivates and rebuilds it, as does repairing
+an undecryptable stored payload) nor triggers a rebuild does not move an
+already queued run.
 An update that triggers a rebuild re-anchors the first run to the first
 occurrence strictly after the time the worker samples after marking the
 rebuild `COMPLETED`.

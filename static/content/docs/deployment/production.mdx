@@ -73,6 +73,8 @@ account for data removed by down migrations.
 
 Application images are pulled from `ghcr.io/hitesh22rana/chronoverse/*:latest`. Tagged releases are built for supported architectures by GitHub Actions.
 
+The schedule-computing services — `workflows-service`, `workflow-worker`, and `execution-worker` — compute occurrences with the deployment image's `tzdata` package (`2026e` or newer; embedded Go tzdata is only a fallback if system zoneinfo is absent). Roll those three together so they share the same tzdata. The dashboard preview uses browser timezone data and may differ around a timezone-rule change; server validation on create and update is authoritative.
+
 ## Worker replicas
 
 The production profile declares replicated workers and resource reservations. Effective parallelism still depends on Kafka partitions, registered runtime capacity, Docker host capacity, database pools, and lease configuration.

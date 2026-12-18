@@ -136,11 +136,15 @@ workers are deployed together on the user's Kubernetes infrastructure.
   match (AND, so `0 0 */2 * MON` is odd-date Mondays only), and only when
   both are restricted does either matching suffice (OR). Equivalent
   spellings of the same schedule, including full-cover day-field spellings
-  in context, are canonicalized, so a respelling alone does not bump the
-  generation, trigger a reschedule, or move a queued run when no rebuild
-  is otherwise required; a pure respelling of a `QUEUED`, `FAILED`,
-  `CANCELED`, or terminated workflow still queues a rebuild and bumps the
-  generation. Timezone equivalence compares canonical IANA names, not
+  in context, are canonicalized, so a pure respelling (equivalent
+  expression and timezone, nothing else changed) is a no-op for build,
+  generation, and reschedule in every build state — it neither queues nor
+  retries a build, bumps the generation, triggers a reschedule, nor moves
+  a queued run — and stores the new spelling. Updating a terminated
+  workflow is an explicit reactivation and rebuilds it, repairing an
+  undecryptable stored payload rebuilds, and a real schedule or other-field
+  change behaves per build state. Timezone equivalence compares canonical
+  IANA names, not
   offset rules (`Europe/Paris` versus `Europe/Berlin`, `EST` versus
   `Etc/GMT+5`, count as a change). A local time in a
   spring-forward gap does not occur that day; a fall-back ambiguous local

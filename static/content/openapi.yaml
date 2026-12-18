@@ -239,11 +239,12 @@ paths:
         schedule-only change to an already-built workflow re-anchors the
         first run to the first occurrence strictly after the workflow
         worker processes the reschedule event, not strictly after the
-        update request; edits that neither change the schedule (an
-        equivalent respelling, when no rebuild is otherwise required, does
-        not bump the generation or trigger a reschedule; a pure respelling
-        of a QUEUED, FAILED, CANCELED, or terminated workflow still rebuilds
-        and bumps) nor trigger a rebuild do not move a queued run, while a
+        update request; edits that neither change the schedule (a pure
+        equivalent respelling, with nothing else changed, is a no-op for
+        build, generation, and reschedule in every build state and stores
+        the new spelling; updating a terminated workflow still reactivates
+        and rebuilds it, as does repairing an undecryptable stored payload)
+        nor trigger a rebuild do not move a queued run, while a
         rebuild re-anchors the first run to the first occurrence strictly
         after the time the worker samples after marking the rebuild
         COMPLETED.
@@ -610,13 +611,17 @@ components:
         does not count toward the limit. Equivalent spellings of the same
         schedule (including full-cover day-field spellings that denote the
         same schedule in context, such as 0 0 1-31 * * versus 0 0 * * *) are
-        canonicalized for change detection and idempotency hashing, so when
-        no rebuild is otherwise required, by themselves they do not bump the
-        workflow generation, trigger a reschedule, or move a queued run (a
-        pure respelling of a QUEUED, FAILED, CANCELED, or terminated
-        workflow still rebuilds and bumps); spellings that change the
-        schedule
-        (such as 0 0 1-31 * MON versus 0 0 * * MON) still count as a change.
+        canonicalized for change detection and idempotency hashing. A pure
+        respelling (equivalent expression and timezone, nothing else
+        changed) is a no-op for build, generation, and reschedule in every
+        build state (QUEUED, STARTED, COMPLETED, FAILED, CANCELED): it does
+        not queue or retry a build, bump the generation, trigger a
+        reschedule, or move a queued run, and the new spelling is stored.
+        Updating a terminated workflow is an explicit reactivation and
+        rebuilds it, repairing an undecryptable stored payload rebuilds,
+        and a real schedule or other-field change behaves per build state.
+        Spellings that change the schedule (such as 0 0 1-31 * MON versus
+        0 0 * * MON) still count as a change.
         The pattern is shape-only
         (a descriptor or five whitespace-separated fields): it does not check
         ranges, names, or occurrence, and the server is authoritative,
@@ -654,7 +659,12 @@ components:
         US/Eastern as America/New_York): the stored and returned timezone
         is the canonical name. Equivalence compares canonical IANA names,
         not offset rules: Europe/Paris versus Europe/Berlin, and EST versus
-        Etc/GMT+5, count as a schedule change.
+        Etc/GMT+5, count as a schedule change. The server computes schedules
+        with the deployment image's tzdata package (2026e or newer), with
+        embedded Go tzdata only as a fallback if system zoneinfo is absent.
+        Dashboard preview and validation use browser timezone data and may
+        differ around a timezone-rule change; server validation on create
+        and update is authoritative.
       example: America/New_York
     CronExpressionResponse:
       type: string

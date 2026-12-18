@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -433,6 +434,9 @@ func TestHTTPHandlerUsesAlreadyMatchedOuterRoute(t *testing.T) {
 
 func TestHTTPConstructorsConcurrentOptIns(t *testing.T) {
 	// Not parallel: constructors mutate the process-wide opt-in env var.
+	// Clear it first so prior tests cannot pre-populate the entries, and
+	// restore the original value afterwards.
+	t.Setenv("OTEL_GO_X_HTTP_METRICS_OPTIN", "")
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Add(2)
@@ -446,6 +450,19 @@ func TestHTTPConstructorsConcurrentOptIns(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+
+	// Assert before constructing anything new: a fresh construction would
+	// re-merge and repair a lost update, masking a missing mutex.
+	optIns := os.Getenv("OTEL_GO_X_HTTP_METRICS_OPTIN")
+	for _, name := range []string{
+		"http.server.request.body.size",
+		"http.server.response.body.size",
+		"http.client.request.body.size",
+	} {
+		if !strings.Contains(optIns, name) {
+			t.Fatalf("opt-in %q missing after concurrent construction: %q", name, optIns)
+		}
+	}
 
 	// Both server and client opt-ins must survive concurrent construction:
 	// a fresh handler/transport pair records all three body-size metrics.

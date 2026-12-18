@@ -1,80 +1,52 @@
 #!/usr/bin/env node
 /**
- * Regenerates src/features/workflows/timezone-catalog.ts from a tzdata.zi
- * file (default /usr/share/zoneinfo/tzdata.zi; pass another path as the
- * first argument). The catalog is the dashboard's server-aligned timezone
- * list: canonical zone names are the tzdata "Z" (Zone) lines, minus the
- * host-dependent Factory and the UTC-denoting Etc/UTC and Etc/GMT (the
- * server stores those as UTC), plus UTC itself; aliases are the "L"
- * (Link) lines resolved to the canonical name the server stores.
+ * Regenerates src/features/workflows/timezone-catalog.ts from
+ * scripts/timezone/timezone-manifest.json, the single source of truth
+ * generated from the IANA release and build profile the deployment
+ * image uses (see scripts/timezone/README.md). The manifest arrays are
+ * emitted verbatim: no filtering, alias resolving, or UTC
+ * special-casing here, so dashboard validation, the picker, and server
+ * canonicalization cannot drift apart. In particular, never generate
+ * from a host tzdata.zi: distributor builds include backzone, which
+ * resurrects merged names (Africa/Accra) as separate canonical zones
+ * the deployment image treats as aliases (of Africa/Abidjan).
  *
- * Run this whenever the deployment image tzdata floor in the Dockerfile
- * moves, together with regenerating the Go alias table in
- * internal/pkg/cronschedule/timezone_aliases.go from the same tzdata.zi,
- * so dashboard validation, the picker, and server canonicalization stay
- * on one tzdata version. The browser's Intl data is deliberately not a
- * source: it can lag the server's and must not gate submission.
+ * Run this whenever the manifest is regenerated (Dockerfile tzdata
+ * floor moves). The browser's Intl data is deliberately not a source:
+ * it can lag the server's and must not gate submission.
  */
 import { readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const sourcePath = process.argv[2] ?? "/usr/share/zoneinfo/tzdata.zi"
-const lines = readFileSync(sourcePath, "utf8").split("\n")
-
-const versionLine = lines.find((line) => line.startsWith("# version "))
-if (!versionLine) throw new Error(`${sourcePath}: no "# version" line; not a tzdata.zi file`)
-const version = versionLine.slice("# version ".length).trim()
-
-const zones = []
-const aliases = new Map()
-for (const line of lines) {
-    const fields = line.split(/\s+/).filter(Boolean)
-    if (fields[0] === "Z") zones.push(fields[1])
-    if (fields[0] === "L") aliases.set(fields[2], fields[1])
+const scriptDir = dirname(fileURLToPath(import.meta.url))
+const manifestPath = join(scriptDir, "..", "..", "scripts", "timezone", "timezone-manifest.json")
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+const { version, canonical, aliases: aliasEntries } = manifest
+if (!version || !Array.isArray(canonical) || !Array.isArray(aliasEntries)) {
+    throw new Error(`${manifestPath}: expected {version, canonical[], aliases[]}`)
 }
 
-const hostZones = new Set(["Factory", "Local", "localtime", "posixrules"])
-const utcZones = new Set(["Etc/UTC", "Etc/GMT"])
-const canonical = [...new Set([
-    "UTC",
-    ...zones.filter((zone) => !hostZones.has(zone) && !utcZones.has(zone)),
-])].sort()
-if (canonical.length !== zones.length - 2) {
-    throw new Error("duplicate or unexpected zone names in tzdata.zi")
+const canonicalSet = new Set(canonical)
+if (canonicalSet.size !== canonical.length) {
+    throw new Error("duplicate canonical names in timezone manifest")
 }
-
-const zoneSet = new Set(zones)
-const aliasEntries = [...aliases.entries()].map(([alias, target]) => {
-    if (!zoneSet.has(target) && !aliases.has(target)) {
-        throw new Error(`alias ${alias} targets unknown zone ${target}`)
+const aliasSet = new Set()
+for (const [alias, target] of aliasEntries) {
+    if (aliasSet.has(alias)) {
+        throw new Error(`duplicate alias name in timezone manifest: ${alias}`)
     }
-    // Resolve link chains (none in current tzdata, but do not assume);
-    // a cycle is a data error, never silently dropped.
-    let resolved = target
-    const seen = new Set([alias])
-    while (aliases.has(resolved)) {
-        if (seen.has(resolved)) throw new Error(`alias cycle through ${alias} -> ${resolved}`)
-        seen.add(resolved)
-        resolved = aliases.get(resolved)
+    aliasSet.add(alias)
+    if (canonicalSet.has(alias)) {
+        throw new Error(`alias also listed as canonical: ${alias}`)
     }
-    if (!zoneSet.has(resolved)) {
-        throw new Error(`alias ${alias} resolves to non-canonical ${resolved}`)
+    if (!canonicalSet.has(target)) {
+        throw new Error(`alias ${alias} targets non-canonical ${target}`)
     }
-    return [alias, utcZones.has(resolved) ? "UTC" : resolved]
-    // UTC is itself a link to Etc/UTC; it is already canonical.
-}).filter(([alias, resolved]) => alias !== resolved)
-    // Etc/UTC and Etc/GMT are Zone lines, not links, but the server
-    // canonicalizes both to UTC, so they are accepted inputs too.
-    .concat([["Etc/GMT", "UTC"], ["Etc/UTC", "UTC"]])
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-
+}
 for (const name of [...canonical, ...aliasEntries.flat()]) {
     if (name.length > 64) throw new Error(`timezone name over the 64-character server bound: ${name}`)
-    if (hostZones.has(name)) throw new Error(`host-dependent timezone in catalog: ${name}`)
 }
-const overlap = aliasEntries.filter(([alias]) => canonical.includes(alias))
-if (overlap.length) throw new Error(`aliases also listed as canonical: ${overlap.map(([a]) => a)}`)
 
 // The dashboard folds names through a lowercase map, so two names that
 // differ only by case must agree on the canonical zone they denote.
@@ -91,9 +63,9 @@ for (const [name, stored] of [
 }
 
 const output = `// Generated by dashboard/scripts/generate-timezone-catalog.mjs from
-// tzdata.zi (tzdata version ${version}). Do not edit by hand; regenerate
-// from the same tzdata.zi as internal/pkg/cronschedule/timezone_aliases.go
-// whenever the deployment image tzdata floor moves.
+// scripts/timezone/timezone-manifest.json (tzdata version ${version},
+// deployment-image profile). Do not edit by hand; regenerate from the
+// manifest whenever the deployment image tzdata floor moves.
 //
 // This catalog is the server-aligned timezone list the dashboard
 // validates and offers for selection: canonicalTimezones are the names
@@ -118,7 +90,7 @@ ${aliasEntries.map(([alias, target]) => `    [${JSON.stringify(alias)}, ${JSON.s
 `
 
 const targetPath = join(
-    dirname(fileURLToPath(import.meta.url)),
+    scriptDir,
     "..", "src", "features", "workflows", "timezone-catalog.ts",
 )
 writeFileSync(targetPath, output)

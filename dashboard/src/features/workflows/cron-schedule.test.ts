@@ -258,18 +258,43 @@ it("canonicalizes lowercase aliases the supported list omits, preserving stored 
         ["GMT", "UTC"],
         ["Etc/UTC", "UTC"],
         ["etc/gmt+5", "Etc/GMT+5"],
-        ["cet", "CET"],
+        // Deployment-profile aliases: merged names canonicalize to the
+        // stored zone, matching the server (Africa/Accra is a link to
+        // Africa/Abidjan in the image tzdata, not a separate zone).
+        ["cet", "Europe/Brussels"],
+        ["est", "America/Panama"],
+        ["africa/accra", "Africa/Abidjan"],
+        ["Africa/Accra", "Africa/Abidjan"],
     ] as const) {
         expect(validateTimezone(input), input).toBeNull()
         expect(canonicalizeTimezone(input), input).toBe(expected)
     }
     // Already-canonical stored names are preserved, not renamed to the
     // ICU alias Intl resolves them to (Asia/Kolkata, not Asia/Calcutta).
-    for (const stored of ["Asia/Kolkata", "Europe/Kyiv", "Asia/Kathmandu", "CET", "EST"]) {
+    for (const stored of ["Asia/Kolkata", "Europe/Kyiv", "Asia/Kathmandu", "Africa/Abidjan", "Europe/Brussels", "America/Panama"]) {
         expect(canonicalizeTimezone(stored), stored).toBe(stored)
     }
     // Unrecognized names pass through as typed for validation to reject.
     expect(canonicalizeTimezone("Not/AZone")).toBe("Not/AZone")
+})
+
+it("keeps catalog zones Intl canonicalizes to a different name selectable as stored", () => {
+    // Browsers' Intl data canonicalizes Europe/Kyiv to Europe/Kiev,
+    // Asia/Kolkata to Asia/Calcutta, Asia/Kathmandu to Asia/Katmandu
+    // and America/Nuuk to America/Godthab. Those Intl spellings are
+    // aliases in the catalog, whose canonical names are what the
+    // server stores, so validation, submission canonicalization and
+    // the picker must follow the catalog, never Intl's resolved name:
+    // a stored Kyiv must not silently become Kiev, and each catalog
+    // name must stay selectable on its own.
+    for (const zone of ["Europe/Kyiv", "Asia/Kolkata", "Asia/Kathmandu", "America/Nuuk"]) {
+        expect(isValidTimezone(zone), zone).toBe(true)
+        expect(validateTimezone(zone), zone).toBeNull()
+        expect(canonicalizeTimezone(zone), zone).toBe(zone)
+        expect(canonicalizeTimezone(zone.toLowerCase()), zone).toBe(zone)
+        expect(timezoneOptions(zone), zone).toContain(zone)
+        expect(timezoneOptions(zone).filter((option) => option === zone), zone).toHaveLength(1)
+    }
 })
 
 it("offers the catalog zones, retaining a stored zone the catalog omits", () => {

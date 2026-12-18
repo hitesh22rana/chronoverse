@@ -288,6 +288,147 @@ it("never overwrites dirty inputs when a newer workflow version arrives", async 
     expect(screen.getByLabelText("Schedule preset").textContent).toContain("Custom")
 })
 
+it("does not re-initialize dirty inputs when a poll returns the same version", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mocks.workflow = containerWorkflow({ build_status: "STARTED" })
+    renderDialog()
+    const name = await screen.findByLabelText("Name")
+
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My local edit" } })
+    })
+
+    // The active-build poll returns a fresh object for the same workflow
+    // version when only the build finishes: updated_at is unchanged, so
+    // the form is already initialized from this version and the refresh
+    // must not reset the dirty edit (or raise a conflict).
+    mocks.workflow = containerWorkflow({ build_status: "COMPLETED" })
+    await poll()
+
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "My local edit")
+    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+})
+
+it("keeps a dirty edit submittable when a refresh replaces the retained stored zone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // America/New_Zone is stored by a server on newer tzdata than the
+    // dashboard catalog: it is retained through validation only as the
+    // zone the form was initialized with.
+    mocks.workflow = containerWorkflow({ build_status: "STARTED", timezone: "America/New_Zone" })
+    const user = userEvent.setup()
+    renderDialog()
+    const name = await screen.findByLabelText("Name")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("America/New_Zone")
+
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My local edit" } })
+    })
+
+    // Another session moves the workflow to UTC while the name edit is
+    // unsaved. The dirty form keeps the snapshot zone, so the retained
+    // allowance must stay bound to that snapshot, not follow the latest
+    // fetched zone and start rejecting the picker's own value.
+    mocks.workflow = containerWorkflow({
+        build_status: "STARTED",
+        name: "Renamed elsewhere",
+        timezone: "UTC",
+        updated_at: "2026-01-06T00:00:00Z",
+    })
+    await poll()
+
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "My local edit")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("America/New_Zone")
+    // The conflict is surfaced, not silently absorbed: saving would
+    // overwrite the newer version, so the user chooses explicitly.
+    expect(screen.getByText(/changed elsewhere while you were editing/)).toBeTruthy()
+
+    await user.click(screen.getByRole("button", { name: "Keep editing" }))
+    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+
+    // Dismissal covers only that version: a still newer one re-surfaces
+    // the conflict, and the snapshot zone is still the form's zone.
+    mocks.workflow = containerWorkflow({
+        build_status: "STARTED",
+        name: "Renamed again elsewhere",
+        timezone: "Europe/London",
+        updated_at: "2026-01-07T00:00:00Z",
+    })
+    await poll()
+    expect(screen.getByText(/changed elsewhere while you were editing/)).toBeTruthy()
+    expect(screen.getByLabelText("Timezone").textContent).toContain("America/New_Zone")
+    await user.click(screen.getByRole("button", { name: "Keep editing" }))
+
+    // The name-only edit is not blocked by the refresh: it saves with
+    // the snapshot zone the picker still shows.
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.name).toBe("My local edit")
+    expect(body.timezone).toBe("America/New_Zone")
+})
+
+it("reloads the latest version from the conflict notice, discarding dirty edits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mocks.workflow = containerWorkflow({ build_status: "STARTED", timezone: "America/New_Zone" })
+    const user = userEvent.setup()
+    renderDialog()
+    const name = await screen.findByLabelText("Name")
+
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My local edit" } })
+    })
+    mocks.workflow = containerWorkflow({
+        build_status: "STARTED",
+        name: "Renamed elsewhere",
+        cron_expression: "*/45 * * * *",
+        timezone: "UTC",
+        updated_at: "2026-01-06T00:00:00Z",
+    })
+    await poll()
+    expect(screen.getByText(/changed elsewhere while you were editing/)).toBeTruthy()
+
+    await user.click(screen.getByRole("button", { name: "Reload latest" }))
+
+    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "Renamed elsewhere")
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/45 * * * *")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
+
+    // The reloaded snapshot is the new retained-zone basis: saving now
+    // submits the latest values, not the discarded snapshot zone.
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.name).toBe("Renamed elsewhere")
+    expect(body.timezone).toBe("UTC")
+})
+
+it("moves the retained-zone snapshot with a pristine refresh away from a newer stored zone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mocks.workflow = containerWorkflow({ build_status: "STARTED", timezone: "America/New_Zone" })
+    const user = userEvent.setup()
+    renderDialog()
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Nightly container")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("America/New_Zone")
+
+    mocks.workflow = containerWorkflow({
+        build_status: "STARTED",
+        name: "Renamed elsewhere",
+        timezone: "UTC",
+        updated_at: "2026-01-06T00:00:00Z",
+    })
+    await poll()
+
+    // Pristine forms follow the refresh with no conflict notice.
+    await waitFor(() => expect(screen.getByLabelText("Name")).toHaveProperty("value", "Renamed elsewhere"))
+    expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
+    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    expect(JSON.parse(String(mocks.updateCalls[0].init?.body)).timezone).toBe("UTC")
+})
+
 it("submits the edited payload with an idempotency key and closes on success", async () => {
     mocks.workflow = heartbeatWorkflow()
     const user = userEvent.setup()

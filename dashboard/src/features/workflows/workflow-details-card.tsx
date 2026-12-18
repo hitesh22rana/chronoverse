@@ -74,7 +74,10 @@ export function WorkflowDetailsCard({
                             <span>
                                 <span className="block">{formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)}</span>
                                 <span className="block font-mono text-xs">{workflow.cron_expression}</span>
-                                {nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone})</span>}
+                                {/* Computed from the browser's Intl data, which can lag
+                                    the server's tzdata: label it a browser preview, as
+                                    the schedule form does, not the authoritative run. */}
+                                {nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone}). Preview uses your browser&apos;s timezone data.</span>}
                                 {previewUnavailable && <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {workflow.timezone}.</span>}
                             </span>
                         </div>

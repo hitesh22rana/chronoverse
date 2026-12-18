@@ -79,6 +79,19 @@ it("labels the preview as the next cron occurrence in the stored timezone", () =
         .toContain("(America/New_York)")
 })
 
+it("caveats the preview as browser timezone data, like the schedule form", () => {
+    // The occurrence is computed from the browser's Intl data, which can
+    // lag the server's (e.g. America/Winnipeg around a tzdata change):
+    // the label must not present it as the server's authoritative next
+    // run.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"))
+    renderCard({ timezone: "America/Winnipeg" })
+    const preview = screen.getByText(/^Next cron occurrence:/).textContent
+    expect(preview).toContain("(America/Winnipeg)")
+    expect(preview).toContain("Preview uses your browser's timezone data")
+})
+
 it("says the occurrence cannot be previewed when Intl does not know the stored zone", async () => {
     const original = Intl.DateTimeFormat
     ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (

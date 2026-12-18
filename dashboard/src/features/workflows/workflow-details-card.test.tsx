@@ -78,3 +78,36 @@ it("labels the preview as the next cron occurrence in the stored timezone", () =
     expect(screen.getByText(/^Next cron occurrence:/).textContent)
         .toContain("(America/New_York)")
 })
+
+it("says the occurrence cannot be previewed when Intl does not know the stored zone", async () => {
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        if (options?.timeZone === "America/Coyhaique") {
+            throw new RangeError("Invalid time zone specified: America/Coyhaique")
+        }
+        return new original(locales, options)
+    }
+    vi.resetModules()
+    try {
+        // Fresh modules, so the preview-capability cache starts empty.
+        const { WorkflowDetailsCard: FreshCard } = await import("./workflow-details-card")
+        render(
+            <FreshCard
+                workflow={workflow({ cron_expression: "0 0 * * *", timezone: "America/Coyhaique" })}
+                status="COMPLETED"
+                statusMeta={getStatusMeta("COMPLETED")}
+                isAnalyticsLoading={false}
+                isAnalyticsFetching={false}
+                onRetryAnalytics={() => {}}
+            />,
+        )
+        expect(screen.getByText(/cannot be previewed in this browser/)).toBeTruthy()
+        expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
+    } finally {
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+        vi.resetModules()
+    }
+})

@@ -7,7 +7,8 @@ import {
     validateTimezone,
 } from "./cron-schedule"
 
-const baseWorkflowSchema = z.object({
+function baseWorkflowSchemaWith(retainedTimezone?: string) {
+    return z.object({
     name: z.string().trim().min(3, "Name must be at least 3 characters").max(50, "Name must be at most 50 characters"),
     // Syntax only at field level: the calendar-occurrence check below
     // names the canonicalized zone, so it runs combined with it.
@@ -21,13 +22,16 @@ const baseWorkflowSchema = z.object({
     // schedule never depends on that default. Any-case input the form
     // accepted (america/new_york, utc) is canonicalized before submit.
     timezone: z.string().trim().default("UTC")
-        .transform(val => canonicalizeTimezone(val))
+        .transform(val => canonicalizeTimezone(val, retainedTimezone))
         .superRefine((val, ctx) => {
-            const error = validateTimezone(val)
+            const error = validateTimezone(val, retainedTimezone)
             if (error) ctx.addIssue({ code: "custom", message: error })
         }),
     maxConsecutiveJobFailuresAllowed: z.coerce.number().int().min(3).max(100).default(3)
-})
+    })
+}
+
+const baseWorkflowSchema = baseWorkflowSchemaWith()
 
 /**
  * Adds the combined expression+timezone calendar check: a schedule with
@@ -45,10 +49,13 @@ const baseWorkflowSchema = z.object({
  * create/update schemas rather than the base object, whose pick/extend
  * the step schemas rely on (pick rejects refined objects).
  */
-function withScheduleCalendarCheck<T extends z.ZodType<{ cronExpression: string, timezone: string }>>(schema: T) {
+function withScheduleCalendarCheck<T extends z.ZodType<{ cronExpression: string, timezone: string }>>(
+    schema: T,
+    retainedTimezone?: string,
+) {
     return schema.superRefine((data, ctx) => {
-        if (validateTimezone(data.timezone) || validateCronExpressionSyntax(data.cronExpression)) return
-        const error = validateCronExpression(data.cronExpression, data.timezone)
+        if (validateTimezone(data.timezone, retainedTimezone) || validateCronExpressionSyntax(data.cronExpression)) return
+        const error = validateCronExpression(data.cronExpression, data.timezone, retainedTimezone)
         if (error) ctx.addIssue({ code: "custom", path: ["cronExpression"], message: error })
     })
 }
@@ -137,10 +144,23 @@ export const createWorkflowStepSchemas = [
     createWorkflowSchema,
 ]
 
-export const updateWorkflowSchema = withScheduleCalendarCheck(baseWorkflowSchema.extend({
-    maxConsecutiveJobFailuresAllowed: baseWorkflowSchema.shape.maxConsecutiveJobFailuresAllowed.refine(val => val >= 3, {
-        message: "Maximum consecutive job failures allowed must be at least 3"
-    }),
-    heartbeatPayload: heartbeatPayloadSchema.optional(),
-    containerPayload: containerPayloadSchema.optional(),
-}))
+/**
+ * Update schema for a workflow stored in `retainedTimezone`: that exact
+ * stored zone passes timezone validation even when the dashboard
+ * catalog predates it (server tzdata newer than the catalog), so a
+ * name-only edit cannot be blocked by catalog lag. The server
+ * revalidates authoritatively on save. Any other unknown name still
+ * rejects client-side.
+ */
+export function updateWorkflowSchemaFor(retainedTimezone?: string) {
+    const base = baseWorkflowSchemaWith(retainedTimezone)
+    return withScheduleCalendarCheck(base.extend({
+        maxConsecutiveJobFailuresAllowed: base.shape.maxConsecutiveJobFailuresAllowed.refine(val => val >= 3, {
+            message: "Maximum consecutive job failures allowed must be at least 3"
+        }),
+        heartbeatPayload: heartbeatPayloadSchema.optional(),
+        containerPayload: containerPayloadSchema.optional(),
+    }), retainedTimezone)
+}
+
+export const updateWorkflowSchema = updateWorkflowSchemaFor()

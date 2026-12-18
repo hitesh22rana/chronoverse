@@ -1,5 +1,5 @@
-import { expect, it } from "vitest"
-import { createWorkflowSchema, updateWorkflowSchema } from "./workflow-schemas"
+import { expect, it, vi } from "vitest"
+import { createWorkflowSchema, updateWorkflowSchema, updateWorkflowSchemaFor } from "./workflow-schemas"
 
 const base = { name: " My workflow ", cronExpression: "*/5 * * * *", timezone: "America/New_York" }
 const heartbeat = { endpoint: "https://example.com", expectedStatusCode: "200" }
@@ -139,4 +139,55 @@ it.each([createWorkflowSchema, updateWorkflowSchema])("preserves shared validati
         containerPayload: { image: "alpine", cmd: ["echo"], env: ["A=1"], timeout: "" },
     })
     expect(schema.safeParse({ ...base, kind: "CONTAINER", containerPayload: { image: " " } }).success).toBe(false)
+})
+
+it.each([createWorkflowSchema, updateWorkflowSchema])(
+    "accepts a catalog timezone the browser Intl data cannot resolve %#",
+    schema => {
+        // America/Coyhaique (tzdata 2025b) is unknown to older browsers:
+        // Intl throws for it, but the server accepts it, so neither
+        // schema may block on the browser's data. A name-only edit of a
+        // workflow stored in this zone must save unchanged.
+        const original = Intl.DateTimeFormat
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+            locales?: string | string[],
+            options?: Intl.DateTimeFormatOptions,
+        ) {
+            if (options?.timeZone === "America/Coyhaique") {
+                throw new RangeError("Invalid time zone specified: America/Coyhaique")
+            }
+            return new original(locales, options)
+        }
+        vi.resetModules()
+        try {
+            const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat, cronExpression: "0 0 * * *" }
+            for (const timezone of ["America/Coyhaique", "america/coyhaique"]) {
+                const result = schema.safeParse({ ...input, timezone })
+                expect(result.success, timezone).toBe(true)
+                expect(result.data?.timezone).toBe("America/Coyhaique")
+            }
+            // Unknown names still block client-side.
+            expect(schema.safeParse({ ...input, timezone: "America/New_Zone" }).success).toBe(false)
+        } finally {
+            ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+            vi.resetModules()
+        }
+    },
+)
+
+it("retains a stored zone newer than the catalog through update validation only", () => {
+    // Server tzdata can move past the dashboard catalog (image floor is
+    // a minimum): a workflow stored in such a zone must stay editable,
+    // while unknown names that were never stored still reject.
+    const input = { ...base, cronExpression: "0 0 * * *", timezone: "America/New_Zone" }
+    const retained = updateWorkflowSchemaFor("America/New_Zone")
+    expect(retained.safeParse(input).success).toBe(true)
+    expect(retained.parse(input).timezone).toBe("America/New_Zone")
+    // A case variant folds back to the exact stored spelling.
+    expect(retained.parse({ ...input, timezone: "america/new_zone" }).timezone).toBe("America/New_Zone")
+    expect(retained.safeParse({ ...input, timezone: "America/Other_Zone" }).success).toBe(false)
+    expect(updateWorkflowSchema.safeParse(input).success).toBe(false)
+    expect(createWorkflowSchema.safeParse(
+        { ...input, kind: "HEARTBEAT", heartbeatPayload: heartbeat },
+    ).success).toBe(false)
 })

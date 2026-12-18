@@ -1,7 +1,9 @@
 import { expect, it, vi } from "vitest"
 import {
+    canBrowserPreviewTimezone,
     canonicalizeTimezone,
     cronScheduleOccurrenceWarningMessage,
+    cronSchedulePreviewUnavailableMessage,
     describeCronExpression,
     hasCronCalendarOccurrence,
     isValidTimezone,
@@ -211,7 +213,10 @@ it("treats prototype-chain names as ordinary invalid expressions", () => {
 })
 
 it("validates IANA timezones, treating empty as UTC and rejecting Local", () => {
-    for (const timezone of ["", "UTC", "America/New_York", "Europe/London", "Asia/Kolkata"]) {
+    expect(canBrowserPreviewTimezone("UTC")).toBe(true)
+    expect(cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
+        .toContain("does not know America/Coyhaique")
+    for (const timezone of ["", "UTC", "America/New_York", "Europe/London", "Asia/Kolkata", "America/Coyhaique"]) {
         expect(isValidTimezone(timezone), timezone).toBe(true)
         expect(validateTimezone(timezone), timezone).toBeNull()
     }
@@ -267,31 +272,31 @@ it("canonicalizes lowercase aliases the supported list omits, preserving stored 
     expect(canonicalizeTimezone("Not/AZone")).toBe("Not/AZone")
 })
 
-it("offers no duplicate alias entry when the current timezone is the stored name", () => {
+it("offers the catalog zones, retaining a stored zone the catalog omits", () => {
     const all = timezoneOptions()
-    expect(all).not.toBeNull()
-    for (const [stored, icuAlias] of [
-        ["Asia/Kolkata", "Asia/Calcutta"],
-        ["Europe/Kyiv", "Europe/Kiev"],
-        ["America/Argentina/Buenos_Aires", "America/Buenos_Aires"],
-        ["Asia/Kathmandu", "Asia/Katmandu"],
-        ["America/Nuuk", "America/Godthab"],
-        ["Pacific/Kanton", "Pacific/Enderbury"],
-    ] as const) {
-        const options = timezoneOptions(stored)
-        expect(options, stored).toContain(stored)
-        expect(options, stored).not.toContain(icuAlias)
-        // The stored name replaces its counterpart rather than joining it.
-        expect(options, stored).toHaveLength(all!.length)
-        expect(new Set(options).size, stored).toBe(options!.length)
-    }
-    // The ICU alias itself stays selectable when it is the current value.
-    expect(timezoneOptions("Asia/Calcutta")).toContain("Asia/Calcutta")
-    expect(timezoneOptions("Asia/Calcutta")).not.toContain("Asia/Kolkata")
-    // Any-case current values canonicalize instead of duplicating.
-    expect(timezoneOptions("asia/kolkata")).toContain("Asia/Kolkata")
-    expect(timezoneOptions("asia/kolkata")).not.toContain("Asia/Calcutta")
+    expect(all).toContain("UTC")
+    expect(all).toContain("America/Coyhaique")
+    expect(all).toContain("Asia/Kolkata")
+    // Aliases are accepted input but not selectable entries: the picker
+    // offers the canonical name the server stores.
+    expect(all).not.toContain("Asia/Calcutta")
+    expect(all).not.toContain("US/Eastern")
+    expect(all).not.toContain("Etc/UTC")
+    expect(new Set(all).size).toBe(all.length)
+    // A current alias or any-case value canonicalizes into the list
+    // instead of duplicating it.
+    expect(timezoneOptions("Asia/Calcutta")).toEqual(all)
+    expect(timezoneOptions("asia/kolkata")).toEqual(all)
     expect(timezoneOptions("us/eastern")).toEqual(all)
+    expect(timezoneOptions("America/Coyhaique")).toEqual(all)
+    // A stored name from newer server tzdata than the catalog stays
+    // visible and selectable rather than silently changing.
+    const retained = timezoneOptions("America/New_Zone")
+    expect(retained).toContain("America/New_Zone")
+    expect(retained).toHaveLength(all.length + 1)
+    // The retained stored zone stays selectable after switching away.
+    expect(timezoneOptions("Europe/London", "America/New_Zone")).toContain("America/New_Zone")
+    expect(canonicalizeTimezone("america/new_zone", "America/New_Zone")).toBe("America/New_Zone")
 })
 
 it("maps expressions to presets, with anything else custom", () => {
@@ -536,86 +541,76 @@ it("fires ambiguous times once in half-hour and three-quarter-hour DST zones", (
         .toBe("2026-04-05T14:30:00.000Z")
 })
 
-it("canonicalizes through Intl when supportedValuesOf is unavailable", async () => {
-    const original = Intl.supportedValuesOf
-    ;(Intl as { supportedValuesOf?: unknown }).supportedValuesOf = undefined
-    vi.resetModules()
-    try {
-        const fresh = await import("./cron-schedule")
-        expect(fresh.timezoneOptions()).toBeNull()
-        expect(fresh.timezoneOptions("Asia/Kolkata")).toBeNull()
-        expect(fresh.canonicalizeTimezone("utc")).toBe("UTC")
-        expect(fresh.canonicalizeTimezone("")).toBe("UTC")
-        expect(fresh.canonicalizeTimezone("america/new_york")).toBe("America/New_York")
-        expect(fresh.canonicalizeTimezone("asia/kolkata")).toBe("Asia/Kolkata")
-        expect(fresh.canonicalizeTimezone("zulu")).toBe("UTC")
-    } finally {
-        Intl.supportedValuesOf = original
-        vi.resetModules()
-    }
-})
-
-it("offers no timezone list when supportedValuesOf throws", async () => {
-    const original = Intl.supportedValuesOf
-    ;(Intl as { supportedValuesOf?: unknown }).supportedValuesOf = () => {
-        throw new Error("unsupported")
+it("validates and canonicalizes catalog zones Intl cannot resolve", async () => {
+    // America/Coyhaique was added in tzdata 2025b; a browser on older
+    // data throws for it in Intl. It is in the server-aligned catalog,
+    // so validation, canonicalization and the picker must not consult
+    // Intl: only preview capability does.
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        if (options?.timeZone === "America/Coyhaique") {
+            throw new RangeError("Invalid time zone specified: America/Coyhaique")
+        }
+        return new original(locales, options)
     }
     vi.resetModules()
     try {
         const fresh = await import("./cron-schedule")
-        expect(fresh.timezoneOptions()).toBeNull()
-        expect(fresh.canonicalizeTimezone("utc")).toBe("UTC")
+        expect(fresh.isValidTimezone("America/Coyhaique")).toBe(true)
+        expect(fresh.validateTimezone("america/coyhaique")).toBeNull()
+        expect(fresh.validateCronExpression("0 0 * * *", "America/Coyhaique")).toBeNull()
+        expect(fresh.canonicalizeTimezone("america/coyhaique")).toBe("America/Coyhaique")
+        expect(fresh.timezoneOptions("America/Coyhaique")).toContain("America/Coyhaique")
+        // Preview is the only casualty, and it must say so rather than
+        // claim the schedule never runs.
+        expect(fresh.canBrowserPreviewTimezone("America/Coyhaique")).toBe(false)
+        expect(fresh.canBrowserPreviewTimezone("Europe/London")).toBe(true)
+        expect(fresh.nextCronRun("0 0 * * *", "America/Coyhaique")).toBeNull()
+        expect(fresh.cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
+            .toContain("cannot preview this schedule")
+        expect(fresh.cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
+            .toContain("You can still save")
     } finally {
-        Intl.supportedValuesOf = original
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
         vi.resetModules()
     }
 })
 
-it("falls back to UTC when the browser reports no timezone or Intl fails", async () => {
+it("falls back to UTC when the browser reports no or an unknown timezone", async () => {
     const original = Intl.DateTimeFormat
     const stub = (implementation: unknown) => {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = implementation
     }
     vi.resetModules()
     try {
-        // Fresh module, so the canonical-formatter cache starts empty and
-        // the stub below is what canonicalizeTimezone actually sees,
-        // whatever alias an earlier test already cached.
         const fresh = await import("./cron-schedule")
         stub(function () {
             return { resolvedOptions: () => ({ timeZone: "" }) }
         })
         expect(fresh.browserTimezone()).toBe("UTC")
-        // A name the supported list omits is left as typed when Intl
-        // canonicalizes it to no zone at all; validation judges it later.
-        expect(fresh.canonicalizeTimezone("us/central")).toBe("us/central")
+        stub(function () {
+            return { resolvedOptions: () => ({ timeZone: "America/New_Zone" }) }
+        })
+        // A browser zone the catalog does not know would be rejected by
+        // validation as a default, so it falls back instead.
+        expect(fresh.browserTimezone()).toBe("UTC")
+        stub(function () {
+            return { resolvedOptions: () => ({ timeZone: "Asia/Calcutta" }) }
+        })
+        // Alias spellings canonicalize to the stored catalog name.
+        expect(fresh.browserTimezone()).toBe("Asia/Kolkata")
         stub(function () {
             throw new Error("no Intl data")
         })
         expect(fresh.browserTimezone()).toBe("UTC")
+        // Canonicalization is catalog-based and needs no Intl at all.
+        expect(fresh.canonicalizeTimezone("us/central")).toBe("America/Chicago")
+        expect(fresh.isValidTimezone("America/Coyhaique")).toBe(true)
     } finally {
         stub(original)
-        vi.resetModules()
-    }
-})
-
-it("does not cache a failed canonicalization, so a later call retries Intl", async () => {
-    const original = Intl.DateTimeFormat
-    vi.resetModules()
-    try {
-        // Fresh module, so no earlier test has cached this alias either way.
-        const fresh = await import("./cron-schedule")
-        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function () {
-            throw new Error("missing locale data")
-        }
-        // Left as typed while Intl cannot build the alias's formatter...
-        expect(fresh.canonicalizeTimezone("us/central")).toBe("us/central")
-        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
-        // ...and canonicalized once Intl works again: the failure was not
-        // cached, so this call builds the formatter afresh.
-        expect(fresh.canonicalizeTimezone("us/central")).toBe("America/Chicago")
-    } finally {
-        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
         vi.resetModules()
     }
 })

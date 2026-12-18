@@ -15,10 +15,12 @@ import {
     SelectValue,
 } from "@/components/ui/select"
 import {
+    canBrowserPreviewTimezone,
     canonicalizeTimezone,
     cronPresets,
     cronScheduleNeverOccursMessage,
     cronScheduleOccurrenceWarningMessage,
+    cronSchedulePreviewUnavailableMessage,
     describeCronExpression,
     hasCronCalendarOccurrence,
     presetForCronExpression,
@@ -86,6 +88,7 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
     // Custom label on a preset expression.
     const { defaultValues } = useFormState({ control: form.control })
     const defaultCronExpression = defaultValues?.cronExpression as string | undefined
+    const defaultTimezone = defaultValues?.timezone as string | undefined
     const [customChoice, setCustomChoice] = useState({
         chosen: false,
         expression: cronExpression,
@@ -100,12 +103,15 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
         })
     }
     const preset: CronPreset = customChoice.chosen ? "custom" : presetForCronExpression(cronExpression)
-    const zones = useMemo(() => timezoneOptions(canonicalizeTimezone(timezone)), [timezone])
+    const zones = useMemo(
+        () => timezoneOptions(canonicalizeTimezone(timezone, defaultTimezone), defaultTimezone),
+        [timezone, defaultTimezone],
+    )
 
     const now = useMinuteTick()
 
     const preview = useMemo(() => {
-        if (validateCronExpressionSyntax(cronExpression) || validateTimezone(timezone)) return null
+        if (validateCronExpressionSyntax(cronExpression) || validateTimezone(timezone, defaultTimezone)) return null
         const zone = canonicalizeTimezone(timezone)
         // A schedule with no next occurrence here must not be previewed
         // as running, but only a calendar-impossible one (February 30)
@@ -115,17 +121,22 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
         // timezone data knows, gets an advisory warning instead: that
         // data can lag the server's, so saving stays allowed and the
         // server confirms or rejects the schedule on save.
-        const next = formatNextCronOccurrence(cronExpression, zone, now)
-        if (!next) {
-            return hasCronCalendarOccurrence(cronExpression)
-                ? cronScheduleOccurrenceWarningMessage(zone)
-                : cronScheduleNeverOccursMessage(zone)
+        if (!hasCronCalendarOccurrence(cronExpression)) {
+            return cronScheduleNeverOccursMessage(zone)
         }
+        // A catalog zone this browser's Intl data cannot resolve (added
+        // in a newer tzdata than the browser's) cannot be previewed,
+        // but it is valid for the server and saving stays allowed.
+        if (!canBrowserPreviewTimezone(zone)) {
+            return cronSchedulePreviewUnavailableMessage(zone)
+        }
+        const next = formatNextCronOccurrence(cronExpression, zone, now)
+        if (!next) return cronScheduleOccurrenceWarningMessage(zone)
         const schedule = `${describeCronExpression(cronExpression)} (${zone})`
         return runnable
             ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}). Preview uses your browser's timezone data; the server confirms the schedule on save.`
             : `Configured schedule: ${schedule}.`
-    }, [cronExpression, timezone, now, runnable])
+    }, [cronExpression, timezone, defaultTimezone, now, runnable])
 
     const choosePreset = (value: CronPreset) => {
         const expression = cronPresets.find((candidate) => candidate.value === value)?.expression
@@ -189,43 +200,31 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
             <FormField control={form.control} name="timezone" render={({ field }) => (
                 <FormItem>
                     <FormLabel id="workflow-timezone-label">Timezone</FormLabel>
-                    {zones ? (
-                        <Select
-                            value={canonicalizeTimezone(field.value || "UTC")}
-                            onValueChange={field.onChange}
-                            open={timezoneOpen}
-                            onOpenChange={setTimezoneOpen}
-                        >
-                            <FormControl>
-                                <SelectTrigger
-                                    className="w-full"
-                                    aria-labelledby="workflow-timezone-label"
-                                    ref={field.ref}
-                                    onBlur={field.onBlur}
-                                >
-                                    <SelectValue placeholder="Select a timezone" />
-                                </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                                {/* Hundreds of zones: only mount them while open,
-                                    keeping the current value mounted so the
-                                    trigger still shows its label. */}
-                                {(timezoneOpen ? zones : [canonicalizeTimezone(field.value || "UTC")]).map((zone) => (
-                                    <SelectItem key={zone} value={zone}>{zone}</SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    ) : (
+                    <Select
+                        value={canonicalizeTimezone(field.value || "UTC")}
+                        onValueChange={field.onChange}
+                        open={timezoneOpen}
+                        onOpenChange={setTimezoneOpen}
+                    >
                         <FormControl>
-                            <Input
-                                placeholder="America/New_York"
-                                autoComplete="off"
-                                spellCheck={false}
-                                {...field}
-                                value={field.value || ""}
-                            />
+                            <SelectTrigger
+                                className="w-full"
+                                aria-labelledby="workflow-timezone-label"
+                                ref={field.ref}
+                                onBlur={field.onBlur}
+                            >
+                                <SelectValue placeholder="Select a timezone" />
+                            </SelectTrigger>
                         </FormControl>
-                    )}
+                        <SelectContent>
+                            {/* Hundreds of zones: only mount them while open,
+                                keeping the current value mounted so the
+                                trigger still shows its label. */}
+                            {(timezoneOpen ? zones : [canonicalizeTimezone(field.value || "UTC")]).map((zone) => (
+                                <SelectItem key={zone} value={zone}>{zone}</SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
                     <FormDescription>
                         The cron expression is evaluated as wall-clock time in this timezone.
                     </FormDescription>

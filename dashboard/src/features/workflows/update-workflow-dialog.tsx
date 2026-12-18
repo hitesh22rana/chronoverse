@@ -2,10 +2,10 @@
 
 import { WorkflowNumberField, WorkflowScheduleFields } from "./workflow-form-fields"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useForm, type Resolver, type UseFormReturn } from "react-hook-form"
-import { updateWorkflowSchema } from "./workflow-schemas"
+import { updateWorkflowSchemaFor } from "./workflow-schemas"
 import {
     Clock3,
     Settings2,
@@ -92,8 +92,14 @@ function UpdateWorkflowForm({
     // The latch ignores later background polls.
     if (!ready && isWorkflowDetailsReady(fetchStatus, error)) setReady(true)
 
+    // The stored zone is retained through validation even if the
+    // dashboard timezone catalog predates it (newer server tzdata).
+    const resolver = useMemo(
+        () => zodResolver(updateWorkflowSchemaFor(workflow?.timezone)) as Resolver<UpdateWorkflowFormValues>,
+        [workflow?.timezone],
+    )
     const form = useForm<UpdateWorkflowFormValues>({
-        resolver: zodResolver(updateWorkflowSchema) as Resolver<UpdateWorkflowFormValues>,
+        resolver,
         defaultValues: {
             name: "",
             cronExpression: "*/5 * * * *",

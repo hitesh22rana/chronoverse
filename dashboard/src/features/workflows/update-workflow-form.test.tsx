@@ -403,7 +403,7 @@ it("submits a schedule browser data shows never occurring and reports the server
     // never occurring, its message reaches the user and the dialog stays
     // open with the edit intact.
     mocks.workflow = heartbeatWorkflow({ timezone: "Australia/Sydney" })
-    const rejection = "failed to update workflow: invalid schedule: cron expression \"30 2 */100 10 */7\" has no occurrence; check the day-of-month and month fields"
+    const rejection = "failed to update workflow: invalid schedule: cron expression \"30 2 */100 10 */7\" has no occurrence in timezone Australia/Sydney; check the scheduled time as well as the day-of-month and month fields"
     mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
         mocks.updateCalls.push({ url, init })
         throw new Error(rejection)

@@ -1,3 +1,5 @@
+import { canonicalTimezones, timezoneAliasEntries } from "./timezone-catalog"
+
 /**
  * Client-side mirror of the server cron contract: a standard five-field
  * expression (minute hour day-of-month month day-of-week) or one of the
@@ -5,7 +7,11 @@
  * evaluated as wall-clock time in an IANA timezone. @every, TZ=/CRON_TZ=
  * prefixes and a seconds field are rejected, as are steps over 10000,
  * schedules with no calendar occurrence (e.g. February 30) and the
- * timezones "Local", "Factory" and "localtime". Whether a schedule with
+ * timezones "Local", "Factory" and "localtime". Timezone names are
+ * validated against the server-aligned catalog in timezone-catalog.ts,
+ * never against the browser's Intl data, which can lag the server's
+ * and not know a zone the server accepts; Intl decides only whether
+ * the browser can preview a schedule. Whether a schedule with
  * a calendar occurrence ever occurs in its timezone depends on that
  * zone's transition rules, and the browser's timezone data can lag the
  * server's, so that judgement is the server's alone: the form warns but
@@ -276,6 +282,16 @@ export function cronScheduleOccurrenceWarningMessage(timezone: string): string {
 }
 
 /**
+ * The advisory message for a catalog timezone the browser's Intl data
+ * cannot resolve (the zone was added in a newer tzdata than the
+ * browser's): the browser cannot preview the schedule, but the zone is
+ * valid for the server, so saving stays allowed.
+ */
+export function cronSchedulePreviewUnavailableMessage(timezone: string): string {
+    return `Your browser's timezone data does not know ${timezone}, so it cannot preview this schedule. You can still save; the server confirms the schedule on save.`
+}
+
+/**
  * Whether some calendar date matches the schedule's month and day rule,
  * ignoring timezone transitions. This is the timezone-independent half
  * of occurrence: February 30 and April 31 under the AND rule match no
@@ -323,10 +339,10 @@ export function hasCronCalendarOccurrence(expression: string): boolean {
  * the server is authoritative on save and rejects a schedule that
  * genuinely never occurs in its timezone.
  */
-export function validateCronExpression(expression: string, timezone = "UTC"): string | null {
+export function validateCronExpression(expression: string, timezone = "UTC", retainedTimezone?: string): string | null {
     const syntaxError = validateCronExpressionSyntax(expression)
     if (syntaxError) return syntaxError
-    const timezoneError = validateTimezone(timezone)
+    const timezoneError = validateTimezone(timezone, retainedTimezone)
     if (timezoneError) return timezoneError
     if (!hasCronCalendarOccurrence(expression.trim())) {
         return cronScheduleNeverOccursMessage(canonicalizeTimezone(timezone))
@@ -334,166 +350,124 @@ export function validateCronExpression(expression: string, timezone = "UTC"): st
     return null
 }
 
-const timezoneValidity = new Map<string, boolean>()
+/**
+ * Lowercase name -> canonical name the server stores, for every catalog
+ * zone and alias. Any-case input folds through this map; the server
+ * itself only accepts exact-case names.
+ */
+const canonicalTimezoneByLowerCase = new Map<string, string>([
+    ...canonicalTimezones.map((zone) => [zone.toLowerCase(), zone] as const),
+    ...timezoneAliasEntries.map(([alias, canonical]) => [alias.toLowerCase(), canonical] as const),
+])
 
-/** Empty means UTC, matching the server. */
-export function isValidTimezone(timezone: string): boolean {
+/**
+ * Whether `timezone` may be submitted: empty means UTC, and any-case
+ * catalog names and aliases are accepted. Membership is judged against
+ * the server-aligned catalog, not Intl, so a zone the server knows but
+ * an older browser does not (America/Coyhaique, added in tzdata 2025b)
+ * stays editable and submittable. Host-dependent names ("Local",
+ * "Factory", "localtime"), fixed offsets ("+05:30") and unknown names
+ * are not in the catalog and are rejected.
+ */
+export function isValidTimezone(timezone: string, retainedTimezone?: string): boolean {
     const trimmed = timezone.trim()
-    if (!trimmed) return true
-    const cached = timezoneValidity.get(trimmed)
-    if (cached !== undefined) return cached
-    let valid: boolean
-    if (/^(local|factory|localtime)$/i.test(trimmed) || /^[+-]/.test(trimmed)) {
-        // "Local", "Factory" and "localtime" are rejected by the server, and
-        // fixed offsets are not IANA names even though Intl would accept
-        // "+05:30".
-        valid = false
-    } else {
-        try {
-            new Intl.DateTimeFormat("en-US", { timeZone: trimmed })
-            valid = true
-        } catch {
-            valid = false
-        }
-    }
-    timezoneValidity.set(trimmed, valid)
-    return valid
+    if (!trimmed || canonicalTimezoneByLowerCase.has(trimmed.toLowerCase())) return true
+    // A stored zone from a server on newer tzdata than the catalog is
+    // retained by the picker; it already passed server validation when
+    // stored, so keeping it must not block an edit. Only that exact
+    // retained value passes: unknown typed names still reject, and the
+    // server revalidates on save regardless.
+    return retainedTimezone !== undefined
+        && trimmed.toLowerCase() === retainedTimezone.trim().toLowerCase()
 }
 
-export function validateTimezone(timezone: string): string | null {
+export function validateTimezone(timezone: string, retainedTimezone?: string): string | null {
     if (timezone.trim().length > 64) return "Timezone must be at most 64 characters"
-    return isValidTimezone(timezone)
+    return isValidTimezone(timezone, retainedTimezone)
         ? null
         : "Enter a valid IANA timezone (e.g. America/New_York, Europe/London or UTC)"
 }
 
-/** The browser's IANA timezone, falling back to UTC. */
+const previewableTimezones = new Map<string, boolean>()
+
+/**
+ * Whether the browser's Intl data can resolve `timezone` (empty means
+ * UTC; aliases resolve to their canonical zone first), and so whether
+ * a next-occurrence preview can be computed at all. This gates preview
+ * only, never submission: a catalog zone Intl does not know yet is
+ * still valid for the server.
+ */
+export function canBrowserPreviewTimezone(timezone: string): boolean {
+    const zone = canonicalizeTimezone(timezone)
+    const cached = previewableTimezones.get(zone)
+    if (cached !== undefined) return cached
+    let previewable: boolean
+    try {
+        new Intl.DateTimeFormat("en-US", { timeZone: zone })
+        previewable = true
+    } catch {
+        previewable = false
+    }
+    previewableTimezones.set(zone, previewable)
+    return previewable
+}
+
+/**
+ * The browser's IANA timezone in canonical catalog form, falling back
+ * to UTC when Intl reports none or a name the catalog does not know
+ * (defaulting to a zone validation would then reject helps no one).
+ */
 export function browserTimezone(): string {
     try {
-        return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+        if (!zone) return "UTC"
+        const canonical = canonicalizeTimezone(zone)
+        return isValidTimezone(canonical) ? canonical : "UTC"
     } catch {
         return "UTC"
     }
 }
 
 /**
- * ICU's supported list still uses the pre-rename name for these zones,
- * while the server stores the modern IANA name (the value on the right).
- * Without this mapping a stored Asia/Kolkata would sit in the dropdown
- * next to ICU's Asia/Calcutta as a duplicate entry for the same zone, and
- * canonicalizing it through Intl would rename it back to Asia/Calcutta.
+ * Selectable timezone names: the catalog's canonical zones, always
+ * including UTC. A current value the catalog does not know (stored by
+ * a server on newer tzdata than the catalog) is retained so it stays
+ * visible and selectable instead of silently changing.
  */
-const icuTimezoneAliases: Record<string, string> = {
-    "Africa/Asmera": "Africa/Asmara",
-    "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
-    "America/Catamarca": "America/Argentina/Catamarca",
-    "America/Coral_Harbour": "America/Atikokan",
-    "America/Cordoba": "America/Argentina/Cordoba",
-    "America/Godthab": "America/Nuuk",
-    "America/Indianapolis": "America/Indiana/Indianapolis",
-    "America/Jujuy": "America/Argentina/Jujuy",
-    "America/Louisville": "America/Kentucky/Louisville",
-    "America/Mendoza": "America/Argentina/Mendoza",
-    "Asia/Calcutta": "Asia/Kolkata",
-    "Asia/Katmandu": "Asia/Kathmandu",
-    "Asia/Rangoon": "Asia/Yangon",
-    "Asia/Saigon": "Asia/Ho_Chi_Minh",
-    "Atlantic/Faeroe": "Atlantic/Faroe",
-    "Europe/Kiev": "Europe/Kyiv",
-    "Pacific/Enderbury": "Pacific/Kanton",
-    "Pacific/Ponape": "Pacific/Pohnpei",
-    "Pacific/Truk": "Pacific/Chuuk",
-}
-
-/** Server-stored name -> the ICU alias above that denotes the same zone. */
-const icuAliasByStoredTimezone = new Map(
-    Object.entries(icuTimezoneAliases).map(([icuAlias, stored]) => [stored, icuAlias]),
-)
-
-/**
- * Stored names the supported list omits, keyed by lowercase: the modern
- * names above, plus the abbreviation zones Intl resolves to a different
- * zone entirely (CET -> Europe/Brussels), which the server stores as-is.
- * These are preserved exactly, and any-case input folds to them.
- */
-const storedTimezonesByLowerCase = new Map(
-    [...Object.values(icuTimezoneAliases), "CET", "EET", "EST", "HST", "MET", "MST", "WET"]
-        .map((zone) => [zone.toLowerCase(), zone]),
-)
-
-let cachedTimezoneOptions: string[] | null | undefined
-
-/** Selectable timezone names, always including UTC and the current value. */
-export function timezoneOptions(current?: string): string[] | null {
-    if (cachedTimezoneOptions === undefined) {
-        const supported = (Intl as { supportedValuesOf?: (_key: string) => string[] }).supportedValuesOf
-        if (typeof supported !== "function") {
-            cachedTimezoneOptions = null
-        } else {
-            try {
-                cachedTimezoneOptions = [...new Set(["UTC", ...supported("timeZone")])]
-                    .sort((a, b) => a.localeCompare(b))
-            } catch {
-                cachedTimezoneOptions = null
-            }
-        }
+export function timezoneOptions(current?: string, retainedTimezone?: string): string[] {
+    const options = [...canonicalTimezones]
+    // Retain both the current value and the stored (retained) value
+    // when the catalog omits them, so switching away from a stored
+    // newer-server zone does not make it unselectable again.
+    for (const value of [current, retainedTimezone]) {
+        const trimmed = value?.trim()
+        if (!trimmed) continue
+        const canonical = canonicalizeTimezone(trimmed, retainedTimezone)
+        if (!options.includes(canonical)) options.push(canonical)
     }
-    if (!cachedTimezoneOptions) return null
-    const trimmed = current?.trim()
-    if (!trimmed) return cachedTimezoneOptions
-    const canonical = canonicalizeTimezone(trimmed)
-    // A stored modern name replaces its ICU alias counterpart instead of
-    // appearing next to it as a second entry for the same zone.
-    const counterpart = icuAliasByStoredTimezone.get(canonical)
-    const options = counterpart
-        ? cachedTimezoneOptions.filter((zone) => zone !== counterpart)
-        : cachedTimezoneOptions
-    if (options.includes(canonical)) return options
-    // A stored name the supported list omits (e.g. Asia/Kolkata) still has
-    // to be selectable so the current value can be shown and kept.
-    return [...options, canonical].sort((a, b) => a.localeCompare(b))
+    return options.sort((a, b) => a.localeCompare(b))
 }
 
-let canonicalTimezonesByLowerCase: Map<string, string> | null | undefined
-
-/** Formatters for Intl-canonicalized aliases (e.g. "us/eastern"), by lowercase input. */
-const canonicalFormattersByAlias = new Map<string, Intl.DateTimeFormat>()
-
 /**
- * Canonical-case timezone name for submission: the form accepts any case
- * (Intl does), but the server only accepts exact-case names, so the value
- * sent must be canonicalized, e.g. "america/new_york" becomes
- * "America/New_York" and "utc" becomes "UTC". Empty means UTC. Names the
- * supported list omits fall back to Intl's own canonicalization, which
- * resolves aliases the server also accepts ("us/eastern" ->
- * "America/New_York", "zulu"/"etc/utc"/"gmt" -> "UTC"), except stored
- * names such as Asia/Kolkata, which are preserved rather than renamed to
- * ICU's Asia/Calcutta. Unrecognized names are returned as typed;
- * validation rejects them.
+ * Canonical-case timezone name for submission: the form accepts any
+ * case, but the server only accepts exact-case names, so the value
+ * sent must be canonicalized through the catalog, e.g.
+ * "america/new_york" becomes "America/New_York", the alias
+ * "us/eastern" becomes "America/New_York", and "utc"/"etc/utc"/"zulu"
+ * become "UTC". Empty means UTC. Unrecognized names are returned as
+ * typed; validation rejects them.
  */
-export function canonicalizeTimezone(timezone: string): string {
+export function canonicalizeTimezone(timezone: string, retainedTimezone?: string): string {
     const trimmed = timezone.trim()
     if (!trimmed) return "UTC"
-    if (canonicalTimezonesByLowerCase === undefined) {
-        const zones = timezoneOptions()
-        canonicalTimezonesByLowerCase = zones
-            ? new Map(zones.map((zone) => [zone.toLowerCase(), zone]))
-            : null
+    const canonical = canonicalTimezoneByLowerCase.get(trimmed.toLowerCase())
+    if (canonical) return canonical
+    // A case variant of the retained stored zone folds back to its
+    // exact stored spelling: the server only accepts exact-case names.
+    if (retainedTimezone && trimmed.toLowerCase() === retainedTimezone.trim().toLowerCase()) {
+        return retainedTimezone.trim()
     }
-    const lowerCase = trimmed.toLowerCase()
-    const match = canonicalTimezonesByLowerCase?.get(lowerCase)
-        ?? storedTimezonesByLowerCase.get(lowerCase)
-    if (match) return match
-    let formatter = canonicalFormattersByAlias.get(lowerCase)
-    if (!formatter) {
-        try {
-            formatter = new Intl.DateTimeFormat("en-US", { timeZone: trimmed })
-        } catch {
-            return trimmed
-        }
-        canonicalFormattersByAlias.set(lowerCase, formatter)
-    }
-    return formatter.resolvedOptions().timeZone || trimmed
+    return trimmed
 }
 
 const monthLabels = [
@@ -764,7 +738,8 @@ function instantForWallTime(wallMs: number, segments: DayOffsetSegments): number
  * gap are skipped; an ambiguous fall-back time occurs once, at its first
  * instant only, even when `from` is anchored inside the second pass through
  * the repeated wall time, mirroring the server. Returns null for an invalid
- * expression/timezone or when nothing matches within a full 400-year
+ * expression/timezone, a timezone the browser's Intl data cannot resolve,
+ * or when nothing matches within a full 400-year
  * Gregorian cycle (146097 days, after which dates and weekdays repeat
  * exactly), so only truly impossible schedules such as February 31 miss:
  * the sparsest real gap, February 29 Sundays under the star AND rule,
@@ -774,8 +749,13 @@ function instantForWallTime(wallMs: number, segments: DayOffsetSegments): number
  */
 export function nextCronRun(expression: string, timezone: string, from: Date = new Date()): Date | null {
     const parsed = parseCronExpression(expression)
-    const zone = timezone.trim() || "UTC"
-    if (!parsed || !isValidTimezone(zone)) return null
+    const zone = canonicalizeTimezone(timezone)
+    // A zone the browser's Intl data cannot resolve has no computable
+    // preview here; that is not a never-occurs judgement. Catalog
+    // membership is not required to preview: a stored zone newer than
+    // the catalog previews fine when Intl knows it, and a name Intl
+    // cannot resolve (garbage included) simply has no preview.
+    if (!parsed || !canBrowserPreviewTimezone(zone)) return null
 
     const formatter = wallFormatter(zone)
     const months = new Set(parsed.months)

@@ -247,19 +247,27 @@ it("shows an empty timezone as UTC in the select and preview", () => {
         .toContain("Preview uses your browser's timezone data; the server confirms the schedule on save.")
 })
 
-it("falls back to a free-text timezone field when the browser lists no zones", async () => {
+it("keeps a stored zone the browser Intl data cannot resolve editable, with an advisory preview", async () => {
     installSelectStubs()
-    const original = Intl.supportedValuesOf
-    ;(Intl as { supportedValuesOf?: unknown }).supportedValuesOf = undefined
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        if (options?.timeZone === "America/Coyhaique") {
+            throw new RangeError("Invalid time zone specified: America/Coyhaique")
+        }
+        return new original(locales, options)
+    }
     vi.resetModules()
     try {
-        // Fresh modules, so the timezone-options cache starts empty and the
-        // missing supportedValuesOf is what the field actually sees.
+        // Fresh modules, so the preview-capability cache starts empty
+        // and the Intl failure is what the field actually sees.
         const { useForm: useFreshForm } = await import("react-hook-form")
         const { Form: FreshForm } = await import("@/components/ui/form")
         const { WorkflowScheduleFields: FreshScheduleFields } = await import("./workflow-form-fields")
         function FreshHarness() {
-            const form = useFreshForm({ defaultValues: { cronExpression: "0 0 * * *", timezone: "" } })
+            const form = useFreshForm({ defaultValues: { cronExpression: "0 0 * * *", timezone: "America/Coyhaique" } })
             return (
                 <FreshForm {...form}>
                     <form><FreshScheduleFields /></form>
@@ -267,17 +275,16 @@ it("falls back to a free-text timezone field when the browser lists no zones", a
             )
         }
         render(<FreshHarness />)
-        expect(screen.queryByRole("combobox", { name: "Timezone" })).toBeNull()
-        const timezone = screen.getByPlaceholderText("America/New_York") as HTMLInputElement
-        expect(timezone.value).toBe("")
-        expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next cron occurrence:/)).toBeTruthy()
-
-        fireEvent.change(timezone, { target: { value: "Europe/London" } })
-        expect(timezone.value).toBe("Europe/London")
-        expect(screen.getByText(/Runs daily at 00:00 \(Europe\/London\)\. Next cron occurrence:/)).toBeTruthy()
+        // The picker retains the stored zone as the selected value...
+        expect(screen.getByRole("combobox", { name: "Timezone" }).textContent)
+            .toContain("America/Coyhaique")
+        // ...and the preview is advisory, never a never-runs claim.
+        expect(screen.getByText(/cannot preview this schedule/)).toBeTruthy()
+        expect(screen.queryByText(/never runs/)).toBeNull()
+        expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
     } finally {
         cleanup()
-        Intl.supportedValuesOf = original
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
         vi.resetModules()
     }
 })

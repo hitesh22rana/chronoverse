@@ -5,7 +5,7 @@
 name: chronoverse
 services:
   postgres:
-    image: postgres:18.6-alpine3.24
+    image: postgres:18.7-alpine3.24
     container_name: postgres
     environment:
       POSTGRES_USER: primary
@@ -41,7 +41,7 @@ services:
       - chronoverse
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.9.23.15
+    image: clickhouse/clickhouse-server:26.11.24.18
     container_name: clickhouse
     environment:
       CLICKHOUSE_USER: chronoverse-client
@@ -72,7 +72,7 @@ services:
       - chronoverse
 
   redis:
-    image: redis:8.10.2-alpine3.23
+    image: redis:8.12.2-alpine3.23
     container_name: redis
     ports:
       - "127.0.0.1:6379:6379"
@@ -108,7 +108,7 @@ services:
       - chronoverse
 
   meilisearch:
-    image: getmeili/meilisearch:v1.55.0
+    image: getmeili/meilisearch:v1.60.2
     container_name: meilisearch
     ports:
       - "127.0.0.1:7700:7700"
@@ -119,7 +119,8 @@ services:
       MEILI_SSL_REQUIRE_AUTH: true
       MEILI_SSL_CERT_PATH: /certs/meilisearch/meilisearch.crt
       MEILI_SSL_KEY_PATH: /certs/meilisearch/meilisearch.key
-      MEILI_EXPERIMENTAL_DUMPLESS_UPGRADE: true
+      MEILI_UPGRADE_DB: true
+      MEILI_ENV: development
     volumes:
       - meilisearch:/meili_data
       - ./certs/ca/ca.crt:/certs/ca/ca.crt:ro
@@ -144,7 +145,7 @@ services:
       - chronoverse
 
   kafka:
-    image: confluentinc/cp-kafka:8.3.1
+    image: confluentinc/cp-kafka:8.3.3
     hostname: kafka
     container_name: kafka
     ports:
@@ -152,7 +153,6 @@ services:
       - "127.0.0.1:9093:9093"
     restart: on-failure
     environment:
-      KAFKA_KRAFT_MODE: "true"
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: controller,broker
       KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
@@ -162,12 +162,10 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_ADVERTISED_LISTENERS: SSL://kafka:9094
 
-      KAFKA_SSL_KEYSTORE_LOCATION: /etc/kafka/secrets
       KAFKA_SSL_KEYSTORE_FILENAME: kafka.keystore.jks
       KAFKA_SSL_KEYSTORE_CREDENTIALS: keystore_creds.txt
       KAFKA_SSL_TRUSTSTORE_CREDENTIALS: truststore_creds.txt
       KAFKA_SSL_KEY_CREDENTIALS: key_creds.txt
-      KAFKA_SSL_TRUSTSTORE_LOCATION: /etc/kafka/secrets
       KAFKA_SSL_TRUSTSTORE_FILENAME: kafka.truststore.jks
       KAFKA_SSL_CLIENT_AUTH: required
       KAFKA_SSL_ENABLED_PROTOCOLS: TLSv1.2,TLSv1.3
@@ -185,7 +183,6 @@ services:
       KAFKA_MIN_INSYNC_REPLICAS: 1
 
       KAFKA_CONFLUENT_BALANCER_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_CLUSTER_LINK_METADATA_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_CONFLUENT_CLUSTER_LINK_METADATA_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_CONFLUENT_DURABILITY_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_CONFLUENT_TIER_METADATA_REPLICATION_FACTOR: 1
@@ -205,7 +202,7 @@ services:
       - chronoverse
 
   init-kafka-topics:
-    image: confluentinc/cp-kafka:8.3.1
+    image: confluentinc/cp-kafka:8.3.3
     container_name: init-kafka-topics
     environment:
       KAFKA_BOOTSTRAP_SERVER: kafka:9094
@@ -312,7 +309,7 @@ services:
       - chronoverse
 
   lgtm:
-    image: grafana/otel-lgtm:0.37.0
+    image: grafana/otel-lgtm:0.44.0
     container_name: lgtm
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "false"
@@ -330,7 +327,7 @@ services:
       - chronoverse
 
   docker-proxy:
-    image: haproxy:3.4.7-alpine3.24
+    image: haproxy:3.4.9-alpine3.25
     container_name: docker-proxy
     user: root
     read_only: true
@@ -357,7 +354,7 @@ services:
   # Host firewall for the workload bridge, same as prod (rules are scoped to
   # the workload subnet only, so the shared dev daemon is otherwise untouched).
   workload-firewall:
-    image: alpine:3.24.2
+    image: alpine:3.24.4
     container_name: workload-firewall
     network_mode: host
     user: root
@@ -467,7 +464,7 @@ services:
       - chronoverse
 
   init-certs:
-    image: alpine:3.24.2
+    image: alpine:3.24.4
     container_name: init-certs
     volumes:
       - ./certs:/certs:rw

@@ -391,7 +391,7 @@ func (r *Repository) deleteLogsFromMeiliSearchByID(parentCtx context.Context, ev
 	if indexJobLogs == nil {
 		return status.Error(codes.Internal, "failed to delete skipped Meilisearch logs: job logs index is not configured")
 	}
-	taskInfo, err := r.ms.Index(indexJobLogs.Name).DeleteDocumentsWithContext(ctx, meiliLogDocumentIDs(eventIDs), nil)
+	taskInfo, err := r.ms.Index(indexJobLogs.Name).DeleteDocuments(ctx, meiliLogDocumentIDs(eventIDs), nil)
 	if err != nil {
 		return jobLogsStatusError(ctx, "failed to delete skipped Meilisearch logs", err)
 	}
@@ -502,7 +502,7 @@ func (r *Repository) insertLogsDocumentsToMeiliSearch(ctx context.Context, docum
 }
 
 func (r *Repository) addLogsDocumentsToMeiliSearch(ctx context.Context, index *meilisearchpkg.Index, documents []*map[string]any) error {
-	taskInfo, err := r.ms.Index(index.Name).AddDocumentsWithContext(ctx, documents, &meilisearch.DocumentOptions{
+	taskInfo, err := r.ms.Index(index.Name).AddDocuments(ctx, documents, &meilisearch.DocumentOptions{
 		PrimaryKey: &index.PrimaryKey,
 	})
 	if err == nil {
@@ -539,7 +539,7 @@ func (r *Repository) waitForMeiliSearchTask(parentCtx context.Context, taskUID i
 	ctx, cancel := context.WithTimeout(parentCtx, jobLogsExternalOperationTimeout)
 	defer cancel()
 
-	task, err := r.ms.WaitForTaskWithContext(ctx, taskUID, jobLogsMeiliSearchPollPeriod)
+	task, err := r.ms.WaitForTask(ctx, taskUID, jobLogsMeiliSearchPollPeriod)
 	if err != nil {
 		return jobLogsStatusError(ctx, fmt.Sprintf("failed waiting for Meilisearch %s task %d", operation, taskUID), err)
 	}

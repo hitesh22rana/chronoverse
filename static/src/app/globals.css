@@ -204,8 +204,8 @@ svg { flex: none; }
 .about-facts > li > svg { width: 1.25rem; height: 1.25rem; color: var(--primary); }
 .about-facts p { margin: 0; color: var(--muted-foreground); line-height: 1.65; text-wrap: pretty; }
 .execution-timeline { list-style: none; margin: 0; padding: 0; }
-.execution-timeline > div { display: grid; grid-template-columns: 3rem 1fr; gap: 1rem; padding: 1.35rem 0; border-bottom: 1px solid var(--border); }
-.execution-timeline > div > span { color: var(--primary); font-family: "SFMono-Regular", Consolas, monospace; }
+.execution-timeline > li { display: grid; grid-template-columns: 3rem 1fr; gap: 1rem; padding: 1.35rem 0; border-bottom: 1px solid var(--border); }
+.execution-timeline > li > span { color: var(--primary); font-family: "SFMono-Regular", Consolas, monospace; }
 .execution-timeline p, .reliability-list p, .reliability-intro p { margin: .35rem 0 0; color: var(--muted-foreground); line-height: 1.65; }
 .reliability-intro { display: flex; flex-direction: column; align-items: flex-start; }
 .reliability-intro .button { margin-top: 1.5rem; }
@@ -397,10 +397,11 @@ svg { flex: none; }
 .flow-pulse { position: absolute; left: 0; top: 50%; width: .5rem; height: .5rem; margin-top: -.25rem; border-radius: 50%; background: var(--primary); box-shadow: 0 0 .8rem var(--primary); }
 
 .execution-timeline { position: relative; }
+.execution-timeline > li.lifecycle-track { display: block; padding: 0; border-bottom: 0; }
 .lifecycle-track { position: absolute; top: .6rem; bottom: .6rem; left: calc(1.5rem - 1px); width: 2px; background: var(--border); }
 .lifecycle-progress { display: block; width: 100%; height: 100%; background: var(--primary); transform-origin: top; }
-.execution-timeline > div { transition: transform .35s cubic-bezier(.32, .72, 0, 1); }
-.execution-timeline > div:hover { transform: translateX(4px); }
+.execution-timeline > li { transition: transform .35s cubic-bezier(.32, .72, 0, 1); }
+.execution-timeline > li:hover { transform: translateX(4px); }
 
 .reliability-list > div { transition: background .3s cubic-bezier(.32, .72, 0, 1), transform .3s cubic-bezier(.32, .72, 0, 1); }
 .reliability-list > div:hover { background: var(--muted); transform: translateX(4px); }

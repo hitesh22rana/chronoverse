@@ -138,7 +138,8 @@ workers are deployed together on the user's Kubernetes infrastructure.
   spellings of the same schedule, including full-cover day-field spellings
   in context, are canonicalized, so a pure respelling (equivalent
   expression and timezone, nothing else changed) is a no-op for build,
-  generation, reschedule, and the consecutive failure count in every
+  generation, reschedule, the consecutive failure count, and
+  `config_revision` in every
   build state — it neither queues nor retries a build, bumps the
   generation, triggers a reschedule, moves a queued run, nor resets that
   count — and stores the new spelling. Updating a terminated workflow is
@@ -251,6 +252,16 @@ expected operating conditions.
 - **Idempotency keys** are required for workflow create/update and manual job
   scheduling. Retrying the same mutation with the same key should not duplicate
   the command.
+- **Workflow config revisions** (`config_revision`, starting at 1) guard
+  workflow updates optimistically: the required `expected_config_revision`
+  is compared with the stored revision under the workflow row lock, after
+  the idempotency replay check, and a mismatch is refused with no side
+  effects and the key unconsumed. The revision increments only on a
+  canonical editable-configuration change (name, payload, schedule, failure
+  threshold) or an undecryptable-payload repair — not on respellings,
+  termination, reactivation without a configuration change, build status,
+  or failure counts. The expected revision is part of the update request
+  hash, and a replay returns the revision the original execution recorded.
 - **Transactional outbox events** are written alongside state changes and later
   published by `outbox-relay`. This prevents state changes from being committed
   without their matching Kafka event.

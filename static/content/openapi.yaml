@@ -150,7 +150,9 @@ paths:
       operationId: listWorkflows
       summary: List workflows
       description: >-
-        Each item carries cron_expression and a non-empty canonical timezone.
+        Each item carries cron_expression, a non-empty canonical timezone,
+        and config_revision, the optimistic-concurrency revision to pass
+        back as expected_config_revision when updating.
         Invalid filter values return 400; build_status cannot be combined
         with terminated=true.
       tags: [Workflows]
@@ -188,6 +190,10 @@ paths:
         after marking the build COMPLETED and then scheduling,
         not after creation; a crash after marking COMPLETED but before
         scheduling is retried on build-event redelivery, which re-samples.
+        The 201 response carries the new id and config_revision 1, the
+        revision to pass as expected_config_revision on the first update;
+        replaying the create under the same Idempotency-Key returns that
+        recorded response.
       tags: [Workflows]
       security: [{cookieSession: [], csrfToken: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -202,7 +208,7 @@ paths:
           content:
             application/json:
               schema:
-                {$ref: '#/components/schemas/IdentifierResponse'}
+                {$ref: '#/components/schemas/WorkflowCreateResponse'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -215,8 +221,10 @@ paths:
       operationId: getWorkflow
       summary: Get a workflow
       description: >-
-        The response always carries the normalized stored cron_expression
-        and the non-empty canonical timezone.
+        The response always carries the normalized stored cron_expression,
+        the non-empty canonical timezone, and config_revision, the
+        optimistic-concurrency revision to pass back as
+        expected_config_revision when updating.
       tags: [Workflows]
       security: [{cookieSession: []}]
       responses:
@@ -249,7 +257,32 @@ paths:
         a queued run, while a
         rebuild re-anchors the first run to the first occurrence strictly
         after the time the worker samples after marking the rebuild
-        COMPLETED.
+        COMPLETED. expected_config_revision is required (at least 1;
+        omitting it is a 400, not a wildcard) and must be the
+        config_revision the caller loaded: config_revision starts at 1 at
+        creation and increments by one only when the editable
+        configuration canonically changes (name, payload, schedule, or
+        failure threshold) or an update repairs an undecryptable stored
+        payload; a pure respelling, termination, reactivation with no
+        configuration change, build-status changes including build
+        completion, and consecutive-failure-count changes do not move it.
+        If the stored revision has moved, the update is refused with 409
+        and nothing is applied — no configuration, build, generation,
+        schedule, failure-count, or outbox change, and the Idempotency-Key
+        is not consumed, so the caller can reload and retry the corrected
+        request under the same key. The 200 response returns the
+        config_revision after the update (incremented, or unchanged for a
+        pure respelling or a reactivation with no configuration change);
+        pass it as expected_config_revision on the next edit. The
+        expected revision is part of the idempotency request hash:
+        retrying the exact recorded command within the key's retention
+        window (same key, same body including expected_config_revision)
+        replays and returns the
+        config_revision its original execution produced, even though that
+        expectation is stale by then and even if the workflow has since
+        moved on, while the same key with a different expected revision
+        is a different logical request and conflicts with 409 as key
+        reuse.
       tags: [Workflows]
       security: [{cookieSession: [], csrfToken: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -257,12 +290,16 @@ paths:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/WorkflowUpdateInput'}}}
       responses:
-        '204': {description: Workflow updated}
+        '200':
+          description: Workflow updated; body carries the config_revision after the update
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkflowUpdateResponse'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {description: 'Either expected_config_revision no longer matches the stored config_revision (stale editor; nothing was applied and the Idempotency-Key was not consumed — reload and retry), or the Idempotency-Key was already used with a different logical request, including a different expected_config_revision'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     patch:
@@ -615,9 +652,9 @@ components:
         same schedule in context, such as 0 0 1-31 * * versus 0 0 * * *) are
         canonicalized for change detection and idempotency hashing. A pure
         respelling (equivalent expression and timezone, nothing else
-        changed) is a no-op for build, generation, reschedule, and the
-        consecutive failure count in every build state (QUEUED, STARTED,
-        COMPLETED, FAILED, CANCELED): it does not queue or retry a build,
+        changed) is a no-op for build, generation, reschedule, the
+        consecutive failure count, and config_revision in every build
+        state (QUEUED, STARTED, COMPLETED, FAILED, CANCELED): it does not queue or retry a build,
         bump the generation, trigger a reschedule, move a queued run, or
         reset the consecutive failure count, and the new spelling is
         stored. Updating a terminated workflow is an explicit
@@ -683,8 +720,11 @@ components:
         still reject in the form. If the workflow changes elsewhere while
         the update dialog holds unsaved edits, the dialog keeps the edits
         and the zone they were loaded with and offers Reload latest
-        (discard the edits, load the newer version) or Keep editing
-        (saving then overwrites the newer version). The dashboard preview otherwise uses
+        (discard the edits, load the newer version) or Keep editing;
+        saving never overwrites the newer version automatically — the
+        server refuses the stale save with 409 and the dialog then shows
+        the latest version against the refused edits for an explicit
+        Overwrite latest, Reload latest, or Keep editing choice. The dashboard preview otherwise uses
         browser timezone data and may differ around a timezone-rule
         change. Dashboard form validation
         hard-blocks only syntax errors, an invalid timezone, and
@@ -741,21 +781,34 @@ components:
     WorkflowUpdateInput:
       type: object
       description: >-
-        Full-replacement update body. cron_expression is required; an empty
-        or omitted timezone resets the workflow to UTC.
-      required: [name, payload, cron_expression, max_consecutive_job_failures_allowed]
+        Full-replacement update body. cron_expression and
+        expected_config_revision are required; an empty or omitted
+        timezone resets the workflow to UTC.
+      required: [name, payload, cron_expression, max_consecutive_job_failures_allowed, expected_config_revision]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
         timezone: {$ref: '#/components/schemas/TimezoneRequest', description: 'IANA time zone name, trimmed with the 64-character limit applying after trimming (no raw maxLength); WARNING: empty, whitespace-only, or omitted on update resets the workflow to UTC, so resend the current timezone to keep it. Host-dependent names such as Local are rejected.'}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
+        expected_config_revision:
+          type: integer
+          minimum: 1
+          description: >-
+            Required. The config_revision the caller loaded before
+            editing (from the create, list, detail, or previous update
+            response). If the stored revision has moved, the update is
+            refused with 409 and nothing is applied. It is part of the
+            idempotency request hash, so the same Idempotency-Key with a
+            different expected revision conflicts as key reuse, while an
+            exact retry replays the recorded result.
       example:
         name: nightly-report
         payload: '{"image":"alpine:latest","cmd":["echo","updated"]}'
         cron_expression: '0 */2 * * *'
         timezone: America/New_York
         max_consecutive_job_failures_allowed: 3
+        expected_config_revision: 1
     BuildStatus: {type: string, enum: [QUEUED, STARTED, COMPLETED, FAILED, CANCELED]}
     JobStatus: {type: string, enum: [PENDING, QUEUED, RUNNING, COMPLETED, FAILED, CANCELED]}
     TerminalReasonCode:
@@ -767,9 +820,40 @@ components:
       required: [id]
       properties:
         id: {type: string, format: uuid}
+    ConfigRevision:
+      type: integer
+      minimum: 1
+      description: >-
+        Optimistic-concurrency revision of the editable configuration.
+        Starts at 1 at creation and increments by one only when that
+        configuration canonically changes (name, payload, schedule, or
+        failure threshold) or an update repairs an undecryptable stored
+        payload. A pure respelling, termination, reactivation with no
+        configuration change, build-status changes including build
+        completion, and consecutive-failure-count changes do not move it.
+        Pass it back as expected_config_revision on update.
+    WorkflowCreateResponse:
+      type: object
+      required: [id, config_revision]
+      properties:
+        id: {type: string, format: uuid}
+        config_revision: {$ref: '#/components/schemas/ConfigRevision'}
+    WorkflowUpdateResponse:
+      type: object
+      required: [config_revision]
+      properties:
+        config_revision:
+          allOf:
+            - {$ref: '#/components/schemas/ConfigRevision'}
+          description: >-
+            The config_revision after the update: incremented when the
+            configuration canonically changed, unchanged for a pure
+            respelling or a reactivation with no configuration change. A
+            replayed command returns the revision its original execution
+            produced. Pass it as expected_config_revision on the next edit.
     WorkflowListItem:
       type: object
-      required: [id, name, payload, kind, build_status, cron_expression, timezone, max_consecutive_job_failures_allowed, created_at, updated_at]
+      required: [id, name, payload, kind, build_status, cron_expression, timezone, max_consecutive_job_failures_allowed, config_revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {type: string, minLength: 1, maxLength: 255}
@@ -780,6 +864,7 @@ components:
         timezone: {$ref: '#/components/schemas/TimezoneResponse'}
         consecutive_job_failures_count: {type: integer, minimum: 0, description: Omitted when zero}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
+        config_revision: {$ref: '#/components/schemas/ConfigRevision'}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         terminated_at: {type: string, format: date-time, description: Present only for terminated workflows}

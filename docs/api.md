@@ -193,7 +193,7 @@ day-field spellings that denote the same schedule in context, such as
 `0 0 1-31 * *` versus `0 0 * * *`) are canonicalized for change detection
 and idempotency hashing, so they are not a schedule change. A pure
 respelling — an equivalent expression and timezone with nothing else
-changed — is a no-op for build, generation, reschedule, and the
+changed — is a no-op for build, generation, reschedule, `config_revision`, and the
 consecutive failure count in every build state (`QUEUED`, `STARTED`,
 `COMPLETED`, `FAILED`, and `CANCELED`): it does not queue or retry a
 build, bump the generation, trigger a reschedule, move a queued run, or
@@ -244,8 +244,11 @@ server revalidates on save); unknown names that were never stored still
 reject in the form. If the workflow changes elsewhere while the update
 dialog holds unsaved edits, the dialog keeps the edits and the zone they
 were loaded with, and shows a notice: Reload latest discards the edits
-and loads the newer version, while Keep editing dismisses the notice and
-saving then overwrites the newer version. If the browser's
+and loads the newer version, while Keep editing dismisses the notice.
+Saving never overwrites the newer version automatically: the server
+refuses the stale save with `409 Conflict` (see Update Workflow) and the
+dialog then shows the latest version against the refused edits for an
+explicit Overwrite latest, Reload latest, or Keep editing choice. If the browser's
 timezone data shows no occurrence in the chosen zone for a
 calendar-possible schedule — for example, every occurrence falls in a
 spring-forward gap as far as that data knows — the form shows an
@@ -318,7 +321,8 @@ Invalid filter values return `400 Bad Request`; `build_status` cannot be
 combined with `terminated=true`.
 
 Response includes `workflows` and `cursor`. Each workflow item always carries
-`cron_expression` and a non-empty canonical `timezone`.
+`cron_expression`, a non-empty canonical `timezone`, and `config_revision`
+(see Update Workflow).
 
 ### Create Workflow
 
@@ -355,7 +359,10 @@ Fields:
 - `log_retention`: optional. `CONTAINER` defaults to retained logs when unset;
   `HEARTBEAT` persists with retention disabled.
 
-Returns `201 Created` with the workflow ID.
+Returns `201 Created` with the workflow `id` and `config_revision: 1`, the
+revision to pass as `expected_config_revision` on the first update.
+Replaying the create under the same `Idempotency-Key` returns that recorded
+response.
 
 ### Get Workflow
 
@@ -377,6 +384,8 @@ Returns workflow fields including:
 - `terminated_at`
 - `log_retention`
 - `generation`
+- `config_revision`: the optimistic-concurrency revision of the editable
+  configuration (see Update Workflow)
 - `resolved_image_ref` and `resolved_image_digest` for container workflows,
   omitted when empty
 
@@ -394,13 +403,31 @@ Body:
   "payload": "{\"image\":\"alpine:latest\",\"cmd\":[\"echo\",\"updated\"]}",
   "cron_expression": "0 */2 * * *",
   "timezone": "America/New_York",
-  "max_consecutive_job_failures_allowed": 3
+  "max_consecutive_job_failures_allowed": 3,
+  "expected_config_revision": 1
 }
 ```
 
 Update replaces the whole workflow definition. Fields follow the create rules
 and ranges in [Cron schedules](#cron-schedules): `cron_expression` is required
 (at most 256 characters after normalization).
+
+`expected_config_revision` is required and must be at least 1: it is the
+`config_revision` the caller loaded before editing, from the create, list,
+detail, or previous update response. Omitting it returns `400 Bad Request`;
+it is not a wildcard. `config_revision` is the optimistic-concurrency revision of the editable configuration. It starts at 1 at creation and increments by one only when that configuration canonically changes — name, payload, schedule (canonical cron expression and timezone), or failure threshold — or when an update repairs an undecryptable stored payload. A pure respelling (an equivalent schedule or payload spelling), termination, reactivation with no configuration change, build-status changes (including build completion), and consecutive-failure-count changes do not move it.
+If the stored revision has moved since the caller loaded it, the update is
+refused with `409 Conflict` and nothing is applied — no configuration, build,
+generation, schedule, failure-count, or outbox change — and the
+`Idempotency-Key` is not consumed, so reload, reapply the edit against the
+current revision, and retry (the same key may be reused for that corrected
+request). The expected revision is part of the idempotency request hash:
+retrying the exact recorded command within the key's retention window
+(same key and body, including `expected_config_revision`) replays and returns the `config_revision` its
+original execution produced, even though that expectation is stale by then
+and even if the workflow has since moved on, while the same key with a
+different expected revision is a different logical request and returns
+`409 Conflict` as key reuse.
 
 > **Warning:** `timezone` is not preserved by omission. An empty or omitted
 > `timezone` on update resets the workflow to `UTC`. Always resend the current
@@ -413,7 +440,7 @@ to the first occurrence strictly after the workflow worker processes the
 reschedule event (not strictly after the update request); an update that
 neither changes the schedule (a pure equivalent respelling or timezone
 alias, with nothing else changed, is a no-op for build, generation,
-reschedule, and the consecutive failure count in every build state and
+reschedule, `config_revision`, and the consecutive failure count in every build state and
 stores the new spelling; updating a terminated workflow still
 reactivates, rebuilds, and resets that count, as does repairing an
 undecryptable stored payload, and a genuine change also resets it) nor
@@ -422,7 +449,10 @@ An update that triggers a rebuild re-anchors the first run to the first
 occurrence strictly after the time the worker samples after marking the
 rebuild `COMPLETED`.
 
-Returns `204 No Content`.
+Returns `200 OK` with `{"config_revision": <revision after the update>}` —
+incremented when the configuration canonically changed, unchanged for a pure
+respelling or a reactivation with no configuration change. Pass it as
+`expected_config_revision` on the next edit.
 
 ### Terminate Workflow
 

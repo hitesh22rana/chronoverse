@@ -56,7 +56,7 @@ const capabilities = [
 ];
 
 const reliability = [
-  ["Idempotency keys", "Retry the same command without duplicating a workflow or manual job."],
+  ["Idempotency keys", "Retry the same command without duplicating a workflow or manual job; a stale workflow edit is refused instead of overwriting a newer configuration."],
   ["Transactional outbox", "Commit domain state and publication intent in one PostgreSQL transaction."],
   ["Workflow generations", "Reject build, schedule, terminate, and delete work from an old definition."],
   ["Durable job leases", "Stop stale workers from finishing work after ownership has moved."],

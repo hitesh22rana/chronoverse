@@ -212,7 +212,12 @@ External clients can use the same public routes documented in the
 
 Important API notes:
 
-- Retry-prone mutations require an `Idempotency-Key` header.
+- Retry-prone mutations require an `Idempotency-Key` header. Workflow
+  updates also require `expected_config_revision`, the `config_revision`
+  loaded before editing (create/list/detail/update responses carry it;
+  it starts at 1 and moves only on a canonical configuration change):
+  a stale value is refused with `409 Conflict` and nothing is applied,
+  while an exact idempotent retry replays the recorded revision.
 - Workflows are scheduled by a required `cron_expression` (five-field cron or a
   descriptor such as `@daily`) evaluated in the workflow's IANA `timezone`;
   an empty or omitted timezone means `UTC`. A day-of-month or day-of-week
@@ -220,8 +225,8 @@ Important API notes:
   OR rule applies only when both are restricted, so `0 0 */2 * MON` runs
   only on odd-date Mondays), a pure equivalent respelling of the same
   schedule (nothing else changed) is a no-op for build, generation,
-  reschedule, and the consecutive failure count in every build state and
-  stores the new spelling (updating a terminated workflow still
+  reschedule, the consecutive failure count, and `config_revision` in
+  every build state and stores the new spelling (updating a terminated workflow still
   reactivates, rebuilds, and resets that count), and run anchors
   are worker processing times, so occurrences that pass during delayed dispatch or
   claim processing coalesce into the claimed run. See the

@@ -23,3 +23,5 @@ Idempotency records, domain state, and outbox events are committed together wher
 ## Conflict behavior
 
 Invalid or missing keys are rejected as bad requests. State conflicts and failed preconditions remain distinct from idempotent replay.
+
+Workflow update also carries optimistic concurrency: the required `expected_config_revision` must equal the stored `config_revision` the caller loaded. A mismatch returns 409 with nothing applied and the `Idempotency-Key` unconsumed, so reload and retry the corrected request under the same key. The expected revision is part of the update's request hash, so an exact retry of a recorded update (same key, same body including the now-stale expectation) replays and returns the `config_revision` its original execution produced — even if the workflow has since moved on — while the same key with a different expected revision is a different logical request and conflicts with 409 as key reuse. See [Workflows](/docs/concepts/workflows) for when `config_revision` moves.

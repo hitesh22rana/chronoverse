@@ -176,7 +176,7 @@ IPv4/IPv6-safe node endpoint on `2376`, so running job cleanup survives proxy
 pod restarts on the same node and cross-node workers avoid CNI host-port DNAT.
 Health probes use `tcp://127.0.0.1:2376` (loopback) while the advertised
 endpoint remains node-stable. The proxy binds
-`:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required`
+`:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required alpn http/1.1`
 plus the `X-Chronoverse-Docker-Proxy-Token` and exact certificate-role and
 method/path ACLs. Runtime-agent receives health APIs only, workflow-worker gets
 image and cancellation-cleanup calls, and execution-worker gets the execution

@@ -147,8 +147,9 @@ workers are deployed together on the user's Kubernetes infrastructure.
   a genuine change (name, payload, failure threshold, or schedule) also
   resets it and otherwise behaves per build state. Timezone equivalence
   compares canonical IANA names, not
-  offset rules (`Europe/Paris` versus `Europe/Berlin`, `EST` versus
-  `Etc/GMT+5`, count as a change). A local time in a
+  offset rules (`Europe/Paris` versus `Europe/Berlin`, `EST` (stored as `America/Panama`) versus
+  `Etc/GMT+5`, count as a change, while an alias-only respelling such as
+  `Africa/Abidjan` to `Africa/Accra` is not). A local time in a
   spring-forward gap does not occur that day; a fall-back ambiguous local
   time fires at its first instant only, even when the processing-time anchor
   falls in the second fold. Anchors are worker processing times: the first

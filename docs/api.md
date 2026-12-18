@@ -208,11 +208,14 @@ count, including
 
 `timezone` is an IANA time zone name such as `America/New_York`. An empty or
 omitted timezone means `UTC`; aliases are canonicalized (for example
-`Etc/UTC` is stored as `UTC` and `US/Eastern` as `America/New_York`), and
-responses always return the stored canonical name non-empty. Equivalence
-compares canonical IANA names, not offset rules: `Europe/Paris` versus
-`Europe/Berlin`, and `EST` versus `Etc/GMT+5`, count as a schedule change
-even where their offsets currently coincide. Host-dependent
+`Etc/UTC` is stored as `UTC`, `US/Eastern` as `America/New_York`, and the
+merged name `Africa/Accra` as `Africa/Abidjan`, the zone the deployment
+image's tzdata links it to), and responses always return the stored
+canonical name non-empty. Equivalence compares canonical IANA names, not
+offset rules: `Europe/Paris` versus `Europe/Berlin`, and `EST` (stored as
+`America/Panama`) versus `Etc/GMT+5`, count as a schedule change even where
+their offsets currently coincide, while an alias-only respelling such as
+`Africa/Abidjan` to `Africa/Accra` is not a change. Host-dependent
 names such as `Local` (in any letter case) are rejected. The
 expression is evaluated as local wall-clock time in that zone, so a 09:00
 weekday schedule in `America/New_York` stays at 09:00 local time across
@@ -230,13 +233,19 @@ from the server's result. Form validation hard-blocks only syntax errors,
 an invalid timezone, and timezone-independent impossible calendar dates
 (such as February 30, which never occurs in any zone). Timezone names are
 validated and offered for selection from a server-aligned catalog generated
-from tzdata `2026e`, not from the browser's Intl data: a zone the server
-knows but an older browser does not (such as `America/Coyhaique`, added in
+from the shared timezone manifest for tzdata `2026e` under the deployment
+image's tzdata build profile (see `scripts/timezone/`), not from the
+browser's Intl data: a zone the server knows but an older browser does not
+(such as `America/Coyhaique`, added in
 tzdata 2025b) remains selectable and submittable, and only its preview is
 unavailable, with an advisory saying so. A stored zone from a server on
 tzdata newer than the catalog is likewise retained through editing (the
 server revalidates on save); unknown names that were never stored still
-reject in the form. If the browser's
+reject in the form. If the workflow changes elsewhere while the update
+dialog holds unsaved edits, the dialog keeps the edits and the zone they
+were loaded with, and shows a notice: Reload latest discards the edits
+and loads the newer version, while Keep editing dismisses the notice and
+saving then overwrites the newer version. If the browser's
 timezone data shows no occurrence in the chosen zone for a
 calendar-possible schedule — for example, every occurrence falls in a
 spring-forward gap as far as that data knows — the form shows an
@@ -273,7 +282,9 @@ is computed can coalesce that minute's occurrence. Execution duration does
 not coalesce — the anchor is claim-processing time, not completion time, so
 a long run processed promptly does not by itself skip later occurrences. A
 dashboard details-card preview labelled next cron occurrence is the
-theoretical first occurrence after the current time, not a queued job; it
+theoretical first occurrence after the current time, computed with the
+browser's timezone data (the card says so; that data can lag the
+server's tzdata), not a queued job; it
 is hidden on the details card for non-runnable workflows. That hiding is
 details-card only: the create/update form preview describes the typed
 expression and timezone prospectively — in the update dialog without

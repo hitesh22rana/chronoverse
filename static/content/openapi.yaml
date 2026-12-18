@@ -241,10 +241,12 @@ paths:
         worker processes the reschedule event, not strictly after the
         update request; edits that neither change the schedule (a pure
         equivalent respelling, with nothing else changed, is a no-op for
-        build, generation, and reschedule in every build state and stores
-        the new spelling; updating a terminated workflow still reactivates
-        and rebuilds it, as does repairing an undecryptable stored payload)
-        nor trigger a rebuild do not move a queued run, while a
+        build, generation, reschedule, and the consecutive failure count
+        in every build state and stores the new spelling; updating a
+        terminated workflow still reactivates, rebuilds, and resets that
+        count, as does repairing an undecryptable stored payload, and a
+        genuine change also resets it) nor trigger a rebuild do not move
+        a queued run, while a
         rebuild re-anchors the first run to the first occurrence strictly
         after the time the worker samples after marking the rebuild
         COMPLETED.
@@ -613,13 +615,16 @@ components:
         same schedule in context, such as 0 0 1-31 * * versus 0 0 * * *) are
         canonicalized for change detection and idempotency hashing. A pure
         respelling (equivalent expression and timezone, nothing else
-        changed) is a no-op for build, generation, and reschedule in every
-        build state (QUEUED, STARTED, COMPLETED, FAILED, CANCELED): it does
-        not queue or retry a build, bump the generation, trigger a
-        reschedule, or move a queued run, and the new spelling is stored.
-        Updating a terminated workflow is an explicit reactivation and
-        rebuilds it, repairing an undecryptable stored payload rebuilds,
-        and a real schedule or other-field change behaves per build state.
+        changed) is a no-op for build, generation, reschedule, and the
+        consecutive failure count in every build state (QUEUED, STARTED,
+        COMPLETED, FAILED, CANCELED): it does not queue or retry a build,
+        bump the generation, trigger a reschedule, move a queued run, or
+        reset the consecutive failure count, and the new spelling is
+        stored. Updating a terminated workflow is an explicit
+        reactivation and rebuilds it and resets that count, repairing an
+        undecryptable stored payload rebuilds and resets it, and a
+        genuine change (name, payload, failure threshold, or schedule)
+        also resets it and otherwise behaves per build state.
         Spellings that change the schedule (such as 0 0 1-31 * MON versus
         0 0 * * MON) still count as a change.
         The pattern is shape-only
@@ -662,9 +667,17 @@ components:
         Etc/GMT+5, count as a schedule change. The server computes schedules
         with the deployment image's tzdata package (2026e or newer), with
         embedded Go tzdata only as a fallback if system zoneinfo is absent.
-        Dashboard preview and validation use browser timezone data and may
-        differ around a timezone-rule change; server validation on create
-        and update is authoritative.
+        The dashboard preview uses browser timezone data and may differ
+        around a timezone-rule change. Dashboard form validation
+        hard-blocks only syntax errors, an invalid timezone, and
+        timezone-independent impossible calendar dates (such as
+        February 30); a calendar-possible schedule that the browser's
+        timezone data shows never occurring in its zone (for example,
+        every occurrence in a spring-forward gap) draws only an advisory,
+        non-blocking warning and can still be saved, because the
+        browser's data can lag the server's. Server validation on create
+        and update is authoritative and rejects the schedule on save if
+        it never runs in its zone.
       example: America/New_York
     CronExpressionResponse:
       type: string

@@ -138,13 +138,15 @@ workers are deployed together on the user's Kubernetes infrastructure.
   spellings of the same schedule, including full-cover day-field spellings
   in context, are canonicalized, so a pure respelling (equivalent
   expression and timezone, nothing else changed) is a no-op for build,
-  generation, and reschedule in every build state — it neither queues nor
-  retries a build, bumps the generation, triggers a reschedule, nor moves
-  a queued run — and stores the new spelling. Updating a terminated
-  workflow is an explicit reactivation and rebuilds it, repairing an
-  undecryptable stored payload rebuilds, and a real schedule or other-field
-  change behaves per build state. Timezone equivalence compares canonical
-  IANA names, not
+  generation, reschedule, and the consecutive failure count in every
+  build state — it neither queues nor retries a build, bumps the
+  generation, triggers a reschedule, moves a queued run, nor resets that
+  count — and stores the new spelling. Updating a terminated workflow is
+  an explicit reactivation and rebuilds it and resets the count,
+  repairing an undecryptable stored payload rebuilds and resets it, and
+  a genuine change (name, payload, failure threshold, or schedule) also
+  resets it and otherwise behaves per build state. Timezone equivalence
+  compares canonical IANA names, not
   offset rules (`Europe/Paris` versus `Europe/Berlin`, `EST` versus
   `Etc/GMT+5`, count as a change). A local time in a
   spring-forward gap does not occur that day; a fall-back ambiguous local

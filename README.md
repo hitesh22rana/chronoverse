@@ -219,9 +219,10 @@ Important API notes:
   field starting with `*` is a star field (both day fields must match; the
   OR rule applies only when both are restricted, so `0 0 */2 * MON` runs
   only on odd-date Mondays), a pure equivalent respelling of the same
-  schedule (nothing else changed) is a no-op for build, generation, and
-  reschedule in every build state and stores the new spelling (updating a
-  terminated workflow still reactivates and rebuilds it), and run anchors
+  schedule (nothing else changed) is a no-op for build, generation,
+  reschedule, and the consecutive failure count in every build state and
+  stores the new spelling (updating a terminated workflow still
+  reactivates, rebuilds, and resets that count), and run anchors
   are worker processing times, so occurrences that pass during delayed dispatch or
   claim processing coalesce into the claimed run. See the
   [scheduling guide](https://hitesh22rana.github.io/chronoverse/docs/concepts/scheduling/).

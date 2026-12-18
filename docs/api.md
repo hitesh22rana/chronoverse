@@ -193,13 +193,16 @@ day-field spellings that denote the same schedule in context, such as
 `0 0 1-31 * *` versus `0 0 * * *`) are canonicalized for change detection
 and idempotency hashing, so they are not a schedule change. A pure
 respelling — an equivalent expression and timezone with nothing else
-changed — is a no-op for build, generation, and reschedule in every build
-state (`QUEUED`, `STARTED`, `COMPLETED`, `FAILED`, and `CANCELED`): it does
-not queue or retry a build, bump the generation, trigger a reschedule, or
-move a queued run, and the new spelling is stored. Updating a terminated
-workflow is an explicit reactivation and rebuilds it, repairing an
-undecryptable stored payload rebuilds, and a real schedule or other-field
-change behaves per build state. Spellings that change the schedule still
+changed — is a no-op for build, generation, reschedule, and the
+consecutive failure count in every build state (`QUEUED`, `STARTED`,
+`COMPLETED`, `FAILED`, and `CANCELED`): it does not queue or retry a
+build, bump the generation, trigger a reschedule, move a queued run, or
+reset the consecutive failure count, and the new spelling is stored.
+Updating a terminated workflow is an explicit reactivation and rebuilds
+it and resets that count, repairing an undecryptable stored payload
+rebuilds and resets it, and a genuine change (name, payload, failure
+threshold, or schedule) also resets it and otherwise behaves per build
+state. Spellings that change the schedule still
 count, including
 `0 0 1-31 * MON` (every day) versus `0 0 * * MON` (Mondays only).
 
@@ -221,10 +224,18 @@ does not fire again.
 
 The server computes schedules with the deployment image's `tzdata` package
 (version `2026e` or newer); embedded Go tzdata is only a fallback if system
-zoneinfo is absent. The dashboard preview and form validation instead use
-the browser's timezone data, so around a timezone-rule change the preview
-may differ from the server's result. Server validation on create and update
-is authoritative.
+zoneinfo is absent. The dashboard preview instead uses the browser's
+timezone data, so around a timezone-rule change the preview may differ
+from the server's result. Form validation hard-blocks only syntax errors,
+an invalid timezone, and timezone-independent impossible calendar dates
+(such as February 30, which never occurs in any zone). If the browser's
+timezone data shows no occurrence in the chosen zone for a
+calendar-possible schedule — for example, every occurrence falls in a
+spring-forward gap as far as that data knows — the form shows an
+advisory, non-blocking warning and still allows saving, because the
+browser's data can lag the server's. Server validation on create and
+update is authoritative and rejects the schedule on save if it never
+runs in its zone.
 
 Anchors are worker processing times, not stored timestamps. The first
 automatic run is the first occurrence strictly after the time the workflow
@@ -258,9 +269,14 @@ theoretical first occurrence after the current time, not a queued job; it
 is hidden on the details card for non-runnable workflows. That hiding is
 details-card only: the create/update form preview describes the typed
 expression and timezone prospectively — in the update dialog without
-claiming a non-runnable workflow currently runs — and form validation
-rejects a schedule with no occurrence in the chosen zone. The details-card
-preview and any queued job can differ in narrower windows: after a build
+claiming a non-runnable workflow currently runs. Form validation
+hard-blocks only syntax errors, an invalid timezone, and
+timezone-independent impossible calendar dates; a calendar-possible
+schedule that the browser's timezone data shows never occurring in the
+chosen zone (for example, every occurrence in a spring-forward gap)
+draws only an advisory, non-blocking warning, saving stays allowed, and
+the server — authoritative on save — rejects it if it never runs there.
+The details-card preview and any queued job can differ in narrower windows: after a build
 is marked `COMPLETED` but before a crash/redelivery retry schedules the
 first job, while a reschedule event awaits processing, or while a due job
 awaits dispatch or claim processing and intermediate occurrences coalesce.
@@ -377,11 +393,12 @@ A schedule-only change to an already-built workflow re-anchors the first run
 to the first occurrence strictly after the workflow worker processes the
 reschedule event (not strictly after the update request); an update that
 neither changes the schedule (a pure equivalent respelling or timezone
-alias, with nothing else changed, is a no-op for build, generation, and
-reschedule in every build state and stores the new spelling; updating a
-terminated workflow still reactivates and rebuilds it, as does repairing
-an undecryptable stored payload) nor triggers a rebuild does not move an
-already queued run.
+alias, with nothing else changed, is a no-op for build, generation,
+reschedule, and the consecutive failure count in every build state and
+stores the new spelling; updating a terminated workflow still
+reactivates, rebuilds, and resets that count, as does repairing an
+undecryptable stored payload, and a genuine change also resets it) nor
+triggers a rebuild does not move an already queued run.
 An update that triggers a rebuild re-anchors the first run to the first
 occurrence strictly after the time the worker samples after marking the
 rebuild `COMPLETED`.

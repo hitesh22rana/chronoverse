@@ -486,13 +486,17 @@ Lower intervals increase scheduling responsiveness and database load.
 
 Workflow schedules are cron expressions evaluated in each workflow's chosen
 IANA timezone (empty or omitted means `UTC`; the stored name is canonical).
-Coalescing applies to delayed dispatch/start: a follow-up run is anchored at
-the later of the previous run's scheduled time and its claim time, so after
-scheduler downtime or backlog, occurrences missed while a claim was delayed
-fold into that single claimed run rather than bursting to catch up. Execution
-duration does not coalesce — a long run claimed on time does not by itself
-skip later occurrences. Size the poll interval and batch for dispatch
-promptness, not for replaying missed occurrences.
+Coalescing applies to delayed dispatch or claim processing: a follow-up run
+is queued before execution, anchored at the later of the previous run's
+scheduled time and the current time when the execution worker processes the
+claim and computes the successor, so after scheduler downtime or backlog,
+occurrences that pass before that processing fold into that single claimed
+run rather than bursting to catch up. Backlog that pushes successor
+computation across a minute boundary can coalesce that minute's occurrence
+into the claimed run. Execution duration does not coalesce — a long run
+processed promptly does not by itself skip later occurrences. Size the poll
+interval and batch for dispatch promptness, not for replaying missed
+occurrences.
 
 ### Workflow Workers
 

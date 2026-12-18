@@ -215,7 +215,16 @@ Important API notes:
 - Retry-prone mutations require an `Idempotency-Key` header.
 - Workflows are scheduled by a required `cron_expression` (five-field cron or a
   descriptor such as `@daily`) evaluated in the workflow's IANA `timezone`;
-  an empty or omitted timezone means `UTC`. See the
+  an empty or omitted timezone means `UTC`. A day-of-month or day-of-week
+  field starting with `*` is a star field (both day fields must match; the
+  OR rule applies only when both are restricted, so `0 0 */2 * MON` runs
+  only on odd-date Mondays), equivalent respellings of the same schedule do
+  not by themselves bump the generation or reschedule when no rebuild is
+  otherwise required (a pure respelling of a `QUEUED`, `FAILED`, or
+  `CANCELED` workflow, or of a terminated workflow, still queues a rebuild
+  and bumps the generation), and run anchors are worker
+  processing times, so occurrences that pass during delayed dispatch or
+  claim processing coalesce into the claimed run. See the
   [scheduling guide](https://hitesh22rana.github.io/chronoverse/docs/concepts/scheduling/).
 - `CONTAINER` workflows can retain and search logs.
 - `HEARTBEAT` workflows do not generate execution logs.

@@ -38,7 +38,7 @@ curl -X POST http://localhost:8080/workflows \
   }'
 ```
 
-The `cron_expression` and `timezone` fields schedule automatic runs — here, at minute 0 of every hour UTC, with the first run at the first occurrence strictly after the workflow finishes building. An omitted timezone means `UTC`. See [Scheduling](/docs/concepts/scheduling) for the cron syntax, descriptors such as `@daily`, and how occurrences missed during a delayed dispatch coalesce instead of bursting to catch up.
+The `cron_expression` and `timezone` fields schedule automatic runs — here, at minute 0 of every hour UTC, with the first run at the first occurrence strictly after the time the workflow worker samples after marking the build `COMPLETED` and then scheduling. An omitted timezone means `UTC`. See [Scheduling](/docs/concepts/scheduling) for the cron syntax, descriptors such as `@daily`, and how occurrences that pass during delayed dispatch or claim processing coalesce into the claimed run instead of bursting to catch up.
 
 ## Wait for the build
 

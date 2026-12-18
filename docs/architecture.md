@@ -127,19 +127,40 @@ workers are deployed together on the user's Kubernetes infrastructure.
   such as `@daily`) evaluated as local wall-clock time in the workflow's
   chosen IANA `timezone` (empty or omitted means `UTC`, host-dependent names
   such as `Local` are rejected, and the stored name is canonical, with
-  aliases resolved). Expressions with no occurrence within the search
-  horizon (e.g. February 30) are rejected at create/update; February 29 is
-  accepted. A local time in a spring-forward gap does not occur that day; a
-  fall-back ambiguous local time fires at its first instant only, even when
-  the anchor falls in the second fold. The first run is the first
-  occurrence strictly after build completion — or, for a schedule-only
-  change to an already-built workflow, strictly after the update; edits that
-  neither change the schedule nor trigger a rebuild do not move a queued run,
-  while a rebuild re-anchors the first run to build completion. Each
-  follow-up is anchored at the later of the previous `scheduled_at` and its
-  claim time, so coalescing covers delayed dispatch/start (missed
-  occurrences fold into the claimed run) while execution duration does not
-  coalesce.
+  aliases resolved). Expressions with no occurrence within the 400-year
+  search horizon (one full Gregorian cycle; e.g. February 30) are rejected
+  at create/update; February 29 and sparse pinned dates such as
+  `0 0 29 2 */7` (February 29 on a Sunday, decades between occurrences)
+  are accepted. A day-of-month or day-of-week field starting with `*` is a star
+  field (`*/2` included): if either day field is a star field both must
+  match (AND, so `0 0 */2 * MON` is odd-date Mondays only), and only when
+  both are restricted does either matching suffice (OR). Equivalent
+  spellings of the same schedule, including full-cover day-field spellings
+  in context, are canonicalized, so a respelling alone does not bump the
+  generation, trigger a reschedule, or move a queued run when no rebuild
+  is otherwise required; a pure respelling of a `QUEUED`, `FAILED`,
+  `CANCELED`, or terminated workflow still queues a rebuild and bumps the
+  generation. Timezone equivalence compares canonical IANA names, not
+  offset rules (`Europe/Paris` versus `Europe/Berlin`, `EST` versus
+  `Etc/GMT+5`, count as a change). A local time in a
+  spring-forward gap does not occur that day; a fall-back ambiguous local
+  time fires at its first instant only, even when the processing-time anchor
+  falls in the second fold. Anchors are worker processing times: the first
+  run is the first occurrence strictly after the time the workflow worker
+  samples (`time.Now()`) after marking the build `COMPLETED`
+  and then scheduling (no separate build-completion event; if it crashes
+  after marking `COMPLETED` but before scheduling, redelivery of the build
+  event retries scheduling and re-samples) — or, for a schedule-only
+  change to an already-built workflow, strictly after it processes the reschedule event, not after the
+  update request; edits that neither change the schedule nor trigger a
+  rebuild do not move a queued run, while a rebuild re-anchors the first run
+  to the time sampled after the rebuild is marked `COMPLETED`. Each
+  follow-up is queued before execution, anchored at the later of the previous
+  `scheduled_at` and the current time when the execution worker processes
+  the claim and computes the successor, so coalescing covers delayed
+  dispatch or claim processing (intermediate occurrences fold into the
+  claimed run; crossing a minute boundary under backlog can coalesce that
+  minute's occurrence) while execution duration does not coalesce.
 - Manual scheduling is driven by `POST /workflows/{workflow_id}/jobs/schedule`,
   also requires `Idempotency-Key`, and does not move the automatic schedule.
 - A scheduling instant arriving as text is normalized to UTC in one place, `parseTime`,

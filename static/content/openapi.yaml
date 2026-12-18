@@ -180,9 +180,14 @@ paths:
       summary: Create a workflow
       description: >-
         cron_expression is required; an empty or omitted timezone means UTC.
-        An expression with no occurrence within the search horizon (for
-        example February 30) is rejected with 400. The first automatic run
-        is the first occurrence strictly after build completion.
+        An expression with no occurrence within the 400-year search horizon
+        (one full Gregorian cycle; for example February 30) is rejected with
+        400, while sparse pinned dates such as 0 0 29 2 */7 (February 29 on
+        a Sunday) are accepted. The first automatic run is the first
+        occurrence strictly after the time the workflow worker samples
+        after marking the build COMPLETED and then scheduling,
+        not after creation; a crash after marking COMPLETED but before
+        scheduling is retried on build-event redelivery, which re-samples.
       tags: [Workflows]
       security: [{cookieSession: [], csrfToken: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -229,12 +234,19 @@ paths:
         Update replaces the whole workflow definition. Warning: an empty or
         omitted timezone resets the workflow to UTC; resend the current
         timezone to keep it. An expression with no occurrence within the
-        search horizon is rejected with 400. A schedule-only change to an
-        already-built workflow re-anchors the first run to the first
-        occurrence strictly after the
-        update; edits that neither change the schedule nor trigger a rebuild
-        do not move a queued run, while a rebuild re-anchors the first run
-        to the first occurrence strictly after the rebuild completes.
+        400-year search horizon (one full Gregorian cycle) is rejected with
+        400, while sparse pinned dates such as 0 0 29 2 */7 are accepted. A
+        schedule-only change to an already-built workflow re-anchors the
+        first run to the first occurrence strictly after the workflow
+        worker processes the reschedule event, not strictly after the
+        update request; edits that neither change the schedule (an
+        equivalent respelling, when no rebuild is otherwise required, does
+        not bump the generation or trigger a reschedule; a pure respelling
+        of a QUEUED, FAILED, CANCELED, or terminated workflow still rebuilds
+        and bumps) nor trigger a rebuild do not move a queued run, while a
+        rebuild re-anchors the first run to the first occurrence strictly
+        after the time the worker samples after marking the rebuild
+        COMPLETED.
       tags: [Workflows]
       security: [{cookieSession: [], csrfToken: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -577,29 +589,52 @@ components:
         value must be positive and at most 10000), or a
         descriptor (@yearly, @annually, @monthly, @weekly, @daily, @midnight,
         @hourly). Month and weekday names are case-insensitive; descriptors
-        are case-sensitive and must be lowercase. When both day-of-month and
-        day-of-week are restricted, a day matches when either field matches;
-        */1 in either field counts as unrestricted (star) for this rule.
+        are case-sensitive and must be lowercase. A day-of-month or
+        day-of-week field starting with * is a star field (*, */1, and */2
+        alike); if either day field is a star field both must match (AND),
+        and only when neither starts with * (both restricted) does a day
+        match when either field matches (OR). For example 0 0 */2 * MON runs
+        only on Mondays falling on odd-numbered dates, while 0 0 1-31 * MON
+        runs every day.
         @every, TZ=/CRON_TZ= prefixes, the ? placeholder, signed values such
         as +5, empty list elements, and a seconds field are rejected; the
         finest cadence is one minute. An expression with no occurrence within
-        the search horizon (for example 0 0 30 2 *) is rejected with 400 at
-        create and update; February 29 is accepted, including across a
-        century boundary. The expression is trimmed with internal whitespace
+        the 400-year search horizon (one full Gregorian cycle; for example
+        0 0 30 2 *) is rejected with 400 at create and update; February 29 is
+        accepted, including across a century boundary, as are sparse pinned
+        dates such as 0 0 29 2 */7 (February 29 on a Sunday, decades
+        between occurrences). The expression is trimmed with internal whitespace
         collapsed to single spaces, and the 256-character limit applies to
         that normalized form only: there is intentionally no raw maxLength,
         so surrounding or repeated whitespace that normalization removes
-        does not count toward the limit. Canonical-equivalent respellings are
-        canonicalized for change detection and idempotency hashing; semantically equal forms with different field sets (e.g. 1-31 versus *) count as a change. The pattern is shape-only
+        does not count toward the limit. Equivalent spellings of the same
+        schedule (including full-cover day-field spellings that denote the
+        same schedule in context, such as 0 0 1-31 * * versus 0 0 * * *) are
+        canonicalized for change detection and idempotency hashing, so when
+        no rebuild is otherwise required, by themselves they do not bump the
+        workflow generation, trigger a reschedule, or move a queued run (a
+        pure respelling of a QUEUED, FAILED, CANCELED, or terminated
+        workflow still rebuilds and bumps); spellings that change the
+        schedule
+        (such as 0 0 1-31 * MON versus 0 0 * * MON) still count as a change.
+        The pattern is shape-only
         (a descriptor or five whitespace-separated fields): it does not check
         ranges, names, or occurrence, and the server is authoritative,
-        returning 400 for any expression it rejects. The first run is the
-        first occurrence strictly after build completion (or after the update
-        for a schedule-only change to an already-built workflow); follow-ups
-        anchor at the later of the previous scheduled time and its claim
-        time, so delayed dispatch/start coalesces missed occurrences while
-        execution duration does not. A fall-back ambiguous local time fires
-        at its first instant only, even if the anchor is in the second fold.
+        returning 400 for any expression it rejects. Anchors are worker
+        processing times: the first run is the first occurrence strictly
+        after the time the workflow worker samples after marking
+        the build COMPLETED and then scheduling, with a crash in between
+        retried and re-sampled on build-event redelivery (or, for a
+        schedule-only change to an already-built workflow, strictly after it
+        processes the reschedule event, not after the update request);
+        follow-ups are queued before execution and anchor at the later of
+        the previous scheduled time and the current time when the execution
+        worker processes the claim and computes the successor, so delayed
+        dispatch or claim processing coalesces intermediate occurrences into
+        the claimed run (crossing a minute boundary under backlog can
+        coalesce that minute's occurrence) while execution duration does
+        not. A fall-back ambiguous local time fires at its first instant
+        only, even if the processing-time anchor is in the second fold.
         A nonexistent local time in a spring-forward gap is skipped.
       example: '0 9 * * MON-FRI'
     TimezoneRequest:
@@ -617,7 +652,9 @@ components:
         including Local; the server is authoritative. Aliases are accepted
         and canonicalized (for example Etc/UTC is stored as UTC and
         US/Eastern as America/New_York): the stored and returned timezone
-        is the canonical name.
+        is the canonical name. Equivalence compares canonical IANA names,
+        not offset rules: Europe/Paris versus Europe/Berlin, and EST versus
+        Etc/GMT+5, count as a schedule change.
       example: America/New_York
     CronExpressionResponse:
       type: string

@@ -163,9 +163,14 @@ or `SUN`–`SAT`, `0` is Sunday; `7` is rejected) — with lists, ranges, steps
 (including `N/step`, which runs from `N` through the field maximum, e.g.
 minute `2/15` is 2, 17, 32, 47; a step value must be positive and at most
 `10000`), and case-insensitive month/weekday names.
-When both day-of-month and day-of-week are restricted, a day matches when
-either field matches; `*/1` in either field counts as unrestricted (star) for
-this rule, so `0 0 */1 * MON` runs on Mondays only. The descriptors `@yearly`,
+A day-of-month or day-of-week field that starts with `*` is a star field
+(`*`, `*/1`, and `*/2` alike, though a stepped star still filters values). If
+either day field is a star field, both fields must match (AND); only when
+neither starts with `*` — both restricted — does a day match when either field
+matches (the cron OR rule). So `0 0 1 * MON` runs on the first of the month
+and on every Monday, `0 0 */2 * MON` runs only on Mondays that fall on
+odd-numbered dates, and `0 0 1-31 * MON` runs every day because the full-cover
+range is still restricted. The descriptors `@yearly`,
 `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly` are
 accepted and are case-sensitive: they must be lowercase (`@Daily` is rejected).
 `@every`, `TZ=` / `CRON_TZ=` prefixes, the Quartz-style `?` placeholder, signed
@@ -173,45 +178,83 @@ values such as `+5`, empty list elements, and a seconds field are rejected;
 the finest cadence is one minute. Examples: `*/15 * * * *` (every 15 minutes),
 `0 9 * * MON-FRI` (weekdays at 09:00), `@daily` (midnight).
 
-An expression with no occurrence within the search horizon — for example
+An expression with no occurrence within the 400-year search horizon (one
+full Gregorian cycle) — for example
 `0 0 30 2 *` (February 30) or `0 0 31 4 *` (April 31) — is rejected with
 `400` at create and update time instead of being stored as a schedule that
 would never run. February 29 is accepted, including across a century boundary
-(2096 to 2104). The expression is normalized (trimmed, internal whitespace
-collapsed to single spaces) and the normalized form is at most 256 characters;
-the timezone is trimmed and at most 64 characters. Canonical-equivalent respellings (a descriptor versus its expanded form,
-`MON` versus `1`, reordered lists) and timezone aliases are canonicalized
-for change detection and idempotency hashing, so they are not a schedule
-change. Semantically equal forms with different field sets, such as
-`1-31` versus `*` in the day-of-month field, count as a change.
+(2096 to 2104) and sparse pinned dates such as `0 0 29 2 */7` (February 29
+falling on a Sunday), whose occurrences can be decades apart. The expression is normalized (trimmed, internal whitespace collapsed to single
+spaces) and the normalized form is at most 256 characters;
+the timezone is trimmed and at most 64 characters. Equivalent spellings of
+the same schedule (a descriptor versus its expanded form, `MON` versus `1`,
+reordered or duplicated list items, timezone aliases, and full-cover
+day-field spellings that denote the same schedule in context, such as
+`0 0 1-31 * *` versus `0 0 * * *`) are canonicalized for change detection
+and idempotency hashing, so they are not a schedule change: when no
+rebuild is otherwise required, by themselves they do not bump the workflow
+generation, trigger a reschedule, or move a queued run. A pure respelling
+still queues a rebuild and bumps the generation when the workflow is
+`QUEUED`, `FAILED`, or `CANCELED`, when it is terminated (the update
+reactivates it), or when another rebuild trigger applies, such as a changed
+build hash. Spellings that change the schedule still count, including
+`0 0 1-31 * MON` (every day) versus `0 0 * * MON` (Mondays only).
 
 `timezone` is an IANA time zone name such as `America/New_York`. An empty or
 omitted timezone means `UTC`; aliases are canonicalized (for example
 `Etc/UTC` is stored as `UTC` and `US/Eastern` as `America/New_York`), and
-responses always return the stored canonical name non-empty. Host-dependent
+responses always return the stored canonical name non-empty. Equivalence
+compares canonical IANA names, not offset rules: `Europe/Paris` versus
+`Europe/Berlin`, and `EST` versus `Etc/GMT+5`, count as a schedule change
+even where their offsets currently coincide. Host-dependent
 names such as `Local` (in any letter case) are rejected. The
 expression is evaluated as local wall-clock time in that zone, so a 09:00
 weekday schedule in `America/New_York` stays at 09:00 local time across
 daylight-saving changes while its UTC instant shifts. A local time in the
 spring-forward gap does not occur that day; a local time repeated at fall-back
-fires once, at its first instant — even if the workflow becomes ready or a job
-is claimed during the second fold, that day's ambiguous time does not fire
-again.
+fires once, at its first instant — even if the worker processing time that
+anchors the next run falls in the second fold, that day's ambiguous time
+does not fire again.
 
-The first automatic run is the first occurrence strictly after build
-completion, not after creation; occurrences that pass while building are not
-caught up. For a schedule-only change to an already-built workflow (no
-rebuild), the first run under the new schedule is the first occurrence strictly
-after the update. Edits that neither change the schedule nor trigger a
-rebuild do not move an already queued run; an edit that triggers a rebuild
-re-anchors the first run to the first occurrence strictly after the rebuild
-completes. Each follow-up is anchored at the later of the previous run's
-`scheduled_at` and its claim time: coalescing applies to delayed dispatch or
-start, so occurrences missed while a claim was delayed (downtime, backlog)
-coalesce into that run instead of bursting to catch up. Execution duration
-does not coalesce — the anchor is claim time, not completion time, so a long
-run claimed on time does not by itself skip later occurrences. See the
-[scheduling guide](../static/content/docs/concepts/scheduling.mdx) for the
+Anchors are worker processing times, not stored timestamps. The first
+automatic run is the first occurrence strictly after the time the workflow
+worker samples (`time.Now()`) after marking the build
+`COMPLETED` and then scheduling, not after creation; there is no separate
+build-completion event whose delivery could lag, and occurrences that pass
+while building are not caught up. If the worker crashes or fails after
+marking the build `COMPLETED` but before scheduling, redelivery of the
+build event retries the scheduling side effect and samples the time again,
+so occurrences that pass in that completed-but-redelivery-pending window
+are likewise not caught up. For a schedule-only change to an already-built
+workflow (no rebuild), the first run under the new schedule is the first occurrence
+strictly after the workflow worker processes the reschedule event, not
+strictly after the update request; an occurrence that falls after the update
+but before that processing does not run. Edits that neither change the
+schedule nor trigger a rebuild do not move an already queued run; an edit
+that triggers a rebuild re-anchors the first run to the time the worker
+samples after marking the rebuild `COMPLETED` (or, after a crash in between,
+when the redelivered build event retries scheduling). Each follow-up is
+queued by the execution worker before execution, anchored at the later of the previous run's `scheduled_at`
+and the current time when the execution worker processes the claim and
+computes the successor. Coalescing applies to delayed dispatch or claim
+processing: occurrences that pass before that processing (downtime, backlog)
+get no separate jobs and coalesce into the claimed run instead of bursting
+to catch up — under backlog, crossing a minute boundary before the successor
+is computed can coalesce that minute's occurrence. Execution duration does
+not coalesce — the anchor is claim-processing time, not completion time, so
+a long run processed promptly does not by itself skip later occurrences. A
+dashboard details-card preview labelled next cron occurrence is the
+theoretical first occurrence after the current time, not a queued job; it
+is hidden on the details card for non-runnable workflows. That hiding is
+details-card only: the create/update form preview describes the typed
+expression and timezone prospectively — in the update dialog without
+claiming a non-runnable workflow currently runs — and form validation
+rejects a schedule with no occurrence in the chosen zone. The details-card
+preview and any queued job can differ in narrower windows: after a build
+is marked `COMPLETED` but before a crash/redelivery retry schedules the
+first job, while a reschedule event awaits processing, or while a due job
+awaits dispatch or claim processing and intermediate occurrences coalesce.
+See the [scheduling guide](../static/content/docs/concepts/scheduling.mdx) for the
 canonical syntax and semantics.
 
 ### List Workflows
@@ -321,11 +364,16 @@ and ranges in [Cron schedules](#cron-schedules): `cron_expression` is required
 > schedule.
 
 A schedule-only change to an already-built workflow re-anchors the first run
-to the first occurrence strictly after the update; an update that neither
-changes the schedule (a canonical-equivalent respelling or timezone alias is not a
-schedule change) nor triggers a rebuild does not move an already queued run.
+to the first occurrence strictly after the workflow worker processes the
+reschedule event (not strictly after the update request); an update that
+neither changes the schedule (an equivalent respelling or timezone alias is
+not a schedule change, and, when no rebuild is otherwise required, by itself
+does not bump the generation or trigger a reschedule; a pure respelling of
+a `QUEUED`, `FAILED`, `CANCELED`, or terminated workflow still rebuilds and
+bumps) nor triggers a rebuild does not move an already queued run.
 An update that triggers a rebuild re-anchors the first run to the first
-occurrence strictly after the rebuild completes.
+occurrence strictly after the time the worker samples after marking the
+rebuild `COMPLETED`.
 
 Returns `204 No Content`.
 

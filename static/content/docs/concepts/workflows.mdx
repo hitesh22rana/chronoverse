@@ -15,7 +15,7 @@ For `CONTAINER` workflows, build validates the user-authored payload and resolve
 
 ## Generations and build hashes
 
-Each relevant update advances the workflow generation. Events carry the generation they belong to, allowing workers and services to reject stale build, reschedule, termination, and deletion work.
+Each relevant update advances the workflow generation. Events carry the generation they belong to, allowing workers and services to reject stale build, reschedule, termination, and deletion work. An equivalent respelling of the same schedule (including a timezone alias or a full-cover day-field spelling that denotes the same schedule in context) is not a schedule change: when no rebuild is otherwise required, by itself it does not advance the generation, trigger a reschedule, or move an already queued run. A pure respelling of a `QUEUED`, `FAILED`, `CANCELED`, or terminated workflow still queues a rebuild and advances the generation. The dashboard details card's next cron occurrence preview is the theoretical first occurrence after the current time, not a queued job, and is hidden on the details card for non-runnable workflows; the create/update form preview describes the typed expression and timezone prospectively instead.
 
 Build hashes prevent repeated image and execution preparation when the effective user-authored execution inputs have not changed. Resolved image references and digests are outputs of build, not inputs to the build hash.
 

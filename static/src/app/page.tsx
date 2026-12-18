@@ -45,7 +45,7 @@ import {
 } from "@/lib/site";
 
 const capabilities = [
-  { icon: Workflow, title: "Scheduled workflows", text: "Run cron-scheduled workloads in a chosen IANA timezone, with generation guards. Occurrences missed during downtime coalesce instead of bursting." },
+  { icon: Workflow, title: "Scheduled workflows", text: "Run cron-scheduled workloads in a chosen IANA timezone, with generation guards. Occurrences that pass during delayed dispatch or claim processing coalesce into the claimed run instead of bursting." },
   { icon: TimerReset, title: "Manual runs", text: "Run jobs now through the same replay-safe path as a scheduled run." },
   { icon: Container, title: "Container execution", text: "Run Docker commands on the owning node, with health checks and a constrained socket proxy." },
   { icon: Activity, title: "Heartbeat checks", text: "Run lightweight service checks. They stay apart from container jobs that keep logs." },

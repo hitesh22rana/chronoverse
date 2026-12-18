@@ -486,7 +486,9 @@ The batch size controls how many due jobs are scanned per polling pass.
 Workflow schedules themselves are not environment configuration: each
 workflow carries its own cron expression and IANA timezone (empty or omitted
 means `UTC`), and these settings only bound how promptly due occurrences are
-dispatched.
+dispatched; a dispatch delay that pushes claim processing past a later
+occurrence makes that occurrence coalesce into the claimed run instead of
+running separately.
 
 ### Workflow Worker
 

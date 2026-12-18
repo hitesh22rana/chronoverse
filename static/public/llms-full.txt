@@ -131,8 +131,8 @@ The setup script prepares required Secrets and certificates before applying the 
 
 ## Development toolchain
 
-- Go `1.27.4`
-- Node.js `26.12.0` for both the static-site CI path and dashboard container builds
+- Go `1.27.5`
+- Node.js `26.15.1` for both the static-site CI path and dashboard container builds
 - Buf matching the `buf-version` default in `.github/actions/setup-go-env/action.yaml` for protobuf generation
 - Docker for integration tests and container execution tests
 - Python 3 for the integration-test launcher; match the CRAP job in `.github/workflows/ci.yaml` when reproducing coverage reports
@@ -206,7 +206,7 @@ curl -X POST http://localhost:8080/workflows \
   -b cookies.txt \
   -d '{
     "name": "hello-chronoverse",
-    "payload": "{\"image\":\"alpine:3.24.2\",\"cmd\":[\"echo\",\"hello from chronoverse\"]}",
+    "payload": "{\"image\":\"alpine:3.24.4\",\"cmd\":[\"echo\",\"hello from chronoverse\"]}",
     "kind": "CONTAINER",
     "interval": 60,
     "max_consecutive_job_failures_allowed": 3,
@@ -1718,7 +1718,7 @@ Kubernetes does not provide deployment startup ordering for long-running pods. C
 
 ## Docker execution model
 
-Container workflows execute through runtime ownership. Each labeled Docker-capable node runs one `docker-proxy` DaemonSet pod with a `runtime-agent` sidecar. Official overlays register an IPv4/IPv6-safe node endpoint on `2376` via `hostNetwork`; a load-balanced ClusterIP cannot preserve runtime ownership. Health probes use `tcp://127.0.0.1:2376` while the advertised endpoint uses the node IP. The proxy binds `:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required` plus `X-Chronoverse-Docker-Proxy-Token` and exact role/method/path ACLs. Runtime-agent gets ping/version only; workflow-worker gets image operations and container log/stop/delete cleanup; execution-worker additionally gets container execution and network inspect/create. Unknown certificate subjects and cross-role operations are denied, and workload containers have neither token nor certificate.
+Container workflows execute through runtime ownership. Each labeled Docker-capable node runs one `docker-proxy` DaemonSet pod with a `runtime-agent` sidecar. Official overlays register an IPv4/IPv6-safe node endpoint on `2376` via `hostNetwork`; a load-balanced ClusterIP cannot preserve runtime ownership. Health probes use `tcp://127.0.0.1:2376` while the advertised endpoint uses the node IP. The proxy binds `:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required alpn http/1.1` plus `X-Chronoverse-Docker-Proxy-Token` and exact role/method/path ACLs. Runtime-agent gets ping/version only; workflow-worker gets image operations and container log/stop/delete cleanup; execution-worker additionally gets container execution and network inspect/create. Unknown certificate subjects and cross-role operations are denied, and workload containers have neither token nor certificate.
 
 The proxy server identity and runtime-agent client identity are separate projected volumes. Workers mount only their own client-role Secret with explicit non-root UID/GID and `fsGroup` ownership. Go clients reload the projected CA and client keypair on new handshakes and bound endpoint clients with idle/LRU eviction, so certificate rotation and runtime-node churn do not require an unbounded cache.
 
@@ -3654,7 +3654,7 @@ make tools
 make dependencies
 ```
 
-`make tools` installs the repository's Go generators and linter into `.bin`; Buf itself must also be installed and available on `PATH`. `make dependencies` runs `make generate` and then `go mod tidy -v`. Generation removes and recreates `pkg/proto`, updates `buf.lock`, and compiles the protobuf contracts. Keep `proto/`, `pkg/proto/go/`, `buf.lock`, `go.mod`, and `go.sum` changes together when applicable.
+`make tools` installs the repository's Go generators, linter, and the pinned Buf version into `.bin`; `make generate` fails early if the Buf on `PATH` does not match that pin. `make dependencies` runs `make generate` and then `go mod tidy -v`. Generation removes and recreates `pkg/proto`, updates `buf.lock`, and compiles the protobuf contracts. Keep `proto/`, `pkg/proto/go/`, `buf.lock`, `go.mod`, and `go.sum` changes together when applicable.
 
 `make lint`, `make test/short` and `make test/integration` depend on this
 regeneration/tidy step too. They can change tracked generated files and dependency

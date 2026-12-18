@@ -64,7 +64,7 @@ func TestClientConfigAppliesCredentialsToPlainAndTLSRequests(t *testing.T) {
 			client, err := New(t.Context(), cfg)
 			require.NoError(t, err)
 			defer client.Close()
-			health, err := client.HealthWithContext(t.Context())
+			health, err := client.Health(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, "available", health.Status)
 		})
@@ -75,6 +75,6 @@ func TestClientConfigAppliesCredentialsToPlainAndTLSRequests(t *testing.T) {
 	defer client.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = client.HealthWithContext(ctx)
+	_, err = client.Health(ctx)
 	require.ErrorContains(t, err, "context canceled")
 }

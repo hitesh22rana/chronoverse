@@ -91,7 +91,7 @@ func (r *Repository) deleteWorkflowLogsFromMeiliSearch(parentCtx context.Context
 		ctx, cancel := context.WithTimeout(parentCtx, deleteWorkflowOperationTimeout)
 		defer cancel()
 
-		taskInfo, err := r.ms.Index(index.Name).DeleteDocumentsByFilterWithContext(ctx, filter, nil)
+		taskInfo, err := r.ms.Index(index.Name).DeleteDocumentsByFilter(ctx, filter, nil)
 		if err != nil {
 			return deleteWorkflowStatusError(
 				ctx,
@@ -117,7 +117,7 @@ func (r *Repository) waitForMeiliSearchDeleteTask(parentCtx context.Context, wor
 		ctx, cancel := context.WithTimeout(parentCtx, deleteWorkflowMeiliSearchTimeout)
 		defer cancel()
 
-		task, err := r.ms.WaitForTaskWithContext(ctx, taskUID, deleteWorkflowMeiliSearchPollPeriod)
+		task, err := r.ms.WaitForTask(ctx, taskUID, deleteWorkflowMeiliSearchPollPeriod)
 		if err != nil {
 			return deleteWorkflowStatusError(
 				ctx,

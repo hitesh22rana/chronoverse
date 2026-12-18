@@ -3,7 +3,6 @@ package meilisearch
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/meilisearch/meilisearch-go"
@@ -19,7 +18,7 @@ const (
 func SetupIndexes(ctx context.Context, client meilisearch.ServiceManager) error {
 	createTaskIDs := make([]int64, 0, len(Indexes))
 	for _, index := range Indexes {
-		createTask, err := client.CreateIndexWithContext(ctx, &meilisearch.IndexConfig{
+		createTask, err := client.CreateIndex(ctx, &meilisearch.IndexConfig{
 			Uid:        index.Name,
 			PrimaryKey: index.PrimaryKey,
 		})
@@ -37,25 +36,25 @@ func SetupIndexes(ctx context.Context, client meilisearch.ServiceManager) error 
 	for _, index := range Indexes {
 		meiliIndex := client.Index(index.Name)
 
-		task, err := meiliIndex.UpdateSearchableAttributesWithContext(ctx, &index.Searchable)
+		task, err := meiliIndex.UpdateSearchableAttributes(ctx, &index.Searchable)
 		if err != nil {
 			return fmt.Errorf("update searchable attributes of %s: %w", index.Name, err)
 		}
 		updateTaskIDs = append(updateTaskIDs, task.TaskUID)
 
-		task, err = meiliIndex.UpdateFilterableAttributesWithContext(ctx, &index.Filterable)
+		task, err = meiliIndex.UpdateFilterableAttributes(ctx, &index.Filterable)
 		if err != nil {
 			return fmt.Errorf("update filterable attributes of %s: %w", index.Name, err)
 		}
 		updateTaskIDs = append(updateTaskIDs, task.TaskUID)
 
-		task, err = meiliIndex.UpdateSortableAttributesWithContext(ctx, &index.Sortable)
+		task, err = meiliIndex.UpdateSortableAttributes(ctx, &index.Sortable)
 		if err != nil {
 			return fmt.Errorf("update sortable attributes of %s: %w", index.Name, err)
 		}
 		updateTaskIDs = append(updateTaskIDs, task.TaskUID)
 
-		task, err = meiliIndex.UpdateRankingRulesWithContext(ctx, &index.RankingRules)
+		task, err = meiliIndex.UpdateRankingRules(ctx, &index.RankingRules)
 		if err != nil {
 			return fmt.Errorf("update ranking rules of %s: %w", index.Name, err)
 		}
@@ -82,7 +81,7 @@ func waitForTasks(ctx context.Context, client meilisearch.ServiceManager, taskID
 		case <-ctx.Done():
 			return fmt.Errorf("wait for Meilisearch tasks: %w", ctx.Err())
 		case <-ticker.C:
-			tasks, err := client.GetTasksWithContext(ctx, &meilisearch.TasksQuery{
+			tasks, err := client.GetTasks(ctx, &meilisearch.TasksQuery{
 				UIDS:  taskIDs,
 				Limit: int64(len(taskIDs)),
 			})
@@ -102,7 +101,7 @@ func waitForTasks(ctx context.Context, client meilisearch.ServiceManager, taskID
 					// Re-running against an already-provisioned database is a
 					// no-op, so treat "already exists" as success for this
 					// task and keep waiting for the remaining ones.
-					if strings.Contains(task.Error.Code, "index_already_exists") {
+					if task.Error.Code == meilisearch.APIErrCodeIndexAlreadyExists {
 						done++
 						continue
 					}

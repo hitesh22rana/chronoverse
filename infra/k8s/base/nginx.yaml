@@ -158,7 +158,7 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: nginx
-        image: nginx:1.31.7-alpine3.24
+        image: nginx:1.31.11-alpine3.24
         imagePullPolicy: IfNotPresent
         ports:
         - name: http

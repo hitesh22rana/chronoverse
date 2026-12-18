@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine3.24 AS build
+FROM golang:1.27.5-alpine3.24 AS build
 
 RUN apk --no-cache upgrade ca-certificates-bundle && \
     apk --no-cache add "ca-certificates>=20261020-r0"
@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -X '${PKG_PATH}.authPublicKeyPath=${PUBLIC_KEY_PATH}'" \
     -o /go/bin/service ./cmd/${NAME}
 
-FROM alpine:3.24.2
+FROM alpine:3.24.4
 
 # Keep this identity stable: Kubernetes fsGroup and Compose Docker-proxy role
 # directories grant private-key access only to app UID/GID 100:101.

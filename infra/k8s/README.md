@@ -302,7 +302,7 @@ Official overlays register an IPv4/IPv6-safe `NODE_IP:2376` endpoint through
 the Docker proxy `hostNetwork`, not a load-balanced ClusterIP. This keeps
 running job cleanup valid across proxy pod restarts on the same node. The
 DaemonSet's HAProxy binds
-`:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required`
+`:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required alpn http/1.1`
 plus the `X-Chronoverse-Docker-Proxy-Token` header and an exact Docker
 method/path allowlist; runtime-agent health probes `tcp://127.0.0.1:2376`
 (loopback), while the advertised node endpoint uses role-specific mTLS

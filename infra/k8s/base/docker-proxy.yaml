@@ -35,7 +35,7 @@ data:
       server dockersocket /var/run/docker.sock
 
     frontend dockerfrontend
-      bind :2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required
+      bind :2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required alpn http/1.1
 
       # Only trusted workers receive this generated token. Keeping it out of
       # the registered endpoint also prevents accidental disclosure in jobs.
@@ -137,7 +137,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
       - name: docker-proxy
-        image: haproxy:3.4.7-alpine3.24
+        image: haproxy:3.4.9-alpine3.25
         imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-ec"]
         args:
@@ -260,7 +260,7 @@ spec:
       - name: workload-firewall
         # Plain alpine, tools installed at boot (no image to build); the loop
         # re-applies and refreshes the registration gate marker.
-        image: alpine:3.24.2
+        image: alpine:3.24.4
         imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-c", "while true; do /apply/apply.sh; sleep 60; done"]
         env:

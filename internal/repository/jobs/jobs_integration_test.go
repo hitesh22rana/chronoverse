@@ -624,12 +624,12 @@ func TestIntegrationSearchJobLogsViaMeilisearch(t *testing.T) {
 			jobLogsSequenceNumField: log.sequence, jobLogsStreamField: log.stream,
 		})
 	}
-	task, err := ms.Index(meilisearchpkg.IndexJobLogs).AddDocuments(docs, nil)
+	task, err := ms.Index(meilisearchpkg.IndexJobLogs).AddDocuments(t.Context(), docs, nil)
 	if err != nil {
 		t.Fatalf("AddDocuments: %v", err)
 	}
 	testkit.Eventually(t, 20*time.Second, 500*time.Millisecond, func() bool {
-		taskInfo, err := ms.GetTask(task.TaskUID)
+		taskInfo, err := ms.GetTask(t.Context(), task.TaskUID)
 		return err == nil && taskInfo.Status == "succeeded"
 	})
 
@@ -731,7 +731,7 @@ func TestIntegrationSearchJobLogsViaMeilisearch(t *testing.T) {
 		})
 	})
 	var document map[string]any
-	if err := ms.Index(meilisearchpkg.IndexJobLogs).GetDocument("doc-"+t.Name()+"-log-3", nil, &document); err != nil || document["job_id"] != jobID {
+	if err := ms.Index(meilisearchpkg.IndexJobLogs).GetDocument(t.Context(), "doc-"+t.Name()+"-log-3", nil, &document); err != nil || document["job_id"] != jobID {
 		t.Fatalf("retained Meilisearch document unavailable after workflow deletion: %v", err)
 	}
 }
@@ -755,10 +755,10 @@ func TestIntegrationSearchJobLogsPastMeilisearchHitCeiling(t *testing.T) {
 		})
 	}
 	ms := testkit.Meilisearch(t)
-	task, err := ms.Index(meilisearchpkg.IndexJobLogs).AddDocuments(docs, nil)
+	task, err := ms.Index(meilisearchpkg.IndexJobLogs).AddDocuments(t.Context(), docs, nil)
 	require.NoError(t, err)
 	testkit.Eventually(t, 20*time.Second, 500*time.Millisecond, func() bool {
-		taskInfo, taskErr := ms.GetTask(task.TaskUID)
+		taskInfo, taskErr := ms.GetTask(t.Context(), task.TaskUID)
 		return taskErr == nil && taskInfo.Status == "succeeded"
 	})
 

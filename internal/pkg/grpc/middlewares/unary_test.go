@@ -67,7 +67,7 @@ func TestUnaryLoggingInterceptorDoesNotLogAuthorizationToken(t *testing.T) {
 func TestUnaryAuthorizationInterceptorsBypassHealthWithoutTransportStream(t *testing.T) {
 	info := &grpc.UnaryServerInfo{FullMethod: "/grpc.health.v1.Health/Check"}
 	handlerCalled := false
-	handler := func(_ context.Context, req any) (any, error) { //nolint:unparam // gRPC handler signature requires an error result.
+	handler := func(_ context.Context, req any) (any, error) {
 		handlerCalled = true
 		return req, nil
 	}

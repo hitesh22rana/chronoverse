@@ -1,13 +1,19 @@
 GO_BIN?=$(shell pwd)/.bin
 PROTOC_GEN_GO_VERSION?=$(shell go list -m -f '{{.Version}}' google.golang.org/protobuf)
 PROTOC_GEN_GO_GRPC_VERSION?=v1.6.2
+BUF_VERSION?=v1.76.0
 export PATH := $(GO_BIN):$(PATH)
 PKG_PATH=github.com/hitesh22rana/chronoverse/internal/pkg/svc
 APP_VERSION?=v0.0.1
 
 .PHONY: generate
 generate:
-	@buf --version > /dev/null 2>&1 || (echo "buf is not installed. Please install buf by referring to https://docs.buf.build/installation" && exit 1)
+	@command -v buf > /dev/null 2>&1 || (echo "buf is not installed. Run 'make tools' to install the pinned buf ${BUF_VERSION} into .bin/." && exit 1)
+	@version=$$(buf --version); \
+	if [ "v$$version" != "${BUF_VERSION}" ]; then \
+		echo "buf version mismatch: found v$$version, want ${BUF_VERSION}. Run 'make tools' to install the pinned buf into .bin/."; \
+		exit 1; \
+	fi
 	@rm -rf pkg/proto && buf dep update && buf generate
 
 .PHONY: dependencies
@@ -134,7 +140,8 @@ k8s/dry-run/production:
 .PHONY: tools
 tools:
 	@mkdir -p ${GO_BIN}
-	@GOBIN=${GO_BIN} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+	@GOBIN=${GO_BIN} go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
+	@GOBIN=${GO_BIN} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 	@grep _ tools.go | awk -F'"' '{print $$2}' | while read tool; do \
 		version=latest; \
 		if [ "$$tool" = "google.golang.org/protobuf/cmd/protoc-gen-go" ]; then version=${PROTOC_GEN_GO_VERSION}; fi; \

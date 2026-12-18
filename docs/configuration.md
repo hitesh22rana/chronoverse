@@ -250,7 +250,7 @@ infrastructure and each other while preserving internet egress:
   existing deployments must recreate the network once
   (`docker network rm chronoverse-workloads`, it is recreated on demand).
 - **Enforced firewall (prod).** The `workload-firewall` unit is plain
-  `alpine:3.24.2` plus a runtime `apk add` (no image to build or release; needs
+  `alpine:3.24.4` plus a runtime `apk add` (no image to build or release; needs
   registry access on (re)create, and any failure fails health checks loudly)
   and runs in the host network namespace, installing filtering in
   two chains:
@@ -418,7 +418,7 @@ a `ClusterIP` would load-balance to a random backend and break the invariant
 that `ClaimJob` (`internal/repository/jobs/lease.go:254`) selects one `runtime_nodes`
 row and workers later dial its stored `runtime_endpoint` (`internal/repository/executor/executor.go:712`,
 `internal/repository/jobs/lease.go:1143` recovery). The DaemonSet's HAProxy
-binds `:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required`
+binds `:2376 ssl crt /certs/docker-proxy/server.pem ca-file /certs/docker-proxy/ca.crt verify required alpn http/1.1`
 plus the `X-Chronoverse-Docker-Proxy-Token` header allowlist and an exact
 Docker method/path allowlist before forwarding to the host socket. Runtime-agent
 health probes `tcp://127.0.0.1:2376` (loopback); the

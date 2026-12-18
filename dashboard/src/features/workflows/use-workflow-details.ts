@@ -10,10 +10,25 @@ import { queryKeys } from "@/lib/api/query-keys"
 import type { WorkflowAnalytics } from "@/features/analytics/types"
 import { refreshWorkflowEdit, useWorkflowScope, type WorkflowScope } from "./workflow-freshness"
 import { useDeleteWorkflow } from "./use-delete-workflow"
-import type { UpdateWorkflowDetails, Workflow } from "@/features/workflows/types"
+import type { UpdateWorkflowDetails, UpdateWorkflowResponse, Workflow } from "@/features/workflows/types"
 
 type UseWorkflowDetailsOptions = {
     analytics?: boolean
+}
+
+export type UpdateWorkflowCallbacks = {
+    /** Receives the config_revision the update produced; adopt it for the next edit. */
+    onSuccess?: (_configRevision: number) => void
+    /**
+     * Called instead of an error toast when the server refuses the save
+     * with 409 because the expected config_revision is stale. The caller
+     * owns the review-and-overwrite choice; nothing was applied.
+     */
+    onConflict?: (_error: Error) => void
+}
+
+function isConflict(error: Error) {
+    return "status" in error && Number(error.status) === 409
 }
 
 // Several components can consume this hook at once (for example the job page
@@ -56,10 +71,15 @@ export function useWorkflowDetails(
     }
 
     const updateWorkflowMutation = useMutation({
-        mutationFn: async (command: { payload: UpdateWorkflowDetails; idempotencyKey: string; scope: WorkflowScope }) => {
+        mutationFn: async (command: {
+            payload: UpdateWorkflowDetails
+            idempotencyKey: string
+            scope: WorkflowScope
+            onConflict?: (_error: Error) => void
+        }) => {
             const { scope } = command
             scope.requireCurrent()
-            await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to update workflow", {
+            const response = await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to update workflow", {
                 method: "PUT",
                 signal: scope.signal(),
                 headers: {
@@ -67,16 +87,31 @@ export function useWorkflowDetails(
                 },
                 body: JSON.stringify(command.payload),
             })
+            const result = await response.json() as UpdateWorkflowResponse
+            return result.config_revision
         },
-        onSuccess: (_, submitted) => {
+        onSuccess: (configRevision, submitted) => {
             const scope = submitted.scope
             if (!scope.isCurrent()) return
+            // Adopt the returned revision into the cached workflow before
+            // refreshing, so a consecutive edit opened from this cache
+            // expects the revision this save produced instead of
+            // conflicting with itself if the refresh has not landed yet.
+            queryClient.setQueryData<Workflow>(scope.queryKey(detailKey), (cached) =>
+                cached ? { ...cached, config_revision: configRevision } : cached)
             void refreshWorkflowEdit(queryClient, scope.id, true, scope.isCurrent)
             toast.success("Workflow updated")
         },
         onError: (error, submitted) => {
             const scope = submitted.scope
-            if (scope.isCurrent()) toast.error(error.message)
+            if (!scope.isCurrent()) return
+            // A stale-revision 409 applied nothing and is the caller's
+            // explicit overwrite/reload choice, not a generic failure.
+            if (isConflict(error) && submitted.onConflict) {
+                submitted.onConflict(error)
+                return
+            }
+            toast.error(error.message)
         }
     })
 
@@ -120,11 +155,17 @@ export function useWorkflowDetails(
         fetchStatus: getWorkflowQuery.fetchStatus,
         error: getWorkflowQuery.error,
         refetch: () => scope.canRead() ? getWorkflowQuery.refetch() : undefined,
-        updateWorkflow: (payload: UpdateWorkflowDetails, onSuccess?: () => void) => updateWorkflowMutation.mutate({
+        // Every call is a new intent with a fresh idempotency key: an
+        // explicit overwrite after a 409 must not replay under the key
+        // of the refused attempt.
+        updateWorkflow: (payload: UpdateWorkflowDetails, callbacks?: UpdateWorkflowCallbacks) => updateWorkflowMutation.mutate({
             payload,
             scope,
             idempotencyKey: createIdempotencyKey(),
-        }, { onSuccess: () => { if (scope.isCurrent()) onSuccess?.() } }),
+            onConflict: callbacks?.onConflict,
+        }, {
+            onSuccess: (configRevision) => { if (scope.isCurrent()) callbacks?.onSuccess?.(configRevision) },
+        }),
         isUpdating: updateWorkflowMutation.isPending,
         updateError: updateWorkflowMutation.error,
         terminateWorkflow: () => terminateWorkflowMutation.mutate(scope),

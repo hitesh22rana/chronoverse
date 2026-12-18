@@ -151,6 +151,7 @@ beforeEach(() => {
                 log_retention: true,
                 created_at: "2026-01-01T00:00:00Z",
                 updated_at: "2026-01-02T00:00:00Z",
+                config_revision: 1,
             },
         ],
     }

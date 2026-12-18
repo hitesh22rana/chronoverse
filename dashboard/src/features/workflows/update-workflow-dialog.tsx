@@ -36,7 +36,9 @@ import { WorkflowConfigurationFields } from "./workflow-configuration-fields"
 import { serializeWorkflowPayload, type WorkflowConfigurationValues } from "./workflow-form-values"
 import { isWorkflowDetailsReady } from "./workflow-query-state"
 
-import type { Workflow } from "./types"
+import { toast } from "sonner"
+
+import type { UpdateWorkflowDetails, Workflow } from "./types"
 
 import { useWorkflowDetails } from "@/features/workflows/use-workflow-details"
 
@@ -75,11 +77,14 @@ function UpdateWorkflowForm({
 }: UpdateWorkflowDialogProps) {
     const [section, setSection] = useState("configuration")
     // The workflow version the form was initialized from. The retained
-    // stored zone and conflict detection bind to this snapshot, never to
-    // the latest fetched workflow: a background refresh must not change
-    // what a dirty form may submit underneath the user.
-    const [snapshot, setSnapshot] = useState<FormSnapshot>(null)
-    const [dismissedConflict, setDismissedConflict] = useState<string | null>(null)
+    // stored zone, conflict detection and the expected config_revision
+    // sent on save all bind to this snapshot, never to the latest
+    // fetched workflow: a background refresh must not change what a
+    // dirty form may submit underneath the user.
+    // Placeholder until the opening fetch lands; the form stays locked
+    // until then and the snapshot sync below replaces it on that render.
+    const [snapshot, setSnapshot] = useState<FormSnapshot>({ configRevision: 0, updatedAt: "", timezone: "UTC" })
+    const [dismissedConflict, setDismissedConflict] = useState<number | null>(null)
     const [ready, setReady] = useState(false)
     const {
         workflow,
@@ -106,8 +111,8 @@ function UpdateWorkflowForm({
     // accept it. The conflict notice below makes the overwrite choice
     // explicit instead of blocking the edit.
     const resolver = useMemo(
-        () => zodResolver(updateWorkflowSchemaFor(snapshot?.timezone)) as Resolver<UpdateWorkflowFormValues>,
-        [snapshot?.timezone],
+        () => zodResolver(updateWorkflowSchemaFor(snapshot.timezone)) as Resolver<UpdateWorkflowFormValues>,
+        [snapshot.timezone],
     )
     const form = useForm<UpdateWorkflowFormValues>({
         resolver,
@@ -121,22 +126,45 @@ function UpdateWorkflowForm({
         shouldFocusError: false,
     });
 
-    const { conflict, reloadLatest, keepEditing } = useFormSnapshotSync({
+    const { conflict, reloadLatest, keepEditing, adoptSavedRevision } = useFormSnapshotSync({
         workflow, form, snapshot, setSnapshot, dismissedConflict, setDismissedConflict,
     })
+    const { saveConflict, setSaveConflict, loadingLatest, submitUpdate } = useWorkflowUpdateSubmission({
+        updateWorkflow, refetch, adoptSavedRevision, onOpenChange,
+    })
+
+    // While a refused save is being reviewed the form is frozen: the
+    // overwrite choice must apply to exactly the edits shown against
+    // the latest version. "Keep editing" unfreezes without discarding.
+    const busy = isUpdating || loadingLatest
+    const frozen = busy || saveConflict !== null
+    const reloadAndClear = (latest: Workflow) => {
+        reloadLatest(latest)
+        setSaveConflict(null)
+    }
+    const keepEditingAndClear = (latest: Workflow) => {
+        // Already reviewed this revision; don't re-raise the refresh
+        // notice for it.
+        keepEditing(latest)
+        setSaveConflict(null)
+    }
 
     const handleSubmit = (data: UpdateWorkflowFormValues, workflow: Workflow) => {
-        updateWorkflow({
+        submitUpdate({
             name: data.name,
             payload: serializeWorkflowPayload(workflow.kind, data),
             cron_expression: data.cronExpression,
             timezone: data.timezone,
-            max_consecutive_job_failures_allowed: data.maxConsecutiveJobFailuresAllowed
-        }, () => onOpenChange(false))
+            max_consecutive_job_failures_allowed: data.maxConsecutiveJobFailuresAllowed,
+            // Bound to the form snapshot, not the latest fetched
+            // workflow: a refresh must not silently rebase the edits
+            // onto a configuration the user never saw.
+            expected_config_revision: snapshot.configRevision,
+        })
     };
 
     return (
-        <Dialog open={open} onOpenChange={(nextOpen) => { if (!isUpdating) onOpenChange(nextOpen) }}>
+        <Dialog open={open} onOpenChange={(nextOpen) => { if (!busy) onOpenChange(nextOpen) }}>
             <DialogContent className="flex max-h-[90dvh] flex-col overflow-clip p-0 sm:max-w-2xl">
                 <DialogHeader className="shrink-0 px-6 pt-6 pr-12">
                     <DialogTitle>Update workflow</DialogTitle>
@@ -164,22 +192,25 @@ function UpdateWorkflowForm({
                             setSection(errors.name || errors.heartbeatPayload || errors.containerPayload ? "configuration" : "schedule")
                             requestAnimationFrame(() => { void form.trigger(undefined, { shouldFocus: true }) })
                         })} className="flex min-h-0 flex-col overflow-clip">
-                            {conflict && (
-                                <WorkflowConflictNotice
-                                    disabled={isUpdating}
-                                    onReload={() => reloadLatest(conflict)}
-                                    onKeepEditing={() => keepEditing(conflict)}
-                                />
-                            )}
+                            <WorkflowDialogNotices
+                                saveConflict={saveConflict}
+                                conflict={conflict}
+                                terminated={Boolean(workflow.terminated_at)}
+                                busy={busy}
+                                loadingLatest={loadingLatest}
+                                submitUpdate={submitUpdate}
+                                onReload={reloadAndClear}
+                                onKeepEditing={keepEditingAndClear}
+                            />
                             <Tabs value={section} onValueChange={setSection} className="min-h-0 gap-0">
                                 <div className="shrink-0 px-6 pb-4">
                                     <TabsList aria-label="Workflow settings" className="w-full">
-                                        <TabsTrigger value="configuration" disabled={isUpdating}><Settings2 /> Configuration</TabsTrigger>
-                                        <TabsTrigger value="schedule" disabled={isUpdating}><Clock3 /> Schedule</TabsTrigger>
+                                        <TabsTrigger value="configuration" disabled={frozen}><Settings2 /> Configuration</TabsTrigger>
+                                        <TabsTrigger value="schedule" disabled={frozen}><Clock3 /> Schedule</TabsTrigger>
                                     </TabsList>
                                 </div>
                                 <div className="min-h-0 overflow-y-auto px-6 pb-6">
-                                    <fieldset disabled={isUpdating} className="min-w-0">
+                                    <fieldset disabled={frozen} className="min-w-0">
                                         <legend className="sr-only">Workflow settings</legend>
                                         <TabsContent value="configuration" forceMount className="data-[state=inactive]:hidden">
                                             <div className="flex flex-col gap-6">
@@ -208,25 +239,13 @@ function UpdateWorkflowForm({
                                 </div>
                             </Tabs>
                             <Separator />
-                            <DialogFooter className="grid shrink-0 grid-cols-2 items-center gap-2 px-4 py-4 sm:gap-4 sm:px-6">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    onClick={() => onOpenChange(false)}
-                                    disabled={isUpdating}
-                                    className="w-full"
-                                >
-                                    Cancel
-                                </Button>
-                                <Button
-                                    type="submit"
-                                    disabled={isUpdating}
-                                    className="w-full"
-                                >
-                                    {isUpdating && <Loader2 className="h-4 w-4 animate-spin" />}
-                                    {isUpdating ? "Saving…" : "Save changes"}
-                                </Button>
-                            </DialogFooter>
+                            <WorkflowDialogFooter
+                                busy={busy}
+                                frozen={frozen}
+                                isUpdating={isUpdating}
+                                loadingLatest={loadingLatest}
+                                onCancel={() => onOpenChange(false)}
+                            />
                         </form>
                     </Form>
                 )}
@@ -235,25 +254,160 @@ function UpdateWorkflowForm({
     );
 }
 
-type FormSnapshot = { updatedAt: string, timezone: string } | null
+/**
+ * Submits updates and owns the refused-save review state. A 409 means
+ * the configuration moved since the snapshot and nothing was applied:
+ * fetch the latest version for an explicit overwrite/reload choice,
+ * never retry against it automatically.
+ */
+function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevision, onOpenChange }: {
+    updateWorkflow: ReturnType<typeof useWorkflowDetails>["updateWorkflow"]
+    refetch: ReturnType<typeof useWorkflowDetails>["refetch"]
+    adoptSavedRevision: (_configRevision: number, _timezone: string) => void
+    onOpenChange: (_open: boolean) => void
+}) {
+    const [saveConflict, setSaveConflict] = useState<SaveConflict | null>(null)
+    const [loadingLatest, setLoadingLatest] = useState(false)
+
+    const reviewLatest = async (submitted: UpdateWorkflowDetails) => {
+        setLoadingLatest(true)
+        // refetch resolves with the query result even on failure.
+        await Promise.resolve(refetch())
+            .then((result) => {
+                if (result?.data && !result.isError) {
+                    setSaveConflict({ latest: result.data, submitted })
+                } else {
+                    toast.error("This workflow changed elsewhere, but the latest version couldn't be loaded. Your edits are kept; try saving again.")
+                }
+            })
+            .finally(() => setLoadingLatest(false))
+    }
+
+    const submitUpdate = (payload: UpdateWorkflowDetails) => {
+        updateWorkflow(payload, {
+            onSuccess: (configRevision) => {
+                // Adopt the revision this save produced so a consecutive
+                // save expects it instead of conflicting with itself.
+                adoptSavedRevision(configRevision, payload.timezone)
+                setSaveConflict(null)
+                onOpenChange(false)
+            },
+            onConflict: () => { void reviewLatest(payload) },
+        })
+    }
+
+    return { saveConflict, setSaveConflict, loadingLatest, submitUpdate }
+}
+
+function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadingLatest, submitUpdate, onReload, onKeepEditing }: {
+    saveConflict: SaveConflict | null
+    conflict: Workflow | null
+    terminated: boolean
+    busy: boolean
+    loadingLatest: boolean
+    submitUpdate: (_payload: UpdateWorkflowDetails) => void
+    onReload: (_latest: Workflow) => void
+    onKeepEditing: (_latest: Workflow) => void
+}) {
+    return (
+        <>
+            {saveConflict ? (
+                <WorkflowSaveConflictNotice
+                    conflict={saveConflict}
+                    disabled={busy}
+                    onOverwrite={() => submitUpdate({
+                        ...saveConflict.submitted,
+                        expected_config_revision: saveConflict.latest.config_revision,
+                    })}
+                    onReload={() => onReload(saveConflict.latest)}
+                    onKeepEditing={() => onKeepEditing(saveConflict.latest)}
+                />
+            ) : conflict && !loadingLatest && (
+                <WorkflowConflictNotice
+                    disabled={busy}
+                    onReload={() => onReload(conflict)}
+                    onKeepEditing={() => onKeepEditing(conflict)}
+                />
+            )}
+            {terminated && (
+                <div role="alert" className="mx-6 mb-4 shrink-0 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
+                    <p>This workflow is terminated. Saving your changes will reactivate it.</p>
+                </div>
+            )}
+        </>
+    )
+}
+
+function WorkflowDialogFooter({ busy, frozen, isUpdating, loadingLatest, onCancel }: {
+    busy: boolean
+    frozen: boolean
+    isUpdating: boolean
+    loadingLatest: boolean
+    onCancel: () => void
+}) {
+    return (
+        <DialogFooter className="grid shrink-0 grid-cols-2 items-center gap-2 px-4 py-4 sm:gap-4 sm:px-6">
+            <Button
+                type="button"
+                variant="outline"
+                onClick={onCancel}
+                disabled={busy}
+                className="w-full"
+            >
+                Cancel
+            </Button>
+            <Button
+                type="submit"
+                disabled={frozen}
+                className="w-full"
+            >
+                {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                {isUpdating ? "Saving…" : loadingLatest ? "Loading latest…" : "Save changes"}
+            </Button>
+        </DialogFooter>
+    )
+}
+
+type FormSnapshot = { configRevision: number, updatedAt: string, timezone: string }
+
+type SaveConflict = { latest: Workflow, submitted: UpdateWorkflowDetails }
+
+function snapshotOf(workflow: Workflow): FormSnapshot {
+    return {
+        configRevision: workflow.config_revision,
+        updatedAt: workflow.updated_at,
+        timezone: workflow.timezone,
+    }
+}
+
+function snapshotKey(snapshot: FormSnapshot) {
+    return `${snapshot.configRevision}:${snapshot.updatedAt}`
+}
 
 /**
  * Keeps the form snapshot in step with the fetched workflow. The detail
  * query serves stale cache first (30s staleTime) and refetches in the
  * background: follow it while pristine so saving can't silently
  * overwrite a workflow that changed elsewhere, and never clobber user
- * edits. A dirty form keeps its snapshot and surfaces the conflict
- * instead; reloading discards the edits for the latest version, and
- * dismissing keeps editing (and the snapshot's retained-zone
- * allowance) until a still newer version arrives.
+ * edits. A dirty form keeps its snapshot instead.
+ *
+ * Conflict detection keys on config_revision, not updated_at: a build
+ * finishing, a termination or a failure count moves updated_at without
+ * touching the editable configuration, so it must not warn (or block
+ * the save, whose expected revision still matches). Only a canonical
+ * configuration change bumps the revision, and that is exactly what a
+ * stale save would overwrite. Reloading discards the edits for the
+ * latest version; dismissing keeps editing (and the snapshot's
+ * retained-zone allowance) until a still newer revision arrives, and
+ * the save then goes through the explicit overwrite review.
  */
 function useFormSnapshotSync({ workflow, form, snapshot, setSnapshot, dismissedConflict, setDismissedConflict }: {
     workflow: Workflow | undefined
     form: UseFormReturn<UpdateWorkflowFormValues>
     snapshot: FormSnapshot
     setSnapshot: Dispatch<SetStateAction<FormSnapshot>>
-    dismissedConflict: string | null
-    setDismissedConflict: Dispatch<SetStateAction<string | null>>
+    dismissedConflict: number | null
+    setDismissedConflict: Dispatch<SetStateAction<number | null>>
 }) {
     // Adjusting during render (like the ready latch in the dialog)
     // keeps the resolver's retained zone in step with the snapshot the
@@ -261,37 +415,52 @@ function useFormSnapshotSync({ workflow, form, snapshot, setSnapshot, dismissedC
     // to the dirty flag: form.formState read during render can be
     // stale, which would follow a refresh over unsaved edits.
     const { isDirty } = useFormState({ control: form.control })
-    if (workflow && snapshot?.updatedAt !== workflow.updated_at
-        && (snapshot === null || !isDirty)) {
-        setSnapshot({ updatedAt: workflow.updated_at, timezone: workflow.timezone })
+    if (workflow && !isDirty
+        && (snapshot.configRevision !== workflow.config_revision
+            || snapshot.updatedAt !== workflow.updated_at)) {
+        setSnapshot(snapshotOf(workflow))
     }
 
     const initializedFor = useRef<string | null>(null)
     useEffect(() => {
-        if (!workflow || snapshot?.updatedAt !== workflow.updated_at) return;
-        if (initializedFor.current === snapshot.updatedAt) return;
-        initializedFor.current = snapshot.updatedAt;
+        if (!workflow) return;
+        if (snapshot.configRevision !== workflow.config_revision
+            || snapshot.updatedAt !== workflow.updated_at) return;
+        if (initializedFor.current === snapshotKey(snapshot)) return;
+        initializedFor.current = snapshotKey(snapshot);
         initializeWorkflowForm(workflow, form);
     }, [workflow, form, snapshot]);
 
-    // A newer saved version arrived while the form holds unsaved edits.
-    // Saving would overwrite that version with the snapshot-based form,
-    // so the dialog says so and offers reloading it.
-    const conflict = snapshot !== null
-        && workflow !== undefined
-        && workflow.updated_at !== snapshot.updatedAt
+    // A newer configuration arrived while the form holds unsaved edits.
+    // Saving with the snapshot revision will be refused, so the dialog
+    // says so up front and offers reloading it.
+    const conflict = workflow !== undefined
+        && workflow.config_revision !== snapshot.configRevision
         && isDirty
-        && dismissedConflict !== workflow.updated_at
+        && dismissedConflict !== workflow.config_revision
         ? workflow
         : null
     const reloadLatest = (latest: Workflow) => {
         setDismissedConflict(null);
-        // The effect above initializes the form from the new snapshot,
-        // discarding the dirty edits.
-        setSnapshot({ updatedAt: latest.updated_at, timezone: latest.timezone });
+        const next = snapshotOf(latest)
+        // Initialize directly, discarding the dirty edits, rather than
+        // relying on the effect matching the fetched workflow: the
+        // latest version here may come from the post-409 fetch.
+        initializedFor.current = snapshotKey(next);
+        setSnapshot(next);
+        initializeWorkflowForm(latest, form);
     }
-    const keepEditing = (latest: Workflow) => setDismissedConflict(latest.updated_at)
-    return { conflict, reloadLatest, keepEditing }
+    const keepEditing = (latest: Workflow) => setDismissedConflict(latest.config_revision)
+    // The revision a successful save produced becomes the snapshot's,
+    // with the submitted zone as the retained zone. Marking it
+    // initialized keeps the effect from re-loading the form from the
+    // pre-save cached workflow under the new revision.
+    const adoptSavedRevision = (configRevision: number, timezone: string) => {
+        const next = { ...snapshot, configRevision, timezone }
+        initializedFor.current = snapshotKey(next)
+        setSnapshot(next)
+    }
+    return { conflict, reloadLatest, keepEditing, adoptSavedRevision }
 }
 
 function WorkflowScheduleSection({ workflow }: { workflow: Workflow }) {
@@ -319,8 +488,73 @@ function WorkflowConflictNotice({ disabled, onReload, onKeepEditing }: {
 }) {
     return (
         <div role="alert" className="mx-6 mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
-            <p>This workflow changed elsewhere while you were editing. Your edits are kept, but saving will overwrite the newer version. Reload to discard your edits and load the latest version.</p>
+            <p>This workflow changed elsewhere while you were editing. Your edits are kept, but saving won&apos;t overwrite the newer version automatically: you&apos;ll be asked to review it and explicitly overwrite, or reload to discard your edits and load the latest version.</p>
             <div className="flex gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={onReload} disabled={disabled}>
+                    Reload latest
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={onKeepEditing} disabled={disabled}>
+                    Keep editing
+                </Button>
+            </div>
+        </div>
+    )
+}
+
+/**
+ * Review for a save the server refused with 409. Shows what the latest
+ * version holds against the edits that were refused, field by field,
+ * and only resubmits against the fresh revision when the user
+ * explicitly chooses to overwrite. Reloading discards the edits;
+ * keeping editing unfreezes the form without applying anything, and
+ * the next save is refused again until one of the other choices.
+ */
+function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload, onKeepEditing }: {
+    conflict: SaveConflict
+    disabled: boolean
+    onOverwrite: () => void
+    onReload: () => void
+    onKeepEditing: () => void
+}) {
+    const { latest, submitted } = conflict
+    const rows = [
+        { label: "Name", latest: latest.name, yours: submitted.name },
+        { label: "Schedule", latest: latest.cron_expression, yours: submitted.cron_expression },
+        { label: "Timezone", latest: latest.timezone, yours: submitted.timezone },
+        {
+            label: "Max consecutive failures allowed",
+            latest: String(latest.max_consecutive_job_failures_allowed),
+            yours: String(submitted.max_consecutive_job_failures_allowed),
+        },
+        // Payload contents can carry secrets; only say that it differs.
+        ...(latest.payload !== submitted.payload
+            ? [{ label: "Configuration", latest: "Changed elsewhere", yours: "Your edited configuration" }]
+            : []),
+    ].filter((row) => row.latest !== row.yours)
+    return (
+        <div role="alert" className="mx-6 mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
+            <p>
+                <strong>Your save was not applied.</strong> This workflow changed elsewhere since you loaded it.
+                Review the latest version against your edits: overwriting replaces the latest version with your
+                edits, and reloading discards your edits.
+            </p>
+            {rows.length > 0 ? (
+                <dl className="flex flex-col gap-2">
+                    {rows.map((row) => (
+                        <div key={row.label} className="flex flex-col gap-0.5">
+                            <dt className="font-medium">{row.label}</dt>
+                            <dd>Latest: {row.latest}</dd>
+                            <dd>Your edits: {row.yours}</dd>
+                        </div>
+                    ))}
+                </dl>
+            ) : (
+                <p>The latest version matches your edits in every field shown here.</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={onOverwrite} disabled={disabled}>
+                    Overwrite latest
+                </Button>
                 <Button type="button" variant="outline" size="sm" onClick={onReload} disabled={disabled}>
                     Reload latest
                 </Button>

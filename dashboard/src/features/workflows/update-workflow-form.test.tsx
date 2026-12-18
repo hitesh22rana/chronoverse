@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => ({
     updateCalls: [] as { url: string, init: RequestInit | undefined }[],
     holdUpdates: false,
     releaseUpdate: null as null | (() => void),
+    keyCounter: 0,
+    updateRevision: 2,
 }))
 
 vi.mock("next/navigation", () => ({
@@ -39,7 +41,7 @@ vi.mock("sonner", () => ({ toast: mocks.toast, Toaster: () => null }))
 vi.mock("@/lib/api/client", () => ({
     fetchApi: mocks.fetchApi,
     fetchApiJson: mocks.fetchApiJson,
-    createIdempotencyKey: () => "idempotency-key",
+    createIdempotencyKey: () => `idempotency-key-${++mocks.keyCounter}`,
 }))
 
 const containerWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
@@ -59,6 +61,7 @@ const containerWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    config_revision: 1,
     ...overrides,
 })
 
@@ -79,6 +82,7 @@ const heartbeatWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     log_retention: false,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    config_revision: 1,
     ...overrides,
 })
 
@@ -131,6 +135,8 @@ beforeEach(() => {
     mocks.updateCalls = []
     mocks.holdUpdates = false
     mocks.releaseUpdate = null
+    mocks.keyCounter = 0
+    mocks.updateRevision = 2
     mocks.fetchApiJson.mockReset().mockImplementation(async () => mocks.workflow)
     mocks.fetchApi.mockReset().mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
         mocks.updateCalls.push({ url, init })
@@ -139,7 +145,7 @@ beforeEach(() => {
                 mocks.releaseUpdate = resolve
             })
         }
-        return { ok: true, status: 200 }
+        return { ok: true, status: 200, json: async () => ({ config_revision: mocks.updateRevision }) }
     })
     mocks.push.mockClear()
     mocks.replace.mockClear()
@@ -249,6 +255,7 @@ it("re-initializes a pristine form when a newer workflow version arrives", async
         cron_expression: "*/45 * * * *",
         timezone: "Europe/London",
         updated_at: "2026-01-05T00:00:00Z",
+        config_revision: 2,
     })
     await poll()
 
@@ -276,6 +283,7 @@ it("never overwrites dirty inputs when a newer workflow version arrives", async 
         cron_expression: "*/45 * * * *",
         timezone: "Europe/London",
         updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
     })
     await poll()
 
@@ -288,25 +296,37 @@ it("never overwrites dirty inputs when a newer workflow version arrives", async 
     expect(screen.getByLabelText("Schedule preset").textContent).toContain("Custom")
 })
 
-it("does not re-initialize dirty inputs when a poll returns the same version", async () => {
+it("does not warn or re-initialize dirty inputs when only the build finishes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     mocks.workflow = containerWorkflow({ build_status: "STARTED" })
-    renderDialog()
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
     const name = await screen.findByLabelText("Name")
 
     await act(async () => {
         fireEvent.change(name, { target: { value: "My local edit" } })
     })
 
-    // The active-build poll returns a fresh object for the same workflow
-    // version when only the build finishes: updated_at is unchanged, so
-    // the form is already initialized from this version and the refresh
-    // must not reset the dirty edit (or raise a conflict).
-    mocks.workflow = containerWorkflow({ build_status: "COMPLETED" })
+    // Build completion moves updated_at but not config_revision: the
+    // editable configuration is the one the form loaded, so the
+    // refresh must not reset the dirty edit or raise a false conflict.
+    mocks.workflow = containerWorkflow({
+        build_status: "COMPLETED",
+        updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 1,
+    })
     await poll()
 
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "My local edit")
     expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+
+    // And the save is accepted against the snapshot revision.
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.name).toBe("My local edit")
+    expect(body.expected_config_revision).toBe(1)
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
 })
 
 it("keeps a dirty edit submittable when a refresh replaces the retained stored zone", async () => {
@@ -333,13 +353,14 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
         name: "Renamed elsewhere",
         timezone: "UTC",
         updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
     })
     await poll()
 
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "My local edit")
     expect(screen.getByLabelText("Timezone").textContent).toContain("America/New_Zone")
-    // The conflict is surfaced, not silently absorbed: saving would
-    // overwrite the newer version, so the user chooses explicitly.
+    // The conflict is surfaced, not silently absorbed: saving cannot
+    // overwrite the newer version without an explicit choice.
     expect(screen.getByText(/changed elsewhere while you were editing/)).toBeTruthy()
 
     await user.click(screen.getByRole("button", { name: "Keep editing" }))
@@ -352,19 +373,47 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
         name: "Renamed again elsewhere",
         timezone: "Europe/London",
         updated_at: "2026-01-07T00:00:00Z",
+        config_revision: 3,
     })
     await poll()
     expect(screen.getByText(/changed elsewhere while you were editing/)).toBeTruthy()
     expect(screen.getByLabelText("Timezone").textContent).toContain("America/New_Zone")
     await user.click(screen.getByRole("button", { name: "Keep editing" }))
 
-    // The name-only edit is not blocked by the refresh: it saves with
-    // the snapshot zone the picker still shows.
+    // The name-only edit is not blocked by validation: it submits with
+    // the snapshot zone the picker still shows and the snapshot
+    // revision. The server refuses it as stale, and only the explicit
+    // overwrite resubmits — against the fresh revision, still with
+    // the retained snapshot zone.
+    mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
+        mocks.updateCalls.push({ url, init })
+        const submitted = JSON.parse(String(init?.body))
+        if (submitted.expected_config_revision !== 3) {
+            throw Object.assign(new Error("failed to update workflow: configuration changed"), { status: 409 })
+        }
+        return { ok: true, status: 200, json: async () => ({ config_revision: 4 }) }
+    })
     await user.click(saveButton())
-    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
-    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
-    expect(body.name).toBe("My local edit")
-    expect(body.timezone).toBe("America/New_Zone")
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(screen.getByText("Latest: Europe/London")).toBeTruthy()
+    expect(screen.getByText("Your edits: America/New_Zone")).toBeTruthy()
+    expect(mocks.updateCalls).toHaveLength(1)
+    expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
+        name: "My local edit",
+        timezone: "America/New_Zone",
+        expected_config_revision: 1,
+    })
+
+    await user.click(screen.getByRole("button", { name: "Overwrite latest" }))
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
+    expect(JSON.parse(String(mocks.updateCalls[1].init?.body))).toMatchObject({
+        name: "My local edit",
+        timezone: "America/New_Zone",
+        expected_config_revision: 3,
+    })
+    // The overwrite is a new intent under a fresh idempotency key.
+    const keys = mocks.updateCalls.map((call) => (call.init?.headers as Record<string, string>)["Idempotency-Key"])
+    expect(keys[0]).not.toBe(keys[1])
 })
 
 it("reloads the latest version from the conflict notice, discarding dirty edits", async () => {
@@ -383,6 +432,7 @@ it("reloads the latest version from the conflict notice, discarding dirty edits"
         cron_expression: "*/45 * * * *",
         timezone: "UTC",
         updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
     })
     await poll()
     expect(screen.getByText(/changed elsewhere while you were editing/)).toBeTruthy()
@@ -394,13 +444,15 @@ it("reloads the latest version from the conflict notice, discarding dirty edits"
     expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/45 * * * *")
     expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
 
-    // The reloaded snapshot is the new retained-zone basis: saving now
-    // submits the latest values, not the discarded snapshot zone.
+    // The reloaded snapshot is the new basis: saving now submits the
+    // latest values and revision, not the discarded snapshot's.
+    mocks.updateRevision = 3
     await user.click(saveButton())
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
     expect(body.name).toBe("Renamed elsewhere")
     expect(body.timezone).toBe("UTC")
+    expect(body.expected_config_revision).toBe(2)
 })
 
 it("moves the retained-zone snapshot with a pristine refresh away from a newer stored zone", async () => {
@@ -416,6 +468,7 @@ it("moves the retained-zone snapshot with a pristine refresh away from a newer s
         name: "Renamed elsewhere",
         timezone: "UTC",
         updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
     })
     await poll()
 
@@ -424,9 +477,13 @@ it("moves the retained-zone snapshot with a pristine refresh away from a newer s
     expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
     expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
 
+    mocks.updateRevision = 3
     await user.click(saveButton())
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
-    expect(JSON.parse(String(mocks.updateCalls[0].init?.body)).timezone).toBe("UTC")
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.timezone).toBe("UTC")
+    // The pristine snapshot followed the refresh, revision included.
+    expect(body.expected_config_revision).toBe(2)
 })
 
 it("submits the edited payload with an idempotency key and closes on success", async () => {
@@ -446,7 +503,7 @@ it("submits the edited payload with an idempotency key and closes on success", a
     const [call] = mocks.updateCalls
     expect(call.url).toBe("/workflows/w1")
     expect(call.init?.method).toBe("PUT")
-    expect((call.init?.headers as Record<string, string>)["Idempotency-Key"]).toBe("idempotency-key")
+    expect((call.init?.headers as Record<string, string>)["Idempotency-Key"]).toBe("idempotency-key-1")
     expect(JSON.parse(String(call.init?.body))).toEqual({
         name: "API heartbeat v2",
         payload: JSON.stringify({
@@ -458,6 +515,7 @@ it("submits the edited payload with an idempotency key and closes on success", a
         cron_expression: "*/5 * * * *",
         timezone: "America/New_York",
         max_consecutive_job_failures_allowed: 4,
+        expected_config_revision: 1,
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
@@ -523,7 +581,7 @@ it("closes on escape once the editor is idle", async () => {
 it("keeps the dialog open and reports a rejected save", async () => {
     mocks.workflow = heartbeatWorkflow()
     mocks.fetchApi.mockImplementation(async () => {
-        throw new Error("failed to update workflow: 409 conflict")
+        throw Object.assign(new Error("failed to update workflow: 500 internal"), { status: 500 })
     })
     const user = userEvent.setup()
     const { onOpenChange } = renderDialog()
@@ -531,7 +589,7 @@ it("keeps the dialog open and reports a rejected save", async () => {
 
     await user.click(saveButton())
 
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("failed to update workflow: 409 conflict"))
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("failed to update workflow: 500 internal"))
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: /Save changes/ })).toHaveProperty("disabled", false)
 })
@@ -565,6 +623,7 @@ it("submits a schedule browser data shows never occurring and reports the server
     expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
         cron_expression: "30 2 */100 10 */7",
         timezone: "Australia/Sydney",
+        expected_config_revision: 1,
     })
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "30 2 */100 10 */7")
@@ -723,6 +782,13 @@ it.each([
     expect(screen.queryByText(/Runs daily/)).toBeNull()
     expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
     expect(screen.getByText(/Choose the configured schedule/)).toBeTruthy()
+    // Saving a terminated workflow reactivates it; that is warned up
+    // front, while a merely unfinished build carries no such warning.
+    if (_label === "terminated") {
+        expect(screen.getByText(/This workflow is terminated\. Saving your changes will reactivate it\./)).toBeTruthy()
+    } else {
+        expect(screen.queryByText(/will reactivate it/)).toBeNull()
+    }
 })
 
 it("loads and re-saves __proto__ header and env names without dropping them", async () => {
@@ -760,4 +826,280 @@ it("loads and re-saves __proto__ header and env names without dropping them", as
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const containerBody = JSON.parse(String(mocks.updateCalls[0].init?.body))
     expect(Object.entries(JSON.parse(containerBody.payload).env)).toEqual([["__proto__", "env-value"]])
+})
+
+/**
+ * Simulates the server's optimistic-concurrency refusal: a save whose
+ * expected revision is not the latest revision is refused with 409 and
+ * applies nothing (the latest version only becomes visible to the
+ * dialog's follow-up fetch); a save against the latest revision is
+ * accepted and produces `acceptedRevision`.
+ */
+function refuseStaleSaves(latest: Workflow, acceptedRevision: number) {
+    mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
+        mocks.updateCalls.push({ url, init })
+        const submitted = JSON.parse(String(init?.body))
+        if (submitted.expected_config_revision !== latest.config_revision) {
+            mocks.workflow = latest
+            throw Object.assign(new Error("failed to update workflow: configuration changed"), { status: 409 })
+        }
+        mocks.workflow = {
+            ...latest,
+            name: submitted.name,
+            payload: submitted.payload,
+            cron_expression: submitted.cron_expression,
+            timezone: submitted.timezone,
+            max_consecutive_job_failures_allowed: submitted.max_consecutive_job_failures_allowed,
+            updated_at: "2026-01-08T00:00:00Z",
+            config_revision: acceptedRevision,
+        }
+        return { ok: true, status: 200, json: async () => ({ config_revision: acceptedRevision }) }
+    })
+}
+
+it("refuses a stale name-only save instead of restoring the old schedule, until explicitly overwritten", async () => {
+    // Two editors load revision 1. The other editor saves a new name,
+    // schedule, timezone, threshold and image (revision 2) while this
+    // editor only renames. The stale save must not silently restore
+    // the old cron over the newer configuration.
+    const latest = containerWorkflow({
+        name: "Renamed elsewhere",
+        payload: JSON.stringify({ image: "ubuntu:24.04", cmd: ["sh", "-c", "echo hi"], env: { MODE: "prod" }, timeout: "30s" }),
+        cron_expression: "*/45 * * * *",
+        timezone: "Europe/London",
+        max_consecutive_job_failures_allowed: 5,
+        updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
+    })
+    refuseStaleSaves(latest, 3)
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My rename" } })
+    })
+
+    await user.click(saveButton())
+
+    // Refused, nothing applied, and the review shows latest vs edits.
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(mocks.updateCalls).toHaveLength(1)
+    expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
+        name: "My rename",
+        cron_expression: "*/15 * * * *",
+        expected_config_revision: 1,
+    })
+    expect(screen.getByText("Latest: Renamed elsewhere")).toBeTruthy()
+    expect(screen.getByText("Your edits: My rename")).toBeTruthy()
+    expect(screen.getByText("Latest: */45 * * * *")).toBeTruthy()
+    expect(screen.getByText("Your edits: */15 * * * *")).toBeTruthy()
+    expect(screen.getByText("Latest: Europe/London")).toBeTruthy()
+    expect(screen.getByText("Your edits: UTC")).toBeTruthy()
+    expect(screen.getByText("Latest: 5")).toBeTruthy()
+    expect(screen.getByText("Your edits: 3")).toBeTruthy()
+    expect(screen.getByText("Latest: Changed elsewhere")).toBeTruthy()
+    expect(mocks.toast.error).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    // The form is frozen while the choice is reviewed.
+    expect(screen.getByLabelText("Name").matches(":disabled")).toBe(true)
+
+    // Only the explicit overwrite resubmits, against the fresh
+    // revision and under a fresh idempotency key.
+    await user.click(screen.getByRole("button", { name: "Overwrite latest" }))
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
+    expect(JSON.parse(String(mocks.updateCalls[1].init?.body))).toMatchObject({
+        name: "My rename",
+        cron_expression: "*/15 * * * *",
+        expected_config_revision: 2,
+    })
+    const keys = mocks.updateCalls.map((call) => (call.init?.headers as Record<string, string>)["Idempotency-Key"])
+    expect(keys[0]).not.toBe(keys[1])
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
+})
+
+it("keeps editing after a refused save without rebasing, then reloads the latest from the review", async () => {
+    const latest = containerWorkflow({
+        name: "Renamed elsewhere",
+        cron_expression: "*/45 * * * *",
+        timezone: "Europe/London",
+        updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
+    })
+    refuseStaleSaves(latest, 3)
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My rename" } })
+    })
+    await user.click(saveButton())
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+
+    // Keeping editing unfreezes the form but does not rebase it: the
+    // next save still expects the snapshot revision and is refused
+    // again, now reviewing the further edit.
+    await user.click(screen.getByRole("button", { name: "Keep editing" }))
+    expect(screen.queryByText(/Your save was not applied/)).toBeNull()
+    // The reviewed revision does not re-raise the refresh notice.
+    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+    expect(screen.getByLabelText("Name").matches(":disabled")).toBe(false)
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Name"), { target: { value: "My rename v2" } })
+    })
+    await user.click(saveButton())
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(screen.getByText("Your edits: My rename v2")).toBeTruthy()
+    expect(mocks.updateCalls).toHaveLength(2)
+    expect(mocks.updateCalls.map((call) => JSON.parse(String(call.init?.body)).expected_config_revision)).toEqual([1, 1])
+
+    // Reloading from the review discards the edits for the latest
+    // version; saving then expects the latest revision.
+    await user.click(screen.getByRole("button", { name: "Reload latest" }))
+    expect(screen.queryByText(/Your save was not applied/)).toBeNull()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "Renamed elsewhere")
+    expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/45 * * * *")
+    expect(screen.getByLabelText("Timezone").textContent).toContain("Europe/London")
+
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(3))
+    expect(JSON.parse(String(mocks.updateCalls[2].init?.body))).toMatchObject({
+        name: "Renamed elsewhere",
+        cron_expression: "*/45 * * * *",
+        timezone: "Europe/London",
+        expected_config_revision: 2,
+    })
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+})
+
+it("keeps the edits and explains when the latest version cannot be loaded after a refused save", async () => {
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My rename" } })
+    })
+    mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
+        mocks.updateCalls.push({ url, init })
+        throw Object.assign(new Error("failed to update workflow: configuration changed"), { status: 409 })
+    })
+    let rejectLatest: ((_error: Error) => void) | null = null
+    mocks.fetchApiJson.mockImplementation(async () => {
+        await new Promise<never>((_resolve, reject) => {
+            rejectLatest = reject
+        })
+    })
+
+    await user.click(saveButton())
+
+    // While the latest version loads, the form stays frozen.
+    expect(await screen.findByRole("button", { name: /Loading latest/ })).toHaveProperty("disabled", true)
+    await act(async () => {
+        rejectLatest?.(new Error("failed to fetch workflow details: offline"))
+    })
+
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith(
+        "This workflow changed elsewhere, but the latest version couldn't be loaded. Your edits are kept; try saving again.",
+    ))
+    expect(screen.queryByText(/Your save was not applied/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Overwrite latest" })).toBeNull()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "My rename")
+    expect(screen.getByRole("button", { name: /Save changes/ })).toHaveProperty("disabled", false)
+    expect(onOpenChange).not.toHaveBeenCalled()
+})
+
+it("warns that saving reactivates when a refresh shows the workflow terminated, without a conflict", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mocks.workflow = containerWorkflow({ build_status: "STARTED" })
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    const name = await screen.findByLabelText("Name")
+    expect(screen.queryByText(/will reactivate it/)).toBeNull()
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My local edit" } })
+    })
+
+    // Termination moves updated_at but not config_revision: no
+    // conflict notice, but saving now reactivates the workflow and
+    // the dialog must say so before the user saves.
+    mocks.workflow = containerWorkflow({
+        build_status: "COMPLETED",
+        terminated_at: "2026-01-06T00:00:00Z",
+        updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 1,
+    })
+    await poll()
+
+    expect(screen.getByText(/This workflow is terminated\. Saving your changes will reactivate it\./)).toBeTruthy()
+    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "My local edit")
+
+    await user.click(saveButton())
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    expect(JSON.parse(String(mocks.updateCalls[0].init?.body)).expected_config_revision).toBe(1)
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+})
+
+it("adopts the returned revision so consecutive saves do not conflict with themselves", async () => {
+    mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
+        mocks.updateCalls.push({ url, init })
+        const submitted = JSON.parse(String(init?.body))
+        const produced = submitted.expected_config_revision + 1
+        mocks.workflow = containerWorkflow({
+            name: submitted.name,
+            updated_at: `2026-01-0${5 + produced}T00:00:00Z`,
+            config_revision: produced,
+        })
+        return { ok: true, status: 200, json: async () => ({ config_revision: produced }) }
+    })
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "First rename" } })
+    })
+    await user.click(saveButton())
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    // The harness keeps the dialog mounted after the close callback;
+    // a consecutive edit from this snapshot must expect the revision
+    // the first save returned, not the one it loaded.
+    await waitFor(() => expect(mocks.fetchApiJson.mock.calls.length).toBeGreaterThanOrEqual(2))
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Second rename" } })
+    })
+    await user.click(saveButton())
+
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
+    expect(mocks.updateCalls.map((call) => JSON.parse(String(call.init?.body)).expected_config_revision)).toEqual([1, 2])
+    expect(mocks.updateCalls.map((call) => JSON.parse(String(call.init?.body)).name)).toEqual(["First rename", "Second rename"])
+    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+})
+
+it("reviews a refused save whose edits already match the latest version", async () => {
+    // Convergent edits: the other editor saved the same rename
+    // (revision 2), so no field differs. The save is still refused
+    // against the stale revision and overwriting is still explicit.
+    const latest = containerWorkflow({
+        name: "My rename",
+        updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
+    })
+    refuseStaleSaves(latest, 3)
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My rename" } })
+    })
+
+    await user.click(saveButton())
+
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(screen.getByText("The latest version matches your edits in every field shown here.")).toBeTruthy()
+    expect(mocks.updateCalls).toHaveLength(1)
+
+    await user.click(screen.getByRole("button", { name: "Overwrite latest" }))
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
+    expect(JSON.parse(String(mocks.updateCalls[1].init?.body)).expected_config_revision).toBe(2)
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
 })

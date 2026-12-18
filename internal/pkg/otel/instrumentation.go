@@ -3,6 +3,8 @@ package otel
 import (
 	"context"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -17,6 +19,9 @@ import (
 // OpenTelemetry providers. Route templates from http.ServeMux are used for
 // span names and metric attributes to avoid recording high-cardinality paths.
 func HTTPHandler(handler http.Handler, operation string, opts ...otelhttp.Option) http.Handler {
+	// otelhttp v0.73 made body-size histograms opt-in; Chronoverse documents
+	// and dashboards them, so keep them enabled unless already configured.
+	ensureHTTPMetricOptIns("http.server.request.body.size", "http.server.response.body.size")
 	defaultOpts := make([]otelhttp.Option, 0, 3+len(opts))
 	defaultOpts = append(defaultOpts,
 		otelhttp.WithTracerProvider(otel.GetTracerProvider()),
@@ -77,6 +82,7 @@ func httpRoute(pattern string) string {
 // HTTPTransport instruments outbound HTTP requests with the configured global
 // OpenTelemetry providers.
 func HTTPTransport(transport http.RoundTripper, opts ...otelhttp.Option) http.RoundTripper {
+	ensureHTTPMetricOptIns("http.client.request.body.size")
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
@@ -112,4 +118,21 @@ func GRPCClientHandler(opts ...otelgrpc.Option) stats.Handler {
 	)
 
 	return otelgrpc.NewClientHandler(append(defaultOpts, opts...)...)
+}
+
+// ensureHTTPMetricOptIns merges metric names into the otelhttp opt-in
+// environment variable, preserving any operator-provided entries.
+func ensureHTTPMetricOptIns(names ...string) {
+	const envKey = "OTEL_GO_X_HTTP_METRICS_OPTIN"
+	enabled := strings.Split(os.Getenv(envKey), ",")
+	for i := range enabled {
+		enabled[i] = strings.TrimSpace(enabled[i])
+	}
+	enabled = slices.DeleteFunc(enabled, func(name string) bool { return name == "" })
+	for _, name := range names {
+		if !slices.Contains(enabled, name) {
+			enabled = append(enabled, name)
+		}
+	}
+	_ = os.Setenv(envKey, strings.Join(enabled, ","))
 }

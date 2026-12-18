@@ -452,7 +452,11 @@ func TestHTTPConstructorsConcurrentOptIns(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	handler := otelpkg.HTTPHandler(
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }),
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := io.WriteString(w, "ok"); err != nil {
+				t.Errorf("failed to write response: %v", err)
+			}
+		}),
 		"concurrent-server",
 		otelhttp.WithMeterProvider(meterProvider),
 	)

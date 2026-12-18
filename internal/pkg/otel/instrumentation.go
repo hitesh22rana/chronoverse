@@ -22,7 +22,7 @@ import (
 func HTTPHandler(handler http.Handler, operation string, opts ...otelhttp.Option) http.Handler {
 	// otelhttp v0.73 made body-size histograms opt-in; Chronoverse documents
 	// and dashboards them, so they are force-enabled below, restoring the
-	// pre-v0.73 behaviour. There is no operator opt-out.
+	// pre-v0.73 behavior. There is no operator opt-out.
 	ensureHTTPMetricOptIns("http.server.request.body.size", "http.server.response.body.size")
 	defaultOpts := make([]otelhttp.Option, 0, 3+len(opts))
 	defaultOpts = append(defaultOpts,
@@ -122,7 +122,7 @@ func GRPCClientHandler(opts ...otelgrpc.Option) stats.Handler {
 	return otelgrpc.NewClientHandler(append(defaultOpts, opts...)...)
 }
 
-// httpMetricOptInsMu serialises the read-merge-write of the otelhttp opt-in
+// httpMetricOptInsMu serializes the read-merge-write of the otelhttp opt-in
 // environment variable so concurrent handler/transport construction cannot
 // overwrite each other's entries.
 var httpMetricOptInsMu sync.Mutex

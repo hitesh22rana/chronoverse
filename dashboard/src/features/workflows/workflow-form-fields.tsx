@@ -114,7 +114,7 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
         if (!next) return cronScheduleNeverOccursMessage(zone)
         const schedule = `${describeCronExpression(cronExpression)} (${zone})`
         return runnable
-            ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}).`
+            ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}). Preview uses your browser's timezone data; the server confirms the schedule on save.`
             : `Configured schedule: ${schedule}.`
     }, [cronExpression, timezone, now, runnable])
 

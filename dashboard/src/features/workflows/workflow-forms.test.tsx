@@ -225,7 +225,8 @@ it("shows an empty timezone as UTC in the select and preview", () => {
     installSelectStubs()
     render(<ScheduleHarness timezone="" />)
     expect(screen.getByRole("combobox", { name: "Timezone" }).textContent).toContain("UTC")
-    expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next cron occurrence:/)).toBeTruthy()
+    expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next cron occurrence:/).textContent)
+        .toContain("Preview uses your browser's timezone data; the server confirms the schedule on save.")
 })
 
 it("falls back to a free-text timezone field when the browser lists no zones", async () => {

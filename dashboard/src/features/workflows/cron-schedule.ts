@@ -501,16 +501,22 @@ function describeFixedTimeSchedule(
             return `weekends at ${fixedTime}`
         }
         if (andRule && dayOfWeekFull && daysOfMonth.length === 1) {
-            return `monthly on day ${daysOfMonth[0]} at ${fixedTime}`
+            // Days 29-31 do not occur every month, so they do not get a
+            // monthly cadence label either.
+            return daysOfMonth[0] <= 28
+                ? `monthly on day ${daysOfMonth[0]} at ${fixedTime}`
+                : `on day ${daysOfMonth[0]} of each month that has one at ${fixedTime}`
         }
     }
-    // February counts 29: a leap-day yearly schedule does occur, while
-    // April 31 and February 30 never do and stay quoted instead of being
-    // labelled with a cadence they do not have.
+    // February counts 29: a leap-day schedule does occur, while April 31
+    // and February 30 never do and stay quoted instead of being labelled
+    // with a cadence they do not have. February 29 itself is not yearly.
     const monthLengths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
     if (fixedTime && months.length === 1 && daysOfMonth.length === 1 && andRule && dayOfWeekFull
         && daysOfMonth[0] <= monthLengths[months[0] - 1]) {
-        return `yearly on ${monthLabels[months[0] - 1]} ${daysOfMonth[0]} at ${fixedTime}`
+        return months[0] === 2 && daysOfMonth[0] === 29
+            ? `on February 29 in leap years at ${fixedTime}`
+            : `yearly on ${monthLabels[months[0] - 1]} ${daysOfMonth[0]} at ${fixedTime}`
     }
     return null
 }
@@ -538,18 +544,25 @@ function wallFormatter(timezone: string): Intl.DateTimeFormat {
 }
 
 function wallTimeAt(instantMs: number, formatter: Intl.DateTimeFormat): WallTime & { second: number } {
-    const parts = Object.fromEntries(
-        formatter.formatToParts(new Date(instantMs)).map((part) => [part.type, Number(part.value)]),
-    )
-    return {
-        year: parts.year,
-        month: parts.month,
-        day: parts.day,
+    // Assigned field by field rather than through a parts object: offset
+    // probes are the hot path of a long occurrence search, and this runs
+    // several times per matching date. Literal parts carry no field.
+    let year = 0
+    let month = 0
+    let day = 0
+    let hour = 0
+    let minute = 0
+    let second = 0
+    for (const part of formatter.formatToParts(new Date(instantMs))) {
+        if (part.type === "year") year = Number(part.value)
+        else if (part.type === "month") month = Number(part.value)
+        else if (part.type === "day") day = Number(part.value)
         // Some engines report midnight as hour 24 even with hourCycle h23.
-        hour: parts.hour % 24,
-        minute: parts.minute,
-        second: parts.second,
+        else if (part.type === "hour") hour = Number(part.value) % 24
+        else if (part.type === "minute") minute = Number(part.value)
+        else if (part.type === "second") second = Number(part.value)
     }
+    return { year, month, day, hour, minute, second }
 }
 
 const wallAsUtcMs = (wall: WallTime) => Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute)
@@ -559,40 +572,127 @@ function offsetAt(instantMs: number, formatter: Intl.DateTimeFormat): number {
     return wallAsUtcMs(sampled) + sampled.second * 1000 - instantMs
 }
 
-/**
- * The zone offset for a whole local date, or null on a transition date where
- * the offset changes during the day. Lets ordinary days convert wall times
- * arithmetically instead of formatting every candidate.
- */
-function fixedDayOffset(year: number, month: number, day: number, formatter: Intl.DateTimeFormat): number | null {
-    const dayStart = Date.UTC(year, month - 1, day)
-    const offsets = new Set(
-        [dayStart - 16 * 3_600_000, dayStart + 12 * 3_600_000, dayStart + 40 * 3_600_000]
-            .map((sample) => offsetAt(sample, formatter)),
-    )
-    return offsets.size === 1 ? [...offsets][0] : null
+type DayTransition = { atMs: number; offsetBefore: number; offset: number }
+type DayOffsetSegments = { initialOffset: number; transitions: DayTransition[] }
+
+/** A transition date's segments relative to its midnight, for reuse. */
+type CachedDayOffsetSegments = {
+    sampleKey: string
+    initialOffset: number
+    transitions: { atOffsetMs: number; offsetBefore: number; offset: number }[]
 }
 
 /**
- * UTC instants whose wall-clock time in the zone equals `wall`: none inside a
- * spring-forward gap, two inside a fall-back repeat, otherwise one.
+ * The transition inside (startMs, endMs], where the sampled offsets at the
+ * ends differ, found by binary search to the second: the first instant
+ * whose offset is no longer startOffset. One transition per sample
+ * interval is assumed, as the sampled fixed-day check already assumed (a
+ * pair of transitions inside one interval, returning to the sampled
+ * offset, would look like no transition at all); the closest tzdata
+ * transitions are days apart, never twice inside one 28-hour interval.
  */
-function instantsForWallTime(wall: WallTime, formatter: Intl.DateTimeFormat, fixedOffset: number | null): number[] {
-    const guess = wallAsUtcMs(wall)
-    if (fixedOffset !== null) return [guess - fixedOffset]
-    const offsets = new Set<number>()
-    // The instant is within ~14h of the guess; sampling either side also
-    // surfaces the pre- and post-transition offsets around a DST change.
-    for (const sample of [guess - 16 * 3_600_000, guess, guess + 16 * 3_600_000]) {
-        offsets.add(offsetAt(sample, formatter))
+function findDayTransition(
+    startMs: number,
+    startOffset: number,
+    endMs: number,
+    endOffset: number,
+    formatter: Intl.DateTimeFormat,
+): DayTransition {
+    let loSec = startMs / 1000
+    let hiSec = endMs / 1000
+    while (hiSec - loSec > 1) {
+        const midSec = Math.floor((loSec + hiSec) / 2)
+        if (offsetAt(midSec * 1000, formatter) === startOffset) loSec = midSec
+        else hiSec = midSec
     }
-    const instants = new Set<number>()
-    for (const offset of offsets) {
-        const candidate = guess - offset
-        const actual = wallTimeAt(candidate, formatter)
-        if (actual.second === 0 && wallAsUtcMs(actual) === guess) instants.add(candidate)
+    return { atMs: hiSec * 1000, offsetBefore: startOffset, offset: endOffset }
+}
+
+/**
+ * Offset segments covering a local date, from samples 16 hours before to
+ * 40 hours after its midnight-as-UTC, a window covering every instant
+ * that date's wall times can map to. Resolving candidates from segments
+ * is arithmetic, so a transition date costs one binary search instead of
+ * formatting every candidate: an all-gap schedule such as every minute
+ * of 02:00 on the first Sunday of October in Australia/Sydney matches
+ * every year of the 400-year search, and formatting each of its 60 gap
+ * minutes in each of those years blocked the form for seconds.
+ *
+ * The previous matching date's segments are reused only when they verify
+ * against this date: the sampled offsets must match and each cached
+ * transition must still fall at the same offset from midnight, checked
+ * the second before it and at it. That is the common case for a schedule
+ * pinned to a transition date, whose structure repeats yearly. A date
+ * where the structure moved (a rule change, the other DST transition, an
+ * ordinary date) fails verification and is sampled afresh, so a moved
+ * transition is never assumed to have stayed put.
+ */
+function dayOffsetSegments(
+    dayStartMs: number,
+    formatter: Intl.DateTimeFormat,
+    cached: CachedDayOffsetSegments | null,
+): { segments: DayOffsetSegments; cached: CachedDayOffsetSegments | null } {
+    const sampleTimes = [
+        dayStartMs - 16 * 3_600_000,
+        dayStartMs + 12 * 3_600_000,
+        dayStartMs + 40 * 3_600_000,
+    ]
+    const sampleOffsets = sampleTimes.map((sample) => offsetAt(sample, formatter))
+    if (cached && sampleOffsets.join(",") === cached.sampleKey && cached.transitions.every((transition) =>
+        offsetAt(dayStartMs + transition.atOffsetMs - 1000, formatter) === transition.offsetBefore
+        && offsetAt(dayStartMs + transition.atOffsetMs, formatter) === transition.offset)) {
+        return {
+            segments: {
+                initialOffset: cached.initialOffset,
+                transitions: cached.transitions.map((transition) => ({
+                    atMs: dayStartMs + transition.atOffsetMs,
+                    offsetBefore: transition.offsetBefore,
+                    offset: transition.offset,
+                })),
+            },
+            cached,
+        }
     }
-    return [...instants].sort((a, b) => a - b)
+    const transitions: DayTransition[] = []
+    for (let index = 0; index < 2; index++) {
+        if (sampleOffsets[index] !== sampleOffsets[index + 1]) {
+            transitions.push(findDayTransition(
+                sampleTimes[index], sampleOffsets[index],
+                sampleTimes[index + 1], sampleOffsets[index + 1], formatter,
+            ))
+        }
+    }
+    const segments = { initialOffset: sampleOffsets[0], transitions }
+    if (transitions.length === 0) return { segments, cached }
+    return {
+        segments,
+        cached: {
+            sampleKey: sampleOffsets.join(","),
+            initialOffset: sampleOffsets[0],
+            transitions: transitions.map((transition) => ({
+                atOffsetMs: transition.atMs - dayStartMs,
+                offsetBefore: transition.offsetBefore,
+                offset: transition.offset,
+            })),
+        },
+    }
+}
+
+/**
+ * The first instant whose wall-clock time equals wallMs (a wall time read
+ * as UTC), or undefined inside a spring-forward gap. An ambiguous
+ * fall-back wall time resolves to its first instant: it falls before the
+ * transition's end-of-fold wall time, so the pre-transition offset
+ * applies to it.
+ */
+function instantForWallTime(wallMs: number, segments: DayOffsetSegments): number | undefined {
+    let offset = segments.initialOffset
+    for (const transition of segments.transitions) {
+        if (wallMs < transition.atMs + transition.offsetBefore) return wallMs - transition.offsetBefore
+        if (wallMs < transition.atMs + transition.offset) return undefined
+        offset = transition.offset
+    }
+    return wallMs - offset
 }
 
 /**
@@ -623,15 +723,18 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
     const fromWallMs = wallAsUtcMs(start)
 
     const startDayMs = Date.UTC(start.year, start.month - 1, start.day)
+    let cachedSegments: CachedDayOffsetSegments | null = null
     for (let dayOffset = 0; dayOffset <= 146097;) {
         const date = new Date(startDayMs + dayOffset * 86_400_000)
         const year = date.getUTCFullYear()
         const month = date.getUTCMonth() + 1
         const day = date.getUTCDate()
         if (!months.has(month)) {
-            // Jump to the first of next month (month is 1-based, so
-            // Date.UTC(year, month, 1) is that day, December included).
-            dayOffset += Math.round((Date.UTC(year, month, 1) - date.getTime()) / 86_400_000)
+            // Jump to the first of the next allowed month, wrapping the
+            // year, so a February-only schedule scans only Februarys.
+            let jumpMonths = 1
+            while (!months.has((month - 1 + jumpMonths) % 12 + 1)) jumpMonths++
+            dayOffset += Math.round((Date.UTC(year, month - 1 + jumpMonths, 1) - date.getTime()) / 86_400_000)
             continue
         }
         dayOffset++
@@ -646,13 +749,14 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
             : dayOfMonthMatch || dayOfWeekMatch
         if (!dayMatch) continue
 
-        const fixedOffset = fixedDayOffset(year, month, day, formatter)
+        const dayStartMs = date.getTime()
+        const daySegments = dayOffsetSegments(dayStartMs, formatter, cachedSegments)
+        cachedSegments = daySegments.cached
         let best: number | null = null
         let bestWallMs = 0
         for (const hour of parsed.hours) {
             for (const minute of parsed.minutes) {
-                const wall: WallTime = { year, month, day, hour, minute }
-                const wallMs = wallAsUtcMs(wall)
+                const wallMs = dayStartMs + (hour * 60 + minute) * 60_000
                 // Ambiguous fall-back times fire once: a candidate whose
                 // wall-clock time is not after the reference wall-clock time
                 // is the second pass through the repeated hour.
@@ -661,16 +765,17 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
                 // same DST-repeat window; beyond it instants are monotonic.
                 if (best !== null && wallMs > bestWallMs + 3 * 3_600_000) break
                 // Only the first instant of an ambiguous wall time ever
-                // fires. Taking the earliest instant (rather than the first
-                // one after `from`) is what keeps a reference anchored in
-                // the second fold from returning that second instant.
-                const instant = instantsForWallTime(wall, formatter, fixedOffset)[0]
+                // fires. Resolving to the earliest instant (rather than
+                // the first one after `from`) is what keeps a reference
+                // anchored in the second fold from returning that second
+                // instant.
+                const instant = instantForWallTime(wallMs, daySegments.segments)
                 if (instant !== undefined && instant > fromMs && (best === null || instant < best)) {
                     best = instant
                     bestWallMs = wallMs
                 }
             }
-            if (best !== null && wallAsUtcMs({ year, month, day, hour, minute: 0 }) > bestWallMs + 3 * 3_600_000) break
+            if (best !== null && dayStartMs + hour * 3_600_000 > bestWallMs + 3 * 3_600_000) break
         }
         if (best !== null) return new Date(best)
     }

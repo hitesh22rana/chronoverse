@@ -144,6 +144,44 @@ it("rejects schedules that never occur in their timezone, even when they occur i
     expect(validateCronExpressionSyntax("60 * * * *")).toMatch(/Invalid minute field/)
 })
 
+it("rejects an all-gap schedule whose every minute falls in the spring-forward gap", () => {
+    // Every minute of 02:00 on the first Sunday of October (day-of-month
+    // 1-7 AND Sunday under the stepped star field) is inside Sydney's
+    // 02:00 -> 03:00 spring-forward gap, every year of the search.
+    const expression = "* 2 1-7 10 */7"
+    expect(nextCronRun(expression, "Australia/Sydney", new Date("2026-01-01T00:00:00Z"))).toBeNull()
+    expect(validateCronExpression(expression, "Australia/Sydney"))
+        .toBe("This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields")
+    expect(validateCronExpression(expression, "UTC")).toBeNull()
+})
+
+it("reuses a transition date's offset structure only when it still verifies", () => {
+    // Moldova moved its spring-forward from 02:00 to 03:00 local between
+    // 2021 and 2022, so 02:30 on the last Sunday of March is in the gap
+    // in 2021 and occurs in 2022: the cached 2021 transition must not be
+    // assumed to have stayed at the same time of day.
+    expect(nextCronRun("30 2 25-31 3 */7", "Europe/Chisinau", new Date("2021-03-01T00:00:00Z"))?.toISOString())
+        .toBe("2022-03-27T00:30:00.000Z")
+    // New Brunswick moved its spring-forward the other way, from 02:00 in
+    // 1992 to 00:01 in 1993, so the transition is already past where the
+    // cached structure expects it; 02:30 occurs after the 1993 gap.
+    expect(nextCronRun("30 2 1-7 4 */7", "America/Moncton", new Date("1992-03-01T00:00:00Z"))?.toISOString())
+        .toBe("1993-04-04T05:30:00.000Z")
+    // October 1 is Sydney's spring-forward Sunday in 2023 (02:30 in the
+    // gap) and an ordinary Tuesday in 2024, when 02:30 occurs.
+    expect(nextCronRun("30 2 1 10 *", "Australia/Sydney", new Date("2023-09-01T00:00:00Z"))?.toISOString())
+        .toBe("2024-09-30T16:30:00.000Z")
+    // The other transition: the first Sunday of October 2026 is in the
+    // gap, and the first Sunday of April 2027 falls back, so 02:30 is
+    // ambiguous and fires at its first instant (AEDT, UTC+11).
+    expect(nextCronRun("30 2 1-7 4,10 */7", "Australia/Sydney", new Date("2026-09-01T00:00:00Z"))?.toISOString())
+        .toBe("2027-04-03T15:30:00.000Z")
+    // The Saturday before spring-forward is an ordinary date even though
+    // the transition falls inside the sampled window around it.
+    expect(nextCronRun("30 2 1-7 10 */6", "Australia/Sydney", new Date("2026-09-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-10-02T16:30:00.000Z")
+})
+
 it("treats prototype-chain names as ordinary invalid expressions", () => {
     // The descriptor lookup must not resolve these through
     // Object.prototype: each is a validation error, never a TypeError.
@@ -293,15 +331,28 @@ it("describes common schedules and quotes uncommon ones", () => {
             .toBe(`on cron schedule "${expression}"`)
     }
     expect(describeCronExpression("30 2 1 * *")).toBe("monthly on day 1 at 02:30")
+    expect(describeCronExpression("0 0 28 * *")).toBe("monthly on day 28 at 00:00")
+    // Days 29-31 do not occur every month, so no monthly cadence label.
+    for (const day of [29, 30, 31]) {
+        expect(describeCronExpression(`0 0 ${day} * *`))
+            .toBe(`on day ${day} of each month that has one at 00:00`)
+    }
     expect(describeCronExpression("0 0 1 1 *")).toBe("yearly on January 1 at 00:00")
-    // A yearly cadence needs the date to exist: April 31 and February 30
-    // stay quoted, while month-end dates that do occur (including leap
-    // day) keep their yearly label.
-    for (const expression of ["0 0 31 4 *", "0 0 30 2 *", "0 0 31 2 *", "0 0 31 6 *"]) {
+    // A yearly cadence needs the date to exist every year: April 31 and
+    // February 30 stay quoted, and February 29 is labelled with the leap
+    // years it actually runs in rather than as yearly. A stepped star
+    // day-of-week covering every day ("*/1") is the same schedule; a
+    // restricted Sunday (OR rule: February Sundays or the 29th) and a
+    // stepped Sunday star field (AND rule: February 29 Sundays only)
+    // are different schedules and stay quoted.
+    for (const expression of ["0 0 31 4 *", "0 0 30 2 *", "0 0 31 2 *", "0 0 31 6 *", "0 0 29 2 SUN", "0 0 29 2 */7"]) {
         expect(describeCronExpression(expression), expression)
             .toBe(`on cron schedule "${expression}"`)
     }
-    expect(describeCronExpression("0 0 29 2 *")).toBe("yearly on February 29 at 00:00")
+    expect(describeCronExpression("0 0 29 2 *")).toBe("on February 29 in leap years at 00:00")
+    expect(describeCronExpression("0 0 29 2 */1")).toBe("on February 29 in leap years at 00:00")
+    expect(describeCronExpression("0 0 28 2 *")).toBe("yearly on February 28 at 00:00")
+    expect(describeCronExpression("0 0 29 1 *")).toBe("yearly on January 29 at 00:00")
     expect(describeCronExpression("0 0 30 4 *")).toBe("yearly on April 30 at 00:00")
     expect(describeCronExpression("0 0 31 1 *")).toBe("yearly on January 31 at 00:00")
     expect(describeCronExpression("*/15 9-17 * * MON-FRI")).toBe('on cron schedule "*/15 9-17 * * MON-FRI"')
@@ -350,6 +401,18 @@ it("finds the next run strictly after the given instant", () => {
         .toBe("2060-02-29T00:00:00.000Z")
     expect(nextCronRun("0 0 29 2 */7", "UTC", new Date("2088-03-01T00:00:00Z"))?.toISOString())
         .toBe("2128-02-29T00:00:00.000Z")
+    // Plain SUN is restricted, so it ORs instead: February Sundays or
+    // February 29, starting with Sunday 2026-02-01. Only the stepped
+    // star field above ANDs to February 29 Sundays.
+    expect(nextCronRun("0 0 29 2 SUN", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-02-01T00:00:00.000Z")
+    // Months outside the set are skipped to the next allowed month,
+    // adjacent or wrapping the year: February 30 never occurs, so this
+    // lands on March 30, and a January-only schedule wraps to January.
+    expect(nextCronRun("0 0 30 2,3 *", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-03-30T00:00:00.000Z")
+    expect(nextCronRun("0 0 1 1 *", "UTC", new Date("2026-06-01T00:00:00Z"))?.toISOString())
+        .toBe("2027-01-01T00:00:00.000Z")
     expect(nextCronRun("not cron", "UTC")).toBeNull()
     expect(nextCronRun("* * * * *", "Not/AZone")).toBeNull()
 })

@@ -1543,10 +1543,21 @@ func TestRunClaimedWorkflowAutomaticScheduleCoalescesMissedOccurrences(t *testin
 	flow.Timezone = "UTC"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 
+	// The claim is dispatched two hours after its scheduled time, so the
+	// successor anchors on the claim time (the later of the previous
+	// scheduled time and now), not on the stale scheduled time. Capture
+	// the window around the run: the anchor the production code reads
+	// lies inside it, so the successor is exactly the first */5 boundary
+	// strictly after some instant in [before, after] — one value, or two
+	// adjacent boundaries if the run straddles a boundary. Anything in
+	// the past relative to the claim, a missed-occurrence catch-up, or a
+	// boundary further out fails.
 	lastScheduledAt := time.Now().UTC().Add(-2 * time.Hour)
+	before := time.Now().UTC()
 	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), lastScheduledAt, flow.GetGeneration()); err != nil {
 		t.Fatalf("runClaimedWorkflow() error = %v, want nil", err)
 	}
+	after := time.Now().UTC()
 
 	commands := fixture.log.snapshot()
 	if got := countOp(commands, commandScheduleJob); got != 1 {
@@ -1560,10 +1571,12 @@ func TestRunClaimedWorkflowAutomaticScheduleCoalescesMissedOccurrences(t *testin
 	if err != nil {
 		t.Fatalf("follow-up scheduled_at %q is not RFC3339Nano: %v", schedule.ScheduledAt, err)
 	}
-	if scheduledAt.UTC().Minute()%5 != 0 || scheduledAt.UTC().Second() != 0 ||
-		!scheduledAt.UTC().After(lastScheduledAt.Add(time.Hour)) ||
-		scheduledAt.UTC().After(time.Now().UTC().Add(5*time.Minute)) {
-		t.Fatalf("follow-up scheduled_at = %s, want next */5 boundary in the future (missed occurrences coalesced)", scheduledAt.UTC())
+	nextBoundary := func(from time.Time) time.Time {
+		return from.Truncate(5 * time.Minute).Add(5 * time.Minute)
+	}
+	if got := scheduledAt.UTC(); !got.After(before) ||
+		(!got.Equal(nextBoundary(before)) && !got.Equal(nextBoundary(after))) {
+		t.Fatalf("follow-up scheduled_at = %s, want exactly the next */5 boundary after the claim window [%s, %s] (missed occurrences coalesced, never in the past)", got, before, after)
 	}
 }
 

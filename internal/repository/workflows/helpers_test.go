@@ -362,6 +362,14 @@ func TestWorkflowRequestHashCanonicalizesSchedule(t *testing.T) {
 		{{"@daily", "UTC"}, {"0 0 * * *", "Etc/UTC"}},
 		{{"0 0 * * MON", "UTC"}, {"0 0 * * 1", ""}},
 		{{"0 9 * * MON-FRI", "US/Eastern"}, {"00 09 * * 1-5", "America/New_York"}},
+		// All-covering and OR-simplified spellings of the same calendar
+		// predicate replay under the same idempotency key.
+		{{"0 0 1-31 * *", "UTC"}, {"@daily", "UTC"}},
+		{{"0 0 * * SUN-SAT", "UTC"}, {"0 0 * * *", "UTC"}},
+		{{"0 0 1-31 * MON", "UTC"}, {"0 0 * * *", "UTC"}},
+		{{"0 0 1-29 2 *", "UTC"}, {"0 0 * 2 *", "UTC"}},
+		{{"0 0 31 4 MON", "UTC"}, {"0 0 * 4 MON", "UTC"}},
+		{{"0 0 */2 * MON", "UTC"}, {"0 0 */2 * 1", "UTC"}},
 	}
 	for _, pair := range equivalent {
 		if a, b := hash(pair[0][0], pair[0][1]), hash(pair[1][0], pair[1][1]); a != b {
@@ -371,6 +379,11 @@ func TestWorkflowRequestHashCanonicalizesSchedule(t *testing.T) {
 	}
 	if a, b := hash("0 0 * * 1", "UTC"), hash("0 0 1-31 * 1", "UTC"); a == b {
 		t.Errorf("hash of star and restricted day-of-month schedules collide: %q", a)
+	}
+	// Stepped-star AND (odd-date Mondays) must not alias the restricted
+	// OR spelling of the same value sets (odd dates or Mondays).
+	if a, b := hash("0 0 */2 * MON", "UTC"), hash("0 0 1-31/2 * MON", "UTC"); a == b {
+		t.Errorf("hash of stepped-star AND and restricted OR schedules collide: %q", a)
 	}
 
 	// A request without a timezone field hashes as the default timezone,
@@ -443,11 +456,17 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 		)
 	}
 
-	// Equivalent spellings must not reschedule or bump the generation.
+	// Equivalent spellings must not reschedule or bump the generation:
+	// with neither build nor reschedule required, the update path leaves
+	// the pending automatic job in place.
 	for _, tc := range []struct{ currentCron, currentTimezone, newCron, newTimezone string }{
 		{"@daily", "UTC", "0 0 * * *", "Etc/UTC"},
 		{"0 0 * * MON", "UTC", "0 0 * * 1", "GMT"},
 		{"0 9 * * MON-FRI", "US/Eastern", "0 9 * * 1-5", "America/New_York"},
+		{"0 0 1-31 * *", "UTC", "@daily", "UTC"},
+		{"0 0 * * *", "UTC", "0 0 * * SUN-SAT", "UTC"},
+		{"0 0 1-29 2 *", "UTC", "0 0 * 2 *", "UTC"},
+		{"0 0 */2 * MON", "UTC", "0 0 */2 * 1", "UTC"},
 	} {
 		got := decide(tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone)
 		want := updateWorkflowActionDecision{nextGeneration: 3}
@@ -462,6 +481,11 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	want := updateWorkflowActionDecision{rescheduleRequired: true, nextGeneration: 4}
 	if got != want {
 		t.Errorf("decide(star -> restricted) = %+v, want %+v", got, want)
+	}
+	// So is stepped-star AND versus restricted OR over the same sets.
+	got = decide("0 0 */2 * MON", "UTC", "0 0 1-31/2 * MON", "UTC")
+	if got != want {
+		t.Errorf("decide(stepped-star AND -> restricted OR) = %+v, want %+v", got, want)
 	}
 }
 

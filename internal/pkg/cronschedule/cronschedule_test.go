@@ -122,6 +122,97 @@ func TestNext(t *testing.T) {
 	}
 }
 
+// TestNextSteppedDayStarSemantics pins the Vixie star rule: a day field
+// starting with "*" carries the star bit even when stepped, so the day
+// fields AND together and the stepped set still restricts. Expected
+// dates are hand-computed from the 2026 calendar (2026-01-01 is a
+// Thursday, so January Mondays are the 5th, 12th, 19th and 26th).
+func TestNextSteppedDayStarSemantics(t *testing.T) {
+	utc := time.UTC
+	tests := []struct {
+		name       string
+		expression string
+		after      time.Time
+		want       time.Time
+	}{
+		{
+			// Odd-date Mondays only: January 5 and 19, then February 9
+			// (February 2 is a Monday but an even date). OR semantics
+			// would give January 3 (odd Saturday) instead.
+			name:       "stepped day-of-month star ANDs with weekday",
+			expression: "0 0 */2 * MON",
+			after:      time.Date(2026, 1, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 5, 0, 0, 0, 0, utc),
+		},
+		{
+			name:       "stepped day-of-month star skips even Monday",
+			expression: "0 0 */2 * MON",
+			after:      time.Date(2026, 1, 5, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 19, 0, 0, 0, 0, utc),
+		},
+		{
+			name:       "stepped day-of-month star across month boundary",
+			expression: "0 0 */2 * MON",
+			after:      time.Date(2026, 1, 19, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 2, 9, 0, 0, 0, 0, utc),
+		},
+		{
+			// The restricted spelling of the same value sets ORs: odd
+			// dates or Mondays, so January 3 (odd Saturday) qualifies.
+			name:       "restricted odd dates OR with weekday",
+			expression: "0 0 1-31/2 * MON",
+			after:      time.Date(2026, 1, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 3, 0, 0, 0, 0, utc),
+		},
+		{
+			// A star item that does not start the field carries no star
+			// bit, so this restricted odd-date set also ORs.
+			name:       "star item later in list is restricted",
+			expression: "0 0 15,*/2 * MON",
+			after:      time.Date(2026, 1, 1, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 3, 0, 0, 0, 0, utc),
+		},
+		{
+			// "*/2" in day-of-week is Sunday/Tuesday/Thursday/Saturday;
+			// the 13th falls on one of those in January (Tuesday) and
+			// next in June (Saturday): February, March, April and May
+			// 13ths are Friday, Friday, Monday and Wednesday.
+			name:       "stepped day-of-week star ANDs with day-of-month",
+			expression: "0 0 13 * */2",
+			after:      time.Date(2026, 1, 13, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 6, 13, 0, 0, 0, 0, utc),
+		},
+		{
+			// Both fields stepped stars: odd dates that are also
+			// Sunday/Tuesday/Thursday/Saturday. After Saturday
+			// January 3 the next is Sunday January 11 (January 5 is an
+			// odd Monday, January 7 an odd Wednesday, January 9 an odd
+			// Friday, and the even dates in between do not qualify).
+			name:       "both day fields stepped stars",
+			expression: "0 0 */2 * */2",
+			after:      time.Date(2026, 1, 3, 0, 0, 0, 0, utc),
+			want:       time.Date(2026, 1, 11, 0, 0, 0, 0, utc),
+		},
+		{
+			// "*/7" in day-of-week is Sundays only, so this is February
+			// 29 on a Sunday: 2032, then every 28 years, with a
+			// forty-year gap across the non-leap century year 2100.
+			name:       "leap day pinned to Sunday across non-leap century",
+			expression: "0 0 29 2 */7",
+			after:      time.Date(2088, 2, 29, 0, 0, 0, 0, utc),
+			want:       time.Date(2128, 2, 29, 0, 0, 0, 0, utc),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustNext(t, tc.expression, "UTC", tc.after)
+			if !got.Equal(tc.want) {
+				t.Fatalf("next = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDescriptorEquivalence(t *testing.T) {
 	after := time.Date(2026, 6, 15, 12, 34, 56, 0, time.UTC)
 	descriptors := map[string]string{
@@ -167,6 +258,12 @@ func TestParseRejects(t *testing.T) {
 		{"tz prefix", "TZ=UTC 0 9 * * *", "UTC"},
 		{"cron tz prefix", "CRON_TZ=UTC 0 9 * * *", "UTC"},
 		{"unknown descriptor", "@reboot", "UTC"},
+		{"constructor descriptor", "@constructor", "UTC"},
+		{"toString descriptor", "@toString", "UTC"},
+		{"proto descriptor", "@__proto__", "UTC"},
+		{"hasOwnProperty descriptor", "@hasOwnProperty", "UTC"},
+		{"constructor month name", "0 0 * constructor *", "UTC"},
+		{"toString weekday name", "0 0 * * toString", "UTC"},
 		{"minute out of range", "60 * * * *", "UTC"},
 		{"hour out of range", "0 24 * * *", "UTC"},
 		{"day out of range", "0 0 32 * *", "UTC"},
@@ -423,6 +520,12 @@ func TestParseRejectsImpossibleDates(t *testing.T) {
 		"0 0 31 6 *",
 		"0 0 30,31 2 *",
 		"0 0 31 4,6,9,11 *",
+		// A stepped day-of-week star carries the star bit, so these AND
+		// with the impossible day-of-month instead of being rescued by
+		// the OR rule.
+		"0 0 31 4 */2",
+		"0 0 30 2 */7",
+		"0 0 31 4,6,9,11 */3",
 	} {
 		if _, err := cronschedule.Parse(expression, "UTC"); err == nil {
 			t.Errorf("Parse(%q) succeeded, want no-occurrence error", expression)
@@ -432,9 +535,11 @@ func TestParseRejectsImpossibleDates(t *testing.T) {
 		}
 	}
 
-	// February 29 occurs, and the day-of-month/day-of-week OR rule rescues
-	// an impossible day-of-month when the weekday field is restricted.
-	for _, expression := range []string{"0 0 29 2 *", "0 0 31 4 1", "0 0 30 2 1"} {
+	// February 29 occurs (including pinned to a weekday by a stepped
+	// star, however sparse), and the day-of-month/day-of-week OR rule
+	// rescues an impossible day-of-month when both day fields are
+	// restricted, including a restricted spelling of a stepped set.
+	for _, expression := range []string{"0 0 29 2 *", "0 0 29 2 */7", "0 0 31 4 1", "0 0 30 2 1", "0 0 31 4 0,2,4,6"} {
 		if _, err := cronschedule.Parse(expression, "UTC"); err != nil {
 			t.Errorf("Parse(%q): %v, want success", expression, err)
 		}
@@ -443,6 +548,12 @@ func TestParseRejectsImpossibleDates(t *testing.T) {
 	got := mustNext(t, "0 0 31 4 1", "UTC", time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC))
 	if want := time.Date(2026, 4, 6, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
 		t.Errorf("OR-rescued next = %s, want %s", got, want)
+	}
+	// The restricted Sunday/Tuesday/Thursday/Saturday set OR-rescues
+	// April 31 as well: 2026-04-02 is the first such day in April 2026.
+	got = mustNext(t, "0 0 31 4 0,2,4,6", "UTC", time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, 4, 2, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("OR-rescued stepped-set next = %s, want %s", got, want)
 	}
 }
 
@@ -534,6 +645,41 @@ func TestCanonicalEquivalence(t *testing.T) {
 		{{"0 0 * * *", "Asia/Calcutta"}, {"0 0 * * *", "Asia/Kolkata"}},
 		{{"0 0 */2 * *", "UTC"}, {"0 0 1-31/2 * *", "UTC"}},
 		{{"2/15 * * * *", "UTC"}, {"2,17,32,47 * * * *", "UTC"}},
+		// All-covering day sets collapse to the unrestricted predicate.
+		{{"0 0 1-31 * *", "UTC"}, {"@daily", "UTC"}},
+		{{"0 0 * * 0-6", "UTC"}, {"0 0 * * *", "UTC"}},
+		{{"0 0 * * SUN-SAT", "UTC"}, {"@midnight", "UTC"}},
+		{{"0-59 0-23 1-31 1-12 0-6", "UTC"}, {"* * * * *", "UTC"}},
+		{{"*/1 */1 */1 */1 */1", "UTC"}, {"* * * * *", "UTC"}},
+		{{"0 0 * JAN-DEC *", "UTC"}, {"0 0 * * *", "UTC"}},
+		// OR simplifications: a covering day-of-month or a full
+		// day-of-week makes the day predicate unrestricted.
+		{{"0 0 1-31 * MON", "UTC"}, {"0 0 * * *", "UTC"}},
+		{{"0 0 13 * SUN-SAT", "UTC"}, {"0 0 * * *", "UTC"}},
+		// Covering is judged against the selected months: 1-29 covers
+		// February (including leap day), 1-30 covers April, and values
+		// that never exist in the selected months are dropped.
+		{{"0 0 1-29 2 *", "UTC"}, {"0 0 * 2 *", "UTC"}},
+		{{"0 0 1-31 2 *", "UTC"}, {"0 0 * 2 *", "UTC"}},
+		{{"0 0 1-30 4 *", "UTC"}, {"0 0 * 4 *", "UTC"}},
+		{{"0 0 30,31 4 *", "UTC"}, {"0 0 30 4 *", "UTC"}},
+		{{"0 0 30,31 4 MON", "UTC"}, {"0 0 30 4 MON", "UTC"}},
+		// An impossible day-of-month in OR mode leaves the weekday
+		// predicate; in AND mode an impossible month is dropped.
+		{{"0 0 31 4 MON", "UTC"}, {"0 0 * 4 MON", "UTC"}},
+		{{"0 0 30 2 MON", "UTC"}, {"0 0 * 2 MON", "UTC"}},
+		{{"0 0 31 2,4 MON", "UTC"}, {"0 0 * 2,4 MON", "UTC"}},
+		{{"0 0 31 1,4 *", "UTC"}, {"0 0 31 1 *", "UTC"}},
+		{{"0 0 30 2,4 *", "UTC"}, {"0 0 30 4 *", "UTC"}},
+		// Stepped-star AND predicates: which day field carries the star
+		// bit does not matter, only the value sets.
+		{{"0 0 */2 * MON", "UTC"}, {"0 0 */2 * 1", "UTC"}},
+		{{"0 0 */2 * */2", "UTC"}, {"0 0 */2 * 0,2,4,6", "UTC"}},
+		{{"0 0 */2,15 * MON", "UTC"}, {"0 0 */2 * MON", "UTC"}},
+		// A day predicate matching no date is "never" whatever the
+		// time fields say.
+		{{"0 0 31 4 *", "UTC"}, {"30 1 30 2 *", "UTC"}},
+		{{"0 0 31 4 */2", "UTC"}, {"0 0 30 2 *", "UTC"}},
 	}
 	for _, pair := range equivalent {
 		a, err := cronschedule.Canonical(pair[0][0], pair[0][1])
@@ -553,15 +699,31 @@ func TestCanonicalEquivalence(t *testing.T) {
 		// Restricted day-of-month covering every day ORs with the weekday,
 		// so it runs daily, unlike the star form which runs Mondays only.
 		{"0 0 1-31 * 1", "0 0 * * 1"},
-		// Conservative false-distinct: both run daily, but the restricted
-		// day-of-month star flag differs from "*", so the canonical forms
-		// differ even though the schedules are semantically equal.
-		{"0 0 1-31 * *", "0 0 * * *"},
-		{"0 0 * * 0-6", "0 0 * * *"},
 		{"0 0 * * */2", "0 0 * * *"},
 		{"0 0 13 * FRI", "0 0 13 * *"},
 		{"@daily", "@hourly"},
 		{"0 0 * * MON", "0 0 * * TUE"},
+		// Identical value sets, different day rule: stepped-star AND
+		// (odd-date Mondays) versus restricted OR (odd dates or
+		// Mondays), and a star item that does not start its field.
+		{"0 0 */2 * MON", "0 0 1-31/2 * MON"},
+		{"0 0 */2 * MON", "0 0 15,*/2 * MON"},
+		{"0 0 13 * */2", "0 0 13 * 0,2,4,6"},
+		// Covering February is not covering March, and 1-28 misses
+		// leap day.
+		{"0 0 1-29 2,3 *", "0 0 * 2,3 *"},
+		{"0 0 1-28 2 *", "0 0 * 2 *"},
+		// 1-29 in February ORs with Monday to cover every February
+		// day; the star form is Mondays in February only.
+		{"0 0 1-29 2 MON", "0 0 * 2 MON"},
+		// OR mode never drops a month: the weekday rescues it.
+		{"0 0 31 1,4 MON", "0 0 31 1 MON"},
+		{"0 0 31 4 MON", "0 0 * 4 *"},
+		// Leap day pinned to Sunday (AND) versus leap day or Sundays
+		// in February (OR).
+		{"0 0 29 2 */7", "0 0 29 2 0"},
+		// Never-occurring versus occurring.
+		{"0 0 31 4 *", "0 0 30 4 *"},
 	}
 	for _, pair := range distinct {
 		a, err := cronschedule.Canonical(pair[0], "UTC")
@@ -740,7 +902,8 @@ type oracleField struct {
 
 func parseOracleField(t *testing.T, field string, lowBound, highBound int) oracleField {
 	t.Helper()
-	parsed := oracleField{values: make(map[int]bool)}
+	// A field starting with "*" carries the star bit, stepped or not.
+	parsed := oracleField{values: make(map[int]bool), star: strings.HasPrefix(field, "*")}
 	for _, item := range strings.Split(field, ",") {
 		rangePart, stepPart, hasStep := strings.Cut(item, "/")
 		step := 1
@@ -754,9 +917,6 @@ func parseOracleField(t *testing.T, field string, lowBound, highBound int) oracl
 		low, high := lowBound, highBound
 		switch {
 		case rangePart == "*":
-			if step == 1 {
-				parsed.star = true
-			}
 		case strings.Contains(rangePart, "-"):
 			lowToken, highToken, _ := strings.Cut(rangePart, "-")
 			var err error

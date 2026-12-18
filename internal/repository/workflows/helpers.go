@@ -101,13 +101,11 @@ func decideWorkflowUpdateAction(
 	return decision
 }
 
-// schedulesEquivalent reports whether two stored/requested schedules are
-// equivalent spellings of the same fields (see cronschedule.Canonical),
-// so rewriting "@daily" as "0 0 * * *" (or Etc/UTC as UTC) neither bumps
-// the generation nor reschedules. The comparison is conservative:
-// semantically equal schedules with different expanded field sets or
-// day-field star flags (for example "0 0 1-31 * *" vs "0 0 * * *") report
-// not equivalent and take the update path. An invalid schedule is never
+// schedulesEquivalent reports whether two stored/requested schedules have
+// the same wall-clock predicate (see cronschedule.Canonical), so
+// rewriting "@daily" as "0 0 * * *", "0 0 1-31 * *" as "0 0 * * *" (or
+// Etc/UTC as UTC) neither bumps the generation nor reschedules, and the
+// pending automatic job is preserved. An invalid schedule is never
 // equivalent, not even to itself verbatim, so it always takes the update
 // path.
 func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone string) bool {
@@ -132,9 +130,9 @@ func workflowRequestHash(fields map[string]any) (string, error) {
 		}
 		canonicalFields[workflowRequestPayloadField] = string(canonicalPayload)
 	}
-	// Equivalent spellings of the same schedule fields hash identically
-	// (see cronschedule.Canonical for the conservative limits), so an
-	// idempotent replay that respells the schedule (@daily vs
+	// Schedules with the same wall-clock predicate hash identically
+	// (see cronschedule.Canonical), so an idempotent replay that
+	// respells the schedule (@daily vs "0 0 * * *", "0 0 1-31 * *" vs
 	// "0 0 * * *", Etc/UTC vs UTC) replays instead of conflicting.
 	if cronExpression, ok := canonicalFields[workflowRequestCronExpressionField].(string); ok {
 		timezone, timezoneOK := canonicalFields[workflowRequestTimezoneField].(string)

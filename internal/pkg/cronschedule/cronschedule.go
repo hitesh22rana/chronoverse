@@ -5,8 +5,12 @@
 // day-of-month, month, day-of-week) or one of the descriptors @yearly,
 // @annually, @monthly, @weekly, @daily, @midnight and @hourly, evaluated in
 // an IANA timezone. Lists, ranges, steps and month/weekday names are
-// supported, with the usual cron day-of-month/day-of-week OR semantics when
-// both fields are restricted. Seconds fields, @every, TZ=/CRON_TZ=
+// supported, with the usual cron day-of-month/day-of-week semantics: a
+// day field starting with "*" (including a stepped form such as "*/2")
+// carries the star bit, and when either day field carries it both fields
+// must match (the stepped set still restricts); only when both day fields
+// are restricted (neither starts with "*") does either field matching
+// suffice. Seconds fields, @every, TZ=/CRON_TZ=
 // prefixes, "?" placeholders and signed numbers are rejected: the timezone
 // is a separate, explicit input. Expressions that can never occur (for
 // example February 30) are rejected by Parse.
@@ -38,11 +42,22 @@ const (
 	MaxStep = 10000
 )
 
-// nextHorizonYears bounds the search for an occurrence. The longest gap
-// between occurrences of a valid schedule is the eight years between leap
-// days across a non-leap century year (2096 to 2104); twenty years leaves
-// ample room for a daylight-saving gap to also swallow an occurrence.
-const nextHorizonYears = 20
+// nextHorizonDays bounds the search for an occurrence. Under the
+// star/AND day rule a schedule can pin a single calendar date to a single
+// weekday (for example February 29 on a Sunday, "0 0 29 2 */7"), whose
+// longest gap is forty years (2088 to 2128, across the non-leap century
+// year 2100); sparser-looking stepped forms only add occurrences on top
+// of such a singleton, so forty years is the longest date-predicate gap.
+// A daylight-saving gap can also swallow an occurrence, pushing the next
+// one a further gap out. Four hundred years is one full Gregorian cycle,
+// so the search window contains every calendar date/weekday combination
+// at least once; the day walk is bounded by the days in the selected
+// months over that span. Any 400 consecutive years contain exactly 97
+// leap days, hence 400*365+97 = 146097 days (an exact number of weeks).
+// The count is a civil-arithmetic constant, not derived from
+// time.Time.Sub: a time.Duration saturates at roughly 292 years, so
+// subtracting dates 400 years apart silently yields 106751 days.
+const nextHorizonDays = 146097
 
 var descriptors = map[string]string{
 	"@yearly":   "0 0 1 1 *",
@@ -88,11 +103,17 @@ var fieldSpecs = []fieldSpec{
 }
 
 // parsedField is one cron field expanded to its value set. star reports
-// whether the field carries the cron star bit (a bare "*" or "*/1" item),
-// which decides the day-of-month/day-of-week AND/OR rule.
+// whether the field carries the cron star bit, which decides the
+// day-of-month/day-of-week AND/OR rule: following Vixie cron, a field
+// whose first character is "*" carries it, including stepped forms such
+// as "*/2" (whose value set still restricts matching) and lists starting
+// with a star item such as "*/2,15". A star item later in a list
+// ("15,*/2") does not carry it.
 type parsedField struct {
 	values []int
-	star   bool
+	// mask has bit v set for each value v, for O(1) matching in Next.
+	mask uint64
+	star bool
 }
 
 // Schedule is a parsed, normalized cron schedule.
@@ -180,7 +201,7 @@ func parse(expression, timezone string, checkOccurrence bool) (*Schedule, error)
 // list items, "*-5", unbounded steps) out of the stored contract.
 func parseField(field string, spec fieldSpec) (parsedField, error) {
 	seen := make(map[int]bool)
-	star := false
+	star := strings.HasPrefix(field, "*")
 	for _, item := range strings.Split(field, ",") {
 		if item == "" {
 			return parsedField{}, fmt.Errorf("empty item in %s field %q", spec.name, field)
@@ -199,9 +220,6 @@ func parseField(field string, spec fieldSpec) (parsedField, error) {
 		switch {
 		case rangePart == "*":
 			low, high = spec.min, spec.max
-			if step == 1 {
-				star = true
-			}
 		case strings.Contains(rangePart, "-"):
 			lowToken, highToken, _ := strings.Cut(rangePart, "-")
 			parsedLow, err := parseFieldValue(lowToken, spec)
@@ -234,11 +252,13 @@ func parseField(field string, spec fieldSpec) (parsedField, error) {
 	}
 
 	values := make([]int, 0, len(seen))
+	var mask uint64
 	for value := range seen {
 		values = append(values, value)
+		mask |= 1 << uint(value)
 	}
 	sort.Ints(values)
-	return parsedField{values: values, star: star}, nil
+	return parsedField{values: values, mask: mask, star: star}, nil
 }
 
 // parseFieldValue parses a single unsigned number or field name within
@@ -292,33 +312,160 @@ func isDigits(token string) bool {
 	return true
 }
 
-// canonicalExpression renders parsed fields as sorted value sets so that
-// respellings expanding to the same field value sets (@daily vs
-// "0 0 * * *", MON vs 1, leading zeros, reordered lists) compare equal.
-// The day-of-month and day-of-week star flags are preserved because they
-// switch the day rule between AND and OR: "0 0 1-31 * 1" (restricted,
-// every day) differs from "0 0 * * 1" (Mondays), while "*/1" and "*"
-// carry the same star bit and values. Semantically equal schedules whose
-// expanded sets or star flags differ (for example "0 0 1-31 * *" vs
-// "0 0 * * *", both daily) therefore compare distinct; see
-// Schedule.Canonical.
+// maxDayOfMonth is the largest day-of-month that exists in each month in
+// some year (February counts leap years, so 29). Indexed by month-1.
+var maxDayOfMonth = []int{31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+
+// canonicalExpression renders the schedule's wall-clock predicate in a
+// normalized form: minute, hour and month as sorted value sets (so
+// respellings such as @daily vs "0 0 * * *", MON vs 1, full ranges,
+// leading zeros and reordered lists compare equal), and the
+// day-of-month/day-of-week predicate reduced to a representative that
+// depends only on which calendar dates match:
+//
+//   - Day-of-month values that exist in none of the selected months are
+//     dropped ("30,31" in April is "30"; "31" in April alone never
+//     matches by day-of-month).
+//   - In OR mode (both day fields restricted), a day-of-month set
+//     covering every existing date of the selected months, or a full
+//     day-of-week set, makes the day predicate unrestricted within those
+//     months ("1-31 * MON" and "13 * SUN-SAT" are both daily). A
+//     day-of-month set that never matches leaves the weekday predicate
+//     ("31 4 MON" is Mondays in April).
+//   - In AND mode (either day field carries the star bit), months in
+//     which no selected day-of-month exists are dropped ("31 1,4 *" is
+//     January 31), a day-of-month set covering every existing date of
+//     the remaining months is rendered as the full set, and the star
+//     annotation is fixed to the day-of-week side: which field carried
+//     the star bit (or both, as in "*/2 * */2") does not change the
+//     predicate, only the value sets do. The annotation still separates
+//     AND from OR for identical value sets: "*/2 * MON" (odd-date
+//     Mondays) differs from "1-31/2 * MON" (odd dates or Mondays).
+//   - A day predicate that matches no date at all (AND mode with a
+//     day-of-month set existing in none of the selected months, such as
+//     "31 4 *" or "31 4 */2") renders as "never", whatever the time
+//     fields say.
+//
+// Covering is judged against the selected months, so "1-29 2 *" is every
+// day in February while "1-29 2,3 *" is not every day in March, and
+// "1-28 2 *" misses leap day. With the timezone held fixed, two
+// schedules share a canonical form exactly when their wall-clock
+// predicates match the same dates and times; see Schedule.Canonical for
+// the limits of that statement.
 func canonicalExpression(fields []parsedField) string {
-	parts := make([]string, len(fields))
-	for i, field := range fields {
-		values := make([]string, len(field.values))
-		for j, value := range field.values {
-			values[j] = strconv.Itoa(value)
+	months := fields[monthField].values
+	dayOfMonth := fields[dayOfMonthField]
+	dayOfWeek := fields[dayOfWeekField]
+	existing := existingDayOfMonth(dayOfMonth.values, months)
+
+	if !dayOfMonth.star && !dayOfWeek.star {
+		// OR mode: either day field matching suffices.
+		if len(existing) > 0 {
+			if coversMonths(existing, months) || len(dayOfWeek.values) == len(fullDayOfWeek) {
+				return renderCanonical(fields, fullDayOfMonth, true, months, fullDayOfWeek, true)
+			}
+			return renderCanonical(fields, existing, false, months, dayOfWeek.values, false)
 		}
-		parts[i] = strings.Join(values, ",")
-		if i == dayOfMonthField || i == dayOfWeekField {
-			if field.star {
-				parts[i] += ":star"
-			} else {
-				parts[i] += ":restricted"
+		// The day-of-month never matches, so the predicate is the
+		// weekday set within the selected months: fall through to the
+		// AND representative with a full day-of-month set.
+		existing = fullDayOfMonth
+	}
+
+	// AND mode: both day fields must match.
+	if len(existing) == 0 {
+		return "never"
+	}
+	keptMonths := monthsWithExistingDay(existing, months)
+	if coversMonths(existing, keptMonths) {
+		if len(dayOfWeek.values) == len(fullDayOfWeek) {
+			return renderCanonical(fields, fullDayOfMonth, true, keptMonths, fullDayOfWeek, true)
+		}
+		existing = fullDayOfMonth
+	}
+	return renderCanonical(fields, existing, false, keptMonths, dayOfWeek.values, true)
+}
+
+// fullDayOfMonth and fullDayOfWeek are the unrestricted day value sets.
+// They are only read, never mutated.
+var (
+	fullDayOfMonth = []int{
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+		17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+	}
+	fullDayOfWeek = []int{0, 1, 2, 3, 4, 5, 6}
+)
+
+// existingDayOfMonth drops day-of-month values that exist in none of the
+// selected months.
+func existingDayOfMonth(days, months []int) []int {
+	existing := make([]int, 0, len(days))
+	for _, day := range days {
+		for _, month := range months {
+			if day <= maxDayOfMonth[month-1] {
+				existing = append(existing, day)
+				break
 			}
 		}
 	}
-	return strings.Join(parts, " ")
+	return existing
+}
+
+// monthsWithExistingDay keeps the months in which at least one of the
+// day-of-month values exists.
+func monthsWithExistingDay(days, months []int) []int {
+	kept := make([]int, 0, len(months))
+	for _, month := range months {
+		for _, day := range days {
+			if day <= maxDayOfMonth[month-1] {
+				kept = append(kept, month)
+				break
+			}
+		}
+	}
+	return kept
+}
+
+// coversMonths reports whether the day-of-month set contains every date
+// that exists in the given months.
+func coversMonths(days, months []int) bool {
+	for _, month := range months {
+		for day := 1; day <= maxDayOfMonth[month-1]; day++ {
+			if !containsValue(days, day) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// renderCanonical renders the minute/hour value sets with the normalized
+// day predicate: day-of-month and day-of-week sets annotated with the
+// representative star flags.
+func renderCanonical(fields []parsedField, days []int, daysStar bool, months, weekdays []int, weekdaysStar bool) string {
+	return strings.Join([]string{
+		joinValues(fields[minuteField].values),
+		joinValues(fields[hourField].values),
+		joinValues(days) + starSuffix(daysStar),
+		joinValues(months),
+		joinValues(weekdays) + starSuffix(weekdaysStar),
+	}, " ")
+}
+
+func starSuffix(star bool) string {
+	if star {
+		return ":star"
+	}
+	return ":restricted"
+}
+
+// joinValues renders a sorted value set as comma-separated decimals.
+func joinValues(values []int) string {
+	parts := make([]string, len(values))
+	for i, value := range values {
+		parts[i] = strconv.Itoa(value)
+	}
+	return strings.Join(parts, ",")
 }
 
 // utcAliases are the IANA link targets that denote UTC itself; alias
@@ -411,18 +558,20 @@ func (s *Schedule) Timezone() string {
 	return s.timezone
 }
 
-// Canonical returns a form in which equivalent spellings of the same
-// fields compare equal: descriptors expanded, names and leading zeros
-// resolved to sorted value sets, day-field star flags preserved, and the
-// timezone canonicalized. Equal canonical forms always denote the same
-// schedule, but the converse does not hold: the comparison is
-// conservative, so semantically equal schedules whose expanded field
-// value sets or day-field star flags differ compare distinct (for
-// example "0 0 1-31 * *" and "0 0 * * *" both run daily, yet their
-// day-of-month star flags differ). Callers must therefore treat distinct
-// canonical forms as "possibly changed", never as proof the schedules
-// differ. It is for equality checks (idempotency hashes, change
-// detection), not for display or storage.
+// Canonical returns a form in which schedules with the same wall-clock
+// predicate compare equal: descriptors expanded, names and leading zeros
+// resolved to sorted value sets, the day predicate reduced to the
+// calendar dates it matches (see canonicalExpression), and the timezone
+// canonicalized. For a fixed canonical timezone, equal canonical forms
+// denote the same wall-clock schedule and distinct forms denote
+// different ones. The limits are the timezone itself, which compares by
+// canonical IANA name rather than by offset rules (Europe/Paris and
+// Europe/Berlin compare distinct), and daylight-saving gaps: a wall time
+// that always falls in a gap in its timezone never occurs, yet its
+// canonical form still describes the wall-clock predicate, so it
+// compares distinct from a schedule whose date predicate never matches.
+// It is for equality checks (idempotency hashes, change detection), not
+// for display or storage.
 func (s *Schedule) Canonical() string {
 	return s.canonical + " @ " + s.timezone
 }
@@ -455,44 +604,79 @@ func Canonical(expression, timezone string) (string, error) {
 // past, non-matching or second-fold occurrences or never terminate.
 func (s *Schedule) Next(after time.Time) time.Time {
 	reference := after.In(s.location)
-	// Wall dates are carried in UTC containers so AddDate steps calendar
-	// days without timezone interference.
-	start := time.Date(reference.Year(), reference.Month(), reference.Day(), 0, 0, 0, 0, time.UTC)
-	horizon := start.AddDate(nextHorizonYears, 0, 0)
-	for date := start; !date.After(horizon); date = date.AddDate(0, 0, 1) {
-		if !s.matchesDate(date) {
+	year, month, day := reference.Date()
+	weekday := int(reference.Weekday())
+	// The walk is integer calendar arithmetic over wall dates, skipping
+	// unselected months whole, so even a full-horizon search (a schedule
+	// that never occurs) is a bounded loop over selected-month days. The
+	// inclusive bound examines the reference date plus the same calendar
+	// date one Gregorian cycle later.
+	monthMask := s.fields[monthField].mask
+	for offset := 0; offset <= nextHorizonDays; {
+		if monthMask&(1<<uint(month)) == 0 {
+			skip := daysInMonth(year, int(month)) - day + 1
+			offset += skip
+			weekday = (weekday + skip) % 7
+			day = 1
+			month++
+			if month > time.December {
+				month = time.January
+				year++
+			}
 			continue
 		}
-		for _, hour := range s.fields[hourField].values {
-			for _, minute := range s.fields[minuteField].values {
-				wall := time.Date(date.Year(), date.Month(), date.Day(), hour, minute, 0, 0, time.UTC)
-				instant, ok := firstInstant(wall, s.location)
-				if ok && instant.After(after) {
-					return instant.UTC()
+		if s.matchesDay(day, weekday) {
+			for _, hour := range s.fields[hourField].values {
+				for _, minute := range s.fields[minuteField].values {
+					wall := time.Date(year, month, day, hour, minute, 0, 0, time.UTC)
+					instant, ok := firstInstant(wall, s.location)
+					if ok && instant.After(after) {
+						return instant.UTC()
+					}
 				}
+			}
+		}
+		offset++
+		weekday = (weekday + 1) % 7
+		day++
+		if day > daysInMonth(year, int(month)) {
+			day = 1
+			month++
+			if month > time.December {
+				month = time.January
+				year++
 			}
 		}
 	}
 	return time.Time{}
 }
 
-// matchesDate reports whether a wall date (carried in a UTC container)
-// matches the month, day-of-month and day-of-week fields. When either
-// day field carries the star bit both must match (the star field matches
-// every day, so the restricted field decides); when both are restricted
-// either may match, per standard cron semantics.
-func (s *Schedule) matchesDate(date time.Time) bool {
-	if !containsValue(s.fields[monthField].values, int(date.Month())) {
-		return false
-	}
+// matchesDay reports whether a day-of-month/weekday pair in a selected
+// month matches the day fields. When either day field carries the star
+// bit both must match, with a stepped star field's value set still
+// restricting ("*/2 * MON" is odd-date Mondays); when both are
+// restricted either may match, per standard cron semantics.
+func (s *Schedule) matchesDay(day, weekday int) bool {
 	dayOfMonth := s.fields[dayOfMonthField]
 	dayOfWeek := s.fields[dayOfWeekField]
-	dayOfMonthMatches := containsValue(dayOfMonth.values, date.Day())
-	dayOfWeekMatches := containsValue(dayOfWeek.values, int(date.Weekday()))
+	dayOfMonthMatches := dayOfMonth.mask&(1<<uint(day)) != 0
+	dayOfWeekMatches := dayOfWeek.mask&(1<<uint(weekday)) != 0
 	if dayOfMonth.star || dayOfWeek.star {
 		return dayOfMonthMatches && dayOfWeekMatches
 	}
 	return dayOfMonthMatches || dayOfWeekMatches
+}
+
+// daysInMonth returns the number of days in the given month and year.
+func daysInMonth(year, month int) int {
+	if month == int(time.February) && !isLeapYear(year) {
+		return 28
+	}
+	return maxDayOfMonth[month-1]
+}
+
+func isLeapYear(year int) bool {
+	return year%4 == 0 && (year%100 != 0 || year%400 == 0)
 }
 
 // containsValue reports whether value is in the sorted values.

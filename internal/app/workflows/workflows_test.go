@@ -122,10 +122,11 @@ func TestCreateWorkflow(t *testing.T) {
 				svc.EXPECT().CreateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return("workflow_id", nil)
+				).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id", ConfigRevision: 1}, nil)
 			},
 			res: &workflowspb.CreateWorkflowResponse{
-				Id: "workflow_id",
+				Id:             "workflow_id",
+				ConfigRevision: 1,
 			},
 			isErr: false,
 		},
@@ -242,7 +243,7 @@ func TestCreateWorkflow(t *testing.T) {
 				svc.EXPECT().CreateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return("", status.Error(codes.Internal, "internal server error"))
+				).Return(nil, status.Error(codes.Internal, "internal server error"))
 			},
 			res:   nil,
 			isErr: true,
@@ -317,6 +318,7 @@ func TestUpdateWorkflow(t *testing.T) {
 					CronExpression:                   "* * * * *",
 					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
+					ExpectedConfigRevision:           3,
 				},
 			},
 			mock: func(_ *workflowspb.UpdateWorkflowRequest) {
@@ -324,9 +326,9 @@ func TestUpdateWorkflow(t *testing.T) {
 				svc.EXPECT().UpdateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return(nil)
+				).Return(int64(4), nil)
 			},
-			res:   &workflowspb.UpdateWorkflowResponse{},
+			res:   &workflowspb.UpdateWorkflowResponse{ConfigRevision: 4},
 			isErr: false,
 		},
 		{
@@ -438,7 +440,7 @@ func TestUpdateWorkflow(t *testing.T) {
 				svc.EXPECT().UpdateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return(status.Error(codes.Internal, "internal server error"))
+				).Return(int64(0), status.Error(codes.Internal, "internal server error"))
 			},
 			res:   nil,
 			isErr: true,

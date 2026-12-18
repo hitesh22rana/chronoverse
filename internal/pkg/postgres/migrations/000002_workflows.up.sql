@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS workflows (
     updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT (now() AT TIME ZONE 'utc') NOT NULL,
     log_retention BOOLEAN NOT NULL DEFAULT TRUE,
     generation BIGINT NOT NULL DEFAULT 1,
+    -- Optimistic-concurrency revision of the editable configuration only
+    -- (name, payload, schedule, failure threshold). Starts at 1 and moves
+    -- by one per canonically changed configuration; build, failure-count,
+    -- generation and termination/reactivation lifecycle writes never move it.
+    config_revision BIGINT NOT NULL DEFAULT 1 CHECK (config_revision > 0),
     build_hash TEXT DEFAULT NULL,
     resolved_image_ref TEXT DEFAULT NULL,
     resolved_image_digest TEXT DEFAULT NULL,

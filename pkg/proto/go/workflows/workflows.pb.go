@@ -144,10 +144,11 @@ func (x *CreateWorkflowRequest) GetIdempotencyKey() string {
 
 // CreateWorkflowResponse contains the result of a workflow creation attempt.
 type CreateWorkflowResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"` // ID of the workflow
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                // ID of the workflow
+	ConfigRevision int64                  `protobuf:"varint,2,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"` // Optimistic-concurrency revision of the editable configuration; starts at 1
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CreateWorkflowResponse) Reset() {
@@ -187,6 +188,13 @@ func (x *CreateWorkflowResponse) GetId() string {
 	return ""
 }
 
+func (x *CreateWorkflowResponse) GetConfigRevision() int64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
 // UpdateWorkflowRequest contains the details needed to update a workflow.
 type UpdateWorkflowRequest struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -210,8 +218,14 @@ type UpdateWorkflowRequest struct {
 	Timezone                         string `protobuf:"bytes,6,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	MaxConsecutiveJobFailuresAllowed int32  `protobuf:"varint,7,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
 	IdempotencyKey                   string `protobuf:"bytes,8,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe update
-	unknownFields                    protoimpl.UnknownFields
-	sizeCache                        protoimpl.SizeCache
+	// Required. The config_revision the caller loaded before editing. The
+	// update is refused with ABORTED when the stored revision has moved, so
+	// a stale editor cannot overwrite a newer configuration. A retry of an
+	// already-recorded command under the same idempotency key replays
+	// instead of conflicting, even though its expected revision is stale.
+	ExpectedConfigRevision int64 `protobuf:"varint,9,opt,name=expected_config_revision,json=expectedConfigRevision,proto3" json:"expected_config_revision,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *UpdateWorkflowRequest) Reset() {
@@ -300,11 +314,24 @@ func (x *UpdateWorkflowRequest) GetIdempotencyKey() string {
 	return ""
 }
 
+func (x *UpdateWorkflowRequest) GetExpectedConfigRevision() int64 {
+	if x != nil {
+		return x.ExpectedConfigRevision
+	}
+	return 0
+}
+
 // UpdateWorkflowResponse contains the result of a workflow update attempt.
 type UpdateWorkflowResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The config_revision after the update: incremented by one when the
+	// editable configuration canonically changed, unchanged for a pure
+	// respelling (equivalent schedule or payload spelling) and for a
+	// reactivation that changes no configuration. A replayed command
+	// returns the revision its original execution produced.
+	ConfigRevision int64 `protobuf:"varint,1,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *UpdateWorkflowResponse) Reset() {
@@ -335,6 +362,13 @@ func (x *UpdateWorkflowResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use UpdateWorkflowResponse.ProtoReflect.Descriptor instead.
 func (*UpdateWorkflowResponse) Descriptor() ([]byte, []int) {
 	return file_workflows_workflows_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *UpdateWorkflowResponse) GetConfigRevision() int64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
 }
 
 // UpdateWorkflowBuildStatusRequest contains the details needed to update the build status of a workflow.
@@ -531,6 +565,7 @@ type GetWorkflowResponse struct {
 	Generation                       int64                  `protobuf:"varint,14,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                          // Workflow generation
 	ResolvedImageRef                 string                 `protobuf:"bytes,15,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                     // Resolved source image ref for container workflows
 	ResolvedImageDigest              string                 `protobuf:"bytes,16,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                            // Immutable image digest for container workflows
+	ConfigRevision                   int64                  `protobuf:"varint,17,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`                                                            // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -677,6 +712,13 @@ func (x *GetWorkflowResponse) GetResolvedImageDigest() string {
 	return ""
 }
 
+func (x *GetWorkflowResponse) GetConfigRevision() int64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
 // GetWorkflowByIDRequest contains the details needed to get a workflow by workflow_id.
 type GetWorkflowByIDRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -791,6 +833,7 @@ type GetWorkflowMetadataResponse struct {
 	CronExpression                   string                 `protobuf:"bytes,9,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`                                                               // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
 	Timezone                         string                 `protobuf:"bytes,10,opt,name=timezone,proto3" json:"timezone,omitempty"`                                                                                                // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
 	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,11,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	ConfigRevision                   int64                  `protobuf:"varint,12,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`                                                             // Optimistic-concurrency revision of the editable configuration
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -902,6 +945,13 @@ func (x *GetWorkflowMetadataResponse) GetMaxConsecutiveJobFailuresAllowed() int3
 	return 0
 }
 
+func (x *GetWorkflowMetadataResponse) GetConfigRevision() int64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
 type GetWorkflowByIDResponse struct {
 	state                            protoimpl.MessageState `protogen:"open.v1"`
@@ -922,6 +972,7 @@ type GetWorkflowByIDResponse struct {
 	Generation                       int64                  `protobuf:"varint,15,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                           // Workflow generation
 	ResolvedImageRef                 string                 `protobuf:"bytes,16,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                      // Resolved source image ref for container workflows
 	ResolvedImageDigest              string                 `protobuf:"bytes,17,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                             // Immutable image digest for container workflows
+	ConfigRevision                   int64                  `protobuf:"varint,18,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`                                                             // Optimistic-concurrency revision of the editable configuration
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -1073,6 +1124,13 @@ func (x *GetWorkflowByIDResponse) GetResolvedImageDigest() string {
 		return x.ResolvedImageDigest
 	}
 	return ""
+}
+
+func (x *GetWorkflowByIDResponse) GetConfigRevision() int64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest contains the details needed to increment the consecutive job failures count of a workflow.
@@ -1614,6 +1672,7 @@ type WorkflowsByUserIDResponse struct {
 	LogRetention                     bool                   `protobuf:"varint,13,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                  // Indicates log retention status
 	ResolvedImageRef                 string                 `protobuf:"bytes,14,opt,name=resolved_image_ref,json=resolvedImageRef,proto3" json:"resolved_image_ref,omitempty"`                                                     // Resolved source image ref for container workflows
 	ResolvedImageDigest              string                 `protobuf:"bytes,15,opt,name=resolved_image_digest,json=resolvedImageDigest,proto3" json:"resolved_image_digest,omitempty"`                                            // Immutable image digest for container workflows
+	ConfigRevision                   int64                  `protobuf:"varint,16,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`                                                            // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -1753,6 +1812,13 @@ func (x *WorkflowsByUserIDResponse) GetResolvedImageDigest() string {
 	return ""
 }
 
+func (x *WorkflowsByUserIDResponse) GetConfigRevision() int64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
 // ListWorkflowsResponse contains the result of a workflow listing attempt.
 type ListWorkflowsResponse struct {
 	state         protoimpl.MessageState       `protogen:"open.v1"`
@@ -1821,9 +1887,10 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"$max_consecutive_job_failures_allowed\x18\a \x01(\x05R maxConsecutiveJobFailuresAllowed\x12(\n" +
 	"\rlog_retention\x18\b \x01(\bH\x00R\flogRetention\x88\x01\x01\x12'\n" +
 	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKeyB\x10\n" +
-	"\x0e_log_retention\"(\n" +
+	"\x0e_log_retention\"Q\n" +
 	"\x16CreateWorkflowResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xac\x02\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
+	"\x0fconfig_revision\x18\x02 \x01(\x03R\x0econfigRevision\"\xe6\x02\n" +
 	"\x15UpdateWorkflowRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
@@ -1832,8 +1899,10 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x0fcron_expression\x18\x05 \x01(\tR\x0ecronExpression\x12\x1a\n" +
 	"\btimezone\x18\x06 \x01(\tR\btimezone\x12N\n" +
 	"$max_consecutive_job_failures_allowed\x18\a \x01(\x05R maxConsecutiveJobFailuresAllowed\x12'\n" +
-	"\x0fidempotency_key\x18\b \x01(\tR\x0eidempotencyKey\"\x18\n" +
-	"\x16UpdateWorkflowResponse\"\xf0\x01\n" +
+	"\x0fidempotency_key\x18\b \x01(\tR\x0eidempotencyKey\x128\n" +
+	"\x18expected_config_revision\x18\t \x01(\x03R\x16expectedConfigRevision\"A\n" +
+	"\x16UpdateWorkflowResponse\x12'\n" +
+	"\x0fconfig_revision\x18\x01 \x01(\x03R\x0econfigRevision\"\xf0\x01\n" +
 	" UpdateWorkflowBuildStatusRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12!\n" +
@@ -1846,7 +1915,7 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"!UpdateWorkflowBuildStatusResponse\"=\n" +
 	"\x12GetWorkflowRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xee\x04\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\x97\x05\n" +
 	"\x13GetWorkflowResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
@@ -1868,12 +1937,13 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"generation\x18\x0e \x01(\x03R\n" +
 	"generation\x12,\n" +
 	"\x12resolved_image_ref\x18\x0f \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\"(\n" +
+	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\x12'\n" +
+	"\x0fconfig_revision\x18\x11 \x01(\x03R\x0econfigRevision\"(\n" +
 	"\x16GetWorkflowByIDRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"E\n" +
 	"\x1aGetWorkflowMetadataRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\"\x90\x03\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xb9\x03\n" +
 	"\x1bGetWorkflowMetadataResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
@@ -1888,7 +1958,8 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x0fcron_expression\x18\t \x01(\tR\x0ecronExpression\x12\x1a\n" +
 	"\btimezone\x18\n" +
 	" \x01(\tR\btimezone\x12N\n" +
-	"$max_consecutive_job_failures_allowed\x18\v \x01(\x05R maxConsecutiveJobFailuresAllowed\"\x8b\x05\n" +
+	"$max_consecutive_job_failures_allowed\x18\v \x01(\x05R maxConsecutiveJobFailuresAllowed\x12'\n" +
+	"\x0fconfig_revision\x18\f \x01(\x03R\x0econfigRevision\"\xb4\x05\n" +
 	"\x17GetWorkflowByIDResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
@@ -1911,7 +1982,8 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"generation\x18\x0f \x01(\x03R\n" +
 	"generation\x12,\n" +
 	"\x12resolved_image_ref\x18\x10 \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x11 \x01(\tR\x13resolvedImageDigest\"\x95\x01\n" +
+	"\x15resolved_image_digest\x18\x11 \x01(\tR\x13resolvedImageDigest\x12'\n" +
+	"\x0fconfig_revision\x18\x12 \x01(\x03R\x0econfigRevision\"\x95\x01\n" +
 	"3IncrementWorkflowConsecutiveJobFailuresCountRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x15\n" +
@@ -1944,7 +2016,7 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor\x12>\n" +
 	"\afilters\x18\x03 \x01(\v2\x1f.workflows.ListWorkflowsFiltersH\x00R\afilters\x88\x01\x01B\n" +
 	"\n" +
-	"\b_filters\"\xd4\x04\n" +
+	"\b_filters\"\xfd\x04\n" +
 	"\x19WorkflowsByUserIDResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
@@ -1963,7 +2035,8 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\rterminated_at\x18\f \x01(\tR\fterminatedAt\x12#\n" +
 	"\rlog_retention\x18\r \x01(\bR\flogRetention\x12,\n" +
 	"\x12resolved_image_ref\x18\x0e \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x0f \x01(\tR\x13resolvedImageDigest\"s\n" +
+	"\x15resolved_image_digest\x18\x0f \x01(\tR\x13resolvedImageDigest\x12'\n" +
+	"\x0fconfig_revision\x18\x10 \x01(\x03R\x0econfigRevision\"s\n" +
 	"\x15ListWorkflowsResponse\x12B\n" +
 	"\tworkflows\x18\x01 \x03(\v2$.workflows.WorkflowsByUserIDResponseR\tworkflows\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor2\xbf\t\n" +

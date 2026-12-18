@@ -404,7 +404,7 @@ func TestCreateWorkflow(t *testing.T) {
 	for _, tt := range tests {
 		tt.mock(tt.req)
 		t.Run(tt.name, func(t *testing.T) {
-			workflowID, err := s.CreateWorkflow(t.Context(), tt.req)
+			created, err := s.CreateWorkflow(t.Context(), tt.req)
 			if tt.isErr {
 				if err == nil {
 					t.Errorf("expected error, got nil")
@@ -417,7 +417,7 @@ func TestCreateWorkflow(t *testing.T) {
 				return
 			}
 
-			assert.Equal(t, workflowID, tt.want.workflowID)
+			assert.Equal(t, tt.want.workflowID, created.ID)
 		})
 	}
 }
@@ -445,6 +445,7 @@ func TestUpdateWorkflow(t *testing.T) {
 				CronExpression:                   "* * * * *",
 				Timezone:                         "UTC",
 				MaxConsecutiveJobFailuresAllowed: 5,
+				ExpectedConfigRevision:           3,
 				IdempotencyKey:                   "workflow-key",
 			},
 			mock: func(req *workflowspb.UpdateWorkflowRequest) {
@@ -457,8 +458,9 @@ func TestUpdateWorkflow(t *testing.T) {
 					req.GetCronExpression(),
 					req.GetTimezone(),
 					req.GetMaxConsecutiveJobFailuresAllowed(),
+					req.GetExpectedConfigRevision(),
 					req.GetIdempotencyKey(),
-				).Return(nil)
+				).Return(int64(4), nil)
 			},
 			isErr: false,
 		},
@@ -511,6 +513,7 @@ func TestUpdateWorkflow(t *testing.T) {
 				CronExpression:                   "* * * * *",
 				Timezone:                         "UTC",
 				MaxConsecutiveJobFailuresAllowed: 5,
+				ExpectedConfigRevision:           3,
 				IdempotencyKey:                   "workflow-key",
 			},
 			mock: func(req *workflowspb.UpdateWorkflowRequest) {
@@ -523,8 +526,9 @@ func TestUpdateWorkflow(t *testing.T) {
 					req.GetCronExpression(),
 					req.GetTimezone(),
 					req.GetMaxConsecutiveJobFailuresAllowed(),
+					req.GetExpectedConfigRevision(),
 					req.GetIdempotencyKey(),
-				).Return(status.Error(codes.NotFound, "workflow not found"))
+				).Return(int64(0), status.Error(codes.NotFound, "workflow not found"))
 			},
 			isErr: true,
 		},
@@ -538,6 +542,7 @@ func TestUpdateWorkflow(t *testing.T) {
 				CronExpression:                   "* * * * *",
 				Timezone:                         "UTC",
 				MaxConsecutiveJobFailuresAllowed: 5,
+				ExpectedConfigRevision:           3,
 				IdempotencyKey:                   "workflow-key",
 			},
 			mock: func(req *workflowspb.UpdateWorkflowRequest) {
@@ -550,8 +555,38 @@ func TestUpdateWorkflow(t *testing.T) {
 					req.GetCronExpression(),
 					req.GetTimezone(),
 					req.GetMaxConsecutiveJobFailuresAllowed(),
+					req.GetExpectedConfigRevision(),
 					req.GetIdempotencyKey(),
-				).Return(status.Error(codes.Internal, "internal server error"))
+				).Return(int64(0), status.Error(codes.Internal, "internal server error"))
+			},
+			isErr: true,
+		},
+		{
+			name: "error: stale expected config revision",
+			req: &workflowspb.UpdateWorkflowRequest{
+				Id:                               "workflow_id",
+				UserId:                           "user1",
+				Name:                             "workflow1",
+				Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
+				CronExpression:                   "* * * * *",
+				Timezone:                         "UTC",
+				MaxConsecutiveJobFailuresAllowed: 5,
+				ExpectedConfigRevision:           3,
+				IdempotencyKey:                   "workflow-key",
+			},
+			mock: func(req *workflowspb.UpdateWorkflowRequest) {
+				repo.EXPECT().UpdateWorkflow(
+					gomock.Any(),
+					req.GetId(),
+					req.GetUserId(),
+					req.GetName(),
+					req.GetPayload(),
+					req.GetCronExpression(),
+					req.GetTimezone(),
+					req.GetMaxConsecutiveJobFailuresAllowed(),
+					req.GetExpectedConfigRevision(),
+					req.GetIdempotencyKey(),
+				).Return(int64(0), status.Error(codes.Aborted, "workflow configuration has changed since it was loaded"))
 			},
 			isErr: true,
 		},
@@ -562,7 +597,7 @@ func TestUpdateWorkflow(t *testing.T) {
 	for _, tt := range tests {
 		tt.mock(tt.req)
 		t.Run(tt.name, func(t *testing.T) {
-			err := s.UpdateWorkflow(t.Context(), tt.req)
+			_, err := s.UpdateWorkflow(t.Context(), tt.req)
 			if tt.isErr {
 				if err == nil {
 					t.Errorf("expected error, got nil")

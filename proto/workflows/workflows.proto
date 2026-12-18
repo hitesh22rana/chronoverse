@@ -31,7 +31,8 @@ message CreateWorkflowRequest {
 
 // CreateWorkflowResponse contains the result of a workflow creation attempt.
 message CreateWorkflowResponse {
-  string id = 1; // ID of the workflow
+  string id              = 1; // ID of the workflow
+  int64  config_revision = 2; // Optimistic-concurrency revision of the editable configuration; starts at 1
 }
 
 // UpdateWorkflowRequest contains the details needed to update a workflow.
@@ -56,10 +57,23 @@ message UpdateWorkflowRequest {
   string timezone                             = 6;
   int32  max_consecutive_job_failures_allowed = 7; // Maximum number of consecutive job failures allowed
   string idempotency_key                      = 8; // Idempotency key for retry-safe update
+  // Required. The config_revision the caller loaded before editing. The
+  // update is refused with ABORTED when the stored revision has moved, so
+  // a stale editor cannot overwrite a newer configuration. A retry of an
+  // already-recorded command under the same idempotency key replays
+  // instead of conflicting, even though its expected revision is stale.
+  int64  expected_config_revision             = 9;
 }
 
 // UpdateWorkflowResponse contains the result of a workflow update attempt.
-message UpdateWorkflowResponse {}
+message UpdateWorkflowResponse {
+  // The config_revision after the update: incremented by one when the
+  // editable configuration canonically changed, unchanged for a pure
+  // respelling (equivalent schedule or payload spelling) and for a
+  // reactivation that changes no configuration. A replayed command
+  // returns the revision its original execution produced.
+  int64 config_revision = 1;
+}
 
 // UpdateWorkflowBuildStatusRequest contains the details needed to update the build status of a workflow.
 message UpdateWorkflowBuildStatusRequest {
@@ -98,6 +112,7 @@ message GetWorkflowResponse {
   int64  generation                           = 14; // Workflow generation
   string resolved_image_ref                   = 15; // Resolved source image ref for container workflows
   string resolved_image_digest                = 16; // Immutable image digest for container workflows
+  int64  config_revision                      = 17; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
 }
 
 // GetWorkflowByIDRequest contains the details needed to get a workflow by workflow_id.
@@ -126,6 +141,7 @@ message GetWorkflowMetadataResponse {
   string cron_expression                      = 9; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
   string timezone                             = 10; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
   int32  max_consecutive_job_failures_allowed = 11; // Maximum number of consecutive job failures allowed
+  int64  config_revision                      = 12; // Optimistic-concurrency revision of the editable configuration
 }
 
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
@@ -147,6 +163,7 @@ message GetWorkflowByIDResponse {
   int64  generation                           = 15; // Workflow generation
   string resolved_image_ref                   = 16; // Resolved source image ref for container workflows
   string resolved_image_digest                = 17; // Immutable image digest for container workflows
+  int64  config_revision                      = 18; // Optimistic-concurrency revision of the editable configuration
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest contains the details needed to increment the consecutive job failures count of a workflow.
@@ -221,6 +238,7 @@ message WorkflowsByUserIDResponse {
   bool   log_retention                        = 13; // Indicates log retention status
   string resolved_image_ref                   = 14; // Resolved source image ref for container workflows
   string resolved_image_digest                = 15; // Immutable image digest for container workflows
+  int64  config_revision                      = 16; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
 }
 
 // ListWorkflowsResponse contains the result of a workflow listing attempt.

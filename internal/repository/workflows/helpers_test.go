@@ -51,12 +51,13 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 	t.Parallel()
 
 	const (
-		currentGeneration int64 = 3
-		currentCron             = "*/5 * * * *"
-		newCron                 = "*/10 * * * *"
-		currentTimezone         = "UTC"
-		newTimezone             = "America/New_York"
-		buildHash               = "build-hash"
+		currentGeneration     int64 = 3
+		currentConfigRevision int64 = 5
+		currentCron                 = "*/5 * * * *"
+		newCron                     = "*/10 * * * *"
+		currentTimezone             = "UTC"
+		newTimezone                 = "America/New_York"
+		buildHash                   = "build-hash"
 	)
 
 	tests := []struct {
@@ -88,7 +89,9 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
-				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+				// Pure reactivation: lifecycle only, revision unchanged.
+				nextConfigRevision: currentConfigRevision,
+				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
 		{
@@ -107,6 +110,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
+				nextConfigRevision:       currentConfigRevision,
 				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
@@ -126,6 +130,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       true,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
+				nextConfigRevision:       currentConfigRevision + 1,
 			},
 		},
 		{
@@ -144,6 +149,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration,
+				nextConfigRevision:       currentConfigRevision + 1,
 			},
 		},
 		{
@@ -162,6 +168,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
+				nextConfigRevision:       currentConfigRevision,
 				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
@@ -185,6 +192,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
+				nextConfigRevision:       currentConfigRevision + 1,
 				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
@@ -205,6 +213,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
+				nextConfigRevision:       currentConfigRevision + 1,
 				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
@@ -225,6 +234,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       true,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
+				nextConfigRevision:       currentConfigRevision + 1,
 			},
 		},
 	}
@@ -239,6 +249,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 			if got := decideWorkflowUpdateAction(
 				tt.currentBuildHash,
 				currentGeneration,
+				currentConfigRevision,
 				currentCron,
 				currentTimezone,
 				tt.currentBuildStatus,
@@ -472,6 +483,7 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 		return decideWorkflowUpdateAction(
 			sql.NullString{String: "build-hash", Valid: true},
 			3,
+			5,
 			currentCron,
 			currentTimezone,
 			buildStatus,
@@ -484,18 +496,26 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 			newTimezone,
 		)
 	}
-	// noop also pins resetConsecutiveFailures false: a pure respelling
-	// keeps the consecutive failure count, in every build state.
-	noop := updateWorkflowActionDecision{nextGeneration: 3}
+	// noop also pins resetConsecutiveFailures false and the config
+	// revision unchanged: a pure respelling keeps both the consecutive
+	// failure count and the revision, in every build state.
+	noop := updateWorkflowActionDecision{nextGeneration: 3, nextConfigRevision: 5}
 	// A genuine change that queues neither a build nor a reschedule
-	// (started/completed workflow) still resets the failure count.
-	resetOnly := updateWorkflowActionDecision{resetConsecutiveFailures: true, nextGeneration: 3}
+	// (started/completed workflow) still resets the failure count and
+	// moves the config revision.
+	resetOnly := updateWorkflowActionDecision{resetConsecutiveFailures: true, nextGeneration: 3, nextConfigRevision: 6}
 	build := updateWorkflowActionDecision{
 		buildRequired:            true,
 		resetConsecutiveFailures: true,
 		nextGeneration:           4,
+		nextConfigRevision:       6,
 		buildStatus:              queued,
 	}
+	// Reactivation with only a respelling queues the build and resets
+	// the count, but termination/reactivation are lifecycle, so the
+	// config revision stays.
+	reactivationBuild := build
+	reactivationBuild.nextConfigRevision = 5
 
 	// Equivalent spellings must not reschedule or bump the generation:
 	// with neither build nor reschedule required, the update path leaves
@@ -546,10 +566,11 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	// Controls: reactivating a terminated workflow and repairing an
 	// undecryptable payload are genuine changes even when the schedule
 	// is only respelled, so both still queue a build and reset the
-	// consecutive failure count in every state.
+	// consecutive failure count in every state. Only the repair moves
+	// the config revision: reactivation alone changes no configuration.
 	for _, buildStatus := range allStatuses {
-		if got := decide(buildStatus, true, false, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != build {
-			t.Errorf("decide(terminated respelling, %s) = %+v, want %+v (reactivation build)", buildStatus, got, build)
+		if got := decide(buildStatus, true, false, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != reactivationBuild {
+			t.Errorf("decide(terminated respelling, %s) = %+v, want %+v (reactivation build)", buildStatus, got, reactivationBuild)
 		}
 		if got := decide(buildStatus, false, true, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != build {
 			t.Errorf("decide(undecryptable respelling, %s) = %+v, want %+v (repair build)", buildStatus, got, build)
@@ -562,7 +583,7 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	for buildStatus, want := range map[string]updateWorkflowActionDecision{
 		queued:    build,
 		started:   resetOnly,
-		completed: {rescheduleRequired: true, resetConsecutiveFailures: true, nextGeneration: 4},
+		completed: {rescheduleRequired: true, resetConsecutiveFailures: true, nextGeneration: 4, nextConfigRevision: 6},
 		failed:    build,
 		canceled:  build,
 	} {
@@ -589,7 +610,7 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 
 	// The star/restricted distinction is semantic: it must reschedule.
 	got := decide(completed, false, false, false, "0 0 * * 1", "UTC", "0 0 1-31 * 1", "UTC")
-	want := updateWorkflowActionDecision{rescheduleRequired: true, resetConsecutiveFailures: true, nextGeneration: 4}
+	want := updateWorkflowActionDecision{rescheduleRequired: true, resetConsecutiveFailures: true, nextGeneration: 4, nextConfigRevision: 6}
 	if got != want {
 		t.Errorf("decide(star -> restricted) = %+v, want %+v", got, want)
 	}
@@ -737,5 +758,77 @@ func TestWorkflowBuildTransitionAllowed(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestCheckExpectedConfigRevision(t *testing.T) {
+	t.Parallel()
+
+	if err := checkExpectedConfigRevision(5, 5); err != nil {
+		t.Fatalf("checkExpectedConfigRevision(5, 5) = %v, want nil", err)
+	}
+	err := checkExpectedConfigRevision(5, 6)
+	if status.Code(err) != codes.Aborted {
+		t.Fatalf("checkExpectedConfigRevision(5, 6) code = %v, want %v (err: %v)", status.Code(err), codes.Aborted, err)
+	}
+	if !strings.Contains(err.Error(), "expected config revision 5, current 6") {
+		t.Fatalf("checkExpectedConfigRevision(5, 6) message = %q, want both revisions named", err)
+	}
+	// A revision from the future is just as stale a view as an old one.
+	if err := checkExpectedConfigRevision(7, 6); status.Code(err) != codes.Aborted {
+		t.Fatalf("checkExpectedConfigRevision(7, 6) code = %v, want %v", status.Code(err), codes.Aborted)
+	}
+}
+
+func TestUpdateWorkflowRejectsMissingExpectedConfigRevisionBeforeDatabase(t *testing.T) {
+	t.Parallel()
+
+	repo := New(&Config{FetchLimit: 20}, nil, nil)
+	for _, expected := range []int64{0, -1} {
+		_, err := repo.UpdateWorkflow(
+			t.Context(),
+			"550e8400-e29b-41d4-a716-446655440000",
+			"11111111-1111-4111-8111-111111111111",
+			"workflow",
+			`{"image":"alpine"}`,
+			"0 * * * *",
+			"UTC",
+			3,
+			expected,
+			"missing-revision-key",
+		)
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("UpdateWorkflow(expected %d) code = %v, want %v (err: %v)", expected, status.Code(err), codes.InvalidArgument, err)
+		}
+	}
+}
+
+func TestWorkflowRequestHashIncludesExpectedConfigRevision(t *testing.T) {
+	t.Parallel()
+
+	hash := func(expectedConfigRevision int64, cronExpression, timezone string) string {
+		t.Helper()
+		got, err := workflowRequestHash(map[string]any{
+			"payload":                  `{"image":"alpine"}`,
+			"cron_expression":          cronExpression,
+			"timezone":                 timezone,
+			"expected_config_revision": expectedConfigRevision,
+		})
+		if err != nil {
+			t.Fatalf("workflowRequestHash(%d, %q, %q): %v", expectedConfigRevision, cronExpression, timezone, err)
+		}
+		return got
+	}
+
+	// Same key, same configuration, different expectation: a different
+	// request intent, so the hashes must differ and the ledger refuses
+	// the reuse instead of replaying.
+	if a, b := hash(5, "@daily", "UTC"), hash(6, "@daily", "UTC"); a == b {
+		t.Errorf("hashes for different expected config revisions collide: %q", a)
+	}
+	// Same expectation with an equivalent schedule respelling is the
+	// same command and must replay.
+	if a, b := hash(5, "@daily", "UTC"), hash(5, "0 0 * * *", "Etc/UTC"); a != b {
+		t.Errorf("hash(5, @daily, UTC) != hash(5, 0 0 * * *, Etc/UTC), want respelling to replay")
 	}
 }

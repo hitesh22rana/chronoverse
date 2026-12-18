@@ -121,7 +121,7 @@ func TestIntegrationWorkflowPayloadEncryptionFailurePaths(t *testing.T) {
 		t.Fatalf("zero-cipher create persisted %d rows, want 0", zeroCipherRows)
 	}
 
-	updateErr := brokenRepo.UpdateWorkflow(ctx, created.ID, userID, "secret-payload", payload, "0 * * * *", "UTC", 3, "payload-encryption-zero-update-"+t.Name())
+	_, updateErr := brokenRepo.UpdateWorkflow(ctx, created.ID, userID, "secret-payload", payload, "0 * * * *", "UTC", 3, created.ConfigRevision, "payload-encryption-zero-update-"+t.Name())
 	if status.Code(updateErr) != codes.Internal {
 		t.Fatalf("UpdateWorkflow with broken cipher code = %v, want Internal (err: %v)", status.Code(updateErr), updateErr)
 	}
@@ -226,11 +226,16 @@ func TestIntegrationUpdateRepairsUndecryptablePayloadDuringBuild(t *testing.T) {
 
 	// The owner re-saves the same workflow (same image): this repairs the
 	// stored ciphertext and must queue a fresh build at a new generation.
-	if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "repair-payload", payload, "0 * * * *", "UTC", 3, "payload-repair-update-"+t.Name()); updateErr != nil {
+	if _, updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "repair-payload", payload, "0 * * * *", "UTC", 3, created.ConfigRevision, "payload-repair-update-"+t.Name()); updateErr != nil {
 		t.Fatalf("UpdateWorkflow(repair): %v", updateErr)
 	}
 
 	state := readWorkflowMutationState(ctx, t, pg, created.ID)
+	// Repairing an undecryptable payload replaces a configuration that
+	// cannot be compared, so it counts as a change and moves the revision.
+	if state.ConfigRevision != created.ConfigRevision+1 {
+		t.Fatalf("config_revision after repair = %d, want %d", state.ConfigRevision, created.ConfigRevision+1)
+	}
 	if state.Generation != created.Generation+1 {
 		t.Fatalf("generation after repair = %d, want %d", state.Generation, created.Generation+1)
 	}
@@ -443,7 +448,7 @@ func TestIntegrationWorkflowPayloadSizeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflow small: %v", err)
 	}
-	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", oversized, "0 * * * *", "UTC", 3, "payload-size-update-"+t.Name())
+	_, updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", oversized, "0 * * * *", "UTC", 3, created.ConfigRevision, "payload-size-update-"+t.Name())
 	if status.Code(updateErr) != codes.InvalidArgument {
 		t.Fatalf("UpdateWorkflow oversized code = %v, want InvalidArgument (err: %v)", status.Code(updateErr), updateErr)
 	}
@@ -548,7 +553,7 @@ func TestIntegrationWorkflowPayloadRejectsMalformedSurrogates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflow small: %v", err)
 	}
-	updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", malformed, "0 * * * *", "UTC", 3, "payload-surrogate-update-"+t.Name())
+	_, updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "small-payload", malformed, "0 * * * *", "UTC", 3, created.ConfigRevision, "payload-surrogate-update-"+t.Name())
 	if status.Code(updateErr) != codes.InvalidArgument {
 		t.Fatalf("UpdateWorkflow malformed surrogate code = %v, want InvalidArgument (err: %v)", status.Code(updateErr), updateErr)
 	}
@@ -573,6 +578,9 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	if created.ID == "" {
 		t.Fatal("expected a workflow id")
 	}
+	if created.ConfigRevision != 1 {
+		t.Fatalf("config_revision = %d, want the initial 1", created.ConfigRevision)
+	}
 	if created.WorkflowBuildStatus != string(workflowsmodel.WorkflowBuildStatusQueued) {
 		t.Fatalf("build_status = %q, want %q", created.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusQueued)
 	}
@@ -591,6 +599,9 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	if replayed.ID != created.ID {
 		t.Fatalf("idempotent replay id = %q, want %q", replayed.ID, created.ID)
 	}
+	if replayed.ConfigRevision != created.ConfigRevision {
+		t.Fatalf("idempotent replay config_revision = %d, want %d", replayed.ConfigRevision, created.ConfigRevision)
+	}
 
 	// GetWorkflow returns the created workflow.
 	got, err := repo.GetWorkflow(ctx, created.ID, userID)
@@ -602,12 +613,18 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	}
 
 	// UpdateWorkflow changes the payload and schedule.
-	if updateErr := repo.UpdateWorkflow(ctx, created.ID, userID, "nightly-backup", `{"image":"alpine:3.24.2","tag":"v2"}`, "0 0 * * 0", "UTC", 5, idempotencyKey); updateErr != nil {
+	if _, updateErr := repo.UpdateWorkflow(
+		ctx, created.ID, userID, "nightly-backup", `{"image":"alpine:3.24.2","tag":"v2"}`,
+		"0 0 * * 0", "UTC", 5, created.ConfigRevision, idempotencyKey,
+	); updateErr != nil {
 		t.Fatalf("UpdateWorkflow: %v", updateErr)
 	}
 	updated, err := repo.GetWorkflow(ctx, created.ID, userID)
 	if err != nil {
 		t.Fatalf("GetWorkflow after update: %v", err)
+	}
+	if updated.ConfigRevision != created.ConfigRevision+1 {
+		t.Fatalf("config_revision after update = %d, want %d", updated.ConfigRevision, created.ConfigRevision+1)
 	}
 	if updated.CronExpression != "0 0 * * 0" || updated.Timezone != "UTC" {
 		t.Fatalf("schedule = %q %q, want %q UTC", updated.CronExpression, updated.Timezone, "0 0 * * 0")
@@ -765,9 +782,9 @@ func TestIntegrationUpdateWorkflowRejectsCrossKindPayload(t *testing.T) {
 				t.Fatalf("CreateWorkflow: %v", err)
 			}
 
-			updateErr := repo.UpdateWorkflow(
+			_, updateErr := repo.UpdateWorkflow(
 				ctx, created.ID, userID, tc.crossName, tc.crossPayload,
-				"0 0 * * 0", "UTC", 3, "workflow-cross-kind-update-"+t.Name(),
+				"0 0 * * 0", "UTC", 3, created.ConfigRevision, "workflow-cross-kind-update-"+t.Name(),
 			)
 			if status.Code(updateErr) != codes.InvalidArgument {
 				t.Fatalf("UpdateWorkflow cross-kind code = %v, want %v (err: %v)", status.Code(updateErr), codes.InvalidArgument, updateErr)

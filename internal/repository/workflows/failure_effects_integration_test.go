@@ -66,6 +66,7 @@ type workflowFixture struct {
 	Timezone                  string
 	BuildStatus               string
 	Generation                int64
+	ConfigRevision            int64
 	ResolvedImageRef          string
 	ResolvedImageDigest       string
 }
@@ -179,8 +180,27 @@ func createFixtureWorkflow(
 ) *workflowFixture {
 	t.Helper()
 
-	const cronExpression = "0 * * * *"
-	const timezone = "UTC"
+	return createFixtureWorkflowWithSchedule(ctx, t, repo, userID, kind, payload, maxFailures, "0 * * * *", "UTC")
+}
+
+// createFixtureWorkflowWithSchedule is createFixtureWorkflow with an
+// explicit starting schedule, for cases whose subject is the schedule
+// itself (for example a timezone-alias respelling, which needs the
+// workflow to start in the canonical zone rather than move there with a
+// genuine update that would cancel its pending job).
+func createFixtureWorkflowWithSchedule(
+	ctx context.Context,
+	t *testing.T,
+	repo *Repository,
+	userID,
+	kind,
+	payload string,
+	maxFailures int32,
+	cronExpression,
+	timezone string,
+) *workflowFixture {
+	t.Helper()
+
 	tag := fixtureTag()
 	created, err := repo.CreateWorkflow(ctx, userID, "cv-"+tag, payload, kind, cronExpression, timezone, maxFailures, true, "cv-create-"+tag)
 	if err != nil {
@@ -195,6 +215,7 @@ func createFixtureWorkflow(
 		Timezone:                  timezone,
 		BuildStatus:               created.WorkflowBuildStatus,
 		Generation:                created.Generation,
+		ConfigRevision:            created.ConfigRevision,
 	}
 }
 
@@ -1286,9 +1307,12 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 	firstGeneration := fixture.Generation
 
 	// An explicit update reactivates the workflow and starts a new generation.
-	if err := repo.UpdateWorkflow(
+	// Termination is lifecycle, not configuration, so the revision the
+	// fixture was created with is still the expected one here.
+	if _, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-reactivated", fixturePayload,
-		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
+		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		fixture.ConfigRevision, "cv-update-"+fixtureTag(),
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}
@@ -1432,9 +1456,10 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	assertSeededTime(t, "automatic job last_heartbeat_at before the reschedule", queuedBefore.LastHeartbeatAt)
 
 	// A reschedule-only update: unchanged payload, new schedule, completed build.
-	if err := repo.UpdateWorkflow(
+	if _, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-rescheduled", fixturePayload,
-		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
+		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		fixture.ConfigRevision, "cv-update-"+fixtureTag(),
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}

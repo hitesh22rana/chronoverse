@@ -25,9 +25,9 @@ func TestWorkflowPayloadAndBuildValidationPrecedesRepository(t *testing.T) {
 		require.Empty(t, result)
 		require.Equal(t, codes.InvalidArgument, status.Code(err))
 	}
-	err := service.UpdateWorkflow(t.Context(), &pb.UpdateWorkflowRequest{
+	_, err := service.UpdateWorkflow(t.Context(), &pb.UpdateWorkflowRequest{
 		Id: "workflow", UserId: "user", Name: "updated", Payload: `{}`, CronExpression: "0 * * * *", Timezone: "UTC",
-		MaxConsecutiveJobFailuresAllowed: 3, IdempotencyKey: "update",
+		MaxConsecutiveJobFailuresAllowed: 3, ExpectedConfigRevision: 1, IdempotencyKey: "update",
 	})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	err = service.UpdateWorkflowBuildStatus(t.Context(), &pb.UpdateWorkflowBuildStatusRequest{

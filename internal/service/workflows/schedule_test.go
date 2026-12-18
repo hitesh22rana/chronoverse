@@ -60,10 +60,10 @@ func TestCreateWorkflowNormalizesSchedule(t *testing.T) {
 	repo.EXPECT().CreateWorkflow(
 		gomock.Any(), "user1", "workflow1", scheduleHeartbeatPayload, "HEARTBEAT",
 		"*/15 9-17 * * MON-FRI", "UTC", int32(5), false, "workflow-key",
-	).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id"}, nil)
+	).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id", ConfigRevision: 1}, nil)
 
 	svc := workflows.New(validator.New(), repo)
-	id, err := svc.CreateWorkflow(t.Context(), &workflowspb.CreateWorkflowRequest{
+	created, err := svc.CreateWorkflow(t.Context(), &workflowspb.CreateWorkflowRequest{
 		UserId:                           "user1",
 		Name:                             "workflow1",
 		Payload:                          scheduleHeartbeatPayload,
@@ -76,8 +76,8 @@ func TestCreateWorkflowNormalizesSchedule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
-	if id != "workflow_id" {
-		t.Fatalf("id = %q, want workflow_id", id)
+	if created.ID != "workflow_id" || created.ConfigRevision != 1 {
+		t.Fatalf("created = %+v, want id workflow_id at config revision 1", created)
 	}
 }
 
@@ -86,7 +86,7 @@ func TestUpdateWorkflowScheduleValidation(t *testing.T) {
 
 	repo := workflowsmock.NewMockRepository(gomock.NewController(t))
 	svc := workflows.New(validator.New(), repo)
-	err := svc.UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
+	_, err := svc.UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
 		Id:                               "workflow1",
 		UserId:                           "user1",
 		Name:                             "workflow1",
@@ -94,6 +94,7 @@ func TestUpdateWorkflowScheduleValidation(t *testing.T) {
 		CronExpression:                   "@daily",
 		Timezone:                         "Not/AZone",
 		MaxConsecutiveJobFailuresAllowed: 5,
+		ExpectedConfigRevision:           1,
 		IdempotencyKey:                   "workflow-key",
 	})
 	if status.Code(err) != codes.InvalidArgument {
@@ -143,11 +144,11 @@ func TestUpdateWorkflowAcceptsWhitespacePaddedSchedule(t *testing.T) {
 	repo := workflowsmock.NewMockRepository(gomock.NewController(t))
 	repo.EXPECT().UpdateWorkflow(
 		gomock.Any(), "workflow1", "user1", "workflow1", scheduleHeartbeatPayload,
-		"@daily", "UTC", int32(5), "workflow-key",
-	).Return(nil)
+		"@daily", "UTC", int32(5), int64(1), "workflow-key",
+	).Return(int64(2), nil)
 
 	svc := workflows.New(validator.New(), repo)
-	err := svc.UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
+	revision, err := svc.UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
 		Id:                               "workflow1",
 		UserId:                           "user1",
 		Name:                             "workflow1",
@@ -155,10 +156,37 @@ func TestUpdateWorkflowAcceptsWhitespacePaddedSchedule(t *testing.T) {
 		CronExpression:                   padding + "@daily" + padding,
 		Timezone:                         padding + "GMT" + padding,
 		MaxConsecutiveJobFailuresAllowed: 5,
+		ExpectedConfigRevision:           1,
 		IdempotencyKey:                   "workflow-key",
 	})
 	if err != nil {
 		t.Fatalf("UpdateWorkflow(padded schedule): %v", err)
+	}
+	if revision != 2 {
+		t.Fatalf("config revision = %d, want 2", revision)
+	}
+}
+
+func TestUpdateWorkflowRequiresExpectedConfigRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, expected := range []int64{0, -1} {
+		repo := workflowsmock.NewMockRepository(gomock.NewController(t))
+		svc := workflows.New(validator.New(), repo)
+		_, err := svc.UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
+			Id:                               "workflow1",
+			UserId:                           "user1",
+			Name:                             "workflow1",
+			Payload:                          scheduleHeartbeatPayload,
+			CronExpression:                   "@daily",
+			Timezone:                         "UTC",
+			MaxConsecutiveJobFailuresAllowed: 5,
+			ExpectedConfigRevision:           expected,
+			IdempotencyKey:                   "workflow-key",
+		})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("expected revision %d: code = %v, want InvalidArgument (err: %v)", expected, status.Code(err), err)
+		}
 	}
 }
 

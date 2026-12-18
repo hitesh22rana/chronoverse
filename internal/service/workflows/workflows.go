@@ -31,7 +31,13 @@ type Repository interface {
 		logRetention bool,
 		idempotencyKey string,
 	) (*workflowsmodel.GetWorkflowResponse, error)
-	UpdateWorkflow(ctx context.Context, workflowID, userID, name, payload, cronExpression, timezone string, maxConsecutiveJobFailuresAllowed int32, idempotencyKey string) error
+	UpdateWorkflow(
+		ctx context.Context,
+		workflowID, userID, name, payload, cronExpression, timezone string,
+		maxConsecutiveJobFailuresAllowed int32,
+		expectedConfigRevision int64,
+		idempotencyKey string,
+	) (int64, error)
 	UpdateWorkflowBuildStatus(ctx context.Context, workflowID, userID, buildStatus string, generation int64, resolvedImageRef, resolvedImageDigest string) error
 	GetWorkflow(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowByIDResponse, error)
@@ -72,8 +78,9 @@ type CreateWorkflowRequest struct {
 	IdempotencyKey                   string `validate:"required"`
 }
 
-// CreateWorkflow creates a new workflow and returns its ID.
-func (s *Service) CreateWorkflow(ctx context.Context, req *workflowspb.CreateWorkflowRequest) (workflowID string, err error) {
+// CreateWorkflow creates a new workflow and returns it, including the
+// initial config_revision the caller passes back on its first update.
+func (s *Service) CreateWorkflow(ctx context.Context, req *workflowspb.CreateWorkflowRequest) (res *workflowsmodel.GetWorkflowResponse, err error) {
 	ctx, span := s.tp.Start(ctx, "Service.CreateWorkflow")
 	defer func() {
 		if err != nil {
@@ -101,36 +108,36 @@ func (s *Service) CreateWorkflow(ctx context.Context, req *workflowspb.CreateWor
 	})
 	if err != nil {
 		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
-		return "", status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	normalizedCronExpression, normalizedTimezone, err := normalizeSchedule(req.GetCronExpression(), req.GetTimezone())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	switch req.GetKind() {
 	case workflowsmodel.KindHeartbeat.ToString():
 		// Heartbeat kind does not support log retention, so if log retention is enabled, return an error.
 		if req.LogRetention != nil && req.GetLogRetention() {
-			return "", status.Errorf(codes.InvalidArgument, "log retention is not supported for heartbeat kind")
+			return nil, status.Errorf(codes.InvalidArgument, "log retention is not supported for heartbeat kind")
 		}
 		logRetentionEnabled = false
 
 		_, err = heartbeat.ExtractAndValidateHeartbeatDetails(req.GetPayload())
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	case workflowsmodel.KindContainer.ToString():
 		_, err = container.ExtractAndValidateContainerDetails(req.GetPayload())
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	default:
-		return "", status.Errorf(codes.InvalidArgument, "invalid kind: %s", req.GetKind())
+		return nil, status.Errorf(codes.InvalidArgument, "invalid kind: %s", req.GetKind())
 	}
 
-	res, err := s.repo.CreateWorkflow(
+	res, err = s.repo.CreateWorkflow(
 		ctx,
 		req.GetUserId(),
 		req.GetName(),
@@ -143,10 +150,10 @@ func (s *Service) CreateWorkflow(ctx context.Context, req *workflowspb.CreateWor
 		req.GetIdempotencyKey(),
 	)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	return res.ID, nil
+	return res, nil
 }
 
 // UpdateWorkflowRequest holds the request parameters for updating a workflow.
@@ -158,11 +165,13 @@ type UpdateWorkflowRequest struct {
 	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.Parse
 	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; normalized length capped by cronschedule.Parse
 	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
+	ExpectedConfigRevision           int64  `validate:"required,min=1"`         // Config revision the caller loaded; a moved revision refuses the update with Aborted
 	IdempotencyKey                   string `validate:"required"`
 }
 
-// UpdateWorkflow updates the workflow details.
-func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWorkflowRequest) (err error) {
+// UpdateWorkflow updates the workflow details and returns the
+// config_revision after the update.
+func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWorkflowRequest) (configRevision int64, err error) {
 	ctx, span := s.tp.Start(ctx, "Service.UpdateWorkflow")
 	defer func() {
 		if err != nil {
@@ -180,15 +189,16 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWor
 		CronExpression:                   req.GetCronExpression(),
 		Timezone:                         req.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: req.GetMaxConsecutiveJobFailuresAllowed(),
+		ExpectedConfigRevision:           req.GetExpectedConfigRevision(),
 		IdempotencyKey:                   req.GetIdempotencyKey(),
 	}); err != nil {
 		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
-		return err
+		return 0, err
 	}
 
 	normalizedCronExpression, normalizedTimezone, err := normalizeSchedule(req.GetCronExpression(), req.GetTimezone())
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	_, heartBeatPayloadErr := heartbeat.ExtractAndValidateHeartbeatDetails(req.GetPayload())
@@ -196,10 +206,10 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWor
 
 	if heartBeatPayloadErr != nil && containerPayloadErr != nil {
 		err = status.Errorf(codes.InvalidArgument, "invalid payload")
-		return err
+		return 0, err
 	}
 
-	err = s.repo.UpdateWorkflow(
+	configRevision, err = s.repo.UpdateWorkflow(
 		ctx,
 		req.GetId(),
 		req.GetUserId(),
@@ -208,13 +218,14 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWor
 		normalizedCronExpression,
 		normalizedTimezone,
 		req.GetMaxConsecutiveJobFailuresAllowed(),
+		req.GetExpectedConfigRevision(),
 		req.GetIdempotencyKey(),
 	)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	return nil
+	return configRevision, nil
 }
 
 // UpdateWorkflowBuildStatusRequest holds the request parameters for updating a workflow build status.

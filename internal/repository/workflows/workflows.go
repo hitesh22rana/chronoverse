@@ -285,7 +285,8 @@ func (r *Repository) CreateWorkflow(
 			generation,
 			build_hash,
 			resolved_image_ref,
-			resolved_image_digest;
+			resolved_image_digest,
+			config_revision;
 	`, postgres.TableWorkflows)
 	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
 
@@ -372,7 +373,19 @@ func (r *Repository) replayCreatedWorkflow(
 	return res, nil
 }
 
-// UpdateWorkflow updates the workflow details.
+// UpdateWorkflow updates the workflow details and returns the
+// config_revision after the update.
+//
+// expectedConfigRevision is required and must be the revision the caller
+// loaded: under the workflow row lock it is compared with the stored
+// revision and a mismatch is refused with Aborted before anything is
+// written, so a stale editor cannot overwrite a newer configuration. The
+// idempotency replay check runs first, so retrying a recorded command
+// under its key replays (returning the revision that execution produced)
+// instead of conflicting with its own now-stale expectation. The
+// expected revision is part of the request hash: the same key with a
+// different expectation is a different request intent and conflicts as
+// key reuse rather than silently replaying.
 //
 //nolint:gocyclo // The cyclomatic complexity is high due to the different conditions and queries.
 func (r *Repository) UpdateWorkflow(
@@ -384,8 +397,9 @@ func (r *Repository) UpdateWorkflow(
 	cronExpression,
 	timezone string,
 	maxConsecutiveJobFailuresAllowed int32,
+	expectedConfigRevision int64,
 	idempotencyKey string,
-) (err error) {
+) (configRevision int64, err error) {
 	ctx, span := r.tp.Start(ctx, "Repository.UpdateWorkflow")
 	defer func() {
 		if err != nil {
@@ -396,12 +410,15 @@ func (r *Repository) UpdateWorkflow(
 	}()
 	workflowID, userID, err = commandidempotency.CanonicalWorkflowIdentity(workflowID, userID)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	if expectedConfigRevision < 1 {
+		return 0, status.Error(codes.InvalidArgument, "expected_config_revision is required and must be at least 1")
 	}
 
 	tx, err := r.pg.BeginTx(ctx)
 	if err != nil {
-		return mapWorkflowWriteError(err, "failed to start transaction")
+		return 0, mapWorkflowWriteError(err, "failed to start transaction")
 	}
 	//nolint:errcheck // The error is handled in the next line
 	defer tx.Rollback(ctx)
@@ -414,31 +431,35 @@ func (r *Repository) UpdateWorkflow(
 		workflowRequestCronExpressionField:            cronExpression,
 		workflowRequestTimezoneField:                  timezone,
 		workflowRequestMaxConsecutiveJobFailuresField: maxConsecutiveJobFailuresAllowed,
+		workflowRequestExpectedConfigRevisionField:    expectedConfigRevision,
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	scope := commandidempotency.UserScope(userID)
 	operation := commandidempotency.WorkflowUpdateOperation(workflowID)
 	reservation, err := commandidempotency.Reserve(ctx, tx, scope, operation, idempotencyKey, requestHash)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if reservation.Replay {
 		if reservation.ResourceID != workflowID {
-			return status.Error(codes.AlreadyExists, "idempotency key resolved to a different workflow")
+			return 0, status.Error(codes.AlreadyExists, "idempotency key resolved to a different workflow")
 		}
-		return tx.Commit(ctx)
+		return replayUpdatedWorkflowConfigRevision(ctx, tx, reservation)
 	}
 
 	current, err := r.loadWorkflowUpdateState(ctx, tx, workflowID, userID)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	if revisionErr := checkExpectedConfigRevision(expectedConfigRevision, current.configRevision); revisionErr != nil {
+		return 0, revisionErr
 	}
 
 	if kindErr := validateWorkflowPayloadKind(current.kind, payload); kindErr != nil {
-		return kindErr
+		return 0, kindErr
 	}
 
 	// The payload's stored kind and build details were just validated.
@@ -449,7 +470,7 @@ func (r *Repository) UpdateWorkflow(
 
 	encryptedPayload, encErr := r.sealPayload(payload, workflowID)
 	if encErr != nil {
-		return encErr
+		return 0, encErr
 	}
 
 	// A stored payload that no longer decrypts is being repaired by this
@@ -460,6 +481,7 @@ func (r *Repository) UpdateWorkflow(
 	decision := decideWorkflowUpdateAction(
 		current.buildHash,
 		current.generation,
+		current.configRevision,
 		current.cronExpression,
 		current.timezone,
 		current.buildStatus,
@@ -511,22 +533,27 @@ func (r *Repository) UpdateWorkflow(
 				WHEN %s THEN 0
 				ELSE consecutive_job_failures_count
 			END,
-			terminated_at = NULL
+			terminated_at = NULL,
+			config_revision = $10
 		WHERE
 			id = $8
 			AND user_id = $9;
 	`, postgres.TableWorkflows, buildStatus, boolSQL(decision.buildRequired), boolSQL(decision.buildRequired), boolSQL(decision.resetConsecutiveFailures))
-	ct, err := tx.Exec(ctx, query, name, encryptedPayload, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
+	ct, err := tx.Exec(
+		ctx, query, name, encryptedPayload, cronExpression, timezone,
+		maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration,
+		workflowID, userID, decision.nextConfigRevision,
+	)
 	if err != nil {
-		return mapWorkflowWriteError(err, "failed to update workflow")
+		return 0, mapWorkflowWriteError(err, "failed to update workflow")
 	}
 	if ct.RowsAffected() != 1 {
-		return status.Error(codes.Internal, "workflow update invariant violated")
+		return 0, status.Error(codes.Internal, "workflow update invariant violated")
 	}
 
 	if decision.buildRequired || decision.rescheduleRequired {
 		if cancelErr := cancelStaleWorkflowJobs(ctx, tx, workflowID, userID, decision.rescheduleRequired && !decision.buildRequired); cancelErr != nil {
-			return cancelErr
+			return 0, cancelErr
 		}
 	}
 
@@ -535,13 +562,13 @@ func (r *Repository) UpdateWorkflow(
 		event := workflowEventPayload(workflowID, userID, workflowsmodel.ActionBuild, decision.nextGeneration)
 		insertErr := insertWorkflowOutboxEvent(ctx, tx, event)
 		if insertErr != nil {
-			return insertErr
+			return 0, insertErr
 		}
 	case decision.rescheduleRequired:
 		event := workflowEventPayload(workflowID, userID, workflowsmodel.ActionReschedule, decision.nextGeneration)
 		insertErr := insertWorkflowOutboxEvent(ctx, tx, event)
 		if insertErr != nil {
-			return insertErr
+			return 0, insertErr
 		}
 	}
 
@@ -553,18 +580,43 @@ func (r *Repository) UpdateWorkflow(
 		idempotencyKey,
 		requestHash,
 		workflowID,
-		map[string]string{"id": workflowID},
+		map[string]any{"id": workflowID, "config_revision": decision.nextConfigRevision},
 		commandidempotency.ClientCommandRetention,
 	)
 	if completeErr != nil {
-		return completeErr
+		return 0, completeErr
 	}
 
 	if err = tx.Commit(ctx); err != nil {
-		return mapWorkflowWriteError(err, "failed to commit transaction")
+		return 0, mapWorkflowWriteError(err, "failed to commit transaction")
 	}
 
-	return nil
+	return decision.nextConfigRevision, nil
+}
+
+// replayUpdatedWorkflowConfigRevision commits a replayed update command
+// and returns the config_revision its original execution recorded in the
+// ledger, so a retry learns the revision it produced even if the
+// workflow has since moved on.
+func replayUpdatedWorkflowConfigRevision(
+	ctx context.Context,
+	tx pgx.Tx,
+	reservation *commandidempotency.Reservation,
+) (int64, error) {
+	if err := tx.Commit(ctx); err != nil {
+		return 0, status.Errorf(codes.Internal, "failed to commit idempotency replay: %v", err)
+	}
+
+	var recorded struct {
+		ConfigRevision int64 `json:"config_revision"`
+	}
+	if err := json.Unmarshal(reservation.Response, &recorded); err != nil {
+		return 0, status.Errorf(codes.Internal, "failed to decode workflow update replay: %v", err)
+	}
+	if recorded.ConfigRevision < 1 {
+		return 0, status.Error(codes.Internal, "workflow update replay is missing its config revision")
+	}
+	return recorded.ConfigRevision, nil
 }
 
 // UpdateWorkflowBuildStatus updates the workflow build status.
@@ -709,7 +761,8 @@ func (r *Repository) GetWorkflow(ctx context.Context, workflowID, userID string)
 			generation,
 			build_hash,
 			resolved_image_ref,
-			resolved_image_digest
+			resolved_image_digest,
+			config_revision
 		FROM
 			%s
 		WHERE
@@ -768,7 +821,8 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 			generation,
 			build_hash,
 			resolved_image_ref,
-			resolved_image_digest
+			resolved_image_digest,
+			config_revision
 		FROM
 			%s
 		WHERE
@@ -821,7 +875,8 @@ func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID, userID
 			build_status,
 			cron_expression,
 			timezone,
-			max_consecutive_job_failures_allowed
+			max_consecutive_job_failures_allowed,
+			config_revision
 		FROM
 			%s
 		WHERE
@@ -1395,7 +1450,8 @@ func (r *Repository) ListWorkflows(
 			generation,
 			build_hash,
 			resolved_image_ref,
-			resolved_image_digest
+			resolved_image_digest,
+			config_revision
 		FROM
 			%s
 		WHERE
@@ -1644,6 +1700,7 @@ type workflowUpdateState struct {
 	kind                             string
 	buildHash                        sql.NullString
 	generation                       int64
+	configRevision                   int64
 	cronExpression                   string
 	timezone                         string
 	buildStatus                      string
@@ -1668,7 +1725,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 			terminated_at,
 			payload,
 			name,
-			max_consecutive_job_failures_allowed
+			max_consecutive_job_failures_allowed,
+			config_revision
 		FROM
 			%s
 		WHERE
@@ -1689,6 +1747,7 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 		&state.payload,
 		&state.name,
 		&state.maxConsecutiveJobFailuresAllowed,
+		&state.configRevision,
 	); err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):

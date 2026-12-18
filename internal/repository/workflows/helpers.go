@@ -30,6 +30,7 @@ const (
 	workflowRequestCronExpressionField            = "cron_expression"
 	workflowRequestTimezoneField                  = "timezone"
 	workflowRequestMaxConsecutiveJobFailuresField = "max_consecutive_job_failures_allowed"
+	workflowRequestExpectedConfigRevisionField    = "expected_config_revision"
 )
 
 type updateWorkflowActionDecision struct {
@@ -37,7 +38,29 @@ type updateWorkflowActionDecision struct {
 	rescheduleRequired       bool
 	resetConsecutiveFailures bool
 	nextGeneration           int64
-	buildStatus              string
+	// nextConfigRevision is the optimistic-concurrency revision after the
+	// update. It moves by one only when the editable configuration
+	// canonically changes; see decideWorkflowUpdateAction.
+	nextConfigRevision int64
+	buildStatus        string
+}
+
+// checkExpectedConfigRevision refuses an update whose caller loaded an
+// older configuration than the one stored. It runs under the workflow row
+// lock, after the idempotency replay check, so a retry of a recorded
+// command replays instead of conflicting with the revision its own first
+// execution produced. The refusal is Aborted (HTTP 409): the caller must
+// reload and reapply its edit on the current configuration.
+func checkExpectedConfigRevision(expectedConfigRevision, currentConfigRevision int64) error {
+	if expectedConfigRevision == currentConfigRevision {
+		return nil
+	}
+	return status.Errorf(
+		codes.Aborted,
+		"workflow configuration has changed since it was loaded (expected config revision %d, current %d); reload and retry",
+		expectedConfigRevision,
+		currentConfigRevision,
+	)
 }
 
 // validateWorkflowPayloadKind rejects payloads that do not match the
@@ -60,9 +83,11 @@ func validateWorkflowPayloadKind(kind, payload string) error {
 	}
 }
 
+//nolint:gocyclo // One decision matrix keeps build, reschedule, failure-reset and config-revision outcomes consistent.
 func decideWorkflowUpdateAction(
 	currentBuildHash sql.NullString,
 	currentGeneration int64,
+	currentConfigRevision int64,
 	currentCronExpression string,
 	currentTimezone string,
 	currentBuildStatus string,
@@ -110,12 +135,29 @@ func decideWorkflowUpdateAction(
 	// neither, yet still resets, as it did before respellings existed.
 	resetConsecutiveFailures := buildHashChanged || scheduleChanged || otherFieldsChanged ||
 		reactivatingTerminatedWorkflow || currentPayloadUndecryptable
+	// The config revision tracks the editable configuration only: name,
+	// payload and failure threshold (otherFieldsChanged, payload compared
+	// canonically) and the schedule predicate (scheduleChanged, compared
+	// by canonical key, so alias respellings do not count). Replacing an
+	// undecryptable payload counts, because the replaced configuration
+	// cannot be shown to be the one the caller loaded. Termination and
+	// reactivation are lifecycle, not configuration: neither moves the
+	// revision, so a pure reactivation with identical configuration
+	// keeps it, and a save based on the pre-termination revision still
+	// revives the workflow, as UpdateWorkflow has always done. Build
+	// status, failure count and generation writes outside this decision
+	// never touch the column either.
+	configChanged := scheduleChanged || otherFieldsChanged || currentPayloadUndecryptable
 
 	decision := updateWorkflowActionDecision{
 		buildRequired:            buildRequired,
 		rescheduleRequired:       rescheduleRequired,
 		resetConsecutiveFailures: resetConsecutiveFailures,
 		nextGeneration:           currentGeneration,
+		nextConfigRevision:       currentConfigRevision,
+	}
+	if configChanged {
+		decision.nextConfigRevision++
 	}
 	if buildRequired || rescheduleRequired {
 		decision.nextGeneration++

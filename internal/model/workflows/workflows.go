@@ -57,6 +57,7 @@ type GetWorkflowResponse struct {
 	BuildHash                        sql.NullString `db:"build_hash,omitempty"`
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
+	ConfigRevision                   int64          `db:"config_revision"`
 }
 
 // ToProto converts the GetWorkflowResponse to its protobuf representation.
@@ -83,6 +84,7 @@ func (r *GetWorkflowResponse) ToProto() *workflowspb.GetWorkflowResponse {
 		Generation:                       r.Generation,
 		ResolvedImageRef:                 r.ResolvedImageRef.String,
 		ResolvedImageDigest:              r.ResolvedImageDigest.String,
+		ConfigRevision:                   r.ConfigRevision,
 	}
 }
 
@@ -106,6 +108,7 @@ type GetWorkflowByIDResponse struct {
 	BuildHash                        sql.NullString `db:"build_hash,omitempty"`
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
+	ConfigRevision                   int64          `db:"config_revision"`
 }
 
 // ToProto converts the GetWorkflowByIDResponse to its protobuf representation.
@@ -133,6 +136,7 @@ func (r *GetWorkflowByIDResponse) ToProto() *workflowspb.GetWorkflowByIDResponse
 		Generation:                       r.Generation,
 		ResolvedImageRef:                 r.ResolvedImageRef.String,
 		ResolvedImageDigest:              r.ResolvedImageDigest.String,
+		ConfigRevision:                   r.ConfigRevision,
 	}
 }
 
@@ -151,6 +155,7 @@ type GetWorkflowMetadataResponse struct {
 	CronExpression                   string       `db:"cron_expression"`
 	Timezone                         string       `db:"timezone"`
 	MaxConsecutiveJobFailuresAllowed int32        `db:"max_consecutive_job_failures_allowed"`
+	ConfigRevision                   int64        `db:"config_revision"`
 }
 
 // ToProto converts the GetWorkflowMetadataResponse to its protobuf representation.
@@ -172,6 +177,7 @@ func (r *GetWorkflowMetadataResponse) ToProto() *workflowspb.GetWorkflowMetadata
 		CronExpression:                   r.CronExpression,
 		Timezone:                         r.Timezone,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
+		ConfigRevision:                   r.ConfigRevision,
 	}
 }
 
@@ -194,6 +200,7 @@ type WorkflowByUserIDResponse struct {
 	BuildHash                        sql.NullString `db:"build_hash,omitempty"`
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
+	ConfigRevision                   int64          `db:"config_revision"`
 }
 
 // ListWorkflowsResponse represents the response of ListWorkflowsByUserID.
@@ -229,6 +236,7 @@ func (r *ListWorkflowsResponse) ToProto() *workflowspb.ListWorkflowsResponse {
 			LogRetention:                     j.LogRetention,
 			ResolvedImageRef:                 j.ResolvedImageRef.String,
 			ResolvedImageDigest:              j.ResolvedImageDigest.String,
+			ConfigRevision:                   j.ConfigRevision,
 		}
 	}
 

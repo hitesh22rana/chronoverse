@@ -76,16 +76,16 @@ func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestCanonicalHashBindsImageButIgnoresExecutionDetails(t *testing.T) {
 	t.Parallel()
-	const payload = `{"image":"alpine:3.24.2","cmd":["echo","first"]}`
+	const payload = `{"image":"alpine:3.24.4","cmd":["echo","first"]}`
 	first, err := idempotency.WorkflowBuildHash("CONTAINER", payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256([]byte(`{"image":"alpine:3.24.2"}`))
+	sum := sha256.Sum256([]byte(`{"image":"alpine:3.24.4"}`))
 	if first != hex.EncodeToString(sum[:]) {
 		t.Fatalf("image hash=%q", first)
 	}
-	second, err := idempotency.ContainerBuildHash(`{"timeout":"5s","cmd":["echo","changed"],"image":"alpine:3.24.2"}`)
+	second, err := idempotency.ContainerBuildHash(`{"timeout":"5s","cmd":["echo","changed"],"image":"alpine:3.24.4"}`)
 	if err != nil || second != first {
 		t.Fatalf("execution-only change invalidated build hash: %q %v", second, err)
 	}

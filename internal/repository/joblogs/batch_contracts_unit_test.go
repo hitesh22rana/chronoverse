@@ -135,7 +135,7 @@ type batchMeiliFake struct {
 
 func (client *batchMeiliFake) Index(string) meilisearch.IndexManager { return client.index }
 
-func (client *batchMeiliFake) WaitForTaskWithContext(ctx context.Context, taskUID int64, _ time.Duration) (*meilisearch.Task, error) {
+func (client *batchMeiliFake) WaitForTask(ctx context.Context, taskUID int64, _ time.Duration) (*meilisearch.Task, error) {
 	return client.wait(ctx, taskUID)
 }
 
@@ -145,7 +145,7 @@ type batchMeiliIndexFake struct {
 	del func(context.Context, []string) (*meilisearch.TaskInfo, error)
 }
 
-func (index *batchMeiliIndexFake) AddDocumentsWithContext(
+func (index *batchMeiliIndexFake) AddDocuments(
 	ctx context.Context,
 	documents any,
 	_ *meilisearch.DocumentOptions,
@@ -153,7 +153,7 @@ func (index *batchMeiliIndexFake) AddDocumentsWithContext(
 	return index.add(ctx, documents)
 }
 
-func (index *batchMeiliIndexFake) DeleteDocumentsWithContext(
+func (index *batchMeiliIndexFake) DeleteDocuments(
 	ctx context.Context,
 	identifiers []string,
 	_ *meilisearch.DocumentOptions,

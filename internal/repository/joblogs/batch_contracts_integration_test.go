@@ -92,7 +92,7 @@ func assertBatchStorage(t *testing.T, repo *Repository, item *queueData, want in
 	if got := clickHouseRowCount(t.Context(), repo.ch, item.logEntry.JobID); got != want {
 		t.Fatalf("ClickHouse rows = %d, want %d", got, want)
 	}
-	result, err := repo.ms.Index("job_logs").SearchWithContext(t.Context(), "", &meilisearch.SearchRequest{
+	result, err := repo.ms.Index("job_logs").Search(t.Context(), "", &meilisearch.SearchRequest{
 		Filter: fmt.Sprintf("job_id = %q", item.logEntry.JobID), Limit: 10,
 	})
 	if err != nil {
@@ -286,7 +286,7 @@ type afterBatchIndexing struct {
 	after func()
 }
 
-func (client *afterBatchIndexing) WaitForTaskWithContext(
+func (client *afterBatchIndexing) WaitForTask(
 	ctx context.Context,
 	uid int64,
 	interval time.Duration,
@@ -294,7 +294,7 @@ func (client *afterBatchIndexing) WaitForTaskWithContext(
 	*meilisearch.Task,
 	error,
 ) {
-	task, err := client.ServiceManager.WaitForTaskWithContext(ctx, uid, interval)
+	task, err := client.ServiceManager.WaitForTask(ctx, uid, interval)
 	if err == nil && task.Status == meilisearch.TaskStatusSucceeded && client.after != nil {
 		after := client.after
 		client.after = nil
@@ -484,7 +484,7 @@ func TestIntegrationSearchChunksPreserveLogsWithoutAnalytics(t *testing.T) {
 	for _, item := range batch {
 		assertBatchStorage(t, repo, item, 1)
 		assertNoBatchAnalytics(t, repo, item)
-		result, err := repo.ms.Index("job_logs").SearchWithContext(t.Context(), "", &meilisearch.SearchRequest{
+		result, err := repo.ms.Index("job_logs").Search(t.Context(), "", &meilisearch.SearchRequest{
 			Filter: fmt.Sprintf("job_id = %q", item.logEntry.JobID), Limit: 1,
 		})
 		if err != nil || len(result.Hits) != 1 {

@@ -171,28 +171,7 @@ func (r *Repository) checkBuildLifecycle(
 	// If the build already completed, retry the automatic scheduling side effect
 	// idempotently in case the previous delivery crashed after updating status.
 	if metadata.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		scheduledAt, nextErr := nextCronOccurrence(metadata.GetCronExpression(), metadata.GetTimezone(), time.Now())
-		if nextErr != nil {
-			if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
-				return nil, false, r.alertNoOccurrenceSchedule(ctx, metadata, "workflow.build_check_lifecycle", workflowEvent.EventKey, nextErr)
-			}
-			return nil, false, nextErr
-		}
-		_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
-			WorkflowId:         workflowID,
-			UserId:             metadata.GetUserId(),
-			ScheduledAt:        scheduledAt,
-			Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
-			IdempotencyKey:     scheduleIdempotencyKey,
-			WorkflowGeneration: workflowEvent.Generation,
-		})
-		if status.Code(scheduleErr) == codes.FailedPrecondition {
-			return nil, false, nil
-		}
-		if scheduleErr != nil {
-			return nil, false, scheduleErr
-		}
-		return nil, false, r.clearScheduleQuiesced(ctx, metadata)
+		return nil, false, r.retryCompletedBuildSchedule(ctx, workflowID, metadata, workflowEvent, scheduleIdempotencyKey)
 	}
 
 	if !isResumableWorkflowBuildStatus(metadata.GetBuildStatus()) {
@@ -743,4 +722,38 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		)
 	}
 	return nil
+}
+
+// retryCompletedBuildSchedule retries the idempotent scheduling side
+// effect for an already-completed build, recording quiescence when the
+// schedule can no longer occur and clearing it once scheduled.
+func (r *Repository) retryCompletedBuildSchedule(
+	ctx context.Context,
+	workflowID string,
+	metadata workflowLifecycleMetadata,
+	workflowEvent *workflowsmodel.WorkflowEvent,
+	scheduleIdempotencyKey string,
+) error {
+	scheduledAt, nextErr := nextCronOccurrence(metadata.GetCronExpression(), metadata.GetTimezone(), time.Now())
+	if nextErr != nil {
+		if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
+			return r.alertNoOccurrenceSchedule(ctx, metadata, "workflow.build_check_lifecycle", workflowEvent.EventKey, nextErr)
+		}
+		return nextErr
+	}
+	_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
+		WorkflowId:         workflowID,
+		UserId:             metadata.GetUserId(),
+		ScheduledAt:        scheduledAt,
+		Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
+		IdempotencyKey:     scheduleIdempotencyKey,
+		WorkflowGeneration: workflowEvent.Generation,
+	})
+	if status.Code(scheduleErr) == codes.FailedPrecondition {
+		return nil
+	}
+	if scheduleErr != nil {
+		return scheduleErr
+	}
+	return r.clearScheduleQuiesced(ctx, metadata)
 }

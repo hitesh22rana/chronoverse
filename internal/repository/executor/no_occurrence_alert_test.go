@@ -73,6 +73,7 @@ type noOccurrenceAlertCase struct {
 	wantMessage string
 }
 
+//nolint:gocyclo // Table-driven alert outcomes.
 func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 	t.Helper()
 

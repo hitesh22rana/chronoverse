@@ -559,7 +559,10 @@ func TestRescheduleClearsRecordedQuiescence(t *testing.T) {
 	workflow := lifecycleWorkflow()
 	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
 	repo, _ := lifecycleRepository(workflow)
-	client := repo.svc.Workflows.(*testWorkflowsClient)
+	client, ok := repo.svc.Workflows.(*testWorkflowsClient)
+	if !ok {
+		t.Fatal("workflows client is not the test fake")
+	}
 	repo.svc.Jobs = &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
 		return &jobspb.ScheduleJobResponse{}, nil
 	}}

@@ -182,6 +182,8 @@ func (r *Repository) decryptWorkflowPayloads(rows []*workflowsmodel.WorkflowByUs
 // validateScheduleOccurrence), so retrying a recorded create replays
 // its recorded workflow even if the schedule can no longer occur,
 // while a new create with such a schedule is rejected.
+//
+//nolint:gocyclo // Replay, occurrence validation and outbox insertion are one transaction.
 func (r *Repository) CreateWorkflow(
 	ctx context.Context,
 	userID,
@@ -241,8 +243,8 @@ func (r *Repository) CreateWorkflow(
 	if reservation.Replay {
 		return r.replayCreatedWorkflow(ctx, tx, reservation)
 	}
-	if err := validateScheduleOccurrence(cronExpression, timezone); err != nil {
-		return nil, err
+	if occurrenceErr := validateScheduleOccurrence(cronExpression, timezone); occurrenceErr != nil {
+		return nil, occurrenceErr
 	}
 
 	buildHash, err := idempotency.WorkflowBuildHash(kind, payload)
@@ -467,8 +469,8 @@ func (r *Repository) UpdateWorkflow(
 		}
 		return replayUpdatedWorkflowConfigRevision(ctx, tx, reservation)
 	}
-	if err := validateScheduleOccurrence(cronExpression, timezone); err != nil {
-		return 0, err
+	if occurrenceErr := validateScheduleOccurrence(cronExpression, timezone); occurrenceErr != nil {
+		return 0, occurrenceErr
 	}
 
 	current, err := r.loadWorkflowUpdateState(ctx, tx, workflowID, userID)

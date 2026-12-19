@@ -201,12 +201,12 @@ func TestIntegrationUpdateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 	// with the stored workflow untouched and the key unconsumed, so a
 	// corrected schedule can reuse it against the current revision.
 	freshKey := "cv-update-occurrence-fresh-" + fixtureTag()
-	if _, err := repo.UpdateWorkflow(
+	if _, updateErr := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, name, fixturePayload,
 		impossible, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
 		fixture.ConfigRevision, freshKey,
-	); status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("UpdateWorkflow new impossible schedule err = %v, want InvalidArgument", err)
+	); status.Code(updateErr) != codes.InvalidArgument {
+		t.Fatalf("UpdateWorkflow new impossible schedule err = %v, want InvalidArgument", updateErr)
 	}
 	stored, err = repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
 	if err != nil {

@@ -73,8 +73,8 @@ type CreateWorkflowRequest struct {
 	Name                             string `validate:"required,min=1,max=255"`
 	Payload                          string `validate:"required"`
 	Kind                             string `validate:"required"`
-	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
-	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
+	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; length capped by schedule parsing
+	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; length capped by schedule parsing
 	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
 	LogRetention                     bool   `validate:"omitempty"`              // Whether to retain logs for the workflow. Optional, defaults to false.
 	IdempotencyKey                   string `validate:"required"`
@@ -164,8 +164,8 @@ type UpdateWorkflowRequest struct {
 	UserID                           string `validate:"required"`
 	Name                             string `validate:"required,min=1,max=255"`
 	Payload                          string `validate:"required"`
-	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
-	Timezone                         string `validate:"required"`               // IANA timezone, required on update so omission cannot reset to UTC; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
+	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; length capped by schedule parsing
+	Timezone                         string `validate:"required"`               // IANA timezone, required on update so omission cannot reset to UTC; length capped by schedule parsing
 	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
 	ExpectedConfigRevision           int64  `validate:"required,min=1"`         // Config revision the caller loaded; a moved revision refuses the update with Aborted
 	IdempotencyKey                   string `validate:"required"`

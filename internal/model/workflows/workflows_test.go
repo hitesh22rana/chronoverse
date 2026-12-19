@@ -1,3 +1,4 @@
+//nolint:testpackage // Tests unexported timestamp formatting via ToProto.
 package workflows
 
 import (

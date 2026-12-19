@@ -493,7 +493,7 @@ func (w *Workflows) SetWorkflowScheduleQuiesced(
 	}()
 	ctx, cancel := context.WithTimeout(ctx, w.cfg.Deadline)
 	defer cancel()
-	if err = w.svc.SetWorkflowScheduleQuiesced(ctx, req); err != nil {
+	if err := w.svc.SetWorkflowScheduleQuiesced(ctx, req); err != nil {
 		return nil, err
 	}
 	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil

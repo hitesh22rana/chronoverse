@@ -872,3 +872,25 @@ it("canonicalizes a browser timezone alias to the stored catalog name", async ()
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
     }
 })
+
+it("explains the AND and OR day rules for typed cron expressions", async () => {
+    const { user } = renderDialog()
+    type(nameField(), "API heartbeat")
+    await goToHeartbeatSchedule(user)
+
+    // A starred day-of-month field makes both day fields have to match.
+    await user.clear(cronField())
+    await user.type(cronField(), "0 0 */2 * MON")
+    expect(screen.getByText(
+        /Day rule: both the day-of-month and day-of-week must match \(AND\), because one field starts with \*\./,
+    )).toBeTruthy()
+    expect(screen.queryByText(/Day rule: either/)).toBeNull()
+
+    // Both day fields restricted: either one matching is enough.
+    await user.clear(cronField())
+    await user.type(cronField(), "0 0 1 * MON")
+    expect(screen.getByText(
+        /Day rule: either the day-of-month or the day-of-week matching is enough \(OR\), because both fields are restricted\./,
+    )).toBeTruthy()
+    expect(screen.queryByText(/Day rule: both/)).toBeNull()
+})

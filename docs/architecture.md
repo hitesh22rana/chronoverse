@@ -152,8 +152,10 @@ workers are deployed together on the user's Kubernetes infrastructure.
   `Etc/GMT+5`, count as a change, while an alias-only respelling such as
   `Africa/Abidjan` to `Africa/Accra` is not). A local time in a
   spring-forward gap does not occur that day; a fall-back ambiguous local
-  time fires at its first instant only, even when the processing-time anchor
-  falls in the second fold. Anchors are worker processing times: the first
+  time fires at both instants when the minute or hour field starts with
+  `*` (cadence-like schedules) and at its first instant only for
+  fixed-time schedules, even when the processing-time anchor falls in the
+  second fold. Anchors are worker processing times: the first
   run is the first occurrence strictly after the time the workflow worker
   samples (`time.Now()`) after marking the build `COMPLETED`
   and then scheduling (no separate build-completion event; if it crashes

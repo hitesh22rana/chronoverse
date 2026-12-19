@@ -11,17 +11,20 @@ message CreateWorkflowRequest {
   string        payload                              = 3; // JSON string for payload (canonical size limit 256 KiB)
   string        kind                                 = 4; // Kind of workflow
   // Five-field cron expression (minute hour day-of-month month day-of-week,
-  // day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+  // day-of-week 0-7 with 0 and 7 = Sunday; lists, ranges, steps up to 10000 and
   // month/weekday names) or a descriptor (@yearly, @annually, @monthly,
   // @weekly, @daily, @midnight, @hourly), at most 256 characters after
   // whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
   // and "?" are rejected, as are expressions that can never occur (for
   // example February 30). Wall-clock times in a daylight-saving gap are
-  // skipped; ambiguous fall-back times run once, at their first instant.
+  // skipped. Ambiguous fall-back times run at both instants when the minute
+  // or hour field starts with * (cadence-like schedules), and once at the
+  // first instant for fixed-time schedules.
   string        cron_expression                      = 5;
   // IANA timezone the cron expression is evaluated in, at most 64 characters
   // after trimming; empty means UTC. Aliases are canonicalized (for example
-  // Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+  // Etc/UTC is stored as UTC; names are accepted case-insensitively and
+  // stored canonically); "Local" and other host-dependent names are
   // rejected.
   string        timezone                             = 6;
   int32         max_consecutive_job_failures_allowed = 7; // Maximum number of consecutive job failures allowed
@@ -42,17 +45,20 @@ message UpdateWorkflowRequest {
   string name                                 = 3; // Name of the workflow
   string payload                              = 4; // JSON string for payload (canonical size limit 256 KiB)
   // Five-field cron expression (minute hour day-of-month month day-of-week,
-  // day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+  // day-of-week 0-7 with 0 and 7 = Sunday; lists, ranges, steps up to 10000 and
   // month/weekday names) or a descriptor (@yearly, @annually, @monthly,
   // @weekly, @daily, @midnight, @hourly), at most 256 characters after
   // whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
   // and "?" are rejected, as are expressions that can never occur (for
   // example February 30). Wall-clock times in a daylight-saving gap are
-  // skipped; ambiguous fall-back times run once, at their first instant.
+  // skipped. Ambiguous fall-back times run at both instants when the minute
+  // or hour field starts with * (cadence-like schedules), and once at the
+  // first instant for fixed-time schedules.
   string cron_expression                      = 5;
   // IANA timezone the cron expression is evaluated in, at most 64 characters
   // after trimming; empty means UTC. Aliases are canonicalized (for example
-  // Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+  // Etc/UTC is stored as UTC; names are accepted case-insensitively and
+  // stored canonically); "Local" and other host-dependent names are
   // rejected.
   string timezone                             = 6;
   int32  max_consecutive_job_failures_allowed = 7; // Maximum number of consecutive job failures allowed
@@ -68,9 +74,10 @@ message UpdateWorkflowRequest {
 // UpdateWorkflowResponse contains the result of a workflow update attempt.
 message UpdateWorkflowResponse {
   // The config_revision after the update: incremented by one when the
-  // editable configuration canonically changed, unchanged for a pure
-  // respelling (equivalent schedule or payload spelling) and for a
-  // reactivation that changes no configuration. A replayed command
+  // editable configuration canonically changed or the workflow was
+  // reactivated (termination and reactivation each move the revision, so
+  // a stale editor cannot silently restart a terminated workflow),
+  // unchanged for a pure respelling of an active workflow. A replayed command
   // returns the revision its original execution produced.
   int64 config_revision = 1;
 }

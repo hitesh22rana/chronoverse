@@ -260,19 +260,21 @@ paths:
         COMPLETED. expected_config_revision is required (at least 1;
         omitting it is a 400, not a wildcard) and must be the
         config_revision the caller loaded: config_revision starts at 1 at
-        creation and increments by one only when the editable
+        creation and increments by one when the editable
         configuration canonically changes (name, payload, schedule, or
-        failure threshold) or an update repairs an undecryptable stored
-        payload; a pure respelling, termination, reactivation with no
-        configuration change, build-status changes including build
-        completion, and consecutive-failure-count changes do not move it.
+        failure threshold), an update repairs an undecryptable stored
+        payload, and on termination and reactivation (so a stale editor
+        cannot silently restart a terminated workflow); a pure respelling
+        of an active workflow, build-status changes including build
+        completion, and failure-count changes below the threshold do not
+        move it.
         If the stored revision has moved, the update is refused with 409
         and nothing is applied — no configuration, build, generation,
         schedule, failure-count, or outbox change, and the Idempotency-Key
         is not consumed, so the caller can reload and retry the corrected
         request under the same key. The 200 response returns the
-        config_revision after the update (incremented, or unchanged for a
-        pure respelling or a reactivation with no configuration change);
+        config_revision after the update (incremented on a canonical change or
+        reactivation, unchanged for a pure respelling of an active workflow);
         pass it as expected_config_revision on the next edit. The
         expected revision is part of the idempotency request hash:
         retrying the exact recorded command within the key's retention
@@ -623,8 +625,8 @@ components:
       pattern: '^\s*(@(yearly|annually|monthly|weekly|daily|midnight|hourly)|(\S+\s+){4}\S+)\s*$'
       description: >-
         Standard five-field cron expression (minute 0-59, hour 0-23,
-        day-of-month 1-31, month 1-12 or JAN-DEC, day-of-week 0-6 or SUN-SAT
-        with 0 as Sunday; 7 is rejected) with lists, ranges, and steps
+        day-of-month 1-31, month 1-12 or JAN-DEC, day-of-week 0-7 or SUN-SAT
+        with 0 and 7 as Sunday; 7 is canonicalized to 0) with lists, ranges, and steps
         (including N/step, which runs from N through the field maximum; a step
         value must be positive and at most 10000), or a
         descriptor (@yearly, @annually, @monthly, @weekly, @daily, @midnight,
@@ -680,8 +682,10 @@ components:
         dispatch or claim processing coalesces intermediate occurrences into
         the claimed run (crossing a minute boundary under backlog can
         coalesce that minute's occurrence) while execution duration does
-        not. A fall-back ambiguous local time fires at its first instant
-        only, even if the processing-time anchor is in the second fold.
+        not. A fall-back ambiguous local time fires at both instants when the minute
+        or hour field starts with * (cadence-like schedules such as */15 or
+        0 *), and at its first instant only for fixed-time schedules, even
+        if the processing-time anchor is in the second fold.
         A nonexistent local time in a spring-forward gap is skipped.
       example: '0 9 * * MON-FRI'
     TimezoneRequest:
@@ -696,8 +700,8 @@ components:
         Empty, whitespace-only, or omitted means UTC. Host-dependent names
         such as "Local" (in any letter case) are rejected with 400. The
         pattern is shape-only and matches some names the server rejects,
-        including Local; the server is authoritative. Aliases are accepted
-        and canonicalized (for example Etc/UTC is stored as UTC,
+        including Local; the server is authoritative. Names are accepted case-insensitively; aliases are
+        canonicalized (for example Etc/UTC is stored as UTC,
         US/Eastern as America/New_York, and the merged name Africa/Accra
         as Africa/Abidjan, the zone the deployment image's tzdata links
         it to): the stored and returned timezone is the canonical name.
@@ -706,7 +710,8 @@ components:
         America/Panama) versus Etc/GMT+5, count as a schedule change,
         while an alias-only respelling such as Africa/Abidjan to
         Africa/Accra is not a change. The server computes schedules
-        with the deployment image's tzdata package (2026e or newer), with
+        with the deployment image's tzdata package (exactly 2026e, verified at
+        image-build time), with
         embedded Go tzdata only as a fallback if system zoneinfo is absent.
         The dashboard validates and offers timezone names from a
         server-aligned catalog generated from the shared timezone
@@ -825,12 +830,13 @@ components:
       minimum: 1
       description: >-
         Optimistic-concurrency revision of the editable configuration.
-        Starts at 1 at creation and increments by one only when that
+        Starts at 1 at creation and increments by one when that
         configuration canonically changes (name, payload, schedule, or
-        failure threshold) or an update repairs an undecryptable stored
-        payload. A pure respelling, termination, reactivation with no
-        configuration change, build-status changes including build
-        completion, and consecutive-failure-count changes do not move it.
+        failure threshold), an update repairs an undecryptable stored
+        payload, and on termination and reactivation (so a stale editor
+        cannot silently restart a terminated workflow). A pure respelling
+        of an active workflow, build-status changes including build
+        completion, and sub-threshold failure-count changes do not move it.
         Pass it back as expected_config_revision on update.
     WorkflowCreateResponse:
       type: object

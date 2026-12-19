@@ -29,17 +29,20 @@ type CreateWorkflowRequest struct {
 	Payload string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`             // JSON string for payload (canonical size limit 256 KiB)
 	Kind    string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                   // Kind of workflow
 	// Five-field cron expression (minute hour day-of-month month day-of-week,
-	// day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+	// day-of-week 0-7 with 0 and 7 = Sunday; lists, ranges, steps up to 10000 and
 	// month/weekday names) or a descriptor (@yearly, @annually, @monthly,
 	// @weekly, @daily, @midnight, @hourly), at most 256 characters after
 	// whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
 	// and "?" are rejected, as are expressions that can never occur (for
 	// example February 30). Wall-clock times in a daylight-saving gap are
-	// skipped; ambiguous fall-back times run once, at their first instant.
+	// skipped. Ambiguous fall-back times run at both instants when the minute
+	// or hour field starts with * (cadence-like schedules), and once at the
+	// first instant for fixed-time schedules.
 	CronExpression string `protobuf:"bytes,5,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`
 	// IANA timezone the cron expression is evaluated in, at most 64 characters
 	// after trimming; empty means UTC. Aliases are canonicalized (for example
-	// Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+	// Etc/UTC is stored as UTC; names are accepted case-insensitively and
+	// stored canonically); "Local" and other host-dependent names are
 	// rejected.
 	Timezone                         string `protobuf:"bytes,6,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	MaxConsecutiveJobFailuresAllowed int32  `protobuf:"varint,7,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
@@ -203,17 +206,20 @@ type UpdateWorkflowRequest struct {
 	Name    string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                   // Name of the workflow
 	Payload string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`             // JSON string for payload (canonical size limit 256 KiB)
 	// Five-field cron expression (minute hour day-of-month month day-of-week,
-	// day-of-week 0-6 with 0 = Sunday; lists, ranges, steps up to 10000 and
+	// day-of-week 0-7 with 0 and 7 = Sunday; lists, ranges, steps up to 10000 and
 	// month/weekday names) or a descriptor (@yearly, @annually, @monthly,
 	// @weekly, @daily, @midnight, @hourly), at most 256 characters after
 	// whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
 	// and "?" are rejected, as are expressions that can never occur (for
 	// example February 30). Wall-clock times in a daylight-saving gap are
-	// skipped; ambiguous fall-back times run once, at their first instant.
+	// skipped. Ambiguous fall-back times run at both instants when the minute
+	// or hour field starts with * (cadence-like schedules), and once at the
+	// first instant for fixed-time schedules.
 	CronExpression string `protobuf:"bytes,5,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`
 	// IANA timezone the cron expression is evaluated in, at most 64 characters
 	// after trimming; empty means UTC. Aliases are canonicalized (for example
-	// Etc/UTC is stored as UTC); "Local" and other host-dependent names are
+	// Etc/UTC is stored as UTC; names are accepted case-insensitively and
+	// stored canonically); "Local" and other host-dependent names are
 	// rejected.
 	Timezone                         string `protobuf:"bytes,6,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	MaxConsecutiveJobFailuresAllowed int32  `protobuf:"varint,7,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
@@ -325,9 +331,10 @@ func (x *UpdateWorkflowRequest) GetExpectedConfigRevision() int64 {
 type UpdateWorkflowResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The config_revision after the update: incremented by one when the
-	// editable configuration canonically changed, unchanged for a pure
-	// respelling (equivalent schedule or payload spelling) and for a
-	// reactivation that changes no configuration. A replayed command
+	// editable configuration canonically changed or the workflow was
+	// reactivated (termination and reactivation each move the revision, so
+	// a stale editor cannot silently restart a terminated workflow),
+	// unchanged for a pure respelling of an active workflow. A replayed command
 	// returns the revision its original execution produced.
 	ConfigRevision int64 `protobuf:"varint,1,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
 	unknownFields  protoimpl.UnknownFields

@@ -158,8 +158,8 @@ Every workflow is scheduled by a required `cron_expression` evaluated in its
 `timezone`.
 
 The expression is standard five-field cron — minute (`0`–`59`), hour (`0`–`23`),
-day of month (`1`–`31`), month (`1`–`12` or `JAN`–`DEC`), day of week (`0`–`6`
-or `SUN`–`SAT`, `0` is Sunday; `7` is rejected) — with lists, ranges, steps
+day of month (`1`–`31`), month (`1`–`12` or `JAN`–`DEC`), day of week (`0`–`7`
+or `SUN`–`SAT`, `0` and `7` are both Sunday, `7` canonicalized to `0`) — with lists, ranges, steps
 (including `N/step`, which runs from `N` through the field maximum, e.g.
 minute `2/15` is 2, 17, 32, 47; a step value must be positive and at most
 `10000`), and case-insensitive month/weekday names.
@@ -220,14 +220,22 @@ names such as `Local` (in any letter case) are rejected. The
 expression is evaluated as local wall-clock time in that zone, so a 09:00
 weekday schedule in `America/New_York` stays at 09:00 local time across
 daylight-saving changes while its UTC instant shifts. A local time in the
-spring-forward gap does not occur that day; a local time repeated at fall-back
-fires once, at its first instant — even if the worker processing time that
-anchors the next run falls in the second fold, that day's ambiguous time
-does not fire again.
+spring-forward gap does not occur that day. At fall-back, a schedule whose
+minute or hour field starts with `*` (such as `*/15 * * * *` or
+`0 * * * *`) fires at both instants of the repeated wall time, preserving
+cadence; a fixed-time schedule (such as `30 1 * * *`) fires once, at its
+first instant — even if the worker processing time that anchors the next
+run falls in the second fold, that day's ambiguous time does not fire
+again. Spelling matters: `0 * * * *` repeats in the fold hour while
+`0 0-23 * * *` does not, so they are not equivalent respellings.
 
-The server computes schedules with the deployment image's `tzdata` package
-(version `2026e` or newer); embedded Go tzdata is only a fallback if system
-zoneinfo is absent. The dashboard preview instead uses the browser's
+The server computes schedules with the deployment image's `tzdata` package,
+verified at image-build time to be exactly version `2026e` (the build fails
+if it drifts from the timezone manifest); embedded Go tzdata is only a
+fallback if system zoneinfo is absent. Timezone names are accepted
+case-insensitively and stored canonically (`utc` becomes `UTC`). If a
+later tzdata change makes a stored schedule stop occurring, automatic
+scheduling stops with a warning notification instead of retrying forever. The dashboard preview instead uses the browser's
 timezone data, so around a timezone-rule change the preview may differ
 from the server's result. Form validation hard-blocks only syntax errors,
 an invalid timezone, and timezone-independent impossible calendar dates
@@ -415,7 +423,7 @@ and ranges in [Cron schedules](#cron-schedules): `cron_expression` is required
 `expected_config_revision` is required and must be at least 1: it is the
 `config_revision` the caller loaded before editing, from the create, list,
 detail, or previous update response. Omitting it returns `400 Bad Request`;
-it is not a wildcard. `config_revision` is the optimistic-concurrency revision of the editable configuration. It starts at 1 at creation and increments by one only when that configuration canonically changes — name, payload, schedule (canonical cron expression and timezone), or failure threshold — or when an update repairs an undecryptable stored payload. A pure respelling (an equivalent schedule or payload spelling), termination, reactivation with no configuration change, build-status changes (including build completion), and consecutive-failure-count changes do not move it.
+it is not a wildcard. `config_revision` is the optimistic-concurrency revision of the editable configuration. It starts at 1 at creation and increments by one when that configuration canonically changes — name, payload, schedule (canonical cron expression and timezone), or failure threshold — when an update repairs an undecryptable stored payload, and on termination and reactivation. Termination moves the revision so an editor loaded before the workflow stopped gets `409` instead of silently restarting it; only a save against the current revision reactivates. A pure respelling of an active workflow, build-status changes (including build completion), and consecutive-failure-count changes below the termination threshold do not move it.
 If the stored revision has moved since the caller loaded it, the update is
 refused with `409 Conflict` and nothing is applied — no configuration, build,
 generation, schedule, failure-count, or outbox change — and the
@@ -450,8 +458,8 @@ occurrence strictly after the time the worker samples after marking the
 rebuild `COMPLETED`.
 
 Returns `200 OK` with `{"config_revision": <revision after the update>}` —
-incremented when the configuration canonically changed, unchanged for a pure
-respelling or a reactivation with no configuration change. Pass it as
+incremented when the configuration canonically changed or the workflow was
+reactivated, unchanged for a pure respelling of an active workflow. Pass it as
 `expected_config_revision` on the next edit.
 
 ### Terminate Workflow

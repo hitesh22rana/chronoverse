@@ -217,7 +217,8 @@ type UpdateWorkflowRequest struct {
 	// first instant for fixed-time schedules.
 	CronExpression string `protobuf:"bytes,5,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`
 	// IANA timezone the cron expression is evaluated in, at most 64 characters
-	// after trimming; empty means UTC. Aliases are canonicalized (for example
+	// after trimming; required on update (empty is rejected, so an omitted
+	// timezone cannot silently reset the schedule to UTC). Aliases are canonicalized (for example
 	// Etc/UTC is stored as UTC; names are accepted case-insensitively and
 	// stored canonically); "Local" and other host-dependent names are
 	// rejected.

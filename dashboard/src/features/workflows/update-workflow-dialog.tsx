@@ -53,7 +53,7 @@ type UpdateWorkflowFormValues = WorkflowConfigurationValues & {
 type WorkflowPayload = {
     endpoint?: string
     expected_status_code?: number
-    headers?: Record<string, string>
+    headers?: Record<string, string | string[]>
     image?: string
     cmd?: string[]
     env?: Record<string, string>
@@ -83,7 +83,7 @@ function UpdateWorkflowForm({
     // dirty form may submit underneath the user.
     // Placeholder until the opening fetch lands; the form stays locked
     // until then and the snapshot sync below replaces it on that render.
-    const [snapshot, setSnapshot] = useState<FormSnapshot>({ configRevision: 0, updatedAt: "", timezone: "UTC" })
+    const [snapshot, setSnapshot] = useState<FormSnapshot>({ configRevision: 0, updatedAt: "", timezone: "UTC", payload: "" })
     const [dismissedConflict, setDismissedConflict] = useState<number | null>(null)
     const [ready, setReady] = useState(false)
     const {
@@ -150,9 +150,23 @@ function UpdateWorkflowForm({
     }
 
     const handleSubmit = (data: UpdateWorkflowFormValues, workflow: Workflow) => {
+        // Serialize a replacement payload only when the configuration
+        // section actually changed. An untouched section resubmits the
+        // snapshot's stored payload byte for byte: reserializing the
+        // form values would materialize defaults the stored payload
+        // never carried (an API-created {"endpoint": ...} heartbeat
+        // would gain expected_status_code and headers) and rewrite
+        // header arrays, so a schedule- or name-only edit must not
+        // touch the payload at all.
+        const dirtyFields = form.formState.dirtyFields
+        const configurationChanged = workflow.kind === "HEARTBEAT"
+            ? dirtyFields.heartbeatPayload
+            : dirtyFields.containerPayload
         submitUpdate({
             name: data.name,
-            payload: serializeWorkflowPayload(workflow.kind, data),
+            payload: configurationChanged
+                ? serializeWorkflowPayload(workflow.kind, data)
+                : snapshot.payload,
             cron_expression: data.cronExpression,
             timezone: data.timezone,
             max_consecutive_job_failures_allowed: data.maxConsecutiveJobFailuresAllowed,
@@ -266,7 +280,7 @@ function UpdateWorkflowForm({
 function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevision, onOpenChange }: {
     updateWorkflow: ReturnType<typeof useWorkflowDetails>["updateWorkflow"]
     refetch: ReturnType<typeof useWorkflowDetails>["refetch"]
-    adoptSavedRevision: (_configRevision: number, _timezone: string) => void
+    adoptSavedRevision: (_configRevision: number, _timezone: string, _payload: string) => void
     onOpenChange: (_open: boolean) => void
 }) {
     const [saveConflict, setSaveConflict] = useState<SaveConflict | null>(null)
@@ -308,7 +322,7 @@ function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevisi
             onSuccess: (configRevision) => {
                 // Adopt the revision this save produced so a consecutive
                 // save expects it instead of conflicting with itself.
-                adoptSavedRevision(configRevision, payload.timezone)
+                adoptSavedRevision(configRevision, payload.timezone, payload.payload)
                 setSaveConflict(null)
                 onOpenChange(false)
             },
@@ -399,7 +413,7 @@ function WorkflowDialogFooter({ busy, frozen, isUpdating, loadingLatest, onCance
     )
 }
 
-type FormSnapshot = { configRevision: number, updatedAt: string, timezone: string }
+type FormSnapshot = { configRevision: number, updatedAt: string, timezone: string, payload: string }
 
 type SaveConflict = { latest: Workflow, submitted: UpdateWorkflowDetails }
 
@@ -408,6 +422,7 @@ function snapshotOf(workflow: Workflow): FormSnapshot {
         configRevision: workflow.config_revision,
         updatedAt: workflow.updated_at,
         timezone: workflow.timezone,
+        payload: workflow.payload,
     }
 }
 
@@ -485,11 +500,14 @@ function useFormSnapshotSync({ workflow, form, snapshot, setSnapshot, dismissedC
     }
     const keepEditing = (latest: Workflow) => setDismissedConflict(latest.config_revision)
     // The revision a successful save produced becomes the snapshot's,
-    // with the submitted zone as the retained zone. Marking it
-    // initialized keeps the effect from re-loading the form from the
-    // pre-save cached workflow under the new revision.
-    const adoptSavedRevision = (configRevision: number, timezone: string) => {
-        const next = { ...snapshot, configRevision, timezone }
+    // with the submitted zone as the retained zone and the submitted
+    // payload as the stored one, so a consecutive schedule-only save
+    // preserves what the first save wrote instead of reverting to the
+    // payload loaded before it. Marking it initialized keeps the
+    // effect from re-loading the form from the pre-save cached
+    // workflow under the new revision.
+    const adoptSavedRevision = (configRevision: number, timezone: string, payload: string) => {
+        const next = { ...snapshot, configRevision, timezone, payload }
         initializedFor.current = snapshotKey(next)
         setSnapshot(next)
     }
@@ -608,12 +626,19 @@ function initializeWorkflowForm(workflow: Workflow, form: UseFormReturn<UpdateWo
     const parsedPayload = workflow.payload ? (JSON.parse(workflow.payload) as WorkflowPayload) : {}
 
     if (workflow.kind === "HEARTBEAT") {
+        // A stored header value is a string or an array of strings;
+        // expand an array to one row per value so the form schema
+        // (string values) accepts it. The untouched payload is
+        // resubmitted verbatim on save, and a configuration edit
+        // serializes repeated names back to an array.
         const headers = parsedPayload.headers
-            ? Object.entries(parsedPayload.headers).map(([key, value]) => ({
-                id: crypto.randomUUID(),
-                key,
-                value,
-            }))
+            ? Object.entries(parsedPayload.headers).flatMap(([key, value]) =>
+                (Array.isArray(value) ? value : [value]).map((headerValue) => ({
+                    id: crypto.randomUUID(),
+                    key,
+                    value: headerValue,
+                })),
+            )
             : []
 
         form.setValue("heartbeatPayload", {

@@ -1278,3 +1278,118 @@ it("never pairs the pre-save schedule with the revision a save produced while it
         refreshHeld.resolve()
     })
 })
+
+it("resubmits an API-created heartbeat payload byte for byte on a schedule-only edit", async () => {
+    // The API accepts a heartbeat payload carrying only an endpoint;
+    // the defaults the form displays for the missing fields (200, no
+    // headers) must not materialize into the stored payload when only
+    // the schedule changes.
+    const payload = '{"endpoint":"https://example.com"}'
+    mocks.workflow = heartbeatWorkflow({ payload })
+    const user = userEvent.setup()
+    renderDialog()
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "API heartbeat")
+    expect(screen.getByLabelText("Endpoint URL")).toHaveProperty("value", "https://example.com")
+    expect(screen.getByLabelText("Expected Status Code")).toHaveProperty("value", "200")
+    expect(screen.queryByLabelText("Header 1 name")).toBeNull()
+
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "*/10 * * * *" } })
+    })
+    await user.click(saveButton())
+
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.cron_expression).toBe("*/10 * * * *")
+    expect(body.payload).toBe(payload)
+})
+
+it("passes heartbeat header arrays through a schedule-only edit unchanged", async () => {
+    // Stored header values may be arrays of strings. They expand to
+    // one form row per value instead of failing schema validation,
+    // and the untouched payload round-trips exactly.
+    const payload = JSON.stringify({
+        endpoint: "https://example.com/health",
+        headers: { Accept: ["application/json", "text/plain"], "X-Token": "secret" },
+    })
+    mocks.workflow = heartbeatWorkflow({ payload })
+    const user = userEvent.setup()
+    renderDialog()
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "API heartbeat")
+    expect(screen.getByLabelText("Header 1 name")).toHaveProperty("value", "Accept")
+    expect(screen.getByLabelText("Header 1 value")).toHaveProperty("value", "application/json")
+    expect(screen.getByLabelText("Header 2 name")).toHaveProperty("value", "Accept")
+    expect(screen.getByLabelText("Header 2 value")).toHaveProperty("value", "text/plain")
+    expect(screen.getByLabelText("Header 3 name")).toHaveProperty("value", "X-Token")
+    expect(screen.getByLabelText("Header 3 value")).toHaveProperty("value", "secret")
+
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "*/10 * * * *" } })
+    })
+    await user.click(saveButton())
+
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(body.cron_expression).toBe("*/10 * * * *")
+    expect(body.payload).toBe(payload)
+})
+
+it("serializes a replacement only when the heartbeat configuration changes, keeping header arrays", async () => {
+    const payload = JSON.stringify({
+        endpoint: "https://example.com/health",
+        headers: { Accept: ["application/json", "text/plain"] },
+    })
+    mocks.workflow = heartbeatWorkflow({ payload })
+    const user = userEvent.setup()
+    renderDialog()
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "API heartbeat")
+
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: "https://example.com/healthz" } })
+    })
+    await user.click(saveButton())
+
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const firstBody = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    // The configuration changed, so the form values serialize: the
+    // displayed default status code materializes, and the repeated
+    // Accept rows go back as an array rather than collapsing.
+    expect(JSON.parse(firstBody.payload)).toEqual({
+        endpoint: "https://example.com/healthz",
+        expected_status_code: 200,
+        headers: { Accept: ["application/json", "text/plain"] },
+    })
+
+    // A consecutive schedule-only save preserves the payload the first
+    // save wrote, not the one originally loaded.
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "*/10 * * * *" } })
+    })
+    await user.click(saveButton())
+
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
+    const secondBody = JSON.parse(String(mocks.updateCalls[1].init?.body))
+    expect(secondBody.cron_expression).toBe("*/10 * * * *")
+    expect(secondBody.payload).toBe(firstBody.payload)
+    expect(secondBody.expected_config_revision).toBe(2)
+})
+
+it("serializes a replacement when the container configuration changes", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Nightly container")
+
+    await act(async () => {
+        fireEvent.change(screen.getByLabelText("Image"), { target: { value: "ubuntu:24.04" } })
+    })
+    await user.click(saveButton())
+
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
+    expect(JSON.parse(body.payload)).toEqual({
+        image: "ubuntu:24.04",
+        cmd: ["sh", "-c", "echo hi"],
+        env: { MODE: "prod" },
+        timeout: "30s",
+    })
+})

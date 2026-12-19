@@ -44,6 +44,29 @@ describe("serializeWorkflowPayload", () => {
         })
     })
 
+    it("serializes repeated header names as an array of values", () => {
+        // A stored array header value expands to one row per value;
+        // serializing must group the rows back instead of keeping
+        // only the last one, while single rows stay plain strings.
+        const payload = serializeWorkflowPayload("HEARTBEAT", {
+            heartbeatPayload: {
+                endpoint: "https://example.com/health",
+                expectedStatusCode: 200,
+                headers: [
+                    { id: "1", key: "Accept", value: "application/json" },
+                    { id: "2", key: "X-Token", value: "secret" },
+                    { id: "3", key: "Accept", value: "text/plain" },
+                ],
+                timeout: "",
+            },
+        })
+
+        expect(JSON.parse(payload).headers).toEqual({
+            Accept: ["application/json", "text/plain"],
+            "X-Token": "secret",
+        })
+    })
+
     it("falls back to an empty heartbeat request when the form has no payload", () => {
         // The update form only fills the payload that matches the workflow kind.
         expect(serializeWorkflowPayload("HEARTBEAT", {})).toBe(

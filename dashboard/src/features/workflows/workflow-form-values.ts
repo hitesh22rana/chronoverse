@@ -31,11 +31,22 @@ export function serializeWorkflowPayload(kind: string, data: WorkflowConfigurati
             headers: [],
             timeout: "",
         }
+        // Group rows by name first: the API accepts a string or an array
+        // of strings per header, and a stored array value is shown as one
+        // row per value, so serializing a replacement must emit repeated
+        // names back as an array instead of keeping only the last row.
         // fromEntries defines own properties, so a "__proto__" header name
         // round-trips instead of being swallowed by the prototype setter
         // an assignment on a plain object would invoke.
+        const headerValues = new Map<string, string[]>()
+        for (const header of headers) {
+            if (!header.key) continue
+            const values = headerValues.get(header.key)
+            if (values) values.push(header.value)
+            else headerValues.set(header.key, [header.value])
+        }
         const headersObject = Object.fromEntries(
-            headers.filter((header) => header.key).map((header) => [header.key, header.value]),
+            [...headerValues].map(([key, values]) => [key, values.length === 1 ? values[0] : values]),
         )
 
         payload = JSON.stringify({

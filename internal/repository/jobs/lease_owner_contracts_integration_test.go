@@ -27,7 +27,7 @@ func TestIntegrationRenewLeaseUsesDatabaseClockAndPreservesOwnership(t *testing.
 	if err := pg.QueryRow(ctx, `SELECT clock_timestamp() AT TIME ZONE 'utc'`).Scan(&earliest); err != nil {
 		t.Fatal(err)
 	}
-	expires, err := repo.RenewJobLease(ctx, fixture.JobID, fixture.LeaseToken, 61*time.Second)
+	expires, err := repo.RenewJobLease(ctx, fixture.JobID, fixture.LeaseToken, 61*time.Second, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestIntegrationRenewLeaseRejectsLostAuthorityWithoutMutation(t *testing.T) 
 				jobID, want = "not-a-uuid", codes.InvalidArgument
 			}
 			before := readLeaseOwnership(ctx, t, pg, fixture.JobID)
-			expires, err := repo.RenewJobLease(callCtx, jobID, token, time.Minute)
+			expires, err := repo.RenewJobLease(callCtx, jobID, token, time.Minute, 0)
 			if !expires.IsZero() || status.Code(err) != want {
 				t.Fatalf("renewal = (%v, %v), want zero expiry and %s", expires, err, want)
 			}

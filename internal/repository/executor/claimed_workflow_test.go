@@ -207,6 +207,7 @@ func (c *scriptedJobsClient) RenewJobLease(
 		JobID:                req.GetId(),
 		LeaseToken:           req.GetLeaseToken(),
 		LeaseDurationSeconds: req.GetLeaseDurationSeconds(),
+		WorkflowGeneration:   req.GetWorkflowGeneration(),
 	})
 	if c.renewLease != nil {
 		if err := c.renewLease(ctx, req); err != nil {
@@ -395,6 +396,8 @@ type scriptedWorkflowsClient struct {
 	flow         *workflowspb.GetWorkflowByIDResponse
 	metadataFlow *workflowspb.GetWorkflowMetadataResponse
 	failure      error
+	// byIDFailure fails only the payload-bearing read.
+	byIDFailure error
 }
 
 func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
@@ -440,6 +443,9 @@ func (c *scriptedWorkflowsClient) GetWorkflowByID(
 	c.log.record(req.GetId())
 	if c.failure != nil {
 		return nil, c.failure
+	}
+	if c.byIDFailure != nil {
+		return nil, c.byIDFailure
 	}
 
 	return c.flow, nil
@@ -1124,13 +1130,14 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 	}
 
 	tests := []struct {
-		name          string
-		flow          *workflowspb.GetWorkflowByIDResponse
-		trigger       string
-		stampZero     bool
-		attempts      int32
-		want          jobCommand
-		wantErrorCode string
+		name           string
+		flow           *workflowspb.GetWorkflowByIDResponse
+		trigger        string
+		stampZero      bool
+		attempts       int32
+		wantExecutions int
+		want           jobCommand
+		wantErrorCode  string
 		// wantCancelReason is asserted for cancel settlements; terminated
 		// claims cancel with the termination reason, superseded ones with
 		// WORKFLOW_UPDATED.
@@ -1196,6 +1203,34 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			wantErrorCode: codes.FailedPrecondition.String(),
 		},
 		{
+			// A workflow whose build was reset by the superseding update cannot
+			// execute even at the retry limit: the build gate still settles it.
+			name: "generation changed at full fetch fails unbuilt manual claim at the retry limit",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
+				return flow
+			}(),
+			trigger:  jobsmodel.JobTriggerManual.ToString(),
+			attempts: 3,
+			want:     commandFailJob,
+		},
+		{
+			// At the retry limit the release would settle the run terminally
+			// without executing it, so the valid manual run executes instead.
+			name: "generation changed at full fetch executes manual claim at the retry limit",
+			flow: func() *workflowspb.GetWorkflowByIDResponse {
+				flow := containerWorkflow()
+				flow.Generation = 5
+				return flow
+			}(),
+			trigger:        jobsmodel.JobTriggerManual.ToString(),
+			attempts:       3,
+			wantExecutions: 1,
+			want:           commandCompleteJob,
+		},
+		{
 			// An unstamped automatic claim cannot be fenced as superseded:
 			// it releases, and at the retry limit must settle as a SYSTEM
 			// failure (no workload ran), never a USER execution failure.
@@ -1249,19 +1284,20 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
 			}
 
-			assertRecheckSettlement(t, fixture, tt.want, tt.wantErrorCode, tt.wantCancelReason)
+			assertRecheckSettlement(t, fixture, tt.want, tt.wantErrorCode, tt.wantCancelReason, tt.wantExecutions)
 		})
 	}
 }
 
-// assertRecheckSettlement pins exactly one settlement of the given kind, no
-// execution, the two lifecycle reads, and the settlement's own payload fields.
-func assertRecheckSettlement(t *testing.T, fixture *claimedRunFixture, want jobCommand, wantErrorCode, wantCancelReason string) {
+// assertRecheckSettlement pins exactly one settlement of the given kind, the
+// expected execution count, the two lifecycle reads, and the settlement's own
+// payload fields.
+func assertRecheckSettlement(t *testing.T, fixture *claimedRunFixture, want jobCommand, wantErrorCode, wantCancelReason string, wantExecutions int) {
 	t.Helper()
 
 	assertSingleSettlement(t, fixture.log, want)
-	if got := fixture.container.executionCount(); got != 0 {
-		t.Fatalf("container executions = %d, want 0 at the full-fetch recheck", got)
+	if got := fixture.container.executionCount(); got != wantExecutions {
+		t.Fatalf("container executions = %d, want %d at the full-fetch recheck", got, wantExecutions)
 	}
 	if got := fixture.lookups.count(); got != 2 {
 		t.Fatalf("workflow reads = %d, want exactly 2 (metadata plus full)", got)
@@ -1332,24 +1368,36 @@ func TestRunClaimedWorkflowSnapshotGateFailsAsSystemAtRetryLimit(t *testing.T) {
 	assertNoOwnershipStealing(t, fixture.log)
 }
 
-// TestRunClaimedWorkflowSupersededAutomaticClaimCancels proves an automatic
-// claim dispatched for a superseded generation is canceled at the metadata
-// gate instead of executing the current payload early, while a manual job
-// (which stores no generation) still runs the current workflow.
+// TestRunClaimedWorkflowSupersededAutomaticClaimCancels proves a claim
+// dispatched for a superseded generation is decided at the metadata gate
+// before the build gate: an automatic claim is canceled instead of executing
+// the current payload early, and a manual claim is released so the run is
+// reacquired under the generation it will execute.
 func TestRunClaimedWorkflowSupersededAutomaticClaimCancels(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		trigger string
-		unbuilt bool
-		want    jobCommand
+		name              string
+		trigger           string
+		unbuilt           bool
+		claimedGeneration int64
+		attempts          int32
+		want              jobCommand
 	}{
 		{name: "automatic superseded claim cancels", trigger: jobsmodel.JobTriggerAutomatic.ToString(), want: commandCancelClaim},
-		// The fence precedes the build gate: a superseded claim cancels even
+		// The fence precedes the build gate: a superseded claim decides even
 		// while the revival build is still queued.
 		{name: "automatic superseded claim cancels while revival build is queued", trigger: jobsmodel.JobTriggerAutomatic.ToString(), unbuilt: true, want: commandCancelClaim},
-		{name: "manual claim still runs current generation", trigger: jobsmodel.JobTriggerManual.ToString(), want: commandCompleteJob},
+		// A manual request must still run, but under the generation it will
+		// execute: a claim made before the update is released and reacquired
+		// instead of reporting its failure against the old generation.
+		{name: "manual claim made before the update releases for reacquisition", trigger: jobsmodel.JobTriggerManual.ToString(), claimedGeneration: 4, want: commandReleaseRetry},
+		// A claim made after the update is already current: the older
+		// dispatch stamp must not reject a valid manual run.
+		{name: "manual claim made after the update still executes", trigger: jobsmodel.JobTriggerManual.ToString(), claimedGeneration: 5, want: commandCompleteJob},
+		// At the retry limit a release would settle the run terminally
+		// without executing it, so the valid manual run executes instead.
+		{name: "manual superseded claim executes at the retry limit", trigger: jobsmodel.JobTriggerManual.ToString(), claimedGeneration: 4, attempts: 3, want: commandCompleteJob},
 	}
 
 	for _, tt := range tests {
@@ -1362,8 +1410,13 @@ func TestRunClaimedWorkflowSupersededAutomaticClaimCancels(t *testing.T) {
 				flow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
 			}
 			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
-			claim := claimedJob(1)
+			attempts := tt.attempts
+			if attempts == 0 {
+				attempts = 1
+			}
+			claim := claimedJob(attempts)
 			claim.Trigger = tt.trigger
+			claim.WorkflowGeneration = tt.claimedGeneration
 
 			if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, time.Now(), 4); err != nil {
 				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
@@ -1375,6 +1428,73 @@ func TestRunClaimedWorkflowSupersededAutomaticClaimCancels(t *testing.T) {
 			}
 			assertNoOwnershipStealing(t, fixture.log)
 		})
+	}
+}
+
+func TestRunClaimedWorkflowReportsRebaseFailureAtRetryLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		metadataGeneration int64
+		code               codes.Code
+	}{
+		{"already stale at metadata read", 5, codes.FailedPrecondition},
+		{"changed during payload fetch", 4, codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jobs := &scriptedJobsClient{renewLease: func(_ context.Context, req *jobspb.RenewJobLeaseRequest) error {
+				if req.GetWorkflowGeneration() > 0 {
+					return status.Error(tc.code, "lease renewal rejected")
+				}
+				return nil
+			}}
+			flow := containerWorkflow()
+			flow.Generation = 5
+			metadata := &workflowspb.GetWorkflowMetadataResponse{
+				Id: claimedWorkflowID, UserId: "user-1", Kind: workflowsmodel.KindContainer.ToString(),
+				BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), Generation: tc.metadataGeneration, Interval: 5,
+			}
+			fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: flow, metadataFlow: metadata}, nil, nil)
+			claim := claimedJob(3)
+			claim.Trigger = jobsmodel.JobTriggerManual.ToString()
+			claim.WorkflowGeneration = 4
+			if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, time.Now(), 4); status.Code(err) != tc.code {
+				t.Fatalf("runClaimedWorkflow() = %v, want %s", err, tc.code)
+			}
+			if got := fixture.container.executionCount(); got != 0 {
+				t.Fatalf("executions after rejected renewal = %d, want 0", got)
+			}
+		})
+	}
+}
+
+// TestRunClaimedWorkflowRebasesClaimGenerationAtRetryLimit proves the at-limit
+// fall-through rebases the claim's recorded generation under lease authority
+// to the definition actually executed, so settlement and recovery do not
+// attribute the run to an obsolete generation.
+func TestRunClaimedWorkflowRebasesClaimGenerationAtRetryLimit(t *testing.T) {
+	t.Parallel()
+
+	flow := containerWorkflow()
+	flow.Generation = 5
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+	claim := claimedJob(3)
+	claim.Trigger = jobsmodel.JobTriggerManual.ToString()
+	claim.WorkflowGeneration = 4
+
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, time.Now(), 4); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the run settled", err)
+	}
+
+	var rebases []int64
+	for _, command := range fixture.log.snapshot() {
+		if command.Op == commandRenewLease {
+			rebases = append(rebases, command.WorkflowGeneration)
+		}
+	}
+	if len(rebases) < 2 || rebases[len(rebases)-1] != 5 {
+		t.Fatalf("renewal generations = %v, want a final rebase to the executed generation 5", rebases)
 	}
 }
 

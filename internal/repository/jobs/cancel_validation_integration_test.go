@@ -158,17 +158,19 @@ func TestIntegrationCancelJobPreservesAuthorityOverEarlierClaims(t *testing.T) {
 				}
 
 				old, oldLease := claim("old", 1)
-				_, err := repo.pg.Exec(ctx, "UPDATE workflows SET terminated_at = clock_timestamp() WHERE id = $1", workflow)
-				require.NoError(t, err)
-				_, err = repo.pg.Exec(ctx, "UPDATE workflows SET generation = 2, terminated_at = NULL WHERE id = $1", workflow)
-				require.NoError(t, err)
-
+				// Seed a pending or queued retry before revival. Releasing an
+				// obsolete automatic job after revival now cancels it immediately.
 				if previousStatus != "RUNNING" {
 					release(old, oldLease)
 				}
 				if previousStatus == "QUEUED" {
 					queueJob(ctx, t, repo.pg, old)
 				}
+				_, err := repo.pg.Exec(ctx, "UPDATE workflows SET terminated_at = clock_timestamp() WHERE id = $1", workflow)
+				require.NoError(t, err)
+				_, err = repo.pg.Exec(ctx, "UPDATE workflows SET generation = 2, terminated_at = NULL WHERE id = $1", workflow)
+				require.NoError(t, err)
+
 				canceled, err := repo.CancelJob(ctx, old, "terminate", "WORKFLOW_TERMINATED", 1)
 				require.NoError(t, err)
 				require.Equal(t, previousStatus, canceled.PreviousStatus)
@@ -192,5 +194,109 @@ func TestIntegrationCancelJobPreservesAuthorityOverEarlierClaims(t *testing.T) {
 				require.Equal(t, "PENDING", freshState.JobStatus)
 			})
 		}
+	}
+}
+
+func TestIntegrationRebaseSerializesWithLifecycleCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	repo := newTestRepository(t)
+	pg := repo.pg
+	f := seedClaimedJob(ctx, t, pg, repo)
+	_, err := pg.Exec(ctx, "UPDATE workflows SET generation=2 WHERE id=$1", f.WorkflowID)
+	require.NoError(t, err)
+	tx, err := pg.BeginTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // Successful commit owns the normal path.
+	// Hold exactly the locks CancelJob owns after authorizing a delayed termination.
+	require.NoError(t, repo.lockJobWorkflow(ctx, tx, f.JobID))
+	require.NoError(t, repo.requireCancellationGeneration(ctx, tx, f.JobID, 1, true))
+	// Give the statement an expiry that will become stale during the wait.
+	var originalExpiry time.Time
+	require.NoError(t, pg.QueryRow(ctx, `
+		UPDATE jobs
+		SET lease_expires_at = (clock_timestamp() AT TIME ZONE 'utc') + interval '2 seconds'
+		WHERE id = $1
+		RETURNING lease_expires_at
+	`, f.JobID).Scan(&originalExpiry))
+	var pid int
+	require.NoError(t, tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+	done := make(chan error, 1)
+	go func() {
+		_, renewErr := repo.RenewJobLease(ctx, f.JobID, f.LeaseToken, time.Minute, 2)
+		done <- renewErr
+	}()
+	waitForLeaseLock(ctx, t, repo, pid)
+	// An ordinary heartbeat must not wait on the workflow lock.
+	_, err = repo.RenewJobLease(ctx, f.JobID, f.LeaseToken, time.Minute, 0)
+	require.NoError(t, err)
+	// The waiting rebase must honor the extension, even after the expiry
+	// visible to its original statement snapshot has passed.
+	require.Eventually(t, func() bool {
+		var elapsed bool
+		readErr := tx.QueryRow(ctx, "SELECT (clock_timestamp() AT TIME ZONE 'utc') > $1", originalExpiry).Scan(&elapsed)
+		return readErr == nil && elapsed
+	}, 5*time.Second, 20*time.Millisecond)
+	require.NoError(t, tx.Commit(ctx))
+	require.NoError(t, <-done)
+	// Once the rebase wins, the old termination cannot cancel the new generation.
+	_, err = repo.CancelJob(ctx, f.JobID, "late-termination", "WORKFLOW_TERMINATED", 1)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	_, err = repo.RenewJobLease(ctx, f.JobID, f.LeaseToken, time.Minute, 1)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+}
+
+func waitForLeaseLock(ctx context.Context, t *testing.T, repo *Repository, pid int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		readErr := repo.pg.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM pg_stat_activity
+				WHERE $1 = ANY (pg_blocking_pids(pid))
+			)
+		`, pid).Scan(&waiting)
+		return readErr == nil && waiting
+	}, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestIntegrationRenewalCannotReviveLeaseExpiredWhileWaiting(t *testing.T) {
+	repo := newTestRepository(t)
+	for _, generation := range []int64{0, 2} {
+		name := "heartbeat"
+		if generation != 0 {
+			name = "rebase"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			f := seedClaimedJob(ctx, t, repo.pg, repo)
+			_, err := repo.pg.Exec(ctx, "UPDATE workflows SET generation=2 WHERE id=$1", f.WorkflowID)
+			require.NoError(t, err)
+			tx, err := repo.pg.BeginTx(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // Successful commit owns the normal path.
+			var pid int
+			require.NoError(t, tx.QueryRow(ctx, "SELECT pg_backend_pid() FROM jobs WHERE id=$1 FOR UPDATE", f.JobID).Scan(&pid))
+			done := make(chan error, 1)
+			go func() {
+				_, renewErr := repo.RenewJobLease(ctx, f.JobID, f.LeaseToken, time.Minute, generation)
+				done <- renewErr
+			}()
+			waitForLeaseLock(ctx, t, repo, pid)
+			// Expire the lease strictly between the start and end of the lock wait.
+			_, err = tx.Exec(ctx, "UPDATE jobs SET lease_expires_at=clock_timestamp() AT TIME ZONE 'utc' WHERE id=$1", f.JobID)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit(ctx))
+			require.Equal(t, codes.FailedPrecondition, status.Code(<-done))
+			var unchanged bool
+			require.NoError(t, repo.pg.QueryRow(ctx, `
+				SELECT claimed_workflow_generation = 1 AND lease_expires_at <= clock_timestamp() AT TIME ZONE 'utc'
+				FROM jobs
+				WHERE id = $1
+			`, f.JobID).Scan(&unchanged))
+			require.True(t, unchanged)
+		})
 	}
 }

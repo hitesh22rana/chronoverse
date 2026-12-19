@@ -519,22 +519,23 @@ func (x *ClaimJobRequest) GetProcessInstanceId() string {
 
 // ClaimJobResponse contains the result of a job claim attempt.
 type ClaimJobResponse struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Claimed          bool                   `protobuf:"varint,1,opt,name=claimed,proto3" json:"claimed,omitempty"`                                           // Whether the job was claimed
-	Reason           string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`                                              // Reason when the job was not claimed
-	Id               string                 `protobuf:"bytes,3,opt,name=id,proto3" json:"id,omitempty"`                                                      // ID of the job
-	WorkflowId       string                 `protobuf:"bytes,4,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`                    // ID of the workflow
-	UserId           string                 `protobuf:"bytes,5,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                // ID of the user
-	Trigger          string                 `protobuf:"bytes,6,opt,name=trigger,proto3" json:"trigger,omitempty"`                                            // Trigger type of the job
-	ScheduledAt      string                 `protobuf:"bytes,7,opt,name=scheduled_at,json=scheduledAt,proto3" json:"scheduled_at,omitempty"`                 // Time the job was scheduled to run
-	DispatchAttempts int32                  `protobuf:"varint,8,opt,name=dispatch_attempts,json=dispatchAttempts,proto3" json:"dispatch_attempts,omitempty"` // Number of dispatch attempts
-	Attempts         int32                  `protobuf:"varint,9,opt,name=attempts,proto3" json:"attempts,omitempty"`                                         // Number of execution attempts
-	LeaseToken       string                 `protobuf:"bytes,10,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"`                   // Lease token required for updates
-	RuntimeNodeId    string                 `protobuf:"bytes,11,opt,name=runtime_node_id,json=runtimeNodeId,proto3" json:"runtime_node_id,omitempty"`        // Runtime node selected for Docker-backed execution
-	RuntimeEndpoint  string                 `protobuf:"bytes,12,opt,name=runtime_endpoint,json=runtimeEndpoint,proto3" json:"runtime_endpoint,omitempty"`    // Docker endpoint selected for Docker-backed execution
-	LeaseExpiresAt   string                 `protobuf:"bytes,13,opt,name=lease_expires_at,json=leaseExpiresAt,proto3" json:"lease_expires_at,omitempty"`     // Authoritative committed lease expiry
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Claimed            bool                   `protobuf:"varint,1,opt,name=claimed,proto3" json:"claimed,omitempty"`                                                  // Whether the job was claimed
+	Reason             string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`                                                     // Reason when the job was not claimed
+	Id                 string                 `protobuf:"bytes,3,opt,name=id,proto3" json:"id,omitempty"`                                                             // ID of the job
+	WorkflowId         string                 `protobuf:"bytes,4,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`                           // ID of the workflow
+	UserId             string                 `protobuf:"bytes,5,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                       // ID of the user
+	Trigger            string                 `protobuf:"bytes,6,opt,name=trigger,proto3" json:"trigger,omitempty"`                                                   // Trigger type of the job
+	ScheduledAt        string                 `protobuf:"bytes,7,opt,name=scheduled_at,json=scheduledAt,proto3" json:"scheduled_at,omitempty"`                        // Time the job was scheduled to run
+	DispatchAttempts   int32                  `protobuf:"varint,8,opt,name=dispatch_attempts,json=dispatchAttempts,proto3" json:"dispatch_attempts,omitempty"`        // Number of dispatch attempts
+	Attempts           int32                  `protobuf:"varint,9,opt,name=attempts,proto3" json:"attempts,omitempty"`                                                // Number of execution attempts
+	LeaseToken         string                 `protobuf:"bytes,10,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"`                          // Lease token required for updates
+	RuntimeNodeId      string                 `protobuf:"bytes,11,opt,name=runtime_node_id,json=runtimeNodeId,proto3" json:"runtime_node_id,omitempty"`               // Runtime node selected for Docker-backed execution
+	RuntimeEndpoint    string                 `protobuf:"bytes,12,opt,name=runtime_endpoint,json=runtimeEndpoint,proto3" json:"runtime_endpoint,omitempty"`           // Docker endpoint selected for Docker-backed execution
+	LeaseExpiresAt     string                 `protobuf:"bytes,13,opt,name=lease_expires_at,json=leaseExpiresAt,proto3" json:"lease_expires_at,omitempty"`            // Authoritative committed lease expiry
+	WorkflowGeneration int64                  `protobuf:"varint,14,opt,name=workflow_generation,json=workflowGeneration,proto3" json:"workflow_generation,omitempty"` // Workflow generation recorded when the job was claimed
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ClaimJobResponse) Reset() {
@@ -656,6 +657,13 @@ func (x *ClaimJobResponse) GetLeaseExpiresAt() string {
 		return x.LeaseExpiresAt
 	}
 	return ""
+}
+
+func (x *ClaimJobResponse) GetWorkflowGeneration() int64 {
+	if x != nil {
+		return x.WorkflowGeneration
+	}
+	return 0
 }
 
 // GetReadyRuntimeNodeRequest contains the details needed to select a runtime node.
@@ -836,6 +844,7 @@ type RenewJobLeaseRequest struct {
 	Id                   string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                    // ID of the job
 	LeaseToken           string                 `protobuf:"bytes,2,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"`                                  // Current lease token
 	LeaseDurationSeconds int32                  `protobuf:"varint,3,opt,name=lease_duration_seconds,json=leaseDurationSeconds,proto3" json:"lease_duration_seconds,omitempty"` // Lease duration in seconds
+	WorkflowGeneration   int64                  `protobuf:"varint,4,opt,name=workflow_generation,json=workflowGeneration,proto3" json:"workflow_generation,omitempty"`         // Rebase the claim's recorded generation (0 keeps it)
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -887,6 +896,13 @@ func (x *RenewJobLeaseRequest) GetLeaseToken() string {
 func (x *RenewJobLeaseRequest) GetLeaseDurationSeconds() int32 {
 	if x != nil {
 		return x.LeaseDurationSeconds
+	}
+	return 0
+}
+
+func (x *RenewJobLeaseRequest) GetWorkflowGeneration() int64 {
+	if x != nil {
+		return x.WorkflowGeneration
 	}
 	return 0
 }
@@ -3903,7 +3919,7 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"\x10dispatch_attempt\x18\x05 \x01(\x05R\x0fdispatchAttempt\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x06 \x01(\tR\tcommandId\x12.\n" +
-	"\x13process_instance_id\x18\a \x01(\tR\x11processInstanceId\"\xb2\x03\n" +
+	"\x13process_instance_id\x18\a \x01(\tR\x11processInstanceId\"\xe3\x03\n" +
 	"\x10ClaimJobResponse\x12\x18\n" +
 	"\aclaimed\x18\x01 \x01(\bR\aclaimed\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x0e\n" +
@@ -3920,19 +3936,21 @@ const file_jobs_jobs_proto_rawDesc = "" +
 	"leaseToken\x12&\n" +
 	"\x0fruntime_node_id\x18\v \x01(\tR\rruntimeNodeId\x12)\n" +
 	"\x10runtime_endpoint\x18\f \x01(\tR\x0fruntimeEndpoint\x12(\n" +
-	"\x10lease_expires_at\x18\r \x01(\tR\x0eleaseExpiresAt\"\x1c\n" +
+	"\x10lease_expires_at\x18\r \x01(\tR\x0eleaseExpiresAt\x12/\n" +
+	"\x13workflow_generation\x18\x0e \x01(\x03R\x12workflowGeneration\"\x1c\n" +
 	"\x1aGetReadyRuntimeNodeRequest\"p\n" +
 	"\x1bGetReadyRuntimeNodeResponse\x12&\n" +
 	"\x0fruntime_node_id\x18\x01 \x01(\tR\rruntimeNodeId\x12)\n" +
 	"\x10runtime_endpoint\x18\x02 \x01(\tR\x0fruntimeEndpoint\"\x1e\n" +
 	"\x1cListReadyRuntimeNodesRequest\"X\n" +
 	"\x1dListReadyRuntimeNodesResponse\x127\n" +
-	"\x05nodes\x18\x01 \x03(\v2!.jobs.GetReadyRuntimeNodeResponseR\x05nodes\"}\n" +
+	"\x05nodes\x18\x01 \x03(\v2!.jobs.GetReadyRuntimeNodeResponseR\x05nodes\"\xae\x01\n" +
 	"\x14RenewJobLeaseRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vlease_token\x18\x02 \x01(\tR\n" +
 	"leaseToken\x124\n" +
-	"\x16lease_duration_seconds\x18\x03 \x01(\x05R\x14leaseDurationSeconds\"A\n" +
+	"\x16lease_duration_seconds\x18\x03 \x01(\x05R\x14leaseDurationSeconds\x12/\n" +
+	"\x13workflow_generation\x18\x04 \x01(\x03R\x12workflowGeneration\"A\n" +
 	"\x15RenewJobLeaseResponse\x12(\n" +
 	"\x10lease_expires_at\x18\x01 \x01(\tR\x0eleaseExpiresAt\"\xb6\x01\n" +
 	"\x19AttachJobContainerRequest\x12\x0e\n" +

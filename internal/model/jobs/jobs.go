@@ -163,6 +163,9 @@ type ClaimedJob struct {
 	RuntimeNodeID    sql.NullString `db:"runtime_node_id,omitempty"`
 	RuntimeEndpoint  sql.NullString `db:"runtime_endpoint,omitempty"`
 	LeaseExpiresAt   time.Time      `db:"lease_expires_at"`
+	// WorkflowGeneration is the generation recorded by the claim itself,
+	// which is what a manual run actually executes.
+	WorkflowGeneration int64 `db:"claimed_workflow_generation"`
 }
 
 // CancelJobSnapshot is the durable pre-cancellation cleanup response.
@@ -222,19 +225,20 @@ func (j *ClaimedJob) ToClaimJobProto(claimed bool, reason string) *jobspb.ClaimJ
 	}
 
 	return &jobspb.ClaimJobResponse{
-		Claimed:          claimed,
-		Reason:           reason,
-		Id:               j.ID,
-		WorkflowId:       j.WorkflowID,
-		UserId:           j.UserID,
-		Trigger:          j.Trigger,
-		ScheduledAt:      j.ScheduledAt.Format(time.RFC3339Nano),
-		DispatchAttempts: j.DispatchAttempts,
-		Attempts:         j.Attempts,
-		LeaseToken:       j.LeaseToken,
-		RuntimeNodeId:    j.RuntimeNodeID.String,
-		RuntimeEndpoint:  j.RuntimeEndpoint.String,
-		LeaseExpiresAt:   j.LeaseExpiresAt.UTC().Format(time.RFC3339Nano),
+		Claimed:            claimed,
+		Reason:             reason,
+		Id:                 j.ID,
+		WorkflowId:         j.WorkflowID,
+		UserId:             j.UserID,
+		Trigger:            j.Trigger,
+		ScheduledAt:        j.ScheduledAt.Format(time.RFC3339Nano),
+		DispatchAttempts:   j.DispatchAttempts,
+		Attempts:           j.Attempts,
+		LeaseToken:         j.LeaseToken,
+		RuntimeNodeId:      j.RuntimeNodeID.String,
+		RuntimeEndpoint:    j.RuntimeEndpoint.String,
+		LeaseExpiresAt:     j.LeaseExpiresAt.UTC().Format(time.RFC3339Nano),
+		WorkflowGeneration: j.WorkflowGeneration,
 	}
 }
 

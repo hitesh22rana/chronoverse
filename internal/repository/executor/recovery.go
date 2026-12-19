@@ -125,7 +125,7 @@ func (r *Repository) withRecoveredLeaseRenewal(
 	claim *jobspb.ClaimJobResponse,
 	recoverFn func(context.Context) error,
 ) error {
-	if err := r.renewLease(parentCtx, claim.GetId(), claim.GetLeaseToken()); err != nil {
+	if err := r.renewLease(parentCtx, claim.GetId(), claim.GetLeaseToken(), 0); err != nil {
 		return err
 	}
 	ctx, stopRenewal := r.startLeaseRenewal(parentCtx, claim, "recovery")

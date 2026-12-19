@@ -107,9 +107,9 @@ func TestIntegrationWorkflowTerminationLookupContracts(t *testing.T) {
 					t.Errorf("rollback workflow termination lookup: %v", rollbackErr)
 				}
 			})
-			terminated, err := repo.isWorkflowTerminated(ctx, tx, tc.jobID)
-			if terminated || status.Code(err) != tc.code {
-				t.Fatalf("terminated=%v error=%v", terminated, err)
+			reason, err := repo.workflowCancellationReason(ctx, tx, tc.jobID)
+			if reason != "" || status.Code(err) != tc.code {
+				t.Fatalf("reason=%v error=%v", reason, err)
 			}
 		})
 	}

@@ -13,9 +13,9 @@ zone (Africa/Accra -> Africa/Abidjan). Generating the tables from the
 host file therefore splits one schedule into two canonical keys.
 
 Profile (Alpine 3.24 main/tzdata APKBUILD, the package the Dockerfile
-installs as ``tzdata>=2026e-r0`` on alpine:3.24.4):
+installs as ``tzdata>=2026f-r0`` on alpine:3.24.4):
 
-- IANA tzdata release matching the Dockerfile floor (2026e).
+- IANA tzdata release matching the Dockerfile floor (2026f).
 - Input files, in APKBUILD order: africa, antarctica, asia,
   australasia, europe, northamerica, southamerica, etcetera, backward,
   factory. ``backzone`` is deliberately not an input.

@@ -24,8 +24,8 @@ inputs. Debian/Ubuntu build it with `backzone` (header: `# ddeps
 backzone zone.tab`, `# dataform rearguard`), which turns merged names
 such as `Africa/Accra` back into separate Zone entries carrying
 pre-1970 history. The deployment image (Alpine 3.24; the Dockerfile
-floors `tzdata>=2026e-r0` and then verifies at build time that the
-installed package is a 2026e revision, failing the build otherwise)
+floors `tzdata>=2026f-r0` and then verifies at build time that the
+installed package is a 2026f revision, failing the build otherwise)
 builds its package from the IANA release files
 `africa antarctica asia australasia europe northamerica southamerica
 etcetera backward factory` with `zic -b fat` and no `-r` truncation,
@@ -39,13 +39,13 @@ retry. The manifest records this profile explicitly.
 Canonical names are the profile's Zone lines minus `Factory`,
 `Etc/UTC`, and `Etc/GMT`, plus `UTC`. Aliases are the profile's Link
 lines resolved to the stored canonical name, plus `Etc/UTC` and
-`Etc/GMT` mapping to `UTC`. For tzdata 2026e that is 343 canonical
+`Etc/GMT` mapping to `UTC`. For tzdata 2026f that is 343 canonical
 names and 254 aliases (597 accepted names).
 
 ## Regenerating
 
 The Dockerfile build fails when Alpine's tzdata IANA release moves past
-2026e (a same-release Alpine revision bump, e.g. `2026e-r1`, passes).
+2026f (a same-release Alpine revision bump, e.g. `2026f-r1`, passes).
 That failure is the signal to regenerate; do not just raise the floor.
 To move to the new release, update the Dockerfile floor and its
 build-time version check to the new version, then:

@@ -46,21 +46,21 @@ COPY --from=build --chown=app:app /go/bin/service /bin/service
 RUN chmod 500 /bin/service
 
 # tzdata is verified, not just floored: the timezone manifest, Go alias
-# table and dashboard catalog are generated from exactly tzdata 2026e
+# table and dashboard catalog are generated from exactly tzdata 2026f
 # (scripts/timezone/), so an image silently picking up a newer Alpine
 # tzdata would compute occurrences with rules the stored canonical/alias
 # names were not generated from. An exact apk pin would instead break
 # the build with an unsatisfiable-constraint error as soon as Alpine's
 # 3.24 repo supersedes that build (including a same-release -r1
 # rebuild, which is harmless here). Keep the floor the alignment test
-# parses, accept any 2026e revision, and fail loudly with the
+# parses, accept any 2026f revision, and fail loudly with the
 # regeneration step when the IANA release moves.
 RUN apk --no-cache upgrade ca-certificates-bundle && \
-    apk --no-cache add "ca-certificates>=20261020-r0" "tzdata>=2026e-r0" wget && \
+    apk --no-cache add "ca-certificates>=20261020-r0" "tzdata>=2026f-r0" wget && \
     TZDATA_VERSION=$(awk '/^P:tzdata$/{found=1} found && /^V:/{print substr($0, 3); exit}' /lib/apk/db/installed) && \
     case "${TZDATA_VERSION}" in \
-    2026e-r*) ;; \
-    *) echo "tzdata ${TZDATA_VERSION:-unknown} does not match the 2026e timezone manifest: regenerate it and the dashboard catalog (scripts/timezone/README.md), then update this check" >&2; exit 1 ;; \
+    2026f-r*) ;; \
+    *) echo "tzdata ${TZDATA_VERSION:-unknown} does not match the 2026f timezone manifest: regenerate it and the dashboard catalog (scripts/timezone/README.md), then update this check" >&2; exit 1 ;; \
     esac && \
     GRPC_HEALTH_PROBE_VERSION=v0.4.60 && \
     ARCH=$(uname -m) && \

@@ -5,7 +5,7 @@ package cronschedule
 
 // timezoneCanonicalNames lists every canonical IANA timezone name
 // in the shared manifest in scripts/timezone/timezone-manifest.json
-// (IANA tzdata 2026e, Alpine tzdata build profile; see
+// (IANA tzdata 2026f, Alpine tzdata build profile; see
 // timezone_aliases.go). Together with the alias table it backs
 // case-insensitive timezone resolution: a supplied name is folded
 // through a lowercase index over both tables and stored under its

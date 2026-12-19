@@ -1,7 +1,7 @@
 {
-  "version": "2026e",
+  "version": "2026f",
   "profile": {
-    "source": "IANA tzdata 2026e (tzdata2026e.tar.gz)",
+    "source": "IANA tzdata 2026f (tzdata2026f.tar.gz)",
     "deployment": "Alpine 3.24 tzdata package (Dockerfile alpine:3.24.4)",
     "files": [
       "africa",

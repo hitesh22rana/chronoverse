@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
@@ -21,31 +22,74 @@ import (
 // the user sees one wording whichever worker ends the chain.
 const noOccurrenceAlertTitle = "Workflow Schedule Has No Occurrence"
 
-// noOccurrenceAlertTimeout bounds the synchronous alert attempt. The
-// current job must not wait on live notification delivery, so a hung
-// notifications service delays execution by at most this much; the
-// claim lease keeps renewing meanwhile.
-const noOccurrenceAlertTimeout = 5 * time.Second
+// noOccurrenceAlertDispatcher bounds asynchronous best-effort alert
+// attempts (32 concurrent, 5s each) so a hung notifications service
+// never delays the claimed job or later executions.
+var noOccurrenceAlertDispatcher = alertdispatch.New(32, 5*time.Second)
 
-// alertNoOccurrenceSchedule makes the best-effort user alert for a
-// quiesced automatic chain, mirroring build/reschedule: one synchronous
-// CreateNotification under a deterministic key, so a claim retry or
-// redelivery of this job deduplicates on the key instead of alerting
-// twice. The occurrence identity is this job, the same identity its
-// deterministic successor key derives from.
-//
-// Notifications are best-effort system-wide: a failed attempt (or no
-// notifications client) is logged with the schedule identity and
-// nothing retries it. There is no Kafka record to retry here, only a
-// claimed job whose workload is still due, so the current job executes
-// whether or not the alert lands. The workflow details page shows the
-// explicit no-upcoming-occurrence state, so the quiesced schedule stays
-// visible even when the alert is lost.
+// recordScheduleQuiesced persists authoritative quiescence for the
+// generation that could not schedule a successor. Already-recorded
+// state is left alone; failure is returned so the claim retries rather
+// than the stopped chain staying invisible.
+func (r *Repository) recordScheduleQuiesced(
+	ctx context.Context,
+	workflow *workflowspb.GetWorkflowMetadataResponse,
+	generation int64,
+) error {
+	if workflow.GetScheduleQuiescedAt() != "" && generation == workflow.GetGeneration() {
+		return nil
+	}
+	if r.svc == nil || r.svc.Workflows == nil {
+		return status.Error(codes.FailedPrecondition, "workflows service is not configured")
+	}
+	_, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
+		Id:         workflow.GetId(),
+		UserId:     workflow.GetUserId(),
+		Generation: generation,
+		Quiesced:   true,
+	})
+	return err
+}
+
+// clearScheduleQuiesced clears recorded quiescence after a successor is
+// scheduled for the current generation.
+func (r *Repository) clearScheduleQuiesced(
+	ctx context.Context,
+	workflow *workflowspb.GetWorkflowMetadataResponse,
+	generation int64,
+) error {
+	if workflow.GetScheduleQuiescedAt() == "" {
+		return nil
+	}
+	if r.svc == nil || r.svc.Workflows == nil {
+		return status.Error(codes.FailedPrecondition, "workflows service is not configured")
+	}
+	_, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
+		Id:         workflow.GetId(),
+		UserId:     workflow.GetUserId(),
+		Generation: generation,
+		Quiesced:   false,
+	})
+	return err
+}
+
+// alertNoOccurrenceSchedule records authoritative quiescence, then
+// dispatches the best-effort user alert asynchronously under a
+// deterministic key (this job's identity), so a claim retry
+// deduplicates instead of alerting twice. Notifications are best-effort
+// system-wide: a failed, unconfigured or saturated attempt is logged
+// and dropped, and the current job executes regardless. The
+// server-recorded schedule_quiesced_at in the dashboard is the durable
+// signal when the alert is lost.
 func (r *Repository) alertNoOccurrenceSchedule(
 	ctx context.Context,
 	jobID string,
 	workflow *workflowspb.GetWorkflowMetadataResponse,
-) {
+	generation int64,
+) error {
+	if err := r.recordScheduleQuiesced(ctx, workflow, generation); err != nil {
+		return err
+	}
 	if r.svc == nil || r.svc.Notifications == nil {
 		loggerpkg.FromContext(ctx).Warn("no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced",
 			zap.String("site", "executor.schedule_next_automatic_job"),
@@ -54,17 +98,25 @@ func (r *Repository) alertNoOccurrenceSchedule(
 			zap.String("cron_expression", workflow.GetCronExpression()),
 			zap.String("timezone", workflow.GetTimezone()),
 		)
-		return
+		return nil
 	}
-	r.sendNoOccurrenceAlert(ctx, jobID, workflow)
+	dispatched := noOccurrenceAlertDispatcher.Dispatch(ctx, func(alertCtx context.Context) {
+		r.sendNoOccurrenceAlert(alertCtx, jobID, workflow)
+	})
+	if !dispatched {
+		loggerpkg.FromContext(ctx).Warn("no-occurrence alert dropped: alert dispatcher saturated; automatic scheduling remains quiesced",
+			zap.String("site", "executor.schedule_next_automatic_job"),
+			zap.String("workflow_id", workflow.GetId()),
+			zap.String("job_id", jobID),
+		)
+	}
+	return nil
 }
 
-// sendNoOccurrenceAlert makes the direct synchronous alert attempt.
-// AlreadyExists means this job's deterministic alert was already
-// recorded (a claim retry after the alert landed, with display fields
-// since drifted): the effect exists, so it is complete, exactly as in
-// the workflow worker's sendNotification. Any other failure is logged
-// and dropped: the alert is best-effort and never blocks the job.
+// sendNoOccurrenceAlert makes the direct alert attempt (async, bounded
+// by the dispatcher). AlreadyExists means this job's deterministic
+// alert was already recorded: the effect exists, so it is complete.
+// Any other failure is logged and dropped.
 func (r *Repository) sendNoOccurrenceAlert(
 	ctx context.Context,
 	jobID string,
@@ -83,9 +135,7 @@ func (r *Repository) sendNoOccurrenceAlert(
 	)
 	occurrenceKey := "job:" + idempotency.CanonicalUUIDText(jobID)
 
-	alertCtx, cancel := context.WithTimeout(ctx, noOccurrenceAlertTimeout)
-	defer cancel()
-	_, err := r.svc.Notifications.CreateNotification(alertCtx, &notificationspb.CreateNotificationRequest{
+	_, err := r.svc.Notifications.CreateNotification(ctx, &notificationspb.CreateNotificationRequest{
 		UserId:  workflow.GetUserId(),
 		Kind:    notificationsmodel.KindWebAlert.ToString(),
 		Payload: payload,

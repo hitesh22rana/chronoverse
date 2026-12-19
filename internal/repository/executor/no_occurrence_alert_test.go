@@ -4,6 +4,7 @@ package executor
 import (
 	"context"
 	"testing"
+	"time"
 
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.uber.org/zap"
@@ -89,9 +90,8 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 			return tc.notifyErr
 		}
 	}
-	repo := &Repository{}
+	repo := &Repository{svc: &Services{Workflows: &scriptedWorkflowsClient{}}}
 	if !tc.svcNil {
-		repo.svc = &Services{}
 		if tc.configured {
 			repo.svc.Notifications = notifications
 		}
@@ -107,7 +107,10 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 	core, entries := observer.New(zap.InfoLevel)
 	*logger = *logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core }))
 
-	repo.alertNoOccurrenceSchedule(ctx, claimedJobID, workflow)
+	if err := repo.alertNoOccurrenceSchedule(ctx, claimedJobID, workflow, workflow.GetGeneration()); err != nil {
+		t.Fatalf("alertNoOccurrenceSchedule() error = %v, want nil", err)
+	}
+	noOccurrenceAlertDispatcher.Wait()
 
 	alerts := notifications.recorded()
 	if len(alerts) != tc.wantDirect {
@@ -137,5 +140,92 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 	fields := entry.ContextMap()
 	if fields["workflow_id"] != claimedWorkflowID || fields["job_id"] != claimedJobID {
 		t.Fatalf("log identity fields = %v, want workflow %q job %q", fields, claimedWorkflowID, claimedJobID)
+	}
+}
+
+// TestAlertHungNotificationDoesNotBlockCaller proves dispatch is async:
+// alertNoOccurrenceSchedule returns while CreateNotification hangs, and
+// the recorded quiescence call already landed.
+func TestAlertHungNotificationDoesNotBlockCaller(t *testing.T) {
+	workflow := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly-report",
+		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+	}
+	release := make(chan struct{})
+	notifications := &scriptedNotificationsClient{create: func(ctx context.Context, _ *notificationspb.CreateNotificationRequest) error {
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	workflows := &scriptedWorkflowsClient{}
+	repo := &Repository{svc: &Services{Workflows: workflows, Notifications: notifications}}
+	done := make(chan error, 1)
+	go func() { done <- repo.alertNoOccurrenceSchedule(t.Context(), claimedJobID, workflow, 7) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("alertNoOccurrenceSchedule() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("alert blocked caller on hung notification")
+	}
+	if len(workflows.quiescedCalls) != 1 || !workflows.quiescedCalls[0].GetQuiesced() {
+		t.Fatalf("quiesced calls = %v, want one record", workflows.quiescedCalls)
+	}
+	close(release)
+	noOccurrenceAlertDispatcher.Wait()
+}
+
+// TestRecordAndClearScheduleQuiescedGuards covers executor state RPC guards.
+func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	workflow := &workflowspb.GetWorkflowMetadataResponse{Id: claimedWorkflowID, UserId: "user-1", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z"}
+	repo := &Repository{}
+	if err := repo.recordScheduleQuiesced(ctx, workflow, 7); err != nil {
+		t.Fatalf("already recorded same generation: %v", err)
+	}
+	if err := repo.recordScheduleQuiesced(ctx, workflow, 8); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("unconfigured record code = %s", status.Code(err))
+	}
+	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("unconfigured clear code = %s", status.Code(err))
+	}
+	workflow.ScheduleQuiescedAt = ""
+	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); err != nil {
+		t.Fatalf("already clear: %v", err)
+	}
+	client := &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")}
+	repo = &Repository{svc: &Services{Workflows: client}}
+	if err := repo.recordScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.Unavailable {
+		t.Fatalf("record error code = %s", status.Code(err))
+	}
+	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.Unavailable {
+		t.Fatalf("clear error code = %s", status.Code(err))
+	}
+}
+
+// TestScheduleNextClearsRecordedQuiescence proves a scheduled successor
+// clears authoritative quiescence.
+func TestScheduleNextClearsRecordedQuiescence(t *testing.T) {
+	workflow := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", CronExpression: "*/5 * * * *",
+		Timezone: "UTC", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+	}
+	workflows := &scriptedWorkflowsClient{}
+	repo := &Repository{svc: &Services{
+		Workflows: workflows,
+		Jobs:      &scriptedJobsClient{log: &jobsCallLog{}},
+	}}
+	claim := claimedJob(1)
+	if err := repo.scheduleNextAutomaticJob(t.Context(), claim, workflow, time.Now(), 7); err != nil {
+		t.Fatalf("scheduleNextAutomaticJob: %v", err)
+	}
+	if len(workflows.quiescedCalls) != 1 || workflows.quiescedCalls[0].GetQuiesced() {
+		t.Fatalf("quiesced calls = %v, want one clear", workflows.quiescedCalls)
 	}
 }

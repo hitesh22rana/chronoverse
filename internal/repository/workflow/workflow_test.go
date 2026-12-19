@@ -1248,6 +1248,8 @@ type testWorkflowsClient struct {
 	getByIDErr        error
 	statusUpdates     *orderedEvents
 	incrementFailures func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error)
+	quiescedCalls     []*workflowspb.SetWorkflowScheduleQuiescedRequest
+	quiescedErr       error
 }
 
 func (c *testWorkflowsClient) GetWorkflowByID(
@@ -1295,7 +1297,27 @@ func (c *testWorkflowsClient) GetWorkflowMetadata(
 		CronExpression:                   c.workflow.GetCronExpression(),
 		Timezone:                         c.workflow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: c.workflow.GetMaxConsecutiveJobFailuresAllowed(),
+		ScheduleQuiescedAt:               c.workflow.GetScheduleQuiescedAt(),
 	}, nil
+}
+
+func (c *testWorkflowsClient) SetWorkflowScheduleQuiesced(
+	_ context.Context,
+	req *workflowspb.SetWorkflowScheduleQuiescedRequest,
+	_ ...grpc.CallOption,
+) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
+	c.quiescedCalls = append(c.quiescedCalls, req)
+	if c.quiescedErr != nil {
+		return nil, c.quiescedErr
+	}
+	if c.workflow != nil {
+		if req.GetQuiesced() {
+			c.workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+		} else {
+			c.workflow.ScheduleQuiescedAt = ""
+		}
+	}
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
 }
 
 func (c *testWorkflowsClient) UpdateWorkflowBuildStatus(

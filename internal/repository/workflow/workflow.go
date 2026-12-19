@@ -158,6 +158,7 @@ type workflowLifecycleMetadata interface {
 	GetCronExpression() string
 	GetTimezone() string
 	GetMaxConsecutiveJobFailuresAllowed() int32
+	GetScheduleQuiescedAt() string
 }
 
 func isStaleWorkflowEvent(workflow workflowLifecycleMetadata, workflowEvent *workflowsmodel.WorkflowEvent) bool {

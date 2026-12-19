@@ -406,7 +406,9 @@ type scriptedWorkflowsClient struct {
 	metadataFlow *workflowspb.GetWorkflowMetadataResponse
 	failure      error
 	// byIDFailure fails only the payload-bearing read.
-	byIDFailure error
+	byIDFailure   error
+	quiescedCalls []*workflowspb.SetWorkflowScheduleQuiescedRequest
+	quiescedErr   error
 }
 
 // scriptedNotificationsClient records every CreateNotification request
@@ -471,7 +473,20 @@ func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
 		CronExpression:                   c.flow.GetCronExpression(),
 		Timezone:                         c.flow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: c.flow.GetMaxConsecutiveJobFailuresAllowed(),
+		ScheduleQuiescedAt:               c.flow.GetScheduleQuiescedAt(),
 	}, nil
+}
+
+func (c *scriptedWorkflowsClient) SetWorkflowScheduleQuiesced(
+	_ context.Context,
+	req *workflowspb.SetWorkflowScheduleQuiescedRequest,
+	_ ...grpc.CallOption,
+) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
+	c.quiescedCalls = append(c.quiescedCalls, req)
+	if c.quiescedErr != nil {
+		return nil, c.quiescedErr
+	}
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
 }
 
 func (c *scriptedWorkflowsClient) GetWorkflowByID(
@@ -1872,7 +1887,7 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 // executes and completes, no follow-up is scheduled, the quiesce is logged
 // once with the schedule identity, and the user gets the same
 // deduplicated alert the build/reschedule paths send. The alert attempt is
-// synchronous and best-effort, and its outcome never gates the current
+// asynchronous and best-effort, and its outcome never gates the current
 // job: an unavailable notifications service or a missing notifications
 // client logs the dropped alert and the job still executes and
 // completes.
@@ -1927,6 +1942,7 @@ func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T
 				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
 			}
 
+			noOccurrenceAlertDispatcher.Wait()
 			assertSingleSettlement(t, fixture.log, commandCompleteJob)
 			commands := fixture.log.snapshot()
 			if got := countOp(commands, commandScheduleJob); got != 0 {

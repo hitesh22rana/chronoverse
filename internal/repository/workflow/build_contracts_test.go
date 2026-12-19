@@ -87,7 +87,16 @@ func (c buildContractClient) GetWorkflowMetadata(
 		CronExpression:                   workflow.GetCronExpression(),
 		Timezone:                         workflow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: workflow.GetMaxConsecutiveJobFailuresAllowed(),
+		ScheduleQuiescedAt:               workflow.GetScheduleQuiescedAt(),
 	}, nil
+}
+
+func (c buildContractClient) SetWorkflowScheduleQuiesced(
+	context.Context,
+	*workflowspb.SetWorkflowScheduleQuiescedRequest,
+	...grpc.CallOption,
+) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
 }
 
 func (c buildContractClient) UpdateWorkflowBuildStatus(

@@ -169,6 +169,7 @@ func TestBuildCheckLifecycleQuiescesNoOccurrence(t *testing.T) {
 			}}
 			ctx, entries := observedLoggerContext(t)
 			_, proceed, err := repo.checkBuildLifecycle(ctx, workflow.GetId(), event, idempotency.AutomaticScheduleEventKey(event.EventKey))
+			noOccurrenceAlertDispatcher.Wait()
 			if proceed || status.Code(err) != tc.wantCode {
 				t.Fatalf("checkBuildLifecycle() proceed=%v error=%v, want proceed=false code=%s", proceed, err, tc.wantCode)
 			}
@@ -371,7 +372,7 @@ func TestBuildWorkflowNoOccurrenceAtCompletedGates(t *testing.T) {
 			if len(scheduleCalls.items()) != 0 || len(builds.items()) != 0 {
 				t.Fatalf("schedule calls/builds = %v/%v, want none", scheduleCalls.items(), builds.items())
 			}
-			// The alert is synchronous; any scheduled notice would be a
+			// The alert is asynchronous; any scheduled notice would be a
 			// goroutine, so poll briefly before asserting the exact set.
 			if len(tc.wantTitles) == 1 && !eventuallyContainsEvent(notifications, tc.wantTitles[0]) {
 				t.Fatalf("notifications = %v, want %v", notifications.items(), tc.wantTitles)
@@ -418,6 +419,7 @@ func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 			}}
 			ctx, entries := observedLoggerContext(t)
 			err := repo.rescheduleWorkflow(ctx, event)
+			noOccurrenceAlertDispatcher.Wait()
 			if status.Code(err) != tc.wantCode {
 				t.Fatalf("rescheduleWorkflow() code = %s, want %s: %v", status.Code(err), tc.wantCode, err)
 			}
@@ -438,11 +440,16 @@ func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 // caller when no notifications client is configured.
 func TestAlertNoOccurrenceScheduleWithoutNotificationsClient(t *testing.T) {
 	t.Parallel()
-	for _, repo := range []*Repository{{}, {svc: &Services{}}} {
+	for _, repo := range []*Repository{
+		{svc: &Services{Workflows: &testWorkflowsClient{workflow: buildContractWorkflow()}}},
+		{svc: &Services{Workflows: &testWorkflowsClient{workflow: buildContractWorkflow()}}},
+	} {
 		workflow := buildContractWorkflow()
 		workflow.CronExpression = noOccurrenceExpression
 		ctx, entries := observedLoggerContext(t)
-		repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence)
+		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+			t.Fatalf("alertNoOccurrenceSchedule() error = %v, want nil (best-effort alert, recorded state)", err)
+		}
 		logged := entries.All()
 		if len(logged) != 2 {
 			t.Fatalf("log entries = %d, want quiesce plus not-configured warnings: %v", len(logged), logged)
@@ -458,5 +465,111 @@ func TestAlertNoOccurrenceScheduleWithoutNotificationsClient(t *testing.T) {
 		if got := dropped.ContextMap()["workflow_id"]; got != workflow.GetId() {
 			t.Errorf("dropped-alert log workflow_id = %v, want %q", got, workflow.GetId())
 		}
+	}
+}
+
+// TestRescheduleHungNotificationDoesNotBlockLaterWork proves the alert is
+// off the scheduling path: with CreateNotification held open, the
+// quiescing reschedule returns, its lifecycle lock is released, and a
+// later workflow event completes before the alert is released.
+func TestRescheduleHungNotificationDoesNotBlockLaterWork(t *testing.T) {
+	workflow := lifecycleWorkflow()
+	workflow.CronExpression = noOccurrenceExpression
+	repo, lock := lifecycleRepository(workflow)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	repo.svc.Notifications = testNotificationsClient{createNotification: func(ctx context.Context, _ *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return &notificationspb.CreateNotificationResponse{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	ctx, _ := observedLoggerContext(t)
+	done := make(chan error, 1)
+	go func() { done <- repo.rescheduleWorkflow(ctx, lifecycleEvent(workflowsmodel.ActionReschedule)) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("rescheduleWorkflow() error = %v, want nil despite hung notification", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reschedule blocked on hung notification")
+	}
+	assertLockReleased(t, lock, 1)
+	<-started
+	// Later work on the same lane proceeds while the alert hangs: a
+	// second reschedule (now recorded quiesced) also returns.
+	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	done2 := make(chan error, 1)
+	go func() { done2 <- repo.rescheduleWorkflow(ctx, lifecycleEvent(workflowsmodel.ActionReschedule)) }()
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatalf("later rescheduleWorkflow() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("later work blocked behind hung notification")
+	}
+	close(release)
+	noOccurrenceAlertDispatcher.Wait()
+}
+
+// TestRecordAndClearScheduleQuiescedGuards covers already-recorded,
+// unconfigured and error propagation for the authoritative state RPC.
+func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	workflow := buildContractWorkflow()
+	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	repo := &Repository{}
+	if err := repo.recordScheduleQuiesced(ctx, workflow); err != nil {
+		t.Fatalf("already recorded: %v", err)
+	}
+	workflow.ScheduleQuiescedAt = ""
+	if err := repo.clearScheduleQuiesced(ctx, workflow); err != nil {
+		t.Fatalf("already clear: %v", err)
+	}
+	if err := repo.recordScheduleQuiesced(ctx, workflow); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("unconfigured record code = %s, want FailedPrecondition", status.Code(err))
+	}
+	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	if err := repo.clearScheduleQuiesced(ctx, workflow); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("unconfigured clear code = %s, want FailedPrecondition", status.Code(err))
+	}
+	client := &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")}
+	repo = &Repository{svc: &Services{Workflows: client}}
+	if err := repo.clearScheduleQuiesced(ctx, workflow); status.Code(err) != codes.Unavailable {
+		t.Fatalf("clear error code = %s, want Unavailable propagated", status.Code(err))
+	}
+	workflow.ScheduleQuiescedAt = ""
+	if err := repo.recordScheduleQuiesced(ctx, workflow); status.Code(err) != codes.Unavailable {
+		t.Fatalf("record error code = %s, want Unavailable propagated", status.Code(err))
+	}
+	if len(client.quiescedCalls) != 2 {
+		t.Fatalf("quiesced calls = %d, want 2", len(client.quiescedCalls))
+	}
+}
+
+// TestRescheduleClearsRecordedQuiescence proves scheduling re-established
+// clears the authoritative state.
+func TestRescheduleClearsRecordedQuiescence(t *testing.T) {
+	workflow := lifecycleWorkflow()
+	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	repo, _ := lifecycleRepository(workflow)
+	client := repo.svc.Workflows.(*testWorkflowsClient)
+	repo.svc.Jobs = &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+		return &jobspb.ScheduleJobResponse{}, nil
+	}}
+	if err := repo.rescheduleWorkflow(t.Context(), lifecycleEvent(workflowsmodel.ActionReschedule)); err != nil {
+		t.Fatalf("rescheduleWorkflow: %v", err)
+	}
+	if len(client.quiescedCalls) != 1 || client.quiescedCalls[0].GetQuiesced() {
+		t.Fatalf("quiesced calls = %v, want one clear", client.quiescedCalls)
+	}
+	if workflow.GetScheduleQuiescedAt() != "" {
+		t.Fatal("quiescence not cleared")
 	}
 }

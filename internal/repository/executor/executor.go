@@ -536,8 +536,7 @@ func (r *Repository) scheduleNextAutomaticJob(
 				zap.String("timezone", workflow.GetTimezone()),
 				zap.Error(err),
 			)
-			r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow)
-			return nil
+			return r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow, workflowGeneration)
 		}
 		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
 	}
@@ -563,6 +562,9 @@ func (r *Repository) scheduleNextAutomaticJob(
 	// scheduler preserved the job generation, or a concurrent claim): the
 	// successor exists, so retrying this claim can never succeed.
 	if status.Code(err) == codes.AlreadyExists {
+		if clearErr := r.clearScheduleQuiesced(ctx, workflow, workflowGeneration); clearErr != nil {
+			return clearErr
+		}
 		loggerpkg.FromContext(ctx).Info("automatic follow-up already scheduled for job",
 			zap.String("job_id", claim.GetId()),
 			zap.String("workflow_id", claim.GetWorkflowId()),
@@ -571,8 +573,10 @@ func (r *Repository) scheduleNextAutomaticJob(
 		)
 		return nil
 	}
-
-	return err
+	if err != nil {
+		return err
+	}
+	return r.clearScheduleQuiesced(ctx, workflow, workflowGeneration)
 }
 
 func (r *Repository) acquireExecutionSlot(ctx context.Context) error {

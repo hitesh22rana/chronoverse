@@ -51,8 +51,7 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 		scheduledAt, nextErr := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
 		if nextErr != nil {
 			if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
-				r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", workflowEvent.EventKey, nextErr)
-				return nil
+				return r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", workflowEvent.EventKey, nextErr)
 			}
 			return nextErr
 		}
@@ -71,6 +70,6 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 			return err
 		}
 
-		return nil
+		return r.clearScheduleQuiesced(ctx, workflow)
 	})
 }

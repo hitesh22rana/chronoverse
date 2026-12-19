@@ -162,7 +162,12 @@ day of month (`1`–`31`), month (`1`–`12` or `JAN`–`DEC`), day of week (`0`
 or `SUN`–`SAT`, `0` and `7` are both Sunday, `7` canonicalized to `0`) — with lists, ranges, steps
 (including `N/step`, which runs from `N` through the field maximum, e.g.
 minute `2/15` is 2, 17, 32, 47; a step value must be positive and at most
-`10000`), and case-insensitive month/weekday names.
+`10000`), and case-insensitive month/weekday names. Day of week is the
+exception to `N/step`: a single starting value is canonicalized first (`7`
+becomes Sunday `0`) and the step then runs over the canonical `0`–`6` week,
+so `5/2` is Friday only and `7/2` is the same as `0/2` (Sunday, Tuesday,
+Thursday, Saturday), while a range steps positionally through its endpoints,
+so `5-7/2` is Friday and Sunday.
 A day-of-month or day-of-week field that starts with `*` is a star field
 (`*`, `*/1`, and `*/2` alike, though a stepped star still filters values). If
 either day field is a star field, both fields must match (AND); only when
@@ -226,8 +231,10 @@ minute or hour field starts with `*` (such as `*/15 * * * *` or
 cadence; a fixed-time schedule (such as `30 1 * * *`) fires once, at its
 first instant — even if the worker processing time that anchors the next
 run falls in the second fold, that day's ambiguous time does not fire
-again. Spelling matters: `0 * * * *` repeats in the fold hour while
-`0 0-23 * * *` does not, so they are not equivalent respellings.
+again. Spelling matters outside `UTC`: `0 * * * *` repeats in the fold hour
+while `0 0-23 * * *` does not, so they are not equivalent respellings there.
+In `UTC`, which never folds, the fold mode is normalized away and the two
+spellings are equivalent.
 
 The server computes schedules with the deployment image's `tzdata` package,
 verified at image-build time to be exactly version `2026f` (the build fails

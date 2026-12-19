@@ -58,6 +58,7 @@ type GetWorkflowResponse struct {
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
 	ConfigRevision                   int64          `db:"config_revision"`
+	ScheduleQuiescedAt               sql.NullTime   `db:"schedule_quiesced_at,omitempty"`
 }
 
 // ToProto converts the GetWorkflowResponse to its protobuf representation.
@@ -85,6 +86,7 @@ func (r *GetWorkflowResponse) ToProto() *workflowspb.GetWorkflowResponse {
 		ResolvedImageRef:                 r.ResolvedImageRef.String,
 		ResolvedImageDigest:              r.ResolvedImageDigest.String,
 		ConfigRevision:                   r.ConfigRevision,
+		ScheduleQuiescedAt:               formatNullTime(r.ScheduleQuiescedAt),
 	}
 }
 
@@ -109,6 +111,7 @@ type GetWorkflowByIDResponse struct {
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
 	ConfigRevision                   int64          `db:"config_revision"`
+	ScheduleQuiescedAt               sql.NullTime   `db:"schedule_quiesced_at,omitempty"`
 }
 
 // ToProto converts the GetWorkflowByIDResponse to its protobuf representation.
@@ -137,6 +140,7 @@ func (r *GetWorkflowByIDResponse) ToProto() *workflowspb.GetWorkflowByIDResponse
 		ResolvedImageRef:                 r.ResolvedImageRef.String,
 		ResolvedImageDigest:              r.ResolvedImageDigest.String,
 		ConfigRevision:                   r.ConfigRevision,
+		ScheduleQuiescedAt:               formatNullTime(r.ScheduleQuiescedAt),
 	}
 }
 
@@ -156,6 +160,7 @@ type GetWorkflowMetadataResponse struct {
 	Timezone                         string       `db:"timezone"`
 	MaxConsecutiveJobFailuresAllowed int32        `db:"max_consecutive_job_failures_allowed"`
 	ConfigRevision                   int64        `db:"config_revision"`
+	ScheduleQuiescedAt               sql.NullTime `db:"schedule_quiesced_at,omitempty"`
 }
 
 // ToProto converts the GetWorkflowMetadataResponse to its protobuf representation.
@@ -178,6 +183,7 @@ func (r *GetWorkflowMetadataResponse) ToProto() *workflowspb.GetWorkflowMetadata
 		Timezone:                         r.Timezone,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
 		ConfigRevision:                   r.ConfigRevision,
+		ScheduleQuiescedAt:               formatNullTime(r.ScheduleQuiescedAt),
 	}
 }
 
@@ -201,6 +207,7 @@ type WorkflowByUserIDResponse struct {
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
 	ConfigRevision                   int64          `db:"config_revision"`
+	ScheduleQuiescedAt               sql.NullTime   `db:"schedule_quiesced_at,omitempty"`
 }
 
 // ListWorkflowsResponse represents the response of ListWorkflowsByUserID.
@@ -237,6 +244,7 @@ func (r *ListWorkflowsResponse) ToProto() *workflowspb.ListWorkflowsResponse {
 			ResolvedImageRef:                 j.ResolvedImageRef.String,
 			ResolvedImageDigest:              j.ResolvedImageDigest.String,
 			ConfigRevision:                   j.ConfigRevision,
+			ScheduleQuiescedAt:               formatNullTime(j.ScheduleQuiescedAt),
 		}
 	}
 
@@ -252,4 +260,12 @@ type ListWorkflowsFilters struct {
 	Kind         string `validate:"omitempty"`
 	BuildStatus  string `validate:"omitempty"`
 	IsTerminated bool   `validate:"omitempty"`
+}
+
+// formatNullTime renders an optional timestamp as RFC3339Nano, empty when unset.
+func formatNullTime(t sql.NullTime) string {
+	if !t.Valid {
+		return ""
+	}
+	return t.Time.Format(time.RFC3339Nano)
 }

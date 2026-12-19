@@ -2016,3 +2016,37 @@ func TestGetWorkflowMetadata(t *testing.T) {
 		t.Fatalf("GetWorkflowMetadata() non-admin code = %v, want PermissionDenied (err: %v)", status.Code(err), err)
 	}
 }
+
+func TestSetWorkflowScheduleQuiesced(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	svc := workflowsmock.NewMockService(ctrl)
+	_auth := authmock.NewMockIAuth(ctrl)
+	client, _close := initClient(workflows.New(t.Context(), &workflows.Config{
+		Deadline: 500 * time.Millisecond,
+	}, _auth, svc))
+	defer _close()
+
+	for _, tc := range []struct {
+		name   string
+		svcErr error
+		isErr  bool
+	}{
+		{name: "success"},
+		{name: "service error", svcErr: status.Error(codes.Unavailable, "down"), isErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_auth.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(
+				auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleAdmin)), "users-service"),
+				&jwt.Token{}, nil,
+			)
+			svc.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), gomock.Any()).Return(tc.svcErr)
+			ctx := auth.WithAuthorizationTokenInMetadata(t.Context(), "token")
+			_, err := client.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
+				Id: "workflow_id", UserId: "user1", Generation: 3, Quiesced: true,
+			})
+			if (err != nil) != tc.isErr {
+				t.Fatalf("SetWorkflowScheduleQuiesced error = %v, want isErr=%v", err, tc.isErr)
+			}
+		})
+	}
+}

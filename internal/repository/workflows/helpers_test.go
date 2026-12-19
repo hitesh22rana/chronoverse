@@ -848,3 +848,25 @@ func TestWorkflowRequestHashIncludesExpectedConfigRevision(t *testing.T) {
 		t.Errorf("hash(5, @daily, UTC) != hash(5, 0 0 * * *, Etc/UTC), want respelling to replay")
 	}
 }
+
+func TestApplyQuiescedScheduleRecovery(t *testing.T) {
+	t.Parallel()
+	base := updateWorkflowActionDecision{nextGeneration: 4, nextConfigRevision: 7}
+	completed := workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+
+	got := applyQuiescedScheduleRecovery(base, true, completed, false)
+	if !got.rescheduleRequired || got.nextGeneration != 5 || got.nextConfigRevision != 7 || got.resetConsecutiveFailures {
+		t.Fatalf("quiesced equivalent save = %+v, want reschedule at generation 5, revision/failures untouched", got)
+	}
+	for name, decision := range map[string]updateWorkflowActionDecision{
+		"not quiesced":       applyQuiescedScheduleRecovery(base, false, completed, false),
+		"terminated":         applyQuiescedScheduleRecovery(base, true, completed, true),
+		"not completed":      applyQuiescedScheduleRecovery(base, true, workflowsmodel.WorkflowBuildStatusQueued.ToString(), false),
+		"build required":     applyQuiescedScheduleRecovery(updateWorkflowActionDecision{buildRequired: true, nextGeneration: 4}, true, completed, false),
+		"already reschedule": applyQuiescedScheduleRecovery(updateWorkflowActionDecision{rescheduleRequired: true, nextGeneration: 5}, true, completed, false),
+	} {
+		if decision.nextGeneration > 5 || (name != "already reschedule" && decision.rescheduleRequired) {
+			t.Fatalf("%s = %+v, want unchanged decision", name, decision)
+		}
+	}
+}

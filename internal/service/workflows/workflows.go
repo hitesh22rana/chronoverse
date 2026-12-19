@@ -45,6 +45,7 @@ type Repository interface {
 	GetWorkflowMetadata(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowMetadataResponse, error)
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string, generation int64) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) error
+	SetWorkflowScheduleQuiesced(ctx context.Context, workflowID, userID string, generation int64, quiesced bool) error
 	TerminateWorkflow(ctx context.Context, workflowID, userID string) error
 	DeleteWorkflow(ctx context.Context, workflowID, userID string) error
 	ListWorkflows(ctx context.Context, userID, cursor string, filters *workflowsmodel.ListWorkflowsFilters) (*workflowsmodel.ListWorkflowsResponse, error)
@@ -464,6 +465,37 @@ func (s *Service) ResetWorkflowConsecutiveJobFailuresCount(
 	}
 
 	return nil
+}
+
+// SetWorkflowScheduleQuiescedRequest holds the request parameters for
+// recording/clearing server-owned schedule quiescence.
+type SetWorkflowScheduleQuiescedRequest struct {
+	ID         string `validate:"required"`
+	UserID     string `validate:"required"`
+	Generation int64  `validate:"required,min=1"`
+}
+
+// SetWorkflowScheduleQuiesced records or clears quiescence (internal).
+func (s *Service) SetWorkflowScheduleQuiesced(
+	ctx context.Context,
+	req *workflowspb.SetWorkflowScheduleQuiescedRequest,
+) (err error) {
+	ctx, span := s.tp.Start(ctx, "Service.SetWorkflowScheduleQuiesced")
+	defer func() {
+		if err != nil {
+			span.SetStatus(otelcodes.Error, err.Error())
+			span.RecordError(err)
+		}
+		span.End()
+	}()
+	if err = s.validator.Struct(&SetWorkflowScheduleQuiescedRequest{
+		ID:         req.GetId(),
+		UserID:     req.GetUserId(),
+		Generation: req.GetGeneration(),
+	}); err != nil {
+		return status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
+	}
+	return s.repo.SetWorkflowScheduleQuiesced(ctx, req.GetId(), req.GetUserId(), req.GetGeneration(), req.GetQuiesced())
 }
 
 // TerminateWorkflowRequest holds the request parameters for terminating a workflow.

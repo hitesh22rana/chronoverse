@@ -159,6 +159,20 @@ func (mr *MockRepositoryMockRecorder) ResetWorkflowConsecutiveJobFailuresCount(c
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResetWorkflowConsecutiveJobFailuresCount", reflect.TypeOf((*MockRepository)(nil).ResetWorkflowConsecutiveJobFailuresCount), ctx, workflowID, userID, jobID)
 }
 
+// SetWorkflowScheduleQuiesced mocks base method.
+func (m *MockRepository) SetWorkflowScheduleQuiesced(ctx context.Context, workflowID, userID string, generation int64, quiesced bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetWorkflowScheduleQuiesced", ctx, workflowID, userID, generation, quiesced)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetWorkflowScheduleQuiesced indicates an expected call of SetWorkflowScheduleQuiesced.
+func (mr *MockRepositoryMockRecorder) SetWorkflowScheduleQuiesced(ctx, workflowID, userID, generation, quiesced any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetWorkflowScheduleQuiesced", reflect.TypeOf((*MockRepository)(nil).SetWorkflowScheduleQuiesced), ctx, workflowID, userID, generation, quiesced)
+}
+
 // TerminateWorkflow mocks base method.
 func (m *MockRepository) TerminateWorkflow(ctx context.Context, workflowID, userID string) error {
 	m.ctrl.T.Helper()

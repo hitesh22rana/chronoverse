@@ -1672,3 +1672,20 @@ func TestGetWorkflowMetadata(t *testing.T) {
 		t.Fatalf("missing workflow ID code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
 	}
 }
+
+func TestSetWorkflowScheduleQuiesced(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	repo := workflowsmock.NewMockRepository(ctrl)
+	s := workflows.New(validator.New(), repo)
+	repo.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), "w1", "u1", int64(3), true).Return(nil)
+	if err := s.SetWorkflowScheduleQuiesced(t.Context(), &workflowspb.SetWorkflowScheduleQuiescedRequest{
+		Id: "w1", UserId: "u1", Generation: 3, Quiesced: true,
+	}); err != nil {
+		t.Fatalf("SetWorkflowScheduleQuiesced: %v", err)
+	}
+	if err := s.SetWorkflowScheduleQuiesced(t.Context(), &workflowspb.SetWorkflowScheduleQuiescedRequest{
+		Id: "w1", UserId: "u1", Generation: 0,
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid generation code = %s, want InvalidArgument", status.Code(err))
+	}
+}

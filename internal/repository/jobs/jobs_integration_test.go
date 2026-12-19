@@ -124,6 +124,14 @@ func (f *fakeWorkflowsService) ResetWorkflowConsecutiveJobFailuresCount(
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
+func (f *fakeWorkflowsService) SetWorkflowScheduleQuiesced(
+	context.Context,
+	*workflowspb.SetWorkflowScheduleQuiescedRequest,
+	...grpc.CallOption,
+) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "not implemented")
+}
+
 func (f *fakeWorkflowsService) TerminateWorkflow(
 	context.Context,
 	*workflowspb.TerminateWorkflowRequest,

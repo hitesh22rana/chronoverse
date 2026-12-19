@@ -306,3 +306,29 @@ func extractDataFromCursor(cursor string) (string, time.Time, error) {
 
 	return string(parts[0]), createdAt, nil
 }
+
+// applyQuiescedScheduleRecovery requeues automatic scheduling when an
+// update saves a workflow the server recorded as quiesced for its current
+// generation. The service has already validated that the submitted
+// schedule occurs under current timezone rules, so even a pure respelling
+// (equivalent schedule, no other change) must restart the chain: without
+// this, a schedule that became valid again after a tzdata change would
+// stay stopped forever. Recovery is a scheduling-state change, not a
+// configuration change: config_revision and the failure count are left
+// alone, and the recorded quiescence is cleared by the worker once it
+// schedules the successor (the generation bump fences the stale record).
+func applyQuiescedScheduleRecovery(
+	decision updateWorkflowActionDecision,
+	scheduleQuiesced bool,
+	currentBuildStatus string,
+	terminated bool,
+) updateWorkflowActionDecision {
+	if !scheduleQuiesced || terminated ||
+		currentBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() ||
+		decision.buildRequired || decision.rescheduleRequired {
+		return decision
+	}
+	decision.rescheduleRequired = true
+	decision.nextGeneration++
+	return decision
+}

@@ -25,7 +25,18 @@ CREATE TABLE IF NOT EXISTS workflows (
     build_hash TEXT DEFAULT NULL,
     resolved_image_ref TEXT DEFAULT NULL,
     resolved_image_digest TEXT DEFAULT NULL,
-    terminated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NULL
+    terminated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NULL,
+    -- Server-recorded automatic-scheduling quiescence: set (with the
+    -- generation it applies to) when a worker finds no future occurrence
+    -- for the current generation, cleared when scheduling is
+    -- re-established. Authoritative scheduling state; browser previews
+    -- are advisory only.
+    schedule_quiesced_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NULL,
+    schedule_quiesced_generation BIGINT DEFAULT NULL,
+    CHECK (
+        (schedule_quiesced_at IS NULL AND schedule_quiesced_generation IS NULL)
+        OR (schedule_quiesced_at IS NOT NULL AND schedule_quiesced_generation > 0)
+    )
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflows_user_id ON workflows (user_id);

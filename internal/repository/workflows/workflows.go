@@ -286,7 +286,8 @@ func (r *Repository) CreateWorkflow(
 			build_hash,
 			resolved_image_ref,
 			resolved_image_digest,
-			config_revision;
+			config_revision,
+			schedule_quiesced_at;
 	`, postgres.TableWorkflows)
 	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
 
@@ -506,6 +507,7 @@ func (r *Repository) UpdateWorkflow(
 		cronExpression,
 		timezone,
 	)
+	decision = applyQuiescedScheduleRecovery(decision, current.scheduleQuiesced, current.buildStatus, current.terminatedAt.Valid)
 	buildStatus := "build_status"
 	var buildHashArg any
 	if newBuildHashValid {
@@ -767,7 +769,10 @@ func (r *Repository) GetWorkflow(ctx context.Context, workflowID, userID string)
 			build_hash,
 			resolved_image_ref,
 			resolved_image_digest,
-			config_revision
+			config_revision,
+			CASE
+				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
+			END AS schedule_quiesced_at
 		FROM
 			%s
 		WHERE
@@ -827,7 +832,10 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 			build_hash,
 			resolved_image_ref,
 			resolved_image_digest,
-			config_revision
+			config_revision,
+			CASE
+				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
+			END AS schedule_quiesced_at
 		FROM
 			%s
 		WHERE
@@ -881,7 +889,10 @@ func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID, userID
 			cron_expression,
 			timezone,
 			max_consecutive_job_failures_allowed,
-			config_revision
+			config_revision,
+			CASE
+				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
+			END AS schedule_quiesced_at
 		FROM
 			%s
 		WHERE
@@ -1479,7 +1490,10 @@ func (r *Repository) ListWorkflows(
 			build_hash,
 			resolved_image_ref,
 			resolved_image_digest,
-			config_revision
+			config_revision,
+			CASE
+				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
+			END AS schedule_quiesced_at
 		FROM
 			%s
 		WHERE
@@ -1736,6 +1750,7 @@ type workflowUpdateState struct {
 	payload                          string
 	name                             string
 	maxConsecutiveJobFailuresAllowed int32
+	scheduleQuiesced                 bool
 }
 
 // loadWorkflowUpdateState reads UUIDs already canonicalized by UpdateWorkflow.
@@ -1754,7 +1769,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 			payload,
 			name,
 			max_consecutive_job_failures_allowed,
-			config_revision
+			config_revision,
+			schedule_quiesced_generation IS NOT NULL AND schedule_quiesced_generation = generation
 		FROM
 			%s
 		WHERE
@@ -1776,6 +1792,7 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 		&state.name,
 		&state.maxConsecutiveJobFailuresAllowed,
 		&state.configRevision,
+		&state.scheduleQuiesced,
 	); err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):

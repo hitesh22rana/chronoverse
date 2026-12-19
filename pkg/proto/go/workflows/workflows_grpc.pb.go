@@ -27,6 +27,7 @@ const (
 	WorkflowsService_GetWorkflowMetadata_FullMethodName                          = "/workflows.WorkflowsService/GetWorkflowMetadata"
 	WorkflowsService_IncrementWorkflowConsecutiveJobFailuresCount_FullMethodName = "/workflows.WorkflowsService/IncrementWorkflowConsecutiveJobFailuresCount"
 	WorkflowsService_ResetWorkflowConsecutiveJobFailuresCount_FullMethodName     = "/workflows.WorkflowsService/ResetWorkflowConsecutiveJobFailuresCount"
+	WorkflowsService_SetWorkflowScheduleQuiesced_FullMethodName                  = "/workflows.WorkflowsService/SetWorkflowScheduleQuiesced"
 	WorkflowsService_TerminateWorkflow_FullMethodName                            = "/workflows.WorkflowsService/TerminateWorkflow"
 	WorkflowsService_DeleteWorkflow_FullMethodName                               = "/workflows.WorkflowsService/DeleteWorkflow"
 	WorkflowsService_ListWorkflows_FullMethodName                                = "/workflows.WorkflowsService/ListWorkflows"
@@ -59,6 +60,8 @@ type WorkflowsServiceClient interface {
 	// ResetWorkflowConsecutiveJobFailuresCount resets the consecutive job failures count of a workflow.
 	// This is an internal API and should not be exposed to the public.
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, in *ResetWorkflowConsecutiveJobFailuresCountRequest, opts ...grpc.CallOption) (*ResetWorkflowConsecutiveJobFailuresCountResponse, error)
+	// SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+	SetWorkflowScheduleQuiesced(ctx context.Context, in *SetWorkflowScheduleQuiescedRequest, opts ...grpc.CallOption) (*SetWorkflowScheduleQuiescedResponse, error)
 	// TerminateWorkflow terminates a workflow.
 	TerminateWorkflow(ctx context.Context, in *TerminateWorkflowRequest, opts ...grpc.CallOption) (*TerminateWorkflowResponse, error)
 	// DeleteWorkflow deletes a workflow.
@@ -155,6 +158,16 @@ func (c *workflowsServiceClient) ResetWorkflowConsecutiveJobFailuresCount(ctx co
 	return out, nil
 }
 
+func (c *workflowsServiceClient) SetWorkflowScheduleQuiesced(ctx context.Context, in *SetWorkflowScheduleQuiescedRequest, opts ...grpc.CallOption) (*SetWorkflowScheduleQuiescedResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetWorkflowScheduleQuiescedResponse)
+	err := c.cc.Invoke(ctx, WorkflowsService_SetWorkflowScheduleQuiesced_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *workflowsServiceClient) TerminateWorkflow(ctx context.Context, in *TerminateWorkflowRequest, opts ...grpc.CallOption) (*TerminateWorkflowResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TerminateWorkflowResponse)
@@ -212,6 +225,8 @@ type WorkflowsServiceServer interface {
 	// ResetWorkflowConsecutiveJobFailuresCount resets the consecutive job failures count of a workflow.
 	// This is an internal API and should not be exposed to the public.
 	ResetWorkflowConsecutiveJobFailuresCount(context.Context, *ResetWorkflowConsecutiveJobFailuresCountRequest) (*ResetWorkflowConsecutiveJobFailuresCountResponse, error)
+	// SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+	SetWorkflowScheduleQuiesced(context.Context, *SetWorkflowScheduleQuiescedRequest) (*SetWorkflowScheduleQuiescedResponse, error)
 	// TerminateWorkflow terminates a workflow.
 	TerminateWorkflow(context.Context, *TerminateWorkflowRequest) (*TerminateWorkflowResponse, error)
 	// DeleteWorkflow deletes a workflow.
@@ -250,6 +265,9 @@ func (UnimplementedWorkflowsServiceServer) IncrementWorkflowConsecutiveJobFailur
 }
 func (UnimplementedWorkflowsServiceServer) ResetWorkflowConsecutiveJobFailuresCount(context.Context, *ResetWorkflowConsecutiveJobFailuresCountRequest) (*ResetWorkflowConsecutiveJobFailuresCountResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResetWorkflowConsecutiveJobFailuresCount not implemented")
+}
+func (UnimplementedWorkflowsServiceServer) SetWorkflowScheduleQuiesced(context.Context, *SetWorkflowScheduleQuiescedRequest) (*SetWorkflowScheduleQuiescedResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetWorkflowScheduleQuiesced not implemented")
 }
 func (UnimplementedWorkflowsServiceServer) TerminateWorkflow(context.Context, *TerminateWorkflowRequest) (*TerminateWorkflowResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TerminateWorkflow not implemented")
@@ -424,6 +442,24 @@ func _WorkflowsService_ResetWorkflowConsecutiveJobFailuresCount_Handler(srv inte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkflowsService_SetWorkflowScheduleQuiesced_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetWorkflowScheduleQuiescedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkflowsServiceServer).SetWorkflowScheduleQuiesced(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkflowsService_SetWorkflowScheduleQuiesced_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkflowsServiceServer).SetWorkflowScheduleQuiesced(ctx, req.(*SetWorkflowScheduleQuiescedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WorkflowsService_TerminateWorkflow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(TerminateWorkflowRequest)
 	if err := dec(in); err != nil {
@@ -516,6 +552,10 @@ var WorkflowsService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResetWorkflowConsecutiveJobFailuresCount",
 			Handler:    _WorkflowsService_ResetWorkflowConsecutiveJobFailuresCount_Handler,
+		},
+		{
+			MethodName: "SetWorkflowScheduleQuiesced",
+			Handler:    _WorkflowsService_SetWorkflowScheduleQuiesced_Handler,
 		},
 		{
 			MethodName: "TerminateWorkflow",

@@ -37,6 +37,7 @@ var internalAPIs = map[string]bool{
 	"GetWorkflowMetadata":                          true,
 	"IncrementWorkflowConsecutiveJobFailuresCount": true,
 	"ResetWorkflowConsecutiveJobFailuresCount":     true,
+	"SetWorkflowScheduleQuiesced":                  true,
 }
 
 // Service provides workflow related operations.
@@ -49,6 +50,7 @@ type Service interface {
 	GetWorkflowMetadata(ctx context.Context, req *workflowspb.GetWorkflowMetadataRequest) (*workflowsmodel.GetWorkflowMetadataResponse, error)
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, req *workflowspb.ResetWorkflowConsecutiveJobFailuresCountRequest) error
+	SetWorkflowScheduleQuiesced(ctx context.Context, req *workflowspb.SetWorkflowScheduleQuiescedRequest) error
 	TerminateWorkflow(ctx context.Context, req *workflowspb.TerminateWorkflowRequest) error
 	DeleteWorkflow(ctx context.Context, req *workflowspb.DeleteWorkflowRequest) error
 	ListWorkflows(ctx context.Context, req *workflowspb.ListWorkflowsRequest) (*workflowsmodel.ListWorkflowsResponse, error)
@@ -467,6 +469,34 @@ func (w *Workflows) ResetWorkflowConsecutiveJobFailuresCount(
 	}
 
 	return &workflowspb.ResetWorkflowConsecutiveJobFailuresCountResponse{}, nil
+}
+
+// SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+func (w *Workflows) SetWorkflowScheduleQuiesced(
+	ctx context.Context,
+	req *workflowspb.SetWorkflowScheduleQuiescedRequest,
+) (res *workflowspb.SetWorkflowScheduleQuiescedResponse, err error) {
+	ctx, span := w.tp.Start(
+		ctx,
+		"App.SetWorkflowScheduleQuiesced",
+		trace.WithAttributes(
+			attribute.String("id", req.GetId()),
+			attribute.String("user_id", req.GetUserId()),
+		),
+	)
+	defer func() {
+		if err != nil {
+			span.SetStatus(otelcodes.Error, err.Error())
+			span.RecordError(err)
+		}
+		span.End()
+	}()
+	ctx, cancel := context.WithTimeout(ctx, w.cfg.Deadline)
+	defer cancel()
+	if err = w.svc.SetWorkflowScheduleQuiesced(ctx, req); err != nil {
+		return nil, err
+	}
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
 }
 
 // TerminateWorkflow terminates a workflow.

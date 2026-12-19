@@ -121,6 +121,7 @@ message GetWorkflowResponse {
   string resolved_image_ref                   = 15; // Resolved source image ref for container workflows
   string resolved_image_digest                = 16; // Immutable image digest for container workflows
   int64  config_revision                      = 17; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
+  string schedule_quiesced_at                 = 18; // Server-recorded time automatic scheduling quiesced (no future occurrence) for the current generation; empty when scheduling is live
 }
 
 // GetWorkflowByIDRequest contains the details needed to get a workflow by workflow_id.
@@ -150,6 +151,7 @@ message GetWorkflowMetadataResponse {
   string timezone                             = 10; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
   int32  max_consecutive_job_failures_allowed = 11; // Maximum number of consecutive job failures allowed
   int64  config_revision                      = 12; // Optimistic-concurrency revision of the editable configuration
+  string schedule_quiesced_at                 = 13; // Server-recorded quiescence time for the current generation; empty when scheduling is live
 }
 
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
@@ -172,6 +174,7 @@ message GetWorkflowByIDResponse {
   string resolved_image_ref                   = 16; // Resolved source image ref for container workflows
   string resolved_image_digest                = 17; // Immutable image digest for container workflows
   int64  config_revision                      = 18; // Optimistic-concurrency revision of the editable configuration
+  string schedule_quiesced_at                 = 19; // Server-recorded quiescence time for the current generation; empty when scheduling is live
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest contains the details needed to increment the consecutive job failures count of a workflow.
@@ -196,6 +199,21 @@ message ResetWorkflowConsecutiveJobFailuresCountRequest {
 
 // ResetWorkflowConsecutiveJobFailuresCountResponse contains the result of a workflow consecutive job failures count reset attempt.
 message ResetWorkflowConsecutiveJobFailuresCountResponse {}
+
+// SetWorkflowScheduleQuiescedRequest records or clears server-owned
+// automatic-scheduling quiescence for one workflow generation. Internal:
+// workers set it when the current generation has no future occurrence and
+// clear it when automatic scheduling is re-established. Generation-fenced:
+// a stale generation never marks or clears a newer schedule.
+message SetWorkflowScheduleQuiescedRequest {
+  string id         = 1; // ID of the workflow
+  string user_id    = 2; // ID of the user
+  int64  generation = 3; // Workflow generation the state applies to
+  bool   quiesced   = 4; // True records quiescence; false clears it
+}
+
+// SetWorkflowScheduleQuiescedResponse contains the result.
+message SetWorkflowScheduleQuiescedResponse {}
 
 // TerminateWorkflowRequest contains the details needed to terminate a workflow.
 message TerminateWorkflowRequest {
@@ -247,6 +265,7 @@ message WorkflowsByUserIDResponse {
   string resolved_image_ref                   = 14; // Resolved source image ref for container workflows
   string resolved_image_digest                = 15; // Immutable image digest for container workflows
   int64  config_revision                      = 16; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
+  string schedule_quiesced_at                 = 17; // Server-recorded quiescence time for the current generation; empty when scheduling is live
 }
 
 // ListWorkflowsResponse contains the result of a workflow listing attempt.
@@ -285,6 +304,9 @@ service WorkflowsService {
     // ResetWorkflowConsecutiveJobFailuresCount resets the consecutive job failures count of a workflow.
     // This is an internal API and should not be exposed to the public.
   rpc ResetWorkflowConsecutiveJobFailuresCount(ResetWorkflowConsecutiveJobFailuresCountRequest) returns (ResetWorkflowConsecutiveJobFailuresCountResponse) {}
+
+    // SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+  rpc SetWorkflowScheduleQuiesced(SetWorkflowScheduleQuiescedRequest) returns (SetWorkflowScheduleQuiescedResponse) {}
 
     // TerminateWorkflow terminates a workflow.
   rpc TerminateWorkflow(TerminateWorkflowRequest) returns(TerminateWorkflowResponse) {}

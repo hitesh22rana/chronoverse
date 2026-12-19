@@ -700,6 +700,29 @@ it("fires fixed ambiguous times once in half-hour and three-quarter-hour DST zon
         .toBe("2026-04-04T15:00:00.000Z")
 })
 
+it("orders next runs across wall dates overlapping at a midnight-crossing fold", () => {
+    // America/Goose_Bay fell back 2010-11-07 00:01 ADT (-03:00) to
+    // 23:01 AST (-04:00) on November 6, so 23:01-23:59 on November 6
+    // and 00:00 on November 7 repeat, and the two wall dates overlap
+    // in instant order: Nov 7 00:00 first-fold (03:00Z) precedes
+    // Nov 6 23:01 second-fold (03:01Z). The earliest instant across
+    // both dates wins, so the every-minute cadence runs straight
+    // through the fold. The server parser pins the same anchors and
+    // expectations.
+    // Nov 6 23:59-03:00, first pass; next is Nov 7 00:00-03:00,
+    // first pass, not Nov 6 23:01-04:00, second pass.
+    expect(nextCronRun("* * * * *", "America/Goose_Bay", new Date("2010-11-07T02:59:00Z"))?.toISOString())
+        .toBe("2010-11-07T03:00:00.000Z")
+    // Nov 7 00:00-03:00, first pass; next is Nov 6 23:01-04:00,
+    // second pass, on the previous wall date.
+    expect(nextCronRun("* * * * *", "America/Goose_Bay", new Date("2010-11-07T03:00:00Z"))?.toISOString())
+        .toBe("2010-11-07T03:01:00.000Z")
+    // Nov 6 23:59-04:00, second pass; next is Nov 7 00:00-04:00,
+    // second pass.
+    expect(nextCronRun("* * * * *", "America/Goose_Bay", new Date("2010-11-07T03:59:00Z"))?.toISOString())
+        .toBe("2010-11-07T04:00:00.000Z")
+})
+
 it("validates and canonicalizes catalog zones Intl cannot resolve", async () => {
     // America/Coyhaique was added in tzdata 2025b; a browser on older
     // data throws for it in Intl. It is in the server-aligned catalog,

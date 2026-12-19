@@ -293,7 +293,11 @@ export function parseCronExpression(expression: string): ParsedCron | null {
  * star and fire at both instants of an ambiguous wall time, so the
  * same value sets spelled without either star ("0 0-23 * * *") are
  * custom, while the fixed-time presets fire once and a stepped-star
- * spelling of their single time is custom too.
+ * spelling of their single time is custom too. This equivalence is
+ * timezone-independent — it takes no timezone — so it does not apply
+ * the server canonical key's UTC normalization, under which UTC never
+ * folds and "* * * * *" and "0-59 0-23 * * *" compare equal there;
+ * the preset and description labels stay fold-distinct in every zone.
  */
 export function presetForCronExpression(expression: string): CronPreset {
     const parsed = parseCronExpression(expression)
@@ -853,7 +857,20 @@ function instantsForWallTime(
  * instants when the minute or hour field starts with "*", and once, at
  * its first instant only, when both are fixed spellings, even when
  * `from` is anchored inside the second pass through the repeated wall
- * time, mirroring the server. Returns null for an invalid
+ * time, mirroring the server. A star schedule's search starts on the
+ * wall date before `from`'s, whose second-fold occurrence can still
+ * lie ahead when the ambiguous interval crosses midnight
+ * (America/Goose_Bay fell back 00:01 to 23:01 in 2010, so an
+ * every-minute schedule anchored at 00:00 first-fold next fires at
+ * 23:01 second-fold on the previous date), and candidates are
+ * compared as instants across overlapping wall dates, not returned
+ * from the first date that has one: at Goose Bay the next date's
+ * 00:00 first-fold (03:00Z) precedes the previous date's 23:01
+ * second-fold (03:01Z). The search keeps the earliest candidate and
+ * continues until a wall date whose earliest possible instant cannot
+ * beat it: IANA offsets lie within a day of UTC, so no candidate on a
+ * date starting (as UTC) at least a day after the best candidate can
+ * precede it. Returns null for an invalid
  * expression/timezone, a timezone the browser's Intl data cannot resolve,
  * or when nothing matches within a full 400-year
  * Gregorian cycle (146097 days, after which dates and weekdays repeat
@@ -883,11 +900,22 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
 
     const startDayMs = Date.UTC(start.year, start.month - 1, start.day)
     let cachedSegments: CachedDayOffsetSegments | null = null
-    for (let dayOffset = 0; dayOffset <= 146097;) {
+    let best: number | null = null
+    // A star schedule starts one wall date earlier (see above); the
+    // offset starts at -1 so the horizon still ends one Gregorian
+    // cycle after `from`'s wall date.
+    for (let dayOffset = repeatsAmbiguous ? -1 : 0; dayOffset <= 146097;) {
         const date = new Date(startDayMs + dayOffset * 86_400_000)
         const year = date.getUTCFullYear()
         const month = date.getUTCMonth() + 1
         const day = date.getUTCDate()
+        if (best !== null && date.getTime() - 86_400_000 >= best) {
+            // Every candidate on this and later wall dates is at or
+            // after best (see the bound above), so best is the
+            // earliest occurrence. Adjacent dates that overlap best
+            // in instant order have already been compared.
+            break
+        }
         if (!months.has(month)) {
             // Jump to the first of the next allowed month, wrapping the
             // year, so a February-only schedule scans only Februarys.
@@ -903,7 +931,6 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
         const dayStartMs = date.getTime()
         const daySegments = dayOffsetSegments(dayStartMs, formatter, cachedSegments)
         cachedSegments = daySegments.cached
-        let best: number | null = null
         for (const hour of parsed.hours) {
             for (const minute of parsed.minutes) {
                 const wallMs = dayStartMs + (hour * 60 + minute) * 60_000
@@ -921,7 +948,8 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
                 }
             }
         }
-        if (best !== null) return new Date(best)
     }
-    return null
+    // The horizon ended or the bound above stopped the search: best
+    // is the earliest candidate found, or null when there was none.
+    return best === null ? null : new Date(best)
 }

@@ -21,7 +21,7 @@ func TestWorkflowHashGoldenValue(t *testing.T) {
 	// The schedule enters the hash in canonical form (see
 	// TestWorkflowRequestHashCanonicalizesSchedule), so equivalent
 	// spellings replay instead of conflicting.
-	require.Equal(t, "e90760006710673611249dcc1348e1f9693ccad504476657caf13c5467f2b1e2", hash)
+	require.Equal(t, "b5de1fb01f00b210c56d211a2770ff275422874f92ab1ea97f7e0af8d85d1931", hash)
 	require.Equal(t, `{ "timeout": 5, "endpoint": "https://example.com" }`, fields["payload"])
 	require.Equal(t, "550e8400-e29b-41d4-a716-446655440000", fields["workflow_id"])
 }

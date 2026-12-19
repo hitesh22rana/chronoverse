@@ -219,7 +219,7 @@ func parse(expression, timezone string, checkOccurrence bool) (*Schedule, error)
 
 	schedule := &Schedule{
 		expression: normalized,
-		canonical:  canonicalExpression(parsed),
+		canonical:  canonicalExpression(parsed, zone),
 		timezone:   zone,
 		location:   location,
 		fields:     parsed,
@@ -386,6 +386,10 @@ var maxDayOfMonth = []int{31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 // field, the hour field or both carry the star bit — because that
 // alone decides both-folds versus first-fold firing; which field
 // carries it does not change the instants when the value sets agree.
+// UTC is the exception: it never folds, so the token is normalized
+// there and "* * * * *" and "0-59 0-23 * * *" compare equal in UTC
+// (including through aliases that canonicalize to UTC) while staying
+// distinct in every other timezone.
 //
 //   - Day-of-month values that exist in none of the selected months are
 //     dropped ("30,31" in April is "30"; "31" in April alone never
@@ -414,9 +418,11 @@ var maxDayOfMonth = []int{31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 // day in February while "1-29 2,3 *" is not every day in March, and
 // "1-28 2 *" misses leap day. With the timezone held fixed, two
 // schedules share a canonical form exactly when their wall-clock
-// predicates match the same dates and times and their fold modes agree;
-// see Schedule.Canonical for the limits of that statement.
-func canonicalExpression(fields []parsedField) string {
+// predicates match the same dates and times and their fold modes agree
+// (in UTC the fold mode is normalized away, so agreement is automatic);
+// see Schedule.Canonical for the limits of that statement. The timezone
+// is the canonical zone name, so aliases of UTC normalize too.
+func canonicalExpression(fields []parsedField, timezone string) string {
 	months := fields[monthField].values
 	dayOfMonth := fields[dayOfMonthField]
 	dayOfWeek := fields[dayOfWeekField]
@@ -426,9 +432,9 @@ func canonicalExpression(fields []parsedField) string {
 		// OR mode: either day field matching suffices.
 		if len(existing) > 0 {
 			if coversMonths(existing, months) || len(dayOfWeek.values) == len(fullDayOfWeek) {
-				return renderCanonical(fields, fullDayOfMonth, true, months, fullDayOfWeek, true)
+				return renderCanonical(fields, timezone, fullDayOfMonth, true, months, fullDayOfWeek, true)
 			}
-			return renderCanonical(fields, existing, false, months, dayOfWeek.values, false)
+			return renderCanonical(fields, timezone, existing, false, months, dayOfWeek.values, false)
 		}
 		// The day-of-month never matches, so the predicate is the
 		// weekday set within the selected months: fall through to the
@@ -443,11 +449,11 @@ func canonicalExpression(fields []parsedField) string {
 	keptMonths := monthsWithExistingDay(existing, months)
 	if coversMonths(existing, keptMonths) {
 		if len(dayOfWeek.values) == len(fullDayOfWeek) {
-			return renderCanonical(fields, fullDayOfMonth, true, keptMonths, fullDayOfWeek, true)
+			return renderCanonical(fields, timezone, fullDayOfMonth, true, keptMonths, fullDayOfWeek, true)
 		}
 		existing = fullDayOfMonth
 	}
-	return renderCanonical(fields, existing, false, keptMonths, dayOfWeek.values, true)
+	return renderCanonical(fields, timezone, existing, false, keptMonths, dayOfWeek.values, true)
 }
 
 // fullDayOfMonth and fullDayOfWeek are the unrestricted day value sets.
@@ -506,22 +512,28 @@ func coversMonths(days, months []int) bool {
 // renderCanonical renders the minute/hour value sets with the normalized
 // day predicate (day-of-month and day-of-week sets annotated with the
 // representative star flags) and the fold mode decided by the minute
-// and hour star bits.
-func renderCanonical(fields []parsedField, days []int, daysStar bool, months, weekdays []int, weekdaysStar bool) string {
+// and hour star bits in the canonical timezone.
+func renderCanonical(fields []parsedField, timezone string, days []int, daysStar bool, months, weekdays []int, weekdaysStar bool) string {
 	return strings.Join([]string{
 		joinValues(fields[minuteField].values),
 		joinValues(fields[hourField].values),
 		joinValues(days) + starSuffix(daysStar),
 		joinValues(months),
 		joinValues(weekdays) + starSuffix(weekdaysStar),
-		foldMode(fields),
+		foldMode(fields, timezone),
 	}, " ")
 }
 
 // foldMode names the schedule's fall-back behavior: both instants of an
 // ambiguous wall time when the minute or hour field carries the star
-// bit, the first instant only when both are fixed.
-func foldMode(fields []parsedField) string {
+// bit, the first instant only when both are fixed. In UTC there is no
+// fold to behave in, so both spellings normalize to the same token and
+// compare equal; every other timezone keeps the distinction, even one
+// that currently observes no daylight saving.
+func foldMode(fields []parsedField, timezone string) string {
+	if timezone == DefaultTimezone {
+		return "no-fold"
+	}
 	if fields[minuteField].star || fields[hourField].star {
 		return "both-folds"
 	}
@@ -673,16 +685,19 @@ func (s *Schedule) Timezone() string {
 // canonicalExpression), the fold mode recorded (a star minute or hour
 // field fires at both instants of an ambiguous wall time, fixed fields
 // only at the first, so "0 * * * *" and "0 0-23 * * *" compare
-// distinct), and the timezone canonicalized. For a fixed canonical
-// timezone, equal canonical forms denote the same firing instants. The
-// limits are the timezone itself, which compares by canonical IANA name
-// rather than by offset rules (Europe/Paris and Europe/Berlin compare
-// distinct), daylight-saving gaps (a wall time that always falls in a
-// gap in its timezone never occurs, yet its canonical form still
-// describes the wall-clock predicate, so it compares distinct from a
-// schedule whose date predicate never matches), and the fold mode
-// itself, which is recorded whether or not the timezone ever folds a
-// selected wall time: in UTC, or for an hour the fold never reaches,
+// distinct outside UTC), and the timezone canonicalized. UTC never
+// folds, so the fold mode is normalized away there and those two
+// compare equal in UTC, as do "* * * * *" and "0-59 0-23 * * *". For a
+// fixed canonical timezone, equal canonical forms denote the same
+// firing instants. The limits are the timezone itself, which compares
+// by canonical IANA name rather than by offset rules (Europe/Paris and
+// Europe/Berlin compare distinct), daylight-saving gaps (a wall time
+// that always falls in a gap in its timezone never occurs, yet its
+// canonical form still describes the wall-clock predicate, so it
+// compares distinct from a schedule whose date predicate never
+// matches), and the fold mode itself outside UTC, which is recorded
+// whether or not the timezone ever folds a selected wall time: for an
+// hour the fold never reaches, or in a zone with no daylight saving,
 // both-folds and first-fold forms fire at the same instants yet compare
 // distinct. It is for equality checks (idempotency hashes, change
 // detection), not for display or storage.
@@ -722,7 +737,14 @@ func Canonical(expression, timezone string) (string, error) {
 // The earliest firing instant strictly after after wins; candidate
 // instants are compared as instants, not in wall order, because the
 // second fold of an early wall time precedes the first fold of a later
-// one. Walking wall dates instead of instants keeps sub-hour and
+// one — across wall dates too: at Goose Bay the next date's 00:00
+// first-fold (03:00Z) precedes the previous date's 23:01 second-fold
+// (03:01Z), so returning the first date with a candidate would skip
+// it. The search therefore keeps the earliest candidate seen and
+// continues until a wall date whose earliest possible instant cannot
+// beat it: IANA offsets lie within a day of UTC, so no candidate on a
+// date starting (as UTC) at least a day after the best candidate can
+// precede it. Walking wall dates instead of instants keeps sub-hour and
 // multi-hour shifts (Lord Howe, Chatham, Troll), midnight transitions
 // (Beirut, Cairo) and full-day skips (Pacific/Apia in 2011) correct,
 // where instant-stepping searches return past, non-matching or
@@ -759,7 +781,16 @@ func (s *Schedule) Next(after time.Time) time.Time {
 	// inclusive bound examines the reference date plus the same calendar
 	// date one Gregorian cycle later.
 	monthMask := s.fields[monthField].mask
+	var best time.Time
+	found := false
 	for offset <= nextHorizonDays {
+		if found && !time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Add(-24*time.Hour).Before(best) {
+			// Every candidate on this and later wall dates is at
+			// or after best (see the bound above), so best is the
+			// earliest occurrence. Adjacent dates that overlap
+			// best in instant order have already been compared.
+			return best
+		}
 		if monthMask&(1<<uint(month)) == 0 {
 			skip := daysInMonth(year, int(month)) - day + 1
 			offset += skip
@@ -773,8 +804,8 @@ func (s *Schedule) Next(after time.Time) time.Time {
 			continue
 		}
 		if s.matchesDay(day, weekday) {
-			if instant, ok := s.nextOnDay(year, month, day, after); ok {
-				return instant
+			if instant, ok := s.nextOnDay(year, month, day, after); ok && (!found || instant.Before(best)) {
+				best, found = instant, true
 			}
 		}
 		offset++
@@ -789,7 +820,9 @@ func (s *Schedule) Next(after time.Time) time.Time {
 			}
 		}
 	}
-	return time.Time{}
+	// The horizon ended: best is the earliest candidate within it, or
+	// the zero time when none was found.
+	return best
 }
 
 // matchesDay reports whether a day-of-month/weekday pair in a selected

@@ -538,15 +538,30 @@ func TestNextFallBackFoldSplit(t *testing.T) {
 	// An ambiguous interval crossing midnight: America/Goose_Bay fell
 	// back 2010-11-07 00:01 ADT (-03:00) to 23:01 AST (-04:00) on
 	// November 6, so 23:01-23:59 on November 6 and 00:00 on November 7
-	// repeat. Anchored at 00:00 first-fold, the every-minute schedule
-	// next fires at 23:01 second-fold on the previous wall date.
-	got := mustNext(t, "* * * * *", "America/Goose_Bay", time.Date(2010, 11, 7, 3, 0, 0, 0, time.UTC))
-	if want := time.Date(2010, 11, 7, 3, 1, 0, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("midnight-crossing fold next = %s, want %s (Nov 6 23:01-04:00, second pass)", got, want)
-	}
-	got = mustNext(t, "* * * * *", "America/Goose_Bay", time.Date(2010, 11, 7, 3, 59, 0, 0, time.UTC))
-	if want := time.Date(2010, 11, 7, 4, 0, 0, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("midnight-crossing fold next = %s, want %s (Nov 7 00:00-04:00, second pass)", got, want)
+	// repeat, and the two wall dates overlap in instant order: Nov 7
+	// 00:00 first-fold (03:00Z) precedes Nov 6 23:01 second-fold
+	// (03:01Z). The earliest instant across both dates wins, so the
+	// every-minute cadence runs straight through the fold with no
+	// skipped or repeated minute. The dashboard parser pins the same
+	// anchors and expectations.
+	for _, tc := range []struct {
+		after time.Time
+		want  time.Time
+	}{
+		// Nov 6 23:59-03:00, first pass; next is Nov 7 00:00-03:00,
+		// first pass, not Nov 6 23:01-04:00, second pass.
+		{time.Date(2010, 11, 7, 2, 59, 0, 0, time.UTC), time.Date(2010, 11, 7, 3, 0, 0, 0, time.UTC)},
+		// Nov 7 00:00-03:00, first pass; next is Nov 6 23:01-04:00,
+		// second pass, on the previous wall date.
+		{time.Date(2010, 11, 7, 3, 0, 0, 0, time.UTC), time.Date(2010, 11, 7, 3, 1, 0, 0, time.UTC)},
+		// Nov 6 23:59-04:00, second pass; next is Nov 7 00:00-04:00,
+		// second pass.
+		{time.Date(2010, 11, 7, 3, 59, 0, 0, time.UTC), time.Date(2010, 11, 7, 4, 0, 0, 0, time.UTC)},
+	} {
+		got := mustNext(t, "* * * * *", "America/Goose_Bay", tc.after)
+		if !got.Equal(tc.want) {
+			t.Errorf("midnight-crossing fold next after %s = %s, want %s", tc.after, got, tc.want)
+		}
 	}
 }
 
@@ -1051,7 +1066,16 @@ func TestCanonicalEquivalence(t *testing.T) {
 		// Which of the minute/hour fields carries the star bit does
 		// not matter, only the combined fold mode: both of these
 		// fire at both folds with full value sets.
-		{{"*/1 0-23 * * *", "UTC"}, {"0-59 */1 * * *", "UTC"}},
+		{{"*/1 0-23 * * *", "America/New_York"}, {"0-59 */1 * * *", "America/New_York"}},
+		// UTC never folds, so the fold mode is normalized away
+		// there: a star spelling and the fixed spelling of the same
+		// value set fire at the same instants and compare equal,
+		// including through aliases that canonicalize to UTC.
+		{{"* * * * *", "UTC"}, {"0-59 0-23 * * *", "UTC"}},
+		{{"0 * * * *", "UTC"}, {"0 0-23 * * *", "UTC"}},
+		{{"*/1 0 * * *", "Etc/UTC"}, {"0-59 0 * * *", "UTC"}},
+		{{"@hourly", ""}, {"0 0-23 * * *", "GMT"}},
+		{{"*/15 1 * * *", "utc"}, {"0,15,30,45 1 * * *", "UTC"}},
 		{{"0 * * * *", "america/new_york"}, {"@hourly", "America/New_York"}},
 		{{"0 0 * * *", "etc/utc"}, {"@daily", "utc"}},
 		{{"0 0 * * *", "US/EASTERN"}, {"0 0 * * *", "America/New_York"}},
@@ -1111,16 +1135,6 @@ func TestCanonicalEquivalence(t *testing.T) {
 	}
 
 	distinct := [][2]string{
-		// Fold mode: a star minute or hour field fires at both
-		// instants of an ambiguous wall time, the fixed spelling of
-		// the same value set only at the first, so they are
-		// different schedules even though their wall-clock
-		// predicates match.
-		{"0 * * * *", "0 0-23 * * *"},
-		{"*/1 0 * * *", "0-59 0 * * *"},
-		{"* * * * *", "0-59 0-23 1-31 1-12 0-6"},
-		{"*/15 1 * * *", "0,15,30,45 1 * * *"},
-		{"@hourly", "0 0-23 * * *"},
 		// A stepped day-of-week range through 7 adds Sunday that
 		// the single-value step does not have.
 		{"0 0 * * 1-7/2", "0 0 * * 1/2"},
@@ -1164,6 +1178,38 @@ func TestCanonicalEquivalence(t *testing.T) {
 		}
 		if a == b {
 			t.Errorf("Canonical(%q) == Canonical(%q) = %q, want distinct", pair[0], pair[1], a)
+		}
+	}
+
+	// Fold mode outside UTC: a star minute or hour field fires at
+	// both instants of an ambiguous wall time, the fixed spelling of
+	// the same value set only at the first, so they are different
+	// schedules even though their wall-clock predicates match. Only
+	// UTC normalizes the fold mode away; a non-UTC zone keeps it
+	// even when it currently observes no daylight saving
+	// (Africa/Abidjan).
+	foldDistinct := []struct {
+		a, b     string
+		timezone string
+	}{
+		{"0 * * * *", "0 0-23 * * *", "America/New_York"},
+		{"*/1 0 * * *", "0-59 0 * * *", "America/New_York"},
+		{"* * * * *", "0-59 0-23 1-31 1-12 0-6", "America/New_York"},
+		{"*/15 1 * * *", "0,15,30,45 1 * * *", "America/New_York"},
+		{"@hourly", "0 0-23 * * *", "America/New_York"},
+		{"* * * * *", "0-59 0-23 * * *", "Africa/Abidjan"},
+	}
+	for _, tc := range foldDistinct {
+		a, err := cronschedule.Canonical(tc.a, tc.timezone)
+		if err != nil {
+			t.Fatalf("Canonical(%q, %q): %v", tc.a, tc.timezone, err)
+		}
+		b, err := cronschedule.Canonical(tc.b, tc.timezone)
+		if err != nil {
+			t.Fatalf("Canonical(%q, %q): %v", tc.b, tc.timezone, err)
+		}
+		if a == b {
+			t.Errorf("Canonical(%q, %q) == Canonical(%q, %q) = %q, want distinct", tc.a, tc.timezone, tc.b, tc.timezone, a)
 		}
 	}
 }

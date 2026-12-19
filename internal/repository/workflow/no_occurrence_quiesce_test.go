@@ -1,0 +1,423 @@
+//nolint:testpackage // Exercises no-occurrence quiesce at the worker boundaries.
+package workflow
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
+	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
+	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
+	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
+	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
+	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
+)
+
+const (
+	noOccurrenceExpression = "0 0 30 2 *"
+	noOccurrenceTitle      = "Workflow Schedule Has No Occurrence"
+	noOccurrenceLogMessage = "cron schedule has no occurrence; automatic scheduling quiesced"
+)
+
+// observedLoggerContext returns a context carrying an observer logger, using
+// the same Init-plus-WrapCore route as the diagnostics tests.
+func observedLoggerContext(t *testing.T) (context.Context, *observer.ObservedLogs) {
+	t.Helper()
+	provider := sdklog.NewLoggerProvider()
+	t.Cleanup(func() {
+		if err := provider.Shutdown(context.WithoutCancel(t.Context())); err != nil {
+			t.Errorf("shutdown log provider: %v", err)
+		}
+	})
+	ctx, logger := loggerpkg.Init(t.Context(), "no-occurrence-quiesce-test", provider)
+	core, entries := observer.New(zap.InfoLevel)
+	*logger = *logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core }))
+	return ctx, entries
+}
+
+func assertNoOccurrenceLog(t *testing.T, entries *observer.ObservedLogs, site, workflowID, expression string, generation int64) {
+	t.Helper()
+	logged := entries.All()
+	if len(logged) != 1 {
+		t.Fatalf("log entries = %d, want exactly 1 quiesce warning: %v", len(logged), logged)
+	}
+	entry := logged[0]
+	if entry.Level != zap.WarnLevel || entry.Message != noOccurrenceLogMessage {
+		t.Fatalf("log entry = %s %q, want Warn %q", entry.Level, entry.Message, noOccurrenceLogMessage)
+	}
+	fields := entry.ContextMap()
+	for key, want := range map[string]any{
+		"site":                site,
+		"workflow_id":         workflowID,
+		"cron_expression":     expression,
+		"timezone":            "UTC",
+		"workflow_generation": generation,
+	} {
+		if fields[key] != want {
+			t.Errorf("log field %s = %v, want %v (all fields %v)", key, fields[key], want, fields)
+		}
+	}
+}
+
+func assertNoOccurrenceAlert(t *testing.T, req *notificationspb.CreateNotificationRequest, workflowID, userID, eventKey string) {
+	t.Helper()
+	if req.GetUserId() != userID || req.GetKind() != notificationsmodel.KindWebAlert.ToString() {
+		t.Fatalf("alert identity/kind = %q/%q, want %q/%q", req.GetUserId(), req.GetKind(), userID, notificationsmodel.KindWebAlert)
+	}
+	if title := notificationTitle(req.GetPayload()); title != noOccurrenceTitle {
+		t.Fatalf("alert title = %q, want %q", title, noOccurrenceTitle)
+	}
+	wantKey := idempotency.WorkflowNotificationEventKey(workflowID, noOccurrenceTitle, eventKey)
+	if req.GetIdempotencyKey() != wantKey {
+		t.Fatalf("alert idempotency key = %q, want deterministic %q", req.GetIdempotencyKey(), wantKey)
+	}
+}
+
+func TestNextCronOccurrencePropagatesNoOccurrenceSentinel(t *testing.T) {
+	t.Parallel()
+	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	if _, err := nextCronOccurrence(noOccurrenceExpression, "UTC", after); !errors.Is(err, cronschedule.ErrNoOccurrence) {
+		t.Fatalf("nextCronOccurrence(never) error = %v, want errors.Is ErrNoOccurrence", err)
+	}
+	if _, err := nextCronOccurrence("not a cron expression", "UTC", after); status.Code(err) != codes.Internal || errors.Is(err, cronschedule.ErrNoOccurrence) {
+		t.Fatalf("nextCronOccurrence(invalid) error = %v, want non-sentinel Internal", err)
+	}
+	got, err := nextCronOccurrence("0 9 * * *", "UTC", after)
+	if err != nil || got != "2026-01-01T09:00:00Z" {
+		t.Fatalf("nextCronOccurrence(valid) = %q, %v", got, err)
+	}
+}
+
+func TestScheduleAutomaticJobPropagatesNoOccurrenceWithoutScheduling(t *testing.T) {
+	t.Parallel()
+	workflow := buildContractWorkflow()
+	workflow.CronExpression = noOccurrenceExpression
+	schedules := 0
+	repo := &Repository{svc: &Services{Jobs: &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+		schedules++
+		return &jobspb.ScheduleJobResponse{}, nil
+	}}}}
+	err := repo.scheduleAutomaticJob(t.Context(), workflow, "schedule-key")
+	if !errors.Is(err, cronschedule.ErrNoOccurrence) {
+		t.Fatalf("scheduleAutomaticJob() error = %v, want propagated ErrNoOccurrence", err)
+	}
+	if schedules != 0 {
+		t.Fatalf("schedule calls = %d, want 0", schedules)
+	}
+}
+
+// TestBuildCheckLifecycleQuiescesNoOccurrence proves a completed build whose
+// schedule can never fire commits (proceed=false, nil) after one alert, that
+// an alert failure stays retryable, and that a malformed stored schedule
+// stays Internal with no alert.
+func TestBuildCheckLifecycleQuiescesNoOccurrence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		expression string
+		notifyErr  error
+		wantCode   codes.Code
+		wantAlerts int
+		wantLogs   int
+	}{
+		{name: "never occurring quiesces", expression: noOccurrenceExpression, wantAlerts: 1, wantLogs: 1},
+		{name: "alert failure retries", expression: noOccurrenceExpression, notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), wantCode: codes.Unavailable, wantAlerts: 1, wantLogs: 1},
+		{name: "invalid stored schedule stays internal", expression: "not a cron expression", wantCode: codes.Internal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workflow := buildContractWorkflow()
+			workflow.CronExpression = tc.expression
+			workflow.BuildStatus = workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+			event := buildContractEvent()
+			schedules := 0
+			var alerts []*notificationspb.CreateNotificationRequest
+			repo := &Repository{svc: &Services{
+				Workflows: &testWorkflowsClient{workflow: workflow},
+				Jobs: &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+					schedules++
+					return &jobspb.ScheduleJobResponse{}, nil
+				}},
+				Notifications: testNotificationsClient{createNotification: func(_ context.Context, req *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+					alerts = append(alerts, req)
+					if tc.notifyErr != nil {
+						return nil, tc.notifyErr
+					}
+					return &notificationspb.CreateNotificationResponse{}, nil
+				}},
+			}}
+			ctx, entries := observedLoggerContext(t)
+			_, proceed, err := repo.checkBuildLifecycle(ctx, workflow.GetId(), event, idempotency.AutomaticScheduleEventKey(event.EventKey))
+			if proceed || status.Code(err) != tc.wantCode {
+				t.Fatalf("checkBuildLifecycle() proceed=%v error=%v, want proceed=false code=%s", proceed, err, tc.wantCode)
+			}
+			if schedules != 0 || len(alerts) != tc.wantAlerts || len(entries.All()) != tc.wantLogs {
+				t.Fatalf("schedules/alerts/logs = %d/%d/%d, want 0/%d/%d", schedules, len(alerts), len(entries.All()), tc.wantAlerts, tc.wantLogs)
+			}
+			if tc.wantAlerts == 1 {
+				assertNoOccurrenceAlert(t, alerts[0], workflow.GetId(), workflow.GetUserId(), event.EventKey)
+				assertNoOccurrenceLog(t, entries, "workflow.build_check_lifecycle", workflow.GetId(), tc.expression, workflow.GetGeneration())
+			}
+		})
+	}
+}
+
+// TestCompleteSkippedBuildQuiescesNoOccurrenceWithoutScheduledNotice proves
+// the heartbeat completion path records COMPLETED, sends only the alert, and
+// suppresses the "scheduled to run" notice.
+func TestCompleteSkippedBuildQuiescesNoOccurrenceWithoutScheduledNotice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		workflow := buildContractWorkflow()
+		workflow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
+		workflow.CronExpression = noOccurrenceExpression
+		event := buildContractEvent()
+		updates, gets, schedules := 0, 0, 0
+		notifications := make(chan *notificationspb.CreateNotificationRequest, 2)
+		client := buildContractClient{
+			update: func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error {
+				updates++
+				return nil
+			},
+			get: func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error) {
+				gets++
+				refreshed := buildContractWorkflow()
+				refreshed.CronExpression = noOccurrenceExpression
+				return refreshed, nil
+			},
+		}
+		repo := &Repository{svc: &Services{
+			Workflows: client,
+			Jobs: &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+				schedules++
+				return &jobspb.ScheduleJobResponse{}, nil
+			}},
+			Notifications: testNotificationsClient{createNotification: func(_ context.Context, req *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+				notifications <- req
+				return &notificationspb.CreateNotificationResponse{}, nil
+			}},
+		}}
+		ctx, entries := observedLoggerContext(t)
+		err := repo.completeSkippedWorkflowBuild(ctx, ctx, workflow, event, idempotency.AutomaticScheduleEventKey(event.EventKey), event.EventKey)
+		if err != nil {
+			t.Fatalf("completeSkippedWorkflowBuild() error = %v, want nil so the record commits", err)
+		}
+		synctest.Wait()
+		if updates != 1 || gets != 1 || schedules != 0 || len(notifications) != 1 {
+			t.Fatalf("updates/gets/schedules/notifications = %d/%d/%d/%d, want 1/1/0/1", updates, gets, schedules, len(notifications))
+		}
+		assertNoOccurrenceAlert(t, <-notifications, workflow.GetId(), workflow.GetUserId(), event.EventKey)
+		assertNoOccurrenceLog(t, entries, "workflow.build_complete_and_schedule", workflow.GetId(), noOccurrenceExpression, workflow.GetGeneration())
+	})
+}
+
+// TestContainerBuildQuiescesNoOccurrenceWithoutPrefetchOrCompletedNotice
+// proves scheduled=false also suppresses image prefetch and the completed
+// notice on the container path.
+func TestContainerBuildQuiescesNoOccurrenceWithoutPrefetchOrCompletedNotice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		workflow := buildContractWorkflow()
+		workflow.Kind = workflowsmodel.KindContainer.ToString()
+		workflow.BuildStatus = workflowsmodel.WorkflowBuildStatusStarted.ToString()
+		workflow.Payload = `{"image":"alpine:3.22","cmd":["echo","hello"]}`
+		workflow.CronExpression = noOccurrenceExpression
+		event := buildContractEvent()
+		schedules, prefetches := 0, 0
+		notifications := make(chan *notificationspb.CreateNotificationRequest, 3)
+		client := buildContractClient{
+			update: func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error { return nil },
+			get: func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error) {
+				return workflow, nil
+			},
+		}
+		repo := &Repository{auth: testAuth{}, svc: &Services{
+			Workflows: client,
+			Jobs: &testJobsClient{
+				getReadyRuntimeNode: func(context.Context, *jobspb.GetReadyRuntimeNodeRequest) (*jobspb.GetReadyRuntimeNodeResponse, error) {
+					return &jobspb.GetReadyRuntimeNodeResponse{RuntimeNodeId: "runtime-node", RuntimeEndpoint: "tcp://runtime:2376"}, nil
+				},
+				scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+					schedules++
+					return &jobspb.ScheduleJobResponse{}, nil
+				},
+				listReadyRuntimeNodes: func(context.Context, *jobspb.ListReadyRuntimeNodesRequest) (*jobspb.ListReadyRuntimeNodesResponse, error) {
+					prefetches++
+					return &jobspb.ListReadyRuntimeNodesResponse{}, nil
+				},
+			},
+			CsvcForEndpoint: func(string, string) (ContainerSvc, error) { return &testContainerSvc{}, nil },
+			ImagePrefetch:   ImagePrefetchConfig{Enabled: true, MaxFanout: 2},
+			Notifications: testNotificationsClient{createNotification: func(_ context.Context, req *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+				notifications <- req
+				return &notificationspb.CreateNotificationResponse{}, nil
+			}},
+		}}
+		ctx, entries := observedLoggerContext(t)
+		err := repo.buildContainerWorkflow(ctx, ctx, ctx, workflow, event, idempotency.AutomaticScheduleEventKey(event.EventKey), event.EventKey)
+		if err != nil {
+			t.Fatalf("buildContainerWorkflow() error = %v, want nil so the record commits", err)
+		}
+		synctest.Wait()
+		if schedules != 0 || prefetches != 0 {
+			t.Fatalf("schedules/prefetch listings = %d/%d, want 0/0", schedules, prefetches)
+		}
+		var titles []string
+		var alert *notificationspb.CreateNotificationRequest
+		for len(notifications) > 0 {
+			req := <-notifications
+			titles = append(titles, notificationTitle(req.GetPayload()))
+			if notificationTitle(req.GetPayload()) == noOccurrenceTitle {
+				alert = req
+			}
+		}
+		if alert == nil || containsEvent(titles, "Workflow Build Completed") {
+			t.Fatalf("notification titles = %v, want build-started plus the no-occurrence alert and no completed notice", titles)
+		}
+		assertNoOccurrenceAlert(t, alert, workflow.GetId(), workflow.GetUserId(), event.EventKey)
+		assertNoOccurrenceLog(t, entries, "workflow.build_complete_and_schedule", workflow.GetId(), noOccurrenceExpression, workflow.GetGeneration())
+	})
+}
+
+// TestBuildWorkflowNoOccurrenceAtCompletedGates covers the two remaining
+// build entries through buildWorkflow: completion observed at the in-lock
+// refresh, and completion observed only at the full fetch. A malformed
+// schedule at the full fetch stays Internal.
+func TestBuildWorkflowNoOccurrenceAtCompletedGates(t *testing.T) {
+	t.Parallel()
+	metadata := func(buildStatus, expression string) *workflowspb.GetWorkflowMetadataResponse {
+		return &workflowspb.GetWorkflowMetadataResponse{
+			Id: "workflow-1", UserId: "user-1", Name: "workflow",
+			Kind: workflowsmodel.KindContainer.ToString(), Generation: 1,
+			BuildStatus: buildStatus, CronExpression: expression, Timezone: "UTC",
+			MaxConsecutiveJobFailuresAllowed: 3,
+		}
+	}
+	queued := workflowsmodel.WorkflowBuildStatusQueued.ToString()
+	completed := workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+	for _, tc := range []struct {
+		name       string
+		queue      []*workflowspb.GetWorkflowMetadataResponse
+		expression string
+		wantCode   codes.Code
+		wantTitles []string
+	}{
+		{
+			name:       "completed at refresh quiesces",
+			queue:      []*workflowspb.GetWorkflowMetadataResponse{metadata(queued, noOccurrenceExpression), metadata(completed, noOccurrenceExpression)},
+			expression: noOccurrenceExpression,
+			wantTitles: []string{noOccurrenceTitle},
+		},
+		{
+			name:       "completed at full fetch quiesces",
+			queue:      []*workflowspb.GetWorkflowMetadataResponse{metadata(queued, noOccurrenceExpression), metadata(queued, noOccurrenceExpression)},
+			expression: noOccurrenceExpression,
+			wantTitles: []string{noOccurrenceTitle},
+		},
+		{
+			name:       "invalid at full fetch stays internal",
+			queue:      []*workflowspb.GetWorkflowMetadataResponse{metadata(queued, "not a cron expression"), metadata(queued, "not a cron expression")},
+			expression: "not a cron expression",
+			wantCode:   codes.Internal,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workflow := &workflowspb.GetWorkflowByIDResponse{
+				Id: "workflow-1", UserId: "user-1", Name: "workflow",
+				Kind: workflowsmodel.KindContainer.ToString(), Generation: 1,
+				BuildStatus: completed, CronExpression: tc.expression, Timezone: "UTC",
+				Payload: `{"image":"alpine:3.22","cmd":["echo","hello"]}`,
+			}
+			notifications := &orderedEvents{}
+			scheduleCalls := &orderedEvents{}
+			builds := &orderedEvents{}
+			repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
+				workflow:      workflow,
+				metadataQueue: tc.queue,
+				builds:        builds,
+				notifications: notifications,
+				scheduleCalls: scheduleCalls,
+			})
+			err := repo.buildWorkflow(t.Context(), &workflowsmodel.WorkflowEvent{
+				EventKey:   idempotency.WorkflowEventKey("workflow-1", workflowsmodel.ActionBuild.ToString(), 1),
+				ID:         "workflow-1",
+				UserID:     "user-1",
+				Action:     workflowsmodel.ActionBuild,
+				Generation: 1,
+			})
+			if status.Code(err) != tc.wantCode {
+				t.Fatalf("buildWorkflow() code = %s, want %s: %v", status.Code(err), tc.wantCode, err)
+			}
+			if len(scheduleCalls.items()) != 0 || len(builds.items()) != 0 {
+				t.Fatalf("schedule calls/builds = %v/%v, want none", scheduleCalls.items(), builds.items())
+			}
+			// The alert is synchronous; any scheduled notice would be a
+			// goroutine, so poll briefly before asserting the exact set.
+			if len(tc.wantTitles) == 1 && !eventuallyContainsEvent(notifications, tc.wantTitles[0]) {
+				t.Fatalf("notifications = %v, want %v", notifications.items(), tc.wantTitles)
+			}
+			assertEvents(t, notifications.items(), tc.wantTitles)
+		})
+	}
+}
+
+// TestRescheduleWorkflowQuiescesNoOccurrence proves the reschedule record
+// commits after one alert keyed by the event key, an alert failure stays
+// retryable, and a malformed stored schedule stays Internal with no alert.
+func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		expression string
+		notifyErr  error
+		wantCode   codes.Code
+		wantAlerts int
+		wantLogs   int
+	}{
+		{name: "never occurring quiesces", expression: noOccurrenceExpression, wantAlerts: 1, wantLogs: 1},
+		{name: "alert failure retries", expression: noOccurrenceExpression, notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), wantCode: codes.Unavailable, wantAlerts: 1, wantLogs: 1},
+		{name: "invalid stored schedule stays internal", expression: "not a cron expression", wantCode: codes.Internal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workflow := lifecycleWorkflow()
+			workflow.CronExpression = tc.expression
+			repo, lock := lifecycleRepository(workflow)
+			event := lifecycleEvent(workflowsmodel.ActionReschedule)
+			schedules := 0
+			var alerts []*notificationspb.CreateNotificationRequest
+			repo.svc.Jobs = &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+				schedules++
+				return &jobspb.ScheduleJobResponse{}, nil
+			}}
+			repo.svc.Notifications = testNotificationsClient{createNotification: func(_ context.Context, req *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+				alerts = append(alerts, req)
+				if tc.notifyErr != nil {
+					return nil, tc.notifyErr
+				}
+				return &notificationspb.CreateNotificationResponse{}, nil
+			}}
+			ctx, entries := observedLoggerContext(t)
+			err := repo.rescheduleWorkflow(ctx, event)
+			if status.Code(err) != tc.wantCode {
+				t.Fatalf("rescheduleWorkflow() code = %s, want %s: %v", status.Code(err), tc.wantCode, err)
+			}
+			if schedules != 0 || len(alerts) != tc.wantAlerts || len(entries.All()) != tc.wantLogs {
+				t.Fatalf("schedules/alerts/logs = %d/%d/%d, want 0/%d/%d", schedules, len(alerts), len(entries.All()), tc.wantAlerts, tc.wantLogs)
+			}
+			assertLockReleased(t, lock, 1)
+			if tc.wantAlerts == 1 {
+				assertNoOccurrenceAlert(t, alerts[0], workflow.GetId(), workflow.GetUserId(), event.EventKey)
+				assertNoOccurrenceLog(t, entries, "workflow.reschedule", workflow.GetId(), tc.expression, workflow.GetGeneration())
+			}
+		})
+	}
+}

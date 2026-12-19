@@ -518,6 +518,21 @@ func (r *Repository) scheduleNextAutomaticJob(
 	}
 	next, err := cronschedule.NextAfter(workflow.GetCronExpression(), workflow.GetTimezone(), anchor)
 	if err != nil {
+		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+			// The stored schedule can never fire again, so retrying this
+			// claim can never schedule a successor. Quiesce the chain:
+			// the current job still executes and no follow-up is created.
+			loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
+				zap.String("site", "executor.schedule_next_automatic_job"),
+				zap.String("workflow_id", claim.GetWorkflowId()),
+				zap.String("job_id", claim.GetId()),
+				zap.Int64("workflow_generation", workflowGeneration),
+				zap.String("cron_expression", workflow.GetCronExpression()),
+				zap.String("timezone", workflow.GetTimezone()),
+				zap.Error(err),
+			)
+			return nil
+		}
 		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
 	}
 	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{

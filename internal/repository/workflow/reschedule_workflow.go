@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
@@ -48,6 +50,9 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 		// after now; occurrences under the old schedule are not replayed.
 		scheduledAt, nextErr := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
 		if nextErr != nil {
+			if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
+				return r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", workflowEvent.EventKey, nextErr)
+			}
 			return nextErr
 		}
 		_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{

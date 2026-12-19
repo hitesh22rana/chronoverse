@@ -11,6 +11,10 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"go.opentelemetry.io/otel"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -19,6 +23,7 @@ import (
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
 	containerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
+	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
@@ -1823,6 +1828,68 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 		t.Fatalf("container executions = %d, want 0 when the follow-up cannot be scheduled", got)
 	}
 	assertNoOwnershipStealing(t, fixture.log)
+}
+
+// TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain proves a
+// stored schedule that can never fire again does not release the claim for a
+// system retry that could never schedule a successor: the current job still
+// executes and completes, no follow-up is scheduled, and the quiesce is
+// logged once with the schedule identity.
+func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T) {
+	t.Parallel()
+
+	flow := containerWorkflow()
+	flow.CronExpression = "0 0 30 2 *"
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+
+	provider := sdklog.NewLoggerProvider()
+	t.Cleanup(func() {
+		if err := provider.Shutdown(context.WithoutCancel(t.Context())); err != nil {
+			t.Errorf("shutdown log provider: %v", err)
+		}
+	})
+	ctx, logger := loggerpkg.Init(t.Context(), "executor-no-occurrence-test", provider)
+	core, entries := observer.New(zap.InfoLevel)
+	*logger = *logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core }))
+
+	if err := fixture.repo.runClaimedWorkflow(ctx, claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+	}
+
+	assertSingleSettlement(t, fixture.log, commandCompleteJob)
+	commands := fixture.log.snapshot()
+	if got := countOp(commands, commandScheduleJob); got != 0 {
+		t.Fatalf("follow-up schedules = %d, want 0: the chain ends", got)
+	}
+	if got := countOp(commands, commandReleaseRetry); got != 0 {
+		t.Fatalf("system retries = %d, want 0 for a schedule that can never fire", got)
+	}
+	if got := fixture.container.executionCount(); got != 1 {
+		t.Fatalf("container executions = %d, want 1: the current job still runs", got)
+	}
+	assertNoOwnershipStealing(t, fixture.log)
+
+	logged := entries.All()
+	if len(logged) != 1 {
+		t.Fatalf("log entries = %d, want exactly 1 quiesce warning: %v", len(logged), logged)
+	}
+	entry := logged[0]
+	if entry.Level != zap.WarnLevel || entry.Message != "cron schedule has no occurrence; automatic scheduling quiesced" {
+		t.Fatalf("log entry = %s %q, want the stable quiesce warning", entry.Level, entry.Message)
+	}
+	fields := entry.ContextMap()
+	for key, want := range map[string]any{
+		"site":                "executor.schedule_next_automatic_job",
+		"workflow_id":         claimedWorkflowID,
+		"job_id":              claimedJobID,
+		"workflow_generation": flow.GetGeneration(),
+		"cron_expression":     "0 0 30 2 *",
+		"timezone":            "UTC",
+	} {
+		if fields[key] != want {
+			t.Errorf("log field %s = %v, want %v (all fields %v)", key, fields[key], want, fields)
+		}
+	}
 }
 
 // TestRunClaimedWorkflowRejectsUnknownTriggerWithoutScheduling proves an

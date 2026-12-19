@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -126,7 +127,13 @@ func (r *Repository) runBuildUnderLock(
 		return status.Error(codes.FailedPrecondition, "workflow is already terminated")
 	}
 	if workflow.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey)
+		if err := r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey); err != nil {
+			if errors.Is(err, cronschedule.ErrNoOccurrence) {
+				return r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_completed_schedule", occurrenceKey, err)
+			}
+			return err
+		}
+		return nil
 	}
 	if !isResumableWorkflowBuildStatus(workflow.GetBuildStatus()) {
 		return nil
@@ -166,6 +173,9 @@ func (r *Repository) checkBuildLifecycle(
 	if metadata.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
 		scheduledAt, nextErr := nextCronOccurrence(metadata.GetCronExpression(), metadata.GetTimezone(), time.Now())
 		if nextErr != nil {
+			if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
+				return nil, false, r.alertNoOccurrenceSchedule(ctx, metadata, "workflow.build_check_lifecycle", workflowEvent.EventKey, nextErr)
+			}
 			return nil, false, nextErr
 		}
 		_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
@@ -264,6 +274,11 @@ func (r *Repository) completeWorkflowBuildAndSchedule(
 	}
 
 	if err := r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey); err != nil {
+		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+			// scheduled=false suppresses the callers' scheduled notice and
+			// image prefetch; the alert is the user-visible signal.
+			return nil, false, r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_complete_and_schedule", workflowEvent.EventKey, err)
+		}
 		return nil, false, err
 	}
 
@@ -635,12 +650,55 @@ func (r *Repository) buildContainerWorkflow(
 }
 
 // nextCronOccurrence formats the first cron occurrence strictly after after
-// for a ScheduleJob request. A stored schedule that does not parse is an
-// internal error: schedules are validated before they are stored.
+// for a ScheduleJob request. A schedule with no occurrence propagates
+// cronschedule.ErrNoOccurrence so callers can quiesce instead of retrying a
+// record that can never schedule. Any other stored schedule that does not
+// parse is an internal error: schedules are validated before they are stored.
 func nextCronOccurrence(cronExpression, timezone string, after time.Time) (string, error) {
 	next, err := cronschedule.NextAfter(cronExpression, timezone, after)
 	if err != nil {
+		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+			return "", err
+		}
 		return "", status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
 	}
 	return next.Format(time.RFC3339Nano), nil
+}
+
+// alertNoOccurrenceSchedule logs and alerts that a stored schedule can never
+// fire, so automatic scheduling quiesces for this event instead of retrying
+// it forever. The notification is sent synchronously under the event's
+// deterministic key: returning nil lets the caller commit the record, so the
+// alert must be durable first, and a replay after a crash deduplicates on
+// the key. A notification failure is returned so the record retries.
+func (r *Repository) alertNoOccurrenceSchedule(
+	ctx context.Context,
+	workflow workflowLifecycleMetadata,
+	site, occurrenceKey string,
+	cause error,
+) error {
+	loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
+		zap.String("site", site),
+		zap.String("workflow_id", workflow.GetId()),
+		zap.Int64("workflow_generation", workflow.GetGeneration()),
+		zap.String("cron_expression", workflow.GetCronExpression()),
+		zap.String("timezone", workflow.GetTimezone()),
+		zap.Error(cause),
+	)
+	return r.sendNotification(
+		ctx,
+		workflow.GetUserId(),
+		workflow.GetId(),
+		"",
+		"Workflow Schedule Has No Occurrence",
+		fmt.Sprintf(
+			"Workflow '%s' has a cron schedule (%s in %s) with no future occurrence, so no automatic run was scheduled. Update the schedule to resume automatic runs.",
+			workflow.GetName(),
+			workflow.GetCronExpression(),
+			workflow.GetTimezone(),
+		),
+		notificationsmodel.KindWebAlert.ToString(),
+		notificationsmodel.EntityWorkflow.ToString(),
+		occurrenceKey,
+	)
 }

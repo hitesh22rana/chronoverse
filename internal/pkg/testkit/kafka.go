@@ -91,6 +91,7 @@ func startKafkaWith(ctx context.Context, s *suite, startup kafkaStartup) (string
 	// retry topic creation until the broker answers.
 	if err := startup.ensureTopics(ctx, client,
 		kafkapkg.TopicWorkflows,
+		kafkapkg.TopicWorkflowAlerts,
 		kafkapkg.TopicJobs,
 		kafkapkg.TopicJobLogs,
 		kafkapkg.TopicAnalytics,

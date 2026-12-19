@@ -14,6 +14,11 @@ import (
 const (
 	// TopicWorkflows is the name of the Kafka topic for workflow events.
 	TopicWorkflows = "workflows"
+
+	// TopicWorkflowAlerts carries alert-only retries (a schedule with no
+	// future occurrence) on their own lane, so a notifications outage
+	// retrying an alert cannot stall build/reschedule events.
+	TopicWorkflowAlerts = "workflow_alerts"
 	// TopicJobs is the name of the Kafka topic for job events.
 	TopicJobs = "jobs"
 	// TopicJobLogs is the name of the Kafka topic for job log events.

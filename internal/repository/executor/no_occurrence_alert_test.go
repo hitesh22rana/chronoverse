@@ -53,21 +53,21 @@ func (p *recordingWorkflowProducer) recorded() []*kgo.Record {
 	return append([]*kgo.Record(nil), p.records...)
 }
 
-// assertRescheduleRecord proves exactly one deterministic RESCHEDULE
+// assertAlertRecord proves exactly one deterministic NO_OCCURRENCE_ALERT
 // event was published to the workflows topic, keyed by workflow ID,
 // carrying the job occurrence identity as its event key (so the
 // workflow worker's alert and automatic-schedule keys coincide with
 // the executor's direct attempt) and the workflow generation (so a
 // superseding update fences the retry off as stale).
-func assertRescheduleRecord(t *testing.T, records []*kgo.Record, wantGeneration int64) {
+func assertAlertRecord(t *testing.T, records []*kgo.Record, wantGeneration int64) {
 	t.Helper()
 
 	if len(records) != 1 {
 		t.Fatalf("published records = %d, want exactly 1 reschedule event", len(records))
 	}
 	record := records[0]
-	if record.Topic != kafka.TopicWorkflows {
-		t.Fatalf("record topic = %q, want %q", record.Topic, kafka.TopicWorkflows)
+	if record.Topic != kafka.TopicWorkflowAlerts {
+		t.Fatalf("record topic = %q, want %q", record.Topic, kafka.TopicWorkflowAlerts)
 	}
 	if string(record.Key) != claimedWorkflowID {
 		t.Fatalf("record key = %q, want workflow id %q", record.Key, claimedWorkflowID)
@@ -80,7 +80,7 @@ func assertRescheduleRecord(t *testing.T, records []*kgo.Record, wantGeneration 
 		EventKey:   "job:" + claimedJobID,
 		ID:         claimedWorkflowID,
 		UserID:     "user-1",
-		Action:     workflowsmodel.ActionReschedule,
+		Action:     workflowsmodel.ActionNoOccurrenceAlert,
 		Generation: wantGeneration,
 		JobID:      claimedJobID,
 	}
@@ -93,7 +93,7 @@ func assertRescheduleRecord(t *testing.T, records []*kgo.Record, wantGeneration 
 // alert is durable on every path short of a double failure: a direct
 // success (or an already-recorded alert) publishes nothing, while a
 // direct failure or a missing notifications client publishes the
-// deterministic RESCHEDULE event the workflow worker retries the
+// deterministic NO_OCCURRENCE_ALERT event the workflow worker retries the
 // alert from. Only a publish failure on top of the direct failure
 // loses the alert, and that is logged at error level.
 func TestAlertNoOccurrenceScheduleFallback(t *testing.T) {
@@ -121,8 +121,8 @@ func TestAlertNoOccurrenceScheduleFallback(t *testing.T) {
 			wantPublishes:  1,
 			wantGeneration: 7,
 			wantMessages: []string{
-				"no-occurrence alert failed; publishing reschedule event for durable retry",
-				"published reschedule event to retry no-occurrence alert durably",
+				"no-occurrence alert failed; publishing alert event for durable retry",
+				"published alert event to retry no-occurrence alert durably",
 			},
 			wantLevels: []zapcore.Level{zap.WarnLevel, zap.InfoLevel},
 		},
@@ -136,7 +136,7 @@ func TestAlertNoOccurrenceScheduleFallback(t *testing.T) {
 			wantPublishes:  1,
 			wantGeneration: 7,
 			wantMessages: []string{
-				"no-occurrence alert failed; publishing reschedule event for durable retry",
+				"no-occurrence alert failed; publishing alert event for durable retry",
 				"no-occurrence alert could not be recorded or queued for retry; current job still executes",
 			},
 			wantLevels: []zapcore.Level{zap.WarnLevel, zap.ErrorLevel},
@@ -147,8 +147,8 @@ func TestAlertNoOccurrenceScheduleFallback(t *testing.T) {
 			wantPublishes:  1,
 			wantGeneration: 7,
 			wantMessages: []string{
-				"no-occurrence alert not sent directly: notifications service is not configured; publishing reschedule event for durable retry",
-				"published reschedule event to retry no-occurrence alert durably",
+				"no-occurrence alert not sent directly: notifications service is not configured; publishing alert event for durable retry",
+				"published alert event to retry no-occurrence alert durably",
 			},
 			wantLevels: []zapcore.Level{zap.WarnLevel, zap.InfoLevel},
 		},
@@ -158,7 +158,7 @@ func TestAlertNoOccurrenceScheduleFallback(t *testing.T) {
 			producerNil: true,
 			generation:  7,
 			wantMessages: []string{
-				"no-occurrence alert not sent directly: notifications service is not configured; publishing reschedule event for durable retry",
+				"no-occurrence alert not sent directly: notifications service is not configured; publishing alert event for durable retry",
 				"no-occurrence alert could not be recorded or queued for retry; current job still executes",
 			},
 			wantLevels: []zapcore.Level{zap.WarnLevel, zap.ErrorLevel},
@@ -271,7 +271,7 @@ func assertAlertPublishes(t *testing.T, producer *recordingWorkflowProducer, tc 
 	if tc.wantPublishes != 1 {
 		return
 	}
-	assertRescheduleRecord(t, records, tc.wantGeneration)
+	assertAlertRecord(t, records, tc.wantGeneration)
 	if !producer.sawDeadline {
 		t.Fatal("publish context has no deadline, want the bounded alert timeout")
 	}

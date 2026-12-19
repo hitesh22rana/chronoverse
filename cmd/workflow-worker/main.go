@@ -81,7 +81,7 @@ func run() int {
 	kafkaLifecycle := kafka.NewPartitionLifecycle()
 	kfk, err := kafka.New(ctx, cfg.Kafka.ClientConfig(),
 		kafka.WithConsumerGroup(cfg.Kafka.ConsumerGroup),
-		kafka.WithConsumeTopics(kafka.TopicWorkflows),
+		kafka.WithConsumeTopics(kafka.TopicWorkflows, kafka.TopicWorkflowAlerts),
 		kafka.WithDisableAutoCommit(),
 		kafka.WithPartitionLifecycle(kafkaLifecycle),
 	)

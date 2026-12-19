@@ -1875,7 +1875,7 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 // synchronous, but its outcome never gates the current job: an already
 // recorded alert publishes nothing further, while an unavailable
 // notifications service and a missing notifications client publish the
-// deterministic RESCHEDULE event the workflow worker retries the alert
+// deterministic NO_OCCURRENCE_ALERT event the workflow worker retries the alert
 // from, and even a publish failure on top of that still executes and
 // completes.
 func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T) {
@@ -1962,7 +1962,7 @@ func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T
 				t.Fatalf("published reschedule events = %d, want %d", got, tc.wantPublishes)
 			}
 			if tc.wantPublishes == 1 {
-				assertRescheduleRecord(t, producer.recorded(), flow.GetGeneration())
+				assertAlertRecord(t, producer.recorded(), flow.GetGeneration())
 			}
 			assertNoOccurrenceLogs(t, entries.All(), tc.wantLogs, flow.GetGeneration())
 		})

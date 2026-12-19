@@ -42,7 +42,7 @@ const noOccurrenceAlertTimeout = 5 * time.Second
 //
 // If the direct attempt fails, or no notifications client is
 // configured, the alert is handed to the workflow worker instead: a
-// deterministic RESCHEDULE event is published to the workflows topic,
+// deterministic NO_OCCURRENCE_ALERT event is published to the workflow_alerts topic,
 // and that worker's reschedule path re-derives the no-occurrence
 // outcome and retries the alert under its Kafka retry loop, so a
 // transient notifications outage no longer strands the alert on a log
@@ -72,7 +72,7 @@ func (r *Repository) alertNoOccurrenceSchedule(
 			return
 		}
 	} else {
-		loggerpkg.FromContext(ctx).Warn("no-occurrence alert not sent directly: notifications service is not configured; publishing reschedule event for durable retry",
+		loggerpkg.FromContext(ctx).Warn("no-occurrence alert not sent directly: notifications service is not configured; publishing alert event for durable retry",
 			zap.String("site", "executor.schedule_next_automatic_job"),
 			zap.String("workflow_id", workflow.GetId()),
 			zap.String("job_id", jobID),
@@ -80,7 +80,7 @@ func (r *Repository) alertNoOccurrenceSchedule(
 			zap.String("timezone", workflow.GetTimezone()),
 		)
 	}
-	r.publishNoOccurrenceReschedule(ctx, jobID, workflow, generation)
+	r.publishNoOccurrenceAlert(ctx, jobID, workflow, generation)
 }
 
 // sendNoOccurrenceAlert makes the direct synchronous alert attempt and
@@ -122,7 +122,7 @@ func (r *Repository) sendNoOccurrenceAlert(
 	if err == nil || status.Code(err) == codes.AlreadyExists {
 		return true
 	}
-	loggerpkg.FromContext(ctx).Warn("no-occurrence alert failed; publishing reschedule event for durable retry",
+	loggerpkg.FromContext(ctx).Warn("no-occurrence alert failed; publishing alert event for durable retry",
 		zap.String("site", "executor.schedule_next_automatic_job"),
 		zap.String("workflow_id", workflow.GetId()),
 		zap.String("job_id", jobID),
@@ -134,8 +134,9 @@ func (r *Repository) sendNoOccurrenceAlert(
 	return false
 }
 
-// publishNoOccurrenceReschedule queues the deterministic RESCHEDULE
-// event the workflow worker retries the alert from. An unstamped
+// publishNoOccurrenceAlert queues the deterministic alert-only event
+// on its own topic/lane, so retrying it during a notifications outage
+// cannot stall unrelated workflow scheduling events. An unstamped
 // dispatch generation (0) falls back to the metadata generation: the
 // reschedule path fences strictly on generation, so stamping 0 would
 // drop the retry as stale even though this schedule is current. The
@@ -144,7 +145,7 @@ func (r *Repository) sendNoOccurrenceAlert(
 // stays bounded by the alert timeout. A publish failure is the one
 // path that loses the alert, so it is logged at error level; the
 // current job still executes either way.
-func (r *Repository) publishNoOccurrenceReschedule(
+func (r *Repository) publishNoOccurrenceAlert(
 	ctx context.Context,
 	jobID string,
 	workflow *workflowspb.GetWorkflowMetadataResponse,
@@ -157,7 +158,7 @@ func (r *Repository) publishNoOccurrenceReschedule(
 		EventKey:   "job:" + idempotency.CanonicalUUIDText(jobID),
 		ID:         workflow.GetId(),
 		UserID:     workflow.GetUserId(),
-		Action:     workflowsmodel.ActionReschedule,
+		Action:     workflowsmodel.ActionNoOccurrenceAlert,
 		Generation: generation,
 		JobID:      jobID,
 	}
@@ -171,7 +172,7 @@ func (r *Repository) publishNoOccurrenceReschedule(
 		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), noOccurrenceAlertTimeout)
 		defer cancel()
 		err = r.kfk.ProduceSync(publishCtx, &kgo.Record{
-			Topic: kafka.TopicWorkflows,
+			Topic: kafka.TopicWorkflowAlerts,
 			Key:   []byte(workflow.GetId()),
 			Value: payload,
 		}).FirstErr()
@@ -193,5 +194,5 @@ func (r *Repository) publishNoOccurrenceReschedule(
 		)
 		return
 	}
-	logger.Info("published reschedule event to retry no-occurrence alert durably", fields...)
+	logger.Info("published alert event to retry no-occurrence alert durably", fields...)
 }

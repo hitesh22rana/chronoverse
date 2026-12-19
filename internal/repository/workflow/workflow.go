@@ -127,7 +127,11 @@ func (r *Repository) runTargetWorkflow(ctx context.Context, workflowEntry *workf
 		return r.cleanupContainerEvent(ctx, workflowEntry)
 	case workflowsmodel.ActionBuild:
 		return r.buildWorkflow(ctx, workflowEntry)
-	case workflowsmodel.ActionReschedule:
+	case workflowsmodel.ActionReschedule, workflowsmodel.ActionNoOccurrenceAlert:
+		// Alert-only retries arrive on their own topic/lane; handling is
+		// the reschedule path (recheck generation and occurrence, alert
+		// deduplicated), but a notifications outage retrying the alert
+		// pauses only the alert lane, never workflow scheduling events.
 		return r.rescheduleWorkflow(ctx, workflowEntry)
 	case workflowsmodel.ActionTerminate:
 		return r.terminateWorkflow(ctx, workflowEntry)

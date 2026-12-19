@@ -34,6 +34,8 @@ spec:
           value: "1"
         - name: KAFKA_WORKFLOWS_TOPIC_PARTITIONS
           value: "2"
+        - name: KAFKA_WORKFLOW_ALERTS_TOPIC_PARTITIONS
+          value: "1"
         - name: KAFKA_JOBS_TOPIC_PARTITIONS
           value: "4"
         - name: KAFKA_JOB_LOGS_TOPIC_PARTITIONS
@@ -107,6 +109,7 @@ spec:
             sleep 2
           done
           create_or_update_topic workflows "${KAFKA_WORKFLOWS_TOPIC_PARTITIONS:-2}"
+          create_or_update_topic workflow_alerts "${KAFKA_WORKFLOW_ALERTS_TOPIC_PARTITIONS:-1}"
           create_or_update_topic jobs "${KAFKA_JOBS_TOPIC_PARTITIONS:-4}"
           create_or_update_topic job_logs "${KAFKA_JOB_LOGS_TOPIC_PARTITIONS:-4}"
           create_or_update_topic analytics "${KAFKA_ANALYTICS_TOPIC_PARTITIONS:-2}"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { touchedFieldNames, serializeWorkflowPayload, type WorkflowConfigurationValues } from "./workflow-form-values"
+import { touchedFieldNames, serializeWorkflowPayload, workflowPayloadsEqual, type WorkflowConfigurationValues } from "./workflow-form-values"
 
 describe("serializeWorkflowPayload", () => {
     it("turns the heartbeat headers into an object and keeps a filled timeout", () => {
@@ -158,6 +158,30 @@ it("parses container env entries without dropping bare names or values", () => {
         },
     }))
     expect(payload.env).toEqual({ FOO: "bar=baz", BAZ: "", EMPTY: "" })
+})
+
+it("compares payloads as JSON values, ignoring object key order", () => {
+    // A container payload the server stored reserialized in another
+    // key order, nested env included, is the same configuration.
+    expect(workflowPayloadsEqual(
+        JSON.stringify({ image: "alpine:latest", cmd: ["sh", "-c", "echo hi"], env: { MODE: "prod", DEBUG: "1" }, timeout: "30s" }),
+        '{"timeout":"30s","env":{"DEBUG":"1","MODE":"prod"},"cmd":["sh","-c","echo hi"],"image":"alpine:latest"}',
+    )).toBe(true)
+    expect(workflowPayloadsEqual('{"a":1}', '{ "a" : 1.0 }')).toBe(true)
+    // Array order, values and key sets still matter.
+    expect(workflowPayloadsEqual('{"cmd":["sh","-c"]}', '{"cmd":["-c","sh"]}')).toBe(false)
+    expect(workflowPayloadsEqual('{"image":"alpine"}', '{"image":"ubuntu"}')).toBe(false)
+    expect(workflowPayloadsEqual('{"image":"alpine"}', '{"image":"alpine","timeout":"30s"}')).toBe(false)
+    expect(workflowPayloadsEqual('{"cmd":["sh"]}', '{"cmd":{"0":"sh"}}')).toBe(false)
+    expect(workflowPayloadsEqual('{"timeout":null}', '{"timeout":"30s"}')).toBe(false)
+    expect(workflowPayloadsEqual('{"timeout":30}', '{"timeout":"30"}')).toBe(false)
+    expect(workflowPayloadsEqual('{"env":{"__proto__":"x"}}', '{"env":{}}')).toBe(false)
+    expect(workflowPayloadsEqual('{"env":{"__proto__":"x","MODE":"prod"}}', '{"env":{"MODE":"prod","__proto__":"x"}}')).toBe(true)
+    // Unparseable payloads only match themselves, exactly.
+    expect(workflowPayloadsEqual("not json", "not json")).toBe(true)
+    expect(workflowPayloadsEqual("not json", "also not json")).toBe(false)
+    expect(workflowPayloadsEqual("not json", '{"image":"alpine"}')).toBe(false)
+    expect(workflowPayloadsEqual("", "{}")).toBe(false)
 })
 
 it("revalidates only touched leaves, including nested array fields", () => {

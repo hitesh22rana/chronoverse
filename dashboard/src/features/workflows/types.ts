@@ -14,9 +14,10 @@ export type Workflow = {
     terminated_at?: string
     /**
      * Optimistic-concurrency revision of the editable configuration.
-     * Starts at 1 and bumps only when the configuration canonically
-     * changes: build completion, termination, failure counts and pure
-     * respellings leave it unchanged. Pass it back as
+     * Starts at 1 and bumps when the configuration canonically
+     * changes and when the workflow is terminated, so a stale editor
+     * cannot silently reactivate it: build completion, failure counts
+     * and pure respellings leave it unchanged. Pass it back as
      * `expected_config_revision` on update.
      */
     config_revision: number

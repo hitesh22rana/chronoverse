@@ -93,6 +93,19 @@ it("caveats the preview as browser timezone data, like the schedule form", () =>
     expect(preview).toContain("Preview uses your browser's timezone data")
 })
 
+it("shows the occurrence advisory when the browser knows the zone but shows no occurrence", () => {
+    // October 1 is a Sunday only when it is Sydney's spring-forward
+    // Sunday, so 02:30 that day never occurs there as far as the
+    // browser's timezone data knows. The card must say so advisedly,
+    // reusing the form's wording, instead of omitting the line.
+    renderCard({ cron_expression: "30 2 */100 10 */7", timezone: "Australia/Sydney" })
+    expect(screen.getByText(
+        "Your browser's timezone data shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
+    )).toBeTruthy()
+    expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
+    expect(screen.queryByText(/cannot be previewed in this browser/)).toBeNull()
+})
+
 it("says the occurrence cannot be previewed when Intl does not know the stored zone", async () => {
     const original = Intl.DateTimeFormat
     ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (

@@ -192,7 +192,7 @@ it("keeps the editor locked until the opening fetch settles, then loads stored v
     expect(screen.getByLabelText("Timeout (optional)")).toHaveProperty("value", "30s")
     expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/15 * * * *")
     expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
-    expect(screen.getByLabelText("Schedule preset").textContent).toContain("Custom")
+    expect(screen.getByLabelText("Schedule preset").textContent).toContain("Every 15 minutes")
     expect(screen.getByLabelText("Max consecutive failures allowed")).toHaveProperty("value", "3")
     expect(activeTab()).toBe("Configuration")
 })
@@ -294,7 +294,7 @@ it("never overwrites dirty inputs when a newer workflow version arrives", async 
     expect(screen.getByLabelText("Image")).toHaveProperty("value", "ubuntu:24.04")
     expect(screen.getByLabelText("Cron expression")).toHaveProperty("value", "*/15 * * * *")
     expect(screen.getByLabelText("Timezone").textContent).toContain("UTC")
-    expect(screen.getByLabelText("Schedule preset").textContent).toContain("Custom")
+    expect(screen.getByLabelText("Schedule preset").textContent).toContain("Every 15 minutes")
 })
 
 it("does not warn or re-initialize dirty inputs when only the build finishes", async () => {
@@ -1051,7 +1051,7 @@ it("keeps Cancel usable and retries when the post-409 refresh pauses offline", a
     expect(screen.getByText("Your edits: My rename")).toBeTruthy()
 })
 
-it("warns that saving reactivates when a refresh shows the workflow terminated, without a conflict", async () => {
+it("routes a termination revision bump through the generic conflict review", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     mocks.workflow = containerWorkflow({ build_status: "STARTED" })
     const user = userEvent.setup()
@@ -1062,24 +1062,40 @@ it("warns that saving reactivates when a refresh shows the workflow terminated, 
         fireEvent.change(name, { target: { value: "My local edit" } })
     })
 
-    // Termination moves updated_at but not config_revision: no
-    // conflict notice, but saving now reactivates the workflow and
-    // the dialog must say so before the user saves.
-    mocks.workflow = containerWorkflow({
+    // Termination bumps config_revision like a configuration change,
+    // so a dirty editor gets the ordinary conflict notice alongside
+    // the reactivation warning: saving must not silently reactivate
+    // the workflow, and no termination-specific flow is needed.
+    const latest = containerWorkflow({
         build_status: "COMPLETED",
         terminated_at: "2026-01-06T00:00:00Z",
         updated_at: "2026-01-06T00:00:00Z",
-        config_revision: 1,
+        config_revision: 2,
     })
+    mocks.workflow = latest
+    refuseStaleSaves(latest, 3)
     await poll()
 
     expect(screen.getByText(/This workflow is terminated\. Saving your changes will reactivate it\./)).toBeTruthy()
-    expect(screen.queryByText(/changed elsewhere while you were editing/)).toBeNull()
+    expect(screen.getByText(/changed elsewhere while you were editing/)).toBeTruthy()
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "My local edit")
 
+    // The stale save is refused and reviewed like any other conflict,
+    // with the reactivation warning still up; only the explicit
+    // overwrite resubmits, against the termination revision.
     await user.click(saveButton())
-    await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(screen.getByText(/This workflow is terminated\. Saving your changes will reactivate it\./)).toBeTruthy()
+    expect(mocks.updateCalls).toHaveLength(1)
     expect(JSON.parse(String(mocks.updateCalls[0].init?.body)).expected_config_revision).toBe(1)
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "Overwrite latest" }))
+    await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
+    expect(JSON.parse(String(mocks.updateCalls[1].init?.body))).toMatchObject({
+        name: "My local edit",
+        expected_config_revision: 2,
+    })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
 })
 
@@ -1145,6 +1161,32 @@ it("reviews a refused save whose edits already match the latest version", async 
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
     expect(JSON.parse(String(mocks.updateCalls[1].init?.body)).expected_config_revision).toBe(2)
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+})
+
+it("does not flag a configuration change when the latest container payload only differs in key order", async () => {
+    // Convergent edits again, but the other editor's save stored the
+    // same container payload reserialized in a different key order
+    // than this form submits. Semantically the configuration matches,
+    // so the review must not claim it changed elsewhere.
+    const latest = containerWorkflow({
+        name: "My rename",
+        payload: '{"timeout":"30s","env":{"MODE":"prod"},"cmd":["sh","-c","echo hi"],"image":"alpine:latest"}',
+        updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
+    })
+    refuseStaleSaves(latest, 3)
+    const user = userEvent.setup()
+    renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My rename" } })
+    })
+
+    await user.click(saveButton())
+
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(screen.queryByText("Latest: Changed elsewhere")).toBeNull()
+    expect(screen.getByText("The latest version matches your edits in every field shown here.")).toBeTruthy()
 })
 
 it("never pairs the pre-save schedule with the revision a save produced while its refresh is pending", async () => {

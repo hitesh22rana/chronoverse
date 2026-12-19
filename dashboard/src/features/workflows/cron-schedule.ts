@@ -18,7 +18,17 @@ import { canonicalTimezones, timezoneAliasEntries } from "./timezone-catalog"
  * does not block on it. Descriptors are exact-case. A day
  * field starting with "*" carries the Vixie star bit, stepped or not:
  * when either day field is a star field both must match, and only when
- * both are restricted does either matching suffice.
+ * both are restricted does either matching suffice. Day-of-week 7 is
+ * Sunday, canonicalized to 0: ranges step positionally through 7
+ * ("5-7/2" is Friday and Sunday), while "*" and a single value with a
+ * step run over the canonical 0-6 span from the canonical start, so
+ * "7/2" means the same as "SUN/2" and "0/2", "1/2" is
+ * Monday/Wednesday/Friday with no Sunday, and "5/2" is Friday alone.
+ * An ambiguous fall-back wall time fires
+ * at both of its instants when the minute or hour field starts with
+ * "*" (stepped or not), and only at its first instant when both are
+ * fixed spellings, so a star field is not equivalent to a range or
+ * list spelling the same value set.
  */
 
 // A Map, not a plain object: the lookup key is user input, and a plain
@@ -34,10 +44,24 @@ const cronDescriptors = new Map<string, string>([
     ["@hourly", "0 * * * *"],
 ])
 
-export type CronPreset = "every-minute" | "hourly" | "daily" | "weekly" | "monthly" | "custom"
+export type CronPreset =
+    | "every-minute"
+    | "every-5-minutes"
+    | "every-10-minutes"
+    | "every-15-minutes"
+    | "every-30-minutes"
+    | "hourly"
+    | "daily"
+    | "weekly"
+    | "monthly"
+    | "custom"
 
 export const cronPresets: { value: CronPreset; label: string; expression: string | null }[] = [
     { value: "every-minute", label: "Every minute", expression: "* * * * *" },
+    { value: "every-5-minutes", label: "Every 5 minutes", expression: "*/5 * * * *" },
+    { value: "every-10-minutes", label: "Every 10 minutes", expression: "*/10 * * * *" },
+    { value: "every-15-minutes", label: "Every 15 minutes", expression: "*/15 * * * *" },
+    { value: "every-30-minutes", label: "Every 30 minutes", expression: "*/30 * * * *" },
     { value: "hourly", label: "Hourly", expression: "0 * * * *" },
     { value: "daily", label: "Daily", expression: "0 0 * * *" },
     { value: "weekly", label: "Weekly", expression: "0 0 * * 0" },
@@ -51,7 +75,19 @@ const weekdayNames = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
 type FieldSpec = {
     label: string
     min: number
+    /**
+     * Largest canonical value; the value sets only ever hold min..max,
+     * and "*" and a single value with a step expand up to it.
+     */
     max: number
+    /**
+     * Largest value accepted as written, when it exceeds max and
+     * canonicalizes into the range: day-of-week 7 is Sunday (0).
+     * Ranges treat it positionally, as the day after Saturday, so
+     * "5-7" is Friday through Sunday and "7-7" is Sunday alone, while
+     * expansion canonicalizes it to 0.
+     */
+    inputMax?: number
     names?: string[]
 }
 
@@ -60,7 +96,7 @@ const fieldSpecs: FieldSpec[] = [
     { label: "hour", min: 0, max: 23 },
     { label: "day of month", min: 1, max: 31 },
     { label: "month", min: 1, max: 12, names: monthNames },
-    { label: "day of week", min: 0, max: 6, names: weekdayNames },
+    { label: "day of week", min: 0, max: 6, inputMax: 7, names: weekdayNames },
 ]
 
 export type ParsedCron = {
@@ -71,9 +107,21 @@ export type ParsedCron = {
     daysOfMonth: number[]
     months: number[]
     daysOfWeek: number[]
+    /**
+     * The minute/hour field starts with "*", stepped or not. Either one
+     * makes an ambiguous fall-back wall time fire at both instants;
+     * with neither, it fires at the first instant only.
+     */
+    minuteStar: boolean
+    hourStar: boolean
     /** The field starts with "*", so the day rule is AND, not OR. */
     dayOfMonthStar: boolean
     dayOfWeekStar: boolean
+}
+
+/** Whether ambiguous fall-back wall times fire at both instants. */
+function repeatsAmbiguousWallTimes(parsed: ParsedCron): boolean {
+    return parsed.minuteStar || parsed.hourStar
 }
 
 function isFullRange(values: number[], spec: FieldSpec): boolean {
@@ -113,7 +161,7 @@ export function normalizeCronExpression(expression: string): string {
 function parseFieldValue(token: string, spec: FieldSpec): number | null {
     if (/^\d+$/.test(token)) {
         const value = Number(token)
-        return value >= spec.min && value <= spec.max ? value : null
+        return value >= spec.min && value <= (spec.inputMax ?? spec.max) ? value : null
     }
     if (spec.names && /^[A-Za-z]+$/.test(token)) {
         // ASCII-only folding, matching the server: Unicode uppercase would
@@ -122,6 +170,18 @@ function parseFieldValue(token: string, spec: FieldSpec): number | null {
         if (index !== -1) return spec.min + index
     }
     return null
+}
+
+/**
+ * Maps an accepted input value to the value stored in the field's set:
+ * day-of-week 7 becomes Sunday 0, every other value is itself. Range
+ * endpoints are not canonicalized before expansion, so they keep
+ * their positional order ("5-7" is Friday through Sunday).
+ */
+function canonicalFieldValue(value: number, spec: FieldSpec): number {
+    return value > spec.max
+        ? spec.min + (value - spec.min) % (spec.max - spec.min + 1)
+        : value
 }
 
 function parseField(field: string, spec: FieldSpec): number[] | null {
@@ -141,6 +201,9 @@ function parseField(field: string, spec: FieldSpec): number[] | null {
         let low: number
         let high: number
         if (rangePart === "*") {
+            // "*" spans the canonical values only: day-of-week "*/2"
+            // is Sunday/Tuesday/Thursday/Saturday and "*/7" is Sunday
+            // alone, with no eighth written value to step through.
             low = spec.min
             high = spec.max
         } else if (rangePart.includes("-")) {
@@ -155,20 +218,37 @@ function parseField(field: string, spec: FieldSpec): number[] | null {
             const value = parseFieldValue(rangePart, spec)
             if (value === null) return null
             low = value
-            // "2/3" means every 3 starting at 2, as in standard cron parsers.
-            high = stepPart === undefined ? value : spec.max
+            high = value
+            if (stepPart !== undefined) {
+                // "2/3" means every 3 starting at 2, as in standard
+                // cron. The step runs over canonical values up to
+                // spec.max from the canonical start, so day-of-week
+                // "7/2" starts at Sunday and means the same as
+                // "SUN/2" and "0/2", and existing forms keep their
+                // meaning: "1/2" is Monday/Wednesday/Friday and "5/2"
+                // is Friday alone, with no Sunday appearing from the
+                // alias value 7. A stepped range, by contrast, steps
+                // positionally through its endpoints: "5-7/2" is
+                // Friday and Sunday, "1-7/2" adds Sunday to "1/2".
+                low = canonicalFieldValue(value, spec)
+                high = spec.max
+            }
         }
 
-        for (let value = low; value <= high; value += step) values.add(value)
+        for (let value = low; value <= high; value += step) {
+            values.add(canonicalFieldValue(value, spec))
+        }
     }
     // Every accepted item adds at least its low value, so this is never empty.
     return [...values].sort((a, b) => a - b)
 }
 
 /**
- * A day field carries the cron star bit when it starts with "*", stepped
- * or not (a stepped star counts, "15,*" does not). That decides the
- * day-of-month/day-of-week AND/OR rule, matching the server parser.
+ * A field carries the cron star bit when it starts with "*", stepped
+ * or not (a stepped star counts, "15,*" does not). On a day field that
+ * decides the day-of-month/day-of-week AND/OR rule; on the minute or
+ * hour field it decides whether ambiguous fall-back wall times repeat.
+ * Both match the server parser.
  */
 function isStarField(field: string): boolean {
     return field.startsWith("*")
@@ -195,6 +275,8 @@ export function parseCronExpression(expression: string): ParsedCron | null {
         daysOfMonth,
         months,
         daysOfWeek,
+        minuteStar: isStarField(fields[0]),
+        hourStar: isStarField(fields[1]),
         dayOfMonthStar: isStarField(fields[2]),
         dayOfWeekStar: isStarField(fields[4]),
     }
@@ -206,6 +288,12 @@ export function parseCronExpression(expression: string): ParsedCron | null {
  * day-of-month 1-31 or day-of-week 0-6 count the same as "*", subject to
  * the AND/OR rule (so "0 0 1-31 * 0" is daily under OR, while
  * the same day-of-month with a stepped Sunday field is weekly under AND).
+ * Equivalence also requires the preset's fall-back fold mode: the
+ * minute-step, every-minute and hourly presets carry a minute or hour
+ * star and fire at both instants of an ambiguous wall time, so the
+ * same value sets spelled without either star ("0 0-23 * * *") are
+ * custom, while the fixed-time presets fire once and a stepped-star
+ * spelling of their single time is custom too.
  */
 export function presetForCronExpression(expression: string): CronPreset {
     const parsed = parseCronExpression(expression)
@@ -213,13 +301,18 @@ export function presetForCronExpression(expression: string): CronPreset {
     const [minuteSpec, hourSpec, dayOfMonthSpec, monthSpec, dayOfWeekSpec] = fieldSpecs
     if (!isFullRange(parsed.months, monthSpec)) return "custom"
     const everyDay = matchesEveryDay(parsed)
-    if (everyDay && isFullRange(parsed.minutes, minuteSpec) && isFullRange(parsed.hours, hourSpec)) {
-        return "every-minute"
+    const repeats = repeatsAmbiguousWallTimes(parsed)
+    if (everyDay && repeats && isFullRange(parsed.hours, hourSpec)) {
+        if (isFullRange(parsed.minutes, minuteSpec)) return "every-minute"
+        for (const step of [5, 10, 15, 30] as const) {
+            if (parsed.minutes.length === 60 / step
+                && parsed.minutes.every((minute) => minute % step === 0)) {
+                return `every-${step}-minutes`
+            }
+        }
+        if (parsed.minutes.join(",") === "0") return "hourly"
     }
-    if (everyDay && parsed.minutes.join(",") === "0" && isFullRange(parsed.hours, hourSpec)) {
-        return "hourly"
-    }
-    if (parsed.minutes.join(",") !== "0" || parsed.hours.join(",") !== "0") return "custom"
+    if (repeats || parsed.minutes.join(",") !== "0" || parsed.hours.join(",") !== "0") return "custom"
     if (everyDay) return "daily"
     const andRule = parsed.dayOfMonthStar || parsed.dayOfWeekStar
     if (andRule && isFullRange(parsed.daysOfMonth, dayOfMonthSpec) && parsed.daysOfWeek.join(",") === "0") {
@@ -256,7 +349,7 @@ export function validateCronExpressionSyntax(expression: string): string | null 
         if (parseField(fields[index], fieldSpecs[index]) === null) {
             const spec = fieldSpecs[index]
             const names = spec.names ? ` or ${spec.names[0]}-${spec.names[spec.names.length - 1]}` : ""
-            return `Invalid ${spec.label} field "${fields[index]}" (allowed ${spec.min}-${spec.max}${names}, with lists, ranges and steps)`
+            return `Invalid ${spec.label} field "${fields[index]}" (allowed ${spec.min}-${spec.inputMax ?? spec.max}${names}, with lists, ranges and steps)`
         }
     }
     return null
@@ -499,14 +592,22 @@ export function describeCronExpression(expression: string): string {
         ? `${pad(hours[0])}:${pad(minutes[0])}`
         : null
 
-    if (everyMinute && everyHour && everyDay && everyMonth) return "every minute"
-    if (isStepFrom(minutes, minuteSpec) && everyHour && everyDay && everyMonth) {
+    // A cadence label is an equivalence claim, fold included: without a
+    // minute or hour star the repeated fall-back hour is skipped, so
+    // "0 0-23 * * *" is not every hour, and a star spelling of a single
+    // fixed time repeats an ambiguous midnight instead of running once
+    // daily. Both stay quoted rather than mislabelled.
+    const repeats = repeatsAmbiguousWallTimes(parsed)
+    if (repeats && everyMinute && everyHour && everyDay && everyMonth) return "every minute"
+    if (repeats && isStepFrom(minutes, minuteSpec) && everyHour && everyDay && everyMonth) {
         return `every ${minutes[1] - minutes[0]} minutes`
     }
-    if (minutes.length === 1 && everyHour && everyDay && everyMonth) {
+    if (repeats && minutes.length === 1 && everyHour && everyDay && everyMonth) {
         return minutes[0] === 0 ? "every hour" : `hourly at minute ${minutes[0]}`
     }
-    const fixedTimeDescription = describeFixedTimeSchedule(parsed, fixedTime, everyDay, everyMonth)
+    const fixedTimeDescription = repeats
+        ? null
+        : describeFixedTimeSchedule(parsed, fixedTime, everyDay, everyMonth)
     if (fixedTimeDescription) return fixedTimeDescription
     return `on cron schedule "${expression.trim()}"`
 }
@@ -716,28 +817,43 @@ function dayOffsetSegments(
 }
 
 /**
- * The first instant whose wall-clock time equals wallMs (a wall time read
- * as UTC), or undefined inside a spring-forward gap. An ambiguous
- * fall-back wall time resolves to its first instant: it falls before the
- * transition's end-of-fold wall time, so the pre-transition offset
- * applies to it.
+ * The instants whose wall-clock time equals wallMs (a wall time read as
+ * UTC), earliest first: none inside a spring-forward gap, one ordinarily,
+ * and two for an ambiguous fall-back wall time. Each offset segment
+ * contributes its candidate instant only when that instant actually
+ * falls inside the segment, which is what makes a gap wall time match
+ * no segment and a repeated one match both sides of the transition.
+ * A schedule whose minute and hour fields are both fixed spellings
+ * fires only at the first instant, so it keeps just that one; a
+ * minute- or hour-star schedule fires at both.
  */
-function instantForWallTime(wallMs: number, segments: DayOffsetSegments): number | undefined {
+function instantsForWallTime(
+    wallMs: number,
+    segments: DayOffsetSegments,
+    repeatsAmbiguous: boolean,
+): number[] {
+    const instants: number[] = []
     let offset = segments.initialOffset
+    let segmentStartMs = Number.NEGATIVE_INFINITY
     for (const transition of segments.transitions) {
-        if (wallMs < transition.atMs + transition.offsetBefore) return wallMs - transition.offsetBefore
-        if (wallMs < transition.atMs + transition.offset) return undefined
+        const instant = wallMs - offset
+        if (instant >= segmentStartMs && instant < transition.atMs) instants.push(instant)
         offset = transition.offset
+        segmentStartMs = transition.atMs
     }
-    return wallMs - offset
+    const instant = wallMs - offset
+    if (instant >= segmentStartMs) instants.push(instant)
+    return repeatsAmbiguous ? instants : instants.slice(0, 1)
 }
 
 /**
  * The next occurrence strictly after `from`, evaluated as wall-clock time in
  * `timezone` (empty means UTC). Nonexistent local times in a spring-forward
- * gap are skipped; an ambiguous fall-back time occurs once, at its first
- * instant only, even when `from` is anchored inside the second pass through
- * the repeated wall time, mirroring the server. Returns null for an invalid
+ * gap are skipped. An ambiguous fall-back time occurs at both of its
+ * instants when the minute or hour field starts with "*", and once, at
+ * its first instant only, when both are fixed spellings, even when
+ * `from` is anchored inside the second pass through the repeated wall
+ * time, mirroring the server. Returns null for an invalid
  * expression/timezone, a timezone the browser's Intl data cannot resolve,
  * or when nothing matches within a full 400-year
  * Gregorian cycle (146097 days, after which dates and weekdays repeat
@@ -763,7 +879,7 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
     const daysOfWeek = new Set(parsed.daysOfWeek)
     const fromMs = from.getTime()
     const start = wallTimeAt(fromMs, formatter)
-    const fromWallMs = wallAsUtcMs(start)
+    const repeatsAmbiguous = repeatsAmbiguousWallTimes(parsed)
 
     const startDayMs = Date.UTC(start.year, start.month - 1, start.day)
     let cachedSegments: CachedDayOffsetSegments | null = null
@@ -788,29 +904,22 @@ export function nextCronRun(expression: string, timezone: string, from: Date = n
         const daySegments = dayOffsetSegments(dayStartMs, formatter, cachedSegments)
         cachedSegments = daySegments.cached
         let best: number | null = null
-        let bestWallMs = 0
         for (const hour of parsed.hours) {
             for (const minute of parsed.minutes) {
                 const wallMs = dayStartMs + (hour * 60 + minute) * 60_000
-                // Ambiguous fall-back times fire once: a candidate whose
-                // wall-clock time is not after the reference wall-clock time
-                // is the second pass through the repeated hour.
-                if (wallMs <= fromWallMs) continue
-                // Later wall times can only beat the current best inside the
-                // same DST-repeat window; beyond it instants are monotonic.
-                if (best !== null && wallMs > bestWallMs + 3 * 3_600_000) break
-                // Only the first instant of an ambiguous wall time ever
-                // fires. Resolving to the earliest instant (rather than
-                // the first one after `from`) is what keeps a reference
-                // anchored in the second fold from returning that second
-                // instant.
-                const instant = instantForWallTime(wallMs, daySegments.segments)
-                if (instant !== undefined && instant > fromMs && (best === null || instant < best)) {
-                    best = instant
-                    bestWallMs = wallMs
+                // No wall-clock cutoff against `from`: a star schedule's
+                // second instant of an ambiguous wall time is still ahead
+                // when `from` sits in the first pass past that wall time
+                // (01:00 EST follows 01:59 EDT), and a fixed schedule's
+                // first instant is already past when `from` sits in the
+                // second pass. Comparing instants alone decides both.
+                // Every candidate of the day is scanned because a later
+                // wall time's first instant can precede an earlier wall
+                // time's second instant inside the fold.
+                for (const instant of instantsForWallTime(wallMs, daySegments.segments, repeatsAmbiguous)) {
+                    if (instant > fromMs && (best === null || instant < best)) best = instant
                 }
             }
-            if (best !== null && dayStartMs + hour * 3_600_000 > bestWallMs + 3 * 3_600_000) break
         }
         if (best !== null) return new Date(best)
     }

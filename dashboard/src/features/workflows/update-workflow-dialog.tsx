@@ -33,7 +33,7 @@ import { Separator } from "@/components/ui/separator"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { WorkflowConfigurationFields } from "./workflow-configuration-fields"
-import { serializeWorkflowPayload, type WorkflowConfigurationValues } from "./workflow-form-values"
+import { serializeWorkflowPayload, workflowPayloadsEqual, type WorkflowConfigurationValues } from "./workflow-form-values"
 import { isWorkflowDetailsReady } from "./workflow-query-state"
 
 import { toast } from "sonner"
@@ -423,14 +423,16 @@ function snapshotKey(snapshot: FormSnapshot) {
  * edits. A dirty form keeps its snapshot instead.
  *
  * Conflict detection keys on config_revision, not updated_at: a build
- * finishing, a termination or a failure count moves updated_at without
- * touching the editable configuration, so it must not warn (or block
- * the save, whose expected revision still matches). Only a canonical
- * configuration change bumps the revision, and that is exactly what a
- * stale save would overwrite. Reloading discards the edits for the
- * latest version; dismissing keeps editing (and the snapshot's
- * retained-zone allowance) until a still newer revision arrives, and
- * the save then goes through the explicit overwrite review.
+ * finishing or a failure count moves updated_at without touching the
+ * editable configuration, so it must not warn (or block the save,
+ * whose expected revision still matches). A canonical configuration
+ * change bumps the revision, and so does termination, so a stale save
+ * cannot silently reactivate a workflow terminated elsewhere: both
+ * warn here and go through the same refused-save review. Reloading
+ * discards the edits for the latest version; dismissing keeps editing
+ * (and the snapshot's retained-zone allowance) until a still newer
+ * revision arrives, and the save then goes through the explicit
+ * overwrite review.
  */
 function useFormSnapshotSync({ workflow, form, snapshot, setSnapshot, dismissedConflict, setDismissedConflict }: {
     workflow: Workflow | undefined
@@ -558,7 +560,10 @@ function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload,
             yours: String(submitted.max_consecutive_job_failures_allowed),
         },
         // Payload contents can carry secrets; only say that it differs.
-        ...(latest.payload !== submitted.payload
+        // Compared as JSON values, not strings: a stored payload the
+        // server reserialized in another key order is the same
+        // configuration the form submitted, not a change elsewhere.
+        ...(!workflowPayloadsEqual(latest.payload, submitted.payload)
             ? [{ label: "Configuration", latest: "Changed elsewhere", yours: "Your edited configuration" }]
             : []),
     ].filter((row) => row.latest !== row.yours)

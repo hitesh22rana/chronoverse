@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest"
 import {
     canBrowserPreviewTimezone,
     canonicalizeTimezone,
+    cronPresets,
     cronScheduleOccurrenceWarningMessage,
     cronSchedulePreviewUnavailableMessage,
     describeCronExpression,
@@ -46,6 +47,55 @@ it("accepts the supported descriptors and expands them", () => {
     expect(parseCronExpression("@hourly")?.expression).toBe("0 * * * *")
 })
 
+it("accepts day-of-week 7 as Sunday, canonicalized to 0", () => {
+    for (const [expression, daysOfWeek] of [
+        ["0 0 * * 7", [0]],
+        ["0 0 * * 0,7", [0]],
+        ["0 0 * * 5-7", [0, 5, 6]],
+        ["0 0 * * 0-7", [0, 1, 2, 3, 4, 5, 6]],
+        ["0 0 * * 1-7", [0, 1, 2, 3, 4, 5, 6]],
+        ["0 0 * * 6,7", [0, 6]],
+        ["0 0 * * 7-7", [0]],
+        // Ranges step positionally through 7, the day after Saturday,
+        // before it canonicalizes to Sunday.
+        ["0 0 * * 5-7/2", [0, 5]],
+        ["0 0 * * 1-7/2", [0, 1, 3, 5]],
+        // "*" steps over the canonical 0-6 span.
+        ["0 0 * * */2", [0, 2, 4, 6]],
+        ["0 0 * * */7", [0]],
+        // A single value with a step also runs over canonical values
+        // from the canonical start: 7/2 is SUN/2 is 0/2, 1/2 is
+        // Mon/Wed/Fri with no Sunday from the alias value 7, and 5/2
+        // is Friday alone.
+        ["0 0 * * 7/2", [0, 2, 4, 6]],
+        ["0 0 * * SUN/2", [0, 2, 4, 6]],
+        ["0 0 * * 0/2", [0, 2, 4, 6]],
+        ["0 0 * * 1/2", [1, 3, 5]],
+        ["0 0 * * 5/2", [5]],
+        ["0 0 * * FRI/2", [5]],
+    ] as const) {
+        expect(validateCronExpression(expression), expression).toBeNull()
+        expect(parseCronExpression(expression)?.daysOfWeek, expression).toEqual(daysOfWeek)
+    }
+    expect(validateCronExpression("0 0 * * 8")).toMatch(/allowed 0-7 or SUN-SAT/)
+    // Equivalence and descriptions see the canonical Sunday, not a
+    // distinct eighth day.
+    expect(presetForCronExpression("0 0 * * 7")).toBe("weekly")
+    expect(presetForCronExpression("0 0 * * 0-7")).toBe("daily")
+    expect(presetForCronExpression("0 0 * * 1-7")).toBe("daily")
+    expect(describeCronExpression("0 9 * * 7")).toBe("weekly on Sunday at 09:00")
+    expect(describeCronExpression("0 9 * * 6,7")).toBe("weekends at 09:00")
+    expect(describeCronExpression("0 9 * * 0,7")).toBe("weekly on Sunday at 09:00")
+    // 2026-01-01 is a Thursday: the next Sunday is January 4, and a
+    // Friday-to-Sunday range runs Friday, Saturday, then Sunday via 7.
+    expect(nextCronRun("0 0 * * 7", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-04T00:00:00.000Z")
+    expect(nextCronRun("0 0 * * 5-7", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-02T00:00:00.000Z")
+    expect(nextCronRun("0 0 * * 5-7", "UTC", new Date("2026-01-03T00:00:00Z"))?.toISOString())
+        .toBe("2026-01-04T00:00:00.000Z")
+})
+
 it("rejects @every, timezone prefixes, seconds and malformed expressions", () => {
     expect(validateCronExpression("")).toBe("Cron expression is required")
     expect(validateCronExpression("   ")).toBe("Cron expression is required")
@@ -64,7 +114,8 @@ it("rejects @every, timezone prefixes, seconds and malformed expressions", () =>
         "* * 0 * *",
         "* * 32 * *",
         "* * * 13 *",
-        "* * * * 7",
+        "* * * * 8",
+        "* * * * 5-8",
         "* * * FOO *",
         "* * * * FUNDAY",
         "*/0 * * * *",
@@ -332,7 +383,25 @@ it("maps expressions to presets, with anything else custom", () => {
     expect(presetForCronExpression("@daily")).toBe("daily")
     expect(presetForCronExpression("0 0 * * 0")).toBe("weekly")
     expect(presetForCronExpression("0 0 1 * *")).toBe("monthly")
-    expect(presetForCronExpression("*/5 * * * *")).toBe("custom")
+    expect(presetForCronExpression("*/5 * * * *")).toBe("every-5-minutes")
+    expect(presetForCronExpression("*/10 * * * *")).toBe("every-10-minutes")
+    expect(presetForCronExpression("*/15 * * * *")).toBe("every-15-minutes")
+    expect(presetForCronExpression("*/30 * * * *")).toBe("every-30-minutes")
+    expect(presetForCronExpression("*/20 * * * *")).toBe("custom")
+    // Every preset round-trips: choosing it writes an expression the
+    // detector maps back to the same preset, labels included.
+    for (const preset of cronPresets) {
+        if (preset.expression) {
+            expect(presetForCronExpression(preset.expression), preset.value).toBe(preset.value)
+        }
+    }
+    expect(cronPresets.filter((preset) => preset.value.startsWith("every-") && preset.value !== "every-minute")
+        .map((preset) => [preset.label, preset.expression])).toEqual([
+        ["Every 5 minutes", "*/5 * * * *"],
+        ["Every 10 minutes", "*/10 * * * *"],
+        ["Every 15 minutes", "*/15 * * * *"],
+        ["Every 30 minutes", "*/30 * * * *"],
+    ])
     expect(presetForCronExpression("constructor")).toBe("custom")
     // A restricted month is no preset, and neither is a fixed day of the
     // month other than the first.
@@ -342,7 +411,23 @@ it("maps expressions to presets, with anything else custom", () => {
     // 1-31 with a restricted Sunday ORs to daily, while the stepped
     // Sunday star field ANDs to weekly.
     expect(presetForCronExpression("* * 1-31 1-12 0-6")).toBe("every-minute")
-    expect(presetForCronExpression("0 0-23 1-31 * 0-6")).toBe("hourly")
+    // Fold mode is part of equivalence: a minute or hour star fires at
+    // both instants of an ambiguous wall time, so the same value sets
+    // spelled with neither star are a different schedule, while one
+    // star on either field preserves the preset.
+    expect(presetForCronExpression("0-59 * * * *")).toBe("every-minute")
+    expect(presetForCronExpression("* 0-23 * * *")).toBe("every-minute")
+    expect(presetForCronExpression("0-59 0-23 * * *")).toBe("custom")
+    expect(presetForCronExpression("0,5,10,15,20,25,30,35,40,45,50,55 * * * *")).toBe("every-5-minutes")
+    expect(presetForCronExpression("*/5 0-23 * * *")).toBe("every-5-minutes")
+    expect(presetForCronExpression("0,5,10,15,20,25,30,35,40,45,50,55 0-23 * * *")).toBe("custom")
+    expect(presetForCronExpression("0 */1 * * *")).toBe("hourly")
+    expect(presetForCronExpression("*/60 * * * *")).toBe("hourly")
+    expect(presetForCronExpression("0 0-23 1-31 * 0-6")).toBe("custom")
+    // And the fixed-time presets fire once, so a star spelling of the
+    // same single time, which repeats an ambiguous midnight, is custom.
+    expect(presetForCronExpression("*/60 */24 * * *")).toBe("custom")
+    expect(presetForCronExpression("*/60 0 * * 0")).toBe("custom")
     expect(presetForCronExpression("0 0 1-31 * *")).toBe("daily")
     expect(presetForCronExpression("0 0 * * 0-6")).toBe("daily")
     expect(presetForCronExpression("0 0 1-31 * 0")).toBe("daily")
@@ -415,6 +500,15 @@ it("describes common schedules and quotes uncommon ones", () => {
         expect(describeCronExpression(expression), expression)
             .toBe(`on cron schedule "${expression}"`)
     }
+    // Cadence labels distinguish fold mode too: without a minute or
+    // hour star the repeated fall-back hour is skipped, and a star
+    // spelling of one fixed time repeats an ambiguous midnight.
+    for (const expression of ["0 0-23 * * *", "0-59 0-23 * * *", "0,15,30,45 0-23 * * *", "*/60 */24 * * *"]) {
+        expect(describeCronExpression(expression), expression)
+            .toBe(`on cron schedule "${expression}"`)
+    }
+    expect(describeCronExpression("0,15,30,45 * * * *")).toBe("every 15 minutes")
+    expect(describeCronExpression("*/15 0-23 * * *")).toBe("every 15 minutes")
     // Full-cover sets describe by their day-rule outcome.
     expect(describeCronExpression("0 9 1-31 * MON")).toBe("daily at 09:00")
     expect(describeCronExpression("0 9 * * 0-6")).toBe("daily at 09:00")
@@ -525,13 +619,14 @@ it("evaluates wall-clock time in the workflow timezone across DST", () => {
         .toBe("2026-01-01T18:30:00.000Z")
 })
 
-it("skips spring-forward gaps and fires ambiguous fall-back times once", () => {
+it("skips spring-forward gaps and splits ambiguous fall-back times by star fields", () => {
     // 02:30 does not exist in New York on 2026-03-08.
     expect(nextCronRun("30 2 * * *", "America/New_York", new Date("2026-03-08T05:00:00Z"))?.toISOString())
         .toBe("2026-03-09T06:30:00.000Z")
-    // 01:30 happens twice in New York on 2026-11-01 (EDT, then EST) but
-    // fires once, at the first instant: from inside the first pass the next
-    // run is the following day, not the second 01:30.
+    // 01:30 happens twice in New York on 2026-11-01 (EDT, then EST).
+    // With both fields fixed it fires once, at the first instant: from
+    // inside the first pass the next run is the following day, not the
+    // second 01:30.
     expect(nextCronRun("30 1 * * *", "America/New_York", new Date("2026-11-01T05:15:00Z"))?.toISOString())
         .toBe("2026-11-01T05:30:00.000Z")
     expect(nextCronRun("30 1 * * *", "America/New_York", new Date("2026-11-01T05:45:00Z"))?.toISOString())
@@ -540,17 +635,52 @@ it("skips spring-forward gaps and fires ambiguous fall-back times once", () => {
     // never fires: the ambiguous time occurs at its first instant only.
     expect(nextCronRun("30 1 * * *", "America/New_York", new Date("2026-11-01T06:15:00Z"))?.toISOString())
         .toBe("2026-11-02T06:30:00.000Z")
-    // Every minute through fall-back: after 01:59 EDT the repeated hour is
-    // skipped entirely, from either pass.
+    // A minute and hour star fires at both instants of every ambiguous
+    // wall time: after 01:59 EDT comes 01:00 EST, and the second pass
+    // runs minute by minute like the first.
     expect(nextCronRun("* * * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
-        .toBe("2026-11-01T07:00:00.000Z")
+        .toBe("2026-11-01T06:00:00.000Z")
     expect(nextCronRun("* * * * *", "America/New_York", new Date("2026-11-01T06:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T07:00:00.000Z")
+        .toBe("2026-11-01T06:31:00.000Z")
     expect(nextCronRun("* * * * *", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
         .toBe("2026-11-01T05:31:00.000Z")
+    // A stepped minute star repeats too, including from inside the
+    // first pass past the repeated wall time (01:57 EDT -> 01:00 EST).
+    expect(nextCronRun("*/5 * * * *", "America/New_York", new Date("2026-11-01T05:57:00Z"))?.toISOString())
+        .toBe("2026-11-01T06:00:00.000Z")
+    expect(nextCronRun("*/5 * * * *", "America/New_York", new Date("2026-11-01T06:02:00Z"))?.toISOString())
+        .toBe("2026-11-01T06:05:00.000Z")
+    // An hour star with a fixed minute repeats as well: 01:00 fires in
+    // both EDT and EST, as @hourly (which expands to it) does.
+    expect(nextCronRun("0 * * * *", "America/New_York", new Date("2026-11-01T04:30:00Z"))?.toISOString())
+        .toBe("2026-11-01T05:00:00.000Z")
+    expect(nextCronRun("0 * * * *", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
+        .toBe("2026-11-01T06:00:00.000Z")
+    expect(nextCronRun("@hourly", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
+        .toBe("2026-11-01T06:00:00.000Z")
+    expect(nextCronRun("0 * * * *", "America/New_York", new Date("2026-11-01T06:30:00Z"))?.toISOString())
+        .toBe("2026-11-01T07:00:00.000Z")
+    // A minute star with a fixed hour repeats that hour's wall times.
+    expect(nextCronRun("*/30 1 * * *", "America/New_York", new Date("2026-11-01T05:45:00Z"))?.toISOString())
+        .toBe("2026-11-01T06:00:00.000Z")
+    // The same value sets spelled as ranges with neither field a star
+    // fire once: the repeated hour is skipped entirely, from either
+    // pass, unlike the star spellings above.
+    expect(nextCronRun("0 0-23 * * *", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
+        .toBe("2026-11-01T07:00:00.000Z")
+    expect(nextCronRun("0-59 0-23 * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
+        .toBe("2026-11-01T07:00:00.000Z")
+    expect(nextCronRun("0-59 0-23 * * *", "America/New_York", new Date("2026-11-01T06:30:00Z"))?.toISOString())
+        .toBe("2026-11-01T07:00:00.000Z")
+    // One star on either field is enough to repeat, even when the
+    // other field spells the full range.
+    expect(nextCronRun("0-59 * * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
+        .toBe("2026-11-01T06:00:00.000Z")
+    expect(nextCronRun("* 0-23 * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
+        .toBe("2026-11-01T06:00:00.000Z")
 })
 
-it("fires ambiguous times once in half-hour and three-quarter-hour DST zones", () => {
+it("fires fixed ambiguous times once in half-hour and three-quarter-hour DST zones", () => {
     // Lord Howe falls back 30 minutes on 2026-04-05 (02:00 +11 -> 01:30
     // +10:30), so 01:45 is ambiguous: first 14:45Z, second 15:15Z.
     expect(nextCronRun("45 1 * * *", "Australia/Lord_Howe", new Date("2026-04-04T14:00:00Z"))?.toISOString())
@@ -564,6 +694,10 @@ it("fires ambiguous times once in half-hour and three-quarter-hour DST zones", (
         .toBe("2026-04-04T13:30:00.000Z")
     expect(nextCronRun("15 3 * * *", "Pacific/Chatham", new Date("2026-04-04T14:00:00Z"))?.toISOString())
         .toBe("2026-04-05T14:30:00.000Z")
+    // A star schedule repeats the half-hour fold on Lord Howe too:
+    // after 01:59 +11 comes 01:30 +10:30, not 02:00.
+    expect(nextCronRun("* * * * *", "Australia/Lord_Howe", new Date("2026-04-04T14:59:00Z"))?.toISOString())
+        .toBe("2026-04-04T15:00:00.000Z")
 })
 
 it("validates and canonicalizes catalog zones Intl cannot resolve", async () => {

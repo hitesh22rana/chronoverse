@@ -102,11 +102,11 @@ it("accepts a timezone-dependent never-occurring schedule for container creation
 
 it.each([createWorkflowSchema, updateWorkflowSchema])("preserves shared validation and normalization %#", (schema) => {
     const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat }
-    for (const cronExpression of ["* * * * *", "0 9 * * MON-FRI", "@daily", " 0  0 * * * "]) {
+    for (const cronExpression of ["* * * * *", "0 9 * * MON-FRI", "@daily", " 0  0 * * * ", "0 0 * * 7"]) {
         expect(schema.parse({ ...input, cronExpression }).cronExpression)
             .toBe(cronExpression.trim().split(/\s+/).join(" "))
     }
-    for (const cronExpression of ["@every 5m", "TZ=UTC 0 0 * * *", "0 0 0 * * *", "60 * * * *", "0 0 * * 7", "5m", "*/10001 * * * *", "0 0 30 2 *", "0 0 31 4 *"]) {
+    for (const cronExpression of ["@every 5m", "TZ=UTC 0 0 * * *", "0 0 0 * * *", "60 * * * *", "0 0 * * 8", "5m", "*/10001 * * * *", "0 0 30 2 *", "0 0 31 4 *"]) {
         expect(schema.safeParse({ ...input, cronExpression }).success).toBe(false)
     }
     for (const name of [" a ", "a".repeat(51)]) {

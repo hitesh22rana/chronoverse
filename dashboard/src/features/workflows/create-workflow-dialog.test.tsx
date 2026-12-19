@@ -566,9 +566,9 @@ it("applies schedule presets and a chosen timezone, and allows a custom expressi
     type(nameField(), "API heartbeat")
     await goToHeartbeatSchedule(user)
 
-    // The five-minute default is not a preset, so it starts as Custom in the
+    // The five-minute default is the Every 5 minutes preset, in the
     // browser timezone.
-    expect(presetSelect().textContent).toContain("Custom")
+    expect(presetSelect().textContent).toContain("Every 5 minutes")
     expect(timezoneSelect().textContent).toContain(browserTimezone())
 
     await user.click(presetSelect())

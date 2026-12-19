@@ -14,7 +14,7 @@ import { getStatusLabel } from "@/features/jobs/job-status"
 import type { Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
-import { canBrowserPreviewTimezone } from "@/features/workflows/cron-schedule"
+import { canBrowserPreviewTimezone, cronScheduleOccurrenceWarningMessage } from "@/features/workflows/cron-schedule"
 import { formatNextCronOccurrence, formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
 import { useMinuteTick } from "@/features/workflows/use-minute-tick"
 
@@ -52,6 +52,12 @@ export function WorkflowDetailsCard({
     // of silently omitting the line or claiming it never runs.
     const previewUnavailable = runnable && !nextOccurrence
         && !canBrowserPreviewTimezone(workflow.timezone)
+    // The browser knows the zone but its timezone data shows no
+    // occurrence at all (every occurrence inside a spring-forward gap,
+    // as far as that data knows): show the form's advisory instead of
+    // silently omitting the line, without claiming it never runs.
+    const occurrenceUnavailable = runnable && !nextOccurrence
+        && canBrowserPreviewTimezone(workflow.timezone)
     return (
         <Card>
             <CardContent className="space-y-4">
@@ -79,6 +85,7 @@ export function WorkflowDetailsCard({
                                     the schedule form does, not the authoritative run. */}
                                 {nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone}). Preview uses your browser&apos;s timezone data.</span>}
                                 {previewUnavailable && <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {workflow.timezone}.</span>}
+                                {occurrenceUnavailable && <span className="block text-xs">{cronScheduleOccurrenceWarningMessage(workflow.timezone)}</span>}
                             </span>
                         </div>
                     </div>

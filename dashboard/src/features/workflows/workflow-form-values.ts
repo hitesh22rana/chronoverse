@@ -70,6 +70,49 @@ export function serializeWorkflowPayload(kind: string, data: WorkflowConfigurati
     return payload
 }
 
+/**
+ * Whether two stored/submitted payloads carry the same JSON value,
+ * regardless of object key order or whitespace: the server may store a
+ * payload reserialized in a different key order than the form submits,
+ * and that alone is not a configuration change. Array order still
+ * matters. A payload that does not parse as JSON falls back to exact
+ * string comparison, so unparseable contents only match themselves.
+ */
+export function workflowPayloadsEqual(left: string, right: string): boolean {
+    if (left === right) return true
+    let parsedLeft: unknown
+    let parsedRight: unknown
+    try {
+        parsedLeft = JSON.parse(left)
+        parsedRight = JSON.parse(right)
+    } catch {
+        return false
+    }
+    return jsonValuesEqual(parsedLeft, parsedRight)
+}
+
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+    if (left === right) return true
+    if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
+        return false
+    }
+    if (Array.isArray(left) || Array.isArray(right)) {
+        return Array.isArray(left) && Array.isArray(right)
+            && left.length === right.length
+            && left.every((value, index) => jsonValuesEqual(value, right[index]))
+    }
+    // Own keys only, so "__proto__" and friends compare as the JSON
+    // properties they are, not through the prototype chain.
+    const leftKeys = Object.keys(left)
+    const rightKeys = Object.keys(right)
+    return leftKeys.length === rightKeys.length
+        && leftKeys.every((key) => Object.hasOwn(right, key)
+            && jsonValuesEqual(
+                (left as Record<string, unknown>)[key],
+                (right as Record<string, unknown>)[key],
+            ))
+}
+
 export function touchedFieldNames(touched: Record<string, unknown>, prefix = ""): string[] {
     return Object.entries(touched).flatMap(([key, value]) => {
         const path = prefix ? `${prefix}.${key}` : key

@@ -190,10 +190,17 @@ func TestUpdateWorkflowRequiresExpectedConfigRevision(t *testing.T) {
 	}
 }
 
-func TestCreateWorkflowRejectsImpossibleSchedule(t *testing.T) {
+// TestCreateWorkflowDefersOccurrenceCheckToRepository pins the replay
+// ordering: syntax errors are still refused before the repository is
+// reached, but a syntactically valid schedule with no future
+// occurrence is forwarded, because only the repository knows whether
+// the idempotency key replays a command accepted when the schedule
+// still occurred. A replay returns the recorded workflow; a new
+// command surfaces the repository's InvalidArgument.
+func TestCreateWorkflowDefersOccurrenceCheckToRepository(t *testing.T) {
 	t.Parallel()
 
-	for _, expression := range []string{"0 0 30 2 *", "0 0 31 4 *", "? * * * *", "*/10001 * * * *"} {
+	for _, expression := range []string{"? * * * *", "*/10001 * * * *"} {
 		repo := workflowsmock.NewMockRepository(gomock.NewController(t))
 		svc := workflows.New(validator.New(), repo)
 		_, err := svc.CreateWorkflow(t.Context(), &workflowspb.CreateWorkflowRequest{
@@ -209,6 +216,100 @@ func TestCreateWorkflowRejectsImpossibleSchedule(t *testing.T) {
 		if status.Code(err) != codes.InvalidArgument {
 			t.Errorf("CreateWorkflow(%q) code = %v, want InvalidArgument (err: %v)", expression, status.Code(err), err)
 		}
+	}
+
+	for _, expression := range []string{"0 0 30 2 *", "0 0 31 4 *"} {
+		replayRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
+		replayRepo.EXPECT().CreateWorkflow(
+			gomock.Any(), "user1", "workflow1", scheduleHeartbeatPayload, "HEARTBEAT",
+			expression, "UTC", int32(5), false, "workflow-key",
+		).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id", ConfigRevision: 1}, nil)
+		created, err := workflows.New(validator.New(), replayRepo).CreateWorkflow(t.Context(), &workflowspb.CreateWorkflowRequest{
+			UserId:                           "user1",
+			Name:                             "workflow1",
+			Payload:                          scheduleHeartbeatPayload,
+			Kind:                             "HEARTBEAT",
+			CronExpression:                   expression,
+			Timezone:                         "UTC",
+			MaxConsecutiveJobFailuresAllowed: 5,
+			IdempotencyKey:                   "workflow-key",
+		})
+		if err != nil {
+			t.Errorf("CreateWorkflow(%q) replay: %v, want the recorded workflow", expression, err)
+		} else if created.ID != "workflow_id" {
+			t.Errorf("CreateWorkflow(%q) replay id = %q, want workflow_id", expression, created.ID)
+		}
+
+		newRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
+		newRepo.EXPECT().CreateWorkflow(
+			gomock.Any(), "user1", "workflow1", scheduleHeartbeatPayload, "HEARTBEAT",
+			expression, "UTC", int32(5), false, "workflow-key",
+		).Return(nil, status.Error(codes.InvalidArgument, "invalid schedule: no occurrence"))
+		_, err = workflows.New(validator.New(), newRepo).CreateWorkflow(t.Context(), &workflowspb.CreateWorkflowRequest{
+			UserId:                           "user1",
+			Name:                             "workflow1",
+			Payload:                          scheduleHeartbeatPayload,
+			Kind:                             "HEARTBEAT",
+			CronExpression:                   expression,
+			Timezone:                         "UTC",
+			MaxConsecutiveJobFailuresAllowed: 5,
+			IdempotencyKey:                   "workflow-key",
+		})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("CreateWorkflow(%q) new command code = %v, want InvalidArgument (err: %v)", expression, status.Code(err), err)
+		}
+	}
+}
+
+// TestUpdateWorkflowDefersOccurrenceCheckToRepository is the update
+// counterpart: a no-occurrence schedule reaches the repository so a
+// recorded update can replay its recorded config revision, while a
+// new update is refused there with InvalidArgument.
+func TestUpdateWorkflowDefersOccurrenceCheckToRepository(t *testing.T) {
+	t.Parallel()
+
+	const expression = "0 0 30 2 *"
+	replayRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
+	replayRepo.EXPECT().UpdateWorkflow(
+		gomock.Any(), "workflow1", "user1", "workflow1", scheduleHeartbeatPayload,
+		expression, "UTC", int32(5), int64(1), "workflow-key",
+	).Return(int64(2), nil)
+	revision, err := workflows.New(validator.New(), replayRepo).UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
+		Id:                               "workflow1",
+		UserId:                           "user1",
+		Name:                             "workflow1",
+		Payload:                          scheduleHeartbeatPayload,
+		CronExpression:                   expression,
+		Timezone:                         "UTC",
+		MaxConsecutiveJobFailuresAllowed: 5,
+		ExpectedConfigRevision:           1,
+		IdempotencyKey:                   "workflow-key",
+	})
+	if err != nil {
+		t.Fatalf("UpdateWorkflow replay: %v, want the recorded revision", err)
+	}
+	if revision != 2 {
+		t.Fatalf("config revision = %d, want the recorded 2", revision)
+	}
+
+	newRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
+	newRepo.EXPECT().UpdateWorkflow(
+		gomock.Any(), "workflow1", "user1", "workflow1", scheduleHeartbeatPayload,
+		expression, "UTC", int32(5), int64(1), "workflow-key",
+	).Return(int64(0), status.Error(codes.InvalidArgument, "invalid schedule: no occurrence"))
+	_, err = workflows.New(validator.New(), newRepo).UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
+		Id:                               "workflow1",
+		UserId:                           "user1",
+		Name:                             "workflow1",
+		Payload:                          scheduleHeartbeatPayload,
+		CronExpression:                   expression,
+		Timezone:                         "UTC",
+		MaxConsecutiveJobFailuresAllowed: 5,
+		ExpectedConfigRevision:           1,
+		IdempotencyKey:                   "workflow-key",
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("UpdateWorkflow new command code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
 	}
 }
 

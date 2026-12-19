@@ -73,8 +73,8 @@ type CreateWorkflowRequest struct {
 	Name                             string `validate:"required,min=1,max=255"`
 	Payload                          string `validate:"required"`
 	Kind                             string `validate:"required"`
-	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.Parse
-	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; normalized length capped by cronschedule.Parse
+	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
+	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
 	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
 	LogRetention                     bool   `validate:"omitempty"`              // Whether to retain logs for the workflow. Optional, defaults to false.
 	IdempotencyKey                   string `validate:"required"`
@@ -164,8 +164,8 @@ type UpdateWorkflowRequest struct {
 	UserID                           string `validate:"required"`
 	Name                             string `validate:"required,min=1,max=255"`
 	Payload                          string `validate:"required"`
-	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.Parse
-	Timezone                         string `validate:"required"`               // IANA timezone, required on update so omission cannot reset to UTC; normalized length capped by cronschedule.Parse
+	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
+	Timezone                         string `validate:"required"`               // IANA timezone, required on update so omission cannot reset to UTC; normalized length capped by cronschedule.ParseWithoutOccurrenceCheck
 	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
 	ExpectedConfigRevision           int64  `validate:"required,min=1"`         // Config revision the caller loaded; a moved revision refuses the update with Aborted
 	IdempotencyKey                   string `validate:"required"`
@@ -686,9 +686,16 @@ func decodeCursor(token string) (string, error) {
 }
 
 // normalizeSchedule validates a cron expression and timezone, returning the
-// normalized expression and canonical timezone that get stored.
+// normalized expression and canonical timezone that get stored. Only the
+// deterministic part runs here — syntax, length bounds and timezone
+// canonicalization. Whether the schedule still has a future occurrence
+// depends on the current time and timezone rules, so it is checked by the
+// repository after its idempotency replay decision: a retry of a command
+// accepted when the schedule still occurred must replay its recorded
+// result even if a timezone-rule change has since made every occurrence
+// impossible, while a new command with such a schedule is still rejected.
 func normalizeSchedule(cronExpression, timezone string) (normalizedExpression, normalizedTimezone string, err error) {
-	schedule, err := cronschedule.Parse(cronExpression, timezone)
+	schedule, err := cronschedule.ParseWithoutOccurrenceCheck(cronExpression, timezone)
 	if err != nil {
 		return "", "", status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
 	}

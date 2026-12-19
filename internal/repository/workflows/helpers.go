@@ -221,6 +221,26 @@ func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpressi
 	return current == next
 }
 
+// validateScheduleOccurrence rejects a schedule with no future
+// occurrence. It runs only for a new command, after the idempotency
+// replay check: occurrence depends on the current time and timezone
+// rules, so checking it before the replay decision would refuse an
+// identical retry of a command accepted when the schedule still
+// occurred (for example after a timezone-rule change moved every
+// matching wall time into a daylight-saving gap) instead of returning
+// its recorded result. Syntax and timezone canonicalization are
+// deterministic and already validated before the command is identified
+// (the request hash canonicalizes the schedule the same way), so the
+// only failure left here is the occurrence check itself. The refusal
+// rolls the reservation back with the transaction, so the idempotency
+// key is not consumed and a corrected request may reuse it.
+func validateScheduleOccurrence(cronExpression, timezone string) error {
+	if _, err := cronschedule.Parse(cronExpression, timezone); err != nil {
+		return status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
+	}
+	return nil
+}
+
 // workflowRequestHash hashes canonical workflow request fields without changing the input.
 func workflowRequestHash(fields map[string]any) (string, error) {
 	canonicalFields := make(map[string]any, len(fields))

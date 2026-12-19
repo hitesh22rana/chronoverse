@@ -870,3 +870,36 @@ func TestApplyQuiescedScheduleRecovery(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateScheduleOccurrence pins the new-command gate the replay
+// ordering defers to: a schedule that can occur passes, and one that
+// cannot — impossible date or a wall time always in a daylight-saving
+// gap — is InvalidArgument with the same message shape the service
+// produced when it ran this check before the replay decision.
+func TestValidateScheduleOccurrence(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ expression, timezone string }{
+		{"0 0 * * *", "UTC"},
+		{"0 0 29 2 *", "UTC"},
+		{"@daily", "America/New_York"},
+	} {
+		if err := validateScheduleOccurrence(tc.expression, tc.timezone); err != nil {
+			t.Errorf("validateScheduleOccurrence(%q, %q): %v, want success", tc.expression, tc.timezone, err)
+		}
+	}
+	for _, tc := range []struct{ expression, timezone string }{
+		{"0 0 30 2 *", "UTC"},
+		{"0 0 31 4 *", "UTC"},
+		{"* 2 1-7 10 */7", "Australia/Sydney"},
+	} {
+		err := validateScheduleOccurrence(tc.expression, tc.timezone)
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("validateScheduleOccurrence(%q, %q) code = %v, want InvalidArgument (err: %v)",
+				tc.expression, tc.timezone, status.Code(err), err)
+		}
+		if message := status.Convert(err).Message(); !strings.HasPrefix(message, "invalid schedule: ") || !strings.Contains(message, "no occurrence") {
+			t.Errorf("validateScheduleOccurrence(%q, %q) message = %q, want invalid-schedule no-occurrence", tc.expression, tc.timezone, message)
+		}
+	}
+}

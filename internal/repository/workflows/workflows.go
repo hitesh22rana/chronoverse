@@ -177,7 +177,11 @@ func (r *Repository) decryptWorkflowPayloads(rows []*workflowsmodel.WorkflowByUs
 	return nil
 }
 
-// CreateWorkflow creates a new workflow.
+// CreateWorkflow creates a new workflow. The idempotency replay check
+// runs before the schedule's future-occurrence validation (see
+// validateScheduleOccurrence), so retrying a recorded create replays
+// its recorded workflow even if the schedule can no longer occur,
+// while a new create with such a schedule is rejected.
 func (r *Repository) CreateWorkflow(
 	ctx context.Context,
 	userID,
@@ -236,6 +240,9 @@ func (r *Repository) CreateWorkflow(
 	}
 	if reservation.Replay {
 		return r.replayCreatedWorkflow(ctx, tx, reservation)
+	}
+	if err := validateScheduleOccurrence(cronExpression, timezone); err != nil {
+		return nil, err
 	}
 
 	buildHash, err := idempotency.WorkflowBuildHash(kind, payload)
@@ -391,7 +398,12 @@ func (r *Repository) replayCreatedWorkflow(
 // conflicting with its own now-stale expectation. The expected revision
 // is part of the request hash: the same key with a different
 // expectation is a different request intent and conflicts as key reuse
-// rather than silently replaying.
+// rather than silently replaying. The schedule's future-occurrence
+// validation likewise runs after the replay check (see
+// validateScheduleOccurrence), before the stored workflow is loaded,
+// so a new command with a schedule that can no longer occur is
+// refused as InvalidArgument exactly as it was when the check ran in
+// the service, without revealing or depending on the stored state.
 //
 //nolint:gocyclo // The cyclomatic complexity is high due to the different conditions and queries.
 func (r *Repository) UpdateWorkflow(
@@ -454,6 +466,9 @@ func (r *Repository) UpdateWorkflow(
 			return 0, status.Error(codes.AlreadyExists, "idempotency key resolved to a different workflow")
 		}
 		return replayUpdatedWorkflowConfigRevision(ctx, tx, reservation)
+	}
+	if err := validateScheduleOccurrence(cronExpression, timezone); err != nil {
+		return 0, err
 	}
 
 	current, err := r.loadWorkflowUpdateState(ctx, tx, workflowID, userID)

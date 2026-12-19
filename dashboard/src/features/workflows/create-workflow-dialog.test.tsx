@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { CreateWorkflowDialog } from "./create-workflow-dialog"
+import { browserTimezone } from "./cron-schedule"
 
 const mocks = vi.hoisted(() => ({
     fetchApi: vi.fn(),
@@ -68,8 +69,11 @@ const containerTimeoutField = () => screen.getByPlaceholderText("30s") as HTMLIn
 const cronField = () => screen.getByLabelText("Cron expression") as HTMLInputElement
 const presetSelect = () => screen.getByLabelText("Schedule preset")
 const timezoneSelect = () => screen.getByLabelText("Timezone")
-/** Create defaults the timezone to the browser's IANA zone. */
-const browserTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+// Create defaults the timezone to the browser's IANA zone in
+// canonical catalog form. Expectations use the same canonicalization
+// rather than the raw Intl name: under TZ=Asia/Calcutta Intl reports
+// the alias Asia/Calcutta while the dialog (and the server) use
+// Asia/Kolkata, so a raw-Intl fixture fails on alias zones only.
 const failuresField = () => screen.getByLabelText("Max consecutive failures allowed") as HTMLInputElement
 const retainLogsSwitch = () => screen.getByRole("switch", { name: "Retain logs" })
 const settingsGroup = () => screen.getByRole("group", { name: "Workflow settings" })
@@ -835,4 +839,36 @@ it("groups optional headers without fabricating a field label or accessible ID",
     expect(headers.contains(name)).toBe(true)
     expect(headers.contains(value)).toBe(true)
     expect(document.querySelector('[for^="undefined-"], [id^="undefined-"]')).toBeNull()
+})
+
+it("canonicalizes a browser timezone alias to the stored catalog name", async () => {
+    // Intl may report an alias spelling (Asia/Calcutta) for the
+    // browser zone; the picker and the submitted schedule must use
+    // the canonical catalog name (Asia/Kolkata) the server stores.
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        const formatter = new original(locales, options)
+        if (!locales && !options) {
+            const resolvedOptions = formatter.resolvedOptions.bind(formatter)
+            formatter.resolvedOptions = () => ({ ...resolvedOptions(), timeZone: "Asia/Calcutta" })
+        }
+        return formatter
+    }
+    try {
+        const { user } = renderDialog()
+        type(nameField(), "API heartbeat")
+        await goToHeartbeatSchedule(user)
+
+        expect(timezoneSelect().textContent).toContain("Asia/Kolkata")
+        expect(timezoneSelect().textContent).not.toContain("Asia/Calcutta")
+
+        await user.click(submitButton())
+        await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
+        expect(createBody()).toMatchObject({ timezone: "Asia/Kolkata" })
+    } finally {
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+    }
 })

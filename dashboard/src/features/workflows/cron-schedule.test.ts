@@ -301,6 +301,8 @@ it("canonicalizes lowercase aliases the supported list omits, preserving stored 
         ["asia/kathmandu", "Asia/Kathmandu"],
         ["america/nuuk", "America/Nuuk"],
         ["america/argentina/buenos_aires", "America/Argentina/Buenos_Aires"],
+        ["Asia/Calcutta", "Asia/Kolkata"],
+        ["asia/calcutta", "Asia/Kolkata"],
         ["us/eastern", "America/New_York"],
         ["US/Eastern", "America/New_York"],
         ["canada/eastern", "America/Toronto"],

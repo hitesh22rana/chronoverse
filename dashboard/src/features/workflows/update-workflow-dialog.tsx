@@ -560,9 +560,11 @@ function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload,
             yours: String(submitted.max_consecutive_job_failures_allowed),
         },
         // Payload contents can carry secrets; only say that it differs.
-        // Compared as JSON values, not strings: a stored payload the
-        // server reserialized in another key order is the same
-        // configuration the form submitted, not a change elsewhere.
+        // Compared as canonical JSON text, not raw strings: a stored
+        // payload the server reserialized in another key order is the
+        // same configuration the form submitted, not a change
+        // elsewhere, while a respelled numeric token (1 vs 1.0) is a
+        // change, exactly as the server compares payloads.
         ...(!workflowPayloadsEqual(latest.payload, submitted.payload)
             ? [{ label: "Configuration", latest: "Changed elsewhere", yours: "Your edited configuration" }]
             : []),

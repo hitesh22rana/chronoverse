@@ -160,14 +160,25 @@ it("parses container env entries without dropping bare names or values", () => {
     expect(payload.env).toEqual({ FOO: "bar=baz", BAZ: "", EMPTY: "" })
 })
 
-it("compares payloads as JSON values, ignoring object key order", () => {
+it("compares payloads as canonical JSON text, ignoring object key order", () => {
     // A container payload the server stored reserialized in another
     // key order, nested env included, is the same configuration.
     expect(workflowPayloadsEqual(
         JSON.stringify({ image: "alpine:latest", cmd: ["sh", "-c", "echo hi"], env: { MODE: "prod", DEBUG: "1" }, timeout: "30s" }),
         '{"timeout":"30s","env":{"DEBUG":"1","MODE":"prod"},"cmd":["sh","-c","echo hi"],"image":"alpine:latest"}',
     )).toBe(true)
-    expect(workflowPayloadsEqual('{"a":1}', '{ "a" : 1.0 }')).toBe(true)
+    // Numeric tokens are preserved verbatim, as in the server's
+    // canonical comparison: respelling a number is a configuration
+    // change even when the numeric value is the same, and integers
+    // beyond float precision stay distinct.
+    expect(workflowPayloadsEqual('{"a":1}', '{ "a" : 1 }')).toBe(true)
+    expect(workflowPayloadsEqual('{"a":1}', '{ "a" : 1.0 }')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":100}', '{"a":1e2}')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":0}', '{"a":-0}')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":9007199254740993}', '{"a":9007199254740992}')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":[1.0,2]}', '{"a":[1.0,2]}')).toBe(true)
+    // String escape spellings of the same string canonicalize together.
+    expect(workflowPayloadsEqual('{"a":"\\u0041\\n"}', '{"a":"A\\n"}')).toBe(true)
     // Array order, values and key sets still matter.
     expect(workflowPayloadsEqual('{"cmd":["sh","-c"]}', '{"cmd":["-c","sh"]}')).toBe(false)
     expect(workflowPayloadsEqual('{"image":"alpine"}', '{"image":"ubuntu"}')).toBe(false)
@@ -177,11 +188,28 @@ it("compares payloads as JSON values, ignoring object key order", () => {
     expect(workflowPayloadsEqual('{"timeout":30}', '{"timeout":"30"}')).toBe(false)
     expect(workflowPayloadsEqual('{"env":{"__proto__":"x"}}', '{"env":{}}')).toBe(false)
     expect(workflowPayloadsEqual('{"env":{"__proto__":"x","MODE":"prod"}}', '{"env":{"MODE":"prod","__proto__":"x"}}')).toBe(true)
-    // Unparseable payloads only match themselves, exactly.
+    // Unparseable payloads only match themselves, exactly. Duplicate
+    // keys and unpaired surrogate escapes are rejected by the server
+    // canonicalizer, so they take the same exact-match fallback.
+    expect(workflowPayloadsEqual('{"a":1,"a":2}', '{"a":2}')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":"\\ud800"}', '{"a":"\\ufffd"}')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":01}', '{"a":1}')).toBe(false)
     expect(workflowPayloadsEqual("not json", "not json")).toBe(true)
     expect(workflowPayloadsEqual("not json", "also not json")).toBe(false)
     expect(workflowPayloadsEqual("not json", '{"image":"alpine"}')).toBe(false)
     expect(workflowPayloadsEqual("", "{}")).toBe(false)
+    expect(workflowPayloadsEqual('{"a":1} {"b":2}', '{"a":1}')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":"\\x"}', '{"a":"x"}')).toBe(false)
+    expect(workflowPayloadsEqual('{"a":tru}', '{"a":true}')).toBe(false)
+    // Empty containers, literals and a paired surrogate escape
+    // canonicalize like their literal spellings.
+    expect(workflowPayloadsEqual('{"a":[],"b":{},"c":true,"d":false,"e":null}', '{"e":null,"d":false,"c":true,"b":{},"a":[]}')).toBe(true)
+    expect(workflowPayloadsEqual('{"a":"\\ud83d\\ude00"}', '{"a":"😀"}')).toBe(true)
+    // Nesting beyond the server canonicalizer's bound is not
+    // canonicalizable, so a respelling of it does not match.
+    const deep = `${"[".repeat(101)}1${"]".repeat(101)}`
+    expect(workflowPayloadsEqual(deep, ` ${deep} `)).toBe(false)
+    expect(workflowPayloadsEqual(deep, deep)).toBe(true)
 })
 
 it("revalidates only touched leaves, including nested array fields", () => {

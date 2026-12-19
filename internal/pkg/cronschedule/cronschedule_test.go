@@ -1171,29 +1171,36 @@ func oracleMatches(fields []oracleField, local time.Time) bool {
 // equal the manifest exactly (version, canonical names, alias pairs),
 // so regenerating one side without the other fails here instead of
 // making a stored zone uneditable or splitting a schedule key.
-func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
-	manifestContents, err := os.ReadFile(
+type timezoneManifest struct {
+	Version   string      `json:"version"`
+	Canonical []string    `json:"canonical"`
+	Aliases   [][2]string `json:"aliases"`
+}
+
+func loadTimezoneManifest(t *testing.T) timezoneManifest {
+	t.Helper()
+	contents, readErr := os.ReadFile(
 		"../../../scripts/timezone/timezone-manifest.json",
 	)
-	if err != nil {
-		t.Fatalf("read timezone manifest: %v", err)
+	if readErr != nil {
+		t.Fatalf("read timezone manifest: %v", readErr)
 	}
-	var manifest struct {
-		Version   string      `json:"version"`
-		Canonical []string    `json:"canonical"`
-		Aliases   [][2]string `json:"aliases"`
+	var manifest timezoneManifest
+	if parseErr := json.Unmarshal(contents, &manifest); parseErr != nil {
+		t.Fatalf("parse timezone manifest: %v", parseErr)
 	}
-	if err := json.Unmarshal(manifestContents, &manifest); err != nil {
-		t.Fatalf("parse timezone manifest: %v", err)
-	}
+	return manifest
+}
 
-	dockerfile, err := os.ReadFile("../../../Dockerfile")
-	if err != nil {
-		t.Fatalf("read Dockerfile: %v", err)
+func checkTimezoneManifestFloorAndCounts(t *testing.T, manifest timezoneManifest) {
+	t.Helper()
+	dockerfile, readErr := os.ReadFile("../../../Dockerfile")
+	if readErr != nil {
+		t.Fatalf("read Dockerfile: %v", readErr)
 	}
-	floor := regexp.MustCompile(`"tzdata>=([0-9]{4}[a-z])-r[0-9]+"`).
+	floor := regexp.MustCompile(`"tzdata>=(\d{4}[a-z])-r\d+"`).
 		FindStringSubmatch(string(dockerfile))
-	if floor == nil || manifest.Version != floor[1] {
+	if len(floor) < 2 || manifest.Version != floor[1] {
 		t.Fatalf(
 			"manifest version %q does not match Dockerfile tzdata floor %v",
 			manifest.Version, floor,
@@ -1213,7 +1220,10 @@ func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
 			len(manifest.Aliases), manifest.Version,
 		)
 	}
+}
 
+func checkTimezoneManifestNames(t *testing.T, manifest timezoneManifest) {
+	t.Helper()
 	// No duplicates and no lowercase collisions: the dashboard folds
 	// names through a lowercase map, so case-variants must agree.
 	storedByLowerCase := make(map[string]string)
@@ -1230,9 +1240,9 @@ func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
 	}
 	for _, zone := range manifest.Canonical {
 		record(zone, zone)
-		schedule, err := cronschedule.Parse("@daily", zone)
-		if err != nil {
-			t.Errorf("Parse canonical manifest zone %q: %v", zone, err)
+		schedule, parseErr := cronschedule.Parse("@daily", zone)
+		if parseErr != nil {
+			t.Errorf("Parse canonical manifest zone %q: %v", zone, parseErr)
 			continue
 		}
 		if got := schedule.Timezone(); got != zone {
@@ -1241,37 +1251,53 @@ func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
 	}
 	for _, pair := range manifest.Aliases {
 		record(pair[0], pair[1])
-		schedule, err := cronschedule.Parse("@daily", pair[0])
-		if err != nil {
-			t.Errorf("Parse manifest alias %q: %v", pair[0], err)
+		schedule, parseErr := cronschedule.Parse("@daily", pair[0])
+		if parseErr != nil {
+			t.Errorf("Parse manifest alias %q: %v", pair[0], parseErr)
 			continue
 		}
 		if got := schedule.Timezone(); got != pair[1] {
 			t.Errorf("manifest alias %q stored as %q, manifest claims %q", pair[0], got, pair[1])
 		}
 	}
+}
 
-	contents, err := os.ReadFile(
+func catalogSection(t *testing.T, text, marker string) string {
+	t.Helper()
+	index := strings.Index(text, marker)
+	if index < 0 {
+		t.Fatalf("dashboard timezone catalog missing %q; regenerate the catalog", marker)
+	}
+	return text[index:]
+}
+
+func checkDashboardTimezoneCatalog(t *testing.T, manifest timezoneManifest) {
+	t.Helper()
+	contents, readErr := os.ReadFile(
 		"../../../dashboard/src/features/workflows/timezone-catalog.ts",
 	)
-	if err != nil {
-		t.Fatalf("read dashboard timezone catalog: %v", err)
+	if readErr != nil {
+		t.Fatalf("read dashboard timezone catalog: %v", readErr)
 	}
 	text := string(contents)
 	version := regexp.MustCompile(`timezoneCatalogVersion = "([^"]+)"`).
 		FindStringSubmatch(text)
-	if version == nil || version[1] != manifest.Version {
+	if len(version) < 2 || version[1] != manifest.Version {
 		t.Fatalf(
 			"dashboard catalog version %v does not match manifest version %q; "+
 				"regenerate the catalog from scripts/timezone/timezone-manifest.json",
 			version, manifest.Version,
 		)
 	}
-	canonicalSection := text[strings.Index(text, "export const canonicalTimezones"):]
-	canonicalSection = canonicalSection[:strings.Index(canonicalSection, "\n]")]
-	aliasSection := text[strings.Index(text, "export const timezoneAliasEntries"):]
+	canonicalSection := catalogSection(t, text, "export const canonicalTimezones")
+	end := strings.Index(canonicalSection, "\n]")
+	if end < 0 {
+		t.Fatalf("dashboard catalog canonical section unterminated; regenerate the catalog")
+	}
+	canonicalSection = canonicalSection[:end]
+	aliasSection := catalogSection(t, text, "export const timezoneAliasEntries")
 
-	var catalogCanonical []string
+	catalogCanonical := make([]string, 0, len(manifest.Canonical))
 	for _, match := range regexp.MustCompile(`"([^"]+)"`).
 		FindAllStringSubmatch(canonicalSection, -1) {
 		catalogCanonical = append(catalogCanonical, match[1])
@@ -1283,7 +1309,7 @@ func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
 			len(catalogCanonical), len(manifest.Canonical),
 		)
 	}
-	var catalogAliases [][2]string
+	catalogAliases := make([][2]string, 0, len(manifest.Aliases))
 	for _, match := range regexp.MustCompile(`\["([^"]+)", "([^"]+)"\]`).
 		FindAllStringSubmatch(aliasSection, -1) {
 		catalogAliases = append(catalogAliases, [2]string{match[1], match[2]})
@@ -1295,4 +1321,11 @@ func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
 			len(catalogAliases), len(manifest.Aliases),
 		)
 	}
+}
+
+func TestTimezoneManifestAndDashboardCatalogAlignment(t *testing.T) {
+	manifest := loadTimezoneManifest(t)
+	checkTimezoneManifestFloorAndCounts(t, manifest)
+	checkTimezoneManifestNames(t, manifest)
+	checkDashboardTimezoneCatalog(t, manifest)
 }

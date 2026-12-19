@@ -692,12 +692,16 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 }
 
 // TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay proves a
-// completed workflow edited to a predicate-equivalent schedule spelling
+// completed workflow edited to a fold-equivalent schedule spelling
 // keeps its generation, pending automatic job, outbox and consecutive
 // failure count untouched, and that retrying under the same idempotency
-// key with yet another equivalent spelling replays instead of
+// key with yet another fold-equivalent spelling replays instead of
 // conflicting or rescheduling: the request hash canonicalizes the
-// schedule, so both spellings are the same command.
+// schedule, so both spellings are the same command. The spellings keep
+// a star minute or hour field, so they fire at both instants of an
+// ambiguous wall time exactly like the fixture schedule; spelling the
+// same value set as a fixed range would change the fold mode and is a
+// genuine change, covered separately below.
 //
 //nolint:gocyclo // One flow proves both respelling shapes and their same-key replays.
 func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.T) {
@@ -747,12 +751,14 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 		jobs:                1,
 		events:              eventsBefore,
 	}
-	// Equivalent respelling only: same name, payload and threshold. The
-	// returned revision must not move either: a respelling is not a
-	// configuration change another editor could lose work to.
+	// Fold-equivalent respelling only: "@hourly" expands to the fixture
+	// "0 * * * *" with the same star hour, and Etc/UTC is UTC. Same name,
+	// payload and threshold. The returned revision must not move either:
+	// a respelling is not a configuration change another editor could
+	// lose work to.
 	respelledRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
-		"0 0-23 * * *", "Etc/UTC", fixture.MaxConsecutiveJobFailures,
+		"@hourly", "Etc/UTC", fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, updateKey,
 	)
 	if err != nil {
@@ -764,22 +770,23 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	before.assertUnchanged(ctx, t, pg, repo, fixture, "equivalent respelling")
 	// The new spelling is stored, so the edit applied rather than being
 	// mistaken for a replay of the creation command.
-	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "0 0-23 * * *" || state.Timezone != "Etc/UTC" {
-		t.Fatalf("stored schedule = %q/%q, want the respelled %q/%q", state.CronExpression, state.Timezone, "0 0-23 * * *", "Etc/UTC")
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "@hourly" || state.Timezone != "Etc/UTC" {
+		t.Fatalf("stored schedule = %q/%q, want the respelled %q/%q", state.CronExpression, state.Timezone, "@hourly", "Etc/UTC")
 	}
 
-	// Retry under the same key with another equivalent spelling: the
-	// canonical request hash matches, so this replays the recorded
-	// command and leaves even the stored spelling alone.
+	// Retry under the same key with another fold-equivalent spelling
+	// ("0 */1 * * *" keeps the star hour): the canonical request hash
+	// matches, so this replays the recorded command and leaves even the
+	// stored spelling alone.
 	if _, retryErr := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
-		"@hourly", "UTC", fixture.MaxConsecutiveJobFailures,
+		"0 */1 * * *", "UTC", fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, updateKey,
 	); retryErr != nil {
 		t.Fatalf("UpdateWorkflow (same-key equivalent retry): %v", retryErr)
 	}
 	before.assertUnchanged(ctx, t, pg, repo, fixture, "same-key equivalent retry")
-	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "0 0-23 * * *" || state.Timezone != "Etc/UTC" {
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "@hourly" || state.Timezone != "Etc/UTC" {
 		t.Fatalf("stored schedule after retry = %q/%q, want the first respelling kept", state.CronExpression, state.Timezone)
 	}
 	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
@@ -863,6 +870,102 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	}
 	if count := countCommandKeys(ctx, t, pg, aliasKey); count != 1 {
 		t.Fatalf("ledger rows for the alias key %q = %d, want the original 1", aliasKey, count)
+	}
+}
+
+// TestIntegrationUpdateWorkflowFoldModeChangeBumpsRevision proves the
+// fixed-range spelling of a star-hour schedule is not a respelling in
+// a timezone whose wall time repeats: in America/New_York,
+// "0 * * * *" fires at both instants of an ambiguous wall time, while
+// "0 0-23 * * *" fires only at the first, so the edit is a genuine
+// schedule change even though the wall-clock value sets match. It
+// moves the config revision and generation once, clears the
+// consecutive failure count, cancels the pending automatic job and
+// publishes one reschedule intent, without queueing a rebuild.
+//
+//nolint:gocyclo // One flow proves the revision, generation, failure-count, outbox and pending-job effects together.
+func TestIntegrationUpdateWorkflowFoldModeChangeBumpsRevision(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := testkit.SeedUser(ctx, t, pg, "cv-"+fixtureTag()+"@chronoverse.test")
+	registerFixtureCleanup(ctx, t, pg, userID)
+	fixture := createFixtureWorkflowWithSchedule(
+		ctx, t, repo, userID, "CONTAINER", fixturePayload, 3, "0 * * * *", "America/New_York",
+	)
+	completeFixtureBuild(ctx, t, repo, fixture)
+	built, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after build: %v", err)
+	}
+	if built.CronExpression != "0 * * * *" || built.Timezone != "America/New_York" {
+		t.Fatalf(
+			"fixture schedule = %q/%q, want the star-hour %q in %q the fold-mode change starts from",
+			built.CronExpression, built.Timezone, "0 * * * *", "America/New_York",
+		)
+	}
+	// Two failures against the threshold of three: a genuine change
+	// clears the count, unlike the respelling above.
+	for range 2 {
+		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
+			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), built.Generation,
+		)
+		if incrementErr != nil || reached {
+			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)
+		}
+	}
+	pendingJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+	eventsBefore := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
+	updateKey := "cv-update-fold-mode-" + fixtureTag()
+
+	// Fold-mode change only: same name, payload, timezone and threshold.
+	revision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"0 0-23 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, updateKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (fold-mode change): %v", err)
+	}
+	if revision != built.ConfigRevision+1 {
+		t.Fatalf("config_revision after fold-mode change = %d, want %d", revision, built.ConfigRevision+1)
+	}
+	state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if state.CronExpression != "0 0-23 * * *" || state.Timezone != fixture.Timezone {
+		t.Fatalf("stored schedule = %q/%q, want %q/%q", state.CronExpression, state.Timezone, "0 0-23 * * *", fixture.Timezone)
+	}
+	if state.ConfigRevision != revision || state.Generation != built.Generation+1 {
+		t.Fatalf(
+			"config_revision/generation after fold-mode change = %d/%d, want %d/%d",
+			state.ConfigRevision, state.Generation, revision, built.Generation+1,
+		)
+	}
+	if state.ConsecutiveFailures != 0 {
+		t.Fatalf("consecutive_job_failures_count after fold-mode change = %d, want cleared 0", state.ConsecutiveFailures)
+	}
+	if state.BuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		t.Fatalf("build_status after fold-mode change = %q, want %q: a schedule change reschedules, it does not rebuild", state.BuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
+	}
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != eventsBefore+1 {
+		t.Fatalf("outbox events after fold-mode change = %d, want %d (one reschedule intent)", count, eventsBefore+1)
+	}
+	rescheduleAction := workflowsmodel.ActionReschedule.ToString()
+	assertEventKeys(
+		t,
+		"reschedule intents after the fold-mode change",
+		workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, rescheduleAction),
+		idempotency.WorkflowEventKey(fixture.WorkflowID, rescheduleAction, state.Generation),
+	)
+	pendingJob, ok := readFixtureJobState(ctx, t, pg, pendingJobID)
+	if !ok {
+		t.Fatal("pending job under the star-hour schedule disappeared after the fold-mode change")
+	}
+	if pendingJob.Status != "CANCELED" {
+		t.Fatalf("pending job under the star-hour schedule status = %q, want CANCELED by the reschedule", pendingJob.Status)
+	}
+	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
+		t.Fatalf("ledger rows for the fold-mode key %q = %d, want 1", updateKey, count)
 	}
 }
 

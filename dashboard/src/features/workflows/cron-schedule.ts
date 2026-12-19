@@ -582,6 +582,22 @@ const isStepFrom = (values: number[], spec: FieldSpec) =>
     values.every((value, index) => index === 0 || value - values[index - 1] === values[1] - values[0]) &&
     values[values.length - 1] + (values[1] - values[0]) === spec.max + 1
 
+/**
+ * Plain-English day-rule explanation when both day fields participate
+ * (neither covers every day), else null. The AND/OR distinction is the
+ * most surprising cron rule, so the form states it explicitly.
+ */
+export function cronDayRuleExplanation(expression: string): string | null {
+    const parsed = parseCronExpression(expression)
+    if (!parsed) return null
+    const dayOfMonthFull = isFullRange(parsed.daysOfMonth, fieldSpecs[2])
+    const dayOfWeekFull = isFullRange(parsed.daysOfWeek, fieldSpecs[4])
+    if (dayOfMonthFull || dayOfWeekFull) return null
+    return parsed.dayOfMonthStar || parsed.dayOfWeekStar
+        ? "Day rule: both the day-of-month and day-of-week must match (AND), because one field starts with *."
+        : "Day rule: either the day-of-month or the day-of-week matching is enough (OR), because both fields are restricted."
+}
+
 /** A short human-readable summary; falls back to quoting the expression. */
 export function describeCronExpression(expression: string): string {
     const parsed = parseCronExpression(expression)

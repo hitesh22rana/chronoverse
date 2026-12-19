@@ -21,6 +21,7 @@ import {
     cronScheduleNeverOccursMessage,
     cronScheduleOccurrenceWarningMessage,
     cronSchedulePreviewUnavailableMessage,
+    cronDayRuleExplanation,
     describeCronExpression,
     hasCronCalendarOccurrence,
     presetForCronExpression,
@@ -133,9 +134,11 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
         const next = formatNextCronOccurrence(cronExpression, zone, now)
         if (!next) return cronScheduleOccurrenceWarningMessage(zone)
         const schedule = `${describeCronExpression(cronExpression)} (${zone})`
+        const dayRule = cronDayRuleExplanation(cronExpression)
+        const dayRuleText = dayRule ? ` ${dayRule}` : ""
         return runnable
-            ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}). Preview uses your browser's timezone data; the server confirms the schedule on save.`
-            : `Configured schedule: ${schedule}.`
+            ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}).${dayRuleText} Preview uses your browser's timezone data; the server confirms the schedule on save.`
+            : `Configured schedule: ${schedule}.${dayRuleText}`
     }, [cronExpression, timezone, defaultTimezone, now, runnable])
 
     const choosePreset = (value: CronPreset) => {

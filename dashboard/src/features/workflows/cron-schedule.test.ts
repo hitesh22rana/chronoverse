@@ -5,6 +5,7 @@ import {
     cronPresets,
     cronScheduleOccurrenceWarningMessage,
     cronSchedulePreviewUnavailableMessage,
+    cronDayRuleExplanation,
     describeCronExpression,
     hasCronCalendarOccurrence,
     isValidTimezone,
@@ -829,4 +830,11 @@ it("falls back to an ISO timestamp when the display formatter cannot be built", 
     } finally {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
     }
+})
+
+it("explains the AND/OR day rule only when both day fields participate", () => {
+    expect(cronDayRuleExplanation("0 0 */2 * MON")).toContain("AND")
+    expect(cronDayRuleExplanation("0 0 1 * MON")).toContain("OR")
+    expect(cronDayRuleExplanation("0 9 * * MON-FRI")).toBeNull()
+    expect(cronDayRuleExplanation("not cron")).toBeNull()
 })

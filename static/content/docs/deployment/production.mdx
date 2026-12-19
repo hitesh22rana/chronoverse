@@ -28,6 +28,10 @@ The bootstrap `workflows.payload` column changed from JSONB to TEXT for
 encrypted payloads, so databases created by earlier bootstraps are
 incompatible and must be recreated before rollout.
 
+Deploy `jobs-service` and `execution-worker` from the same release. An older
+`jobs-service` can acknowledge a lease renewal while ignoring the workflow
+generation needed to attribute a manual run to the definition it executes.
+
 For Kubernetes, use the setup script. It preserves valid, complete pre-created Secrets and generates missing bootstrap material:
 
 ```bash

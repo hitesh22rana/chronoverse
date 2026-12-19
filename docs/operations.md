@@ -309,6 +309,10 @@ writes fail JSON validation and stored plaintext fails decrypt. Deploy this
 release only against a fresh database created from the current bootstrap, or
 recreate the database before rollout.
 
+Deploy `jobs-service` and `execution-worker` from the same release. An older
+`jobs-service` can acknowledge a lease renewal while ignoring the workflow
+generation needed to attribute a manual run to the definition it executes.
+
 ### Rollback
 
 The migration executable applies upgrades only. Restarting an earlier application

@@ -339,7 +339,7 @@ func (r *Repository) runClaimedWorkflow(
 		span.End()
 	}()
 
-	if renewErr := r.renewLease(ctx, claim.GetId(), claim.GetLeaseToken()); renewErr != nil {
+	if renewErr := r.renewLease(ctx, claim.GetId(), claim.GetLeaseToken(), 0); renewErr != nil {
 		return renewErr
 	}
 	ctx, stopRenewal := r.startLeaseRenewal(ctx, claim, "execution")
@@ -400,11 +400,11 @@ func (r *Repository) prepareClaimedExecution(
 	// and running this job would execute the new payload early alongside
 	// it. This fence runs before the build gate: a superseded claim must
 	// cancel even while the revival build is still QUEUED, instead of being
-	// released to wait for that build. Manual jobs store no generation and
-	// always run the current workflow, so the fence applies to automatic
-	// claims only.
-	if claim.GetTrigger() == jobsmodel.JobTriggerAutomatic.ToString() && workflowGeneration > 0 && workflowGeneration != metadata.GetGeneration() {
-		return nil, false, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
+	// released to wait for that build. A manual claim made before an update
+	// is likewise released for reacquisition under the current generation
+	// while retries remain (see fenceSupersededClaim).
+	if settled, fenceErr := r.fenceSupersededClaim(ctx, claim, workflowGeneration, metadata.GetGeneration()); settled || fenceErr != nil {
+		return nil, false, fenceErr
 	}
 	if metadata.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
 		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
@@ -424,6 +424,8 @@ func (r *Repository) prepareClaimedExecution(
 		Id: claim.GetWorkflowId(),
 	})
 	if err != nil {
+		// Jobs resolves termination and supersession under the workflow lock,
+		// even if the update followed a successful successor schedule.
 		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, err, 0)
 	}
 
@@ -448,7 +450,8 @@ func (r *Repository) recheckClaimedSnapshot(
 	if workflow.GetTerminatedAt() != "" {
 		return false, r.cancelClaimedJob(ctx, claim)
 	}
-	if workflow.GetGeneration() != metadata.GetGeneration() {
+	changed := workflow.GetGeneration() != metadata.GetGeneration()
+	if changed {
 		// The same superseded condition the metadata gate cancels: a
 		// released automatic claim would head-of-line block the revival
 		// successor until retry backoff, or settle FAILED/SYSTEM_ERROR at
@@ -457,12 +460,45 @@ func (r *Repository) recheckClaimedSnapshot(
 		if claim.GetTrigger() == jobsmodel.JobTriggerAutomatic.ToString() && workflowGeneration > 0 {
 			return false, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
 		}
-		return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow generation changed during claim")), 0)
+		if claim.GetTrigger() != jobsmodel.JobTriggerManual.ToString() || int(claim.GetAttempts()) < r.cfg.SystemRetryLimit {
+			return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow generation changed during claim")), 0)
+		}
 	}
 	if workflow.GetBuildStatus() != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
 		return false, r.releaseClaimForSystemRetry(ctx, claim, terminalreason.Wrap(terminalreason.SystemError, status.Error(codes.FailedPrecondition, "workflow build status is not COMPLETED")), 0)
 	}
+	// A final manual attempt cannot spend another retry. Record the generation
+	// of the executable snapshot exactly once, and stop if the lease was lost.
+	staleClaim := claim.GetWorkflowGeneration() > 0 && claim.GetWorkflowGeneration() != workflow.GetGeneration()
+	if claim.GetTrigger() == jobsmodel.JobTriggerManual.ToString() && (changed || staleClaim) {
+		if err := r.renewLease(ctx, claim.GetId(), claim.GetLeaseToken(), workflow.GetGeneration()); err != nil {
+			return false, err
+		}
+	}
 	return true, nil
+}
+
+// Automatic jobs belong to their dispatch generation. Manual jobs run the
+// current definition, reacquiring a stale claim while retries remain.
+func (r *Repository) fenceSupersededClaim(
+	ctx context.Context,
+	claim *jobspb.ClaimJobResponse,
+	dispatchGeneration,
+	currentGeneration int64,
+) (bool, error) {
+	switch claim.GetTrigger() {
+	case jobsmodel.JobTriggerAutomatic.ToString():
+		if dispatchGeneration > 0 && dispatchGeneration != currentGeneration {
+			return true, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
+		}
+	case jobsmodel.JobTriggerManual.ToString():
+		if claim.GetWorkflowGeneration() > 0 && claim.GetWorkflowGeneration() != currentGeneration && int(claim.GetAttempts()) < r.cfg.SystemRetryLimit {
+			cause := terminalreason.Wrap(terminalreason.SystemError,
+				status.Error(codes.FailedPrecondition, "workflow generation changed before manual execution"))
+			return true, r.releaseClaimForSystemRetry(ctx, claim, cause, 0)
+		}
+	}
+	return false, nil
 }
 
 func (r *Repository) scheduleNextAutomaticJob(
@@ -572,7 +608,7 @@ func (r *Repository) renewLeaseLoop(ctx context.Context, jobID, leaseToken strin
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := r.renewLease(ctx, jobID, leaseToken); err != nil {
+			if err := r.renewLease(ctx, jobID, leaseToken, 0); err != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
@@ -582,7 +618,7 @@ func (r *Repository) renewLeaseLoop(ctx context.Context, jobID, leaseToken strin
 	}
 }
 
-func (r *Repository) renewLease(ctx context.Context, jobID, leaseToken string) error {
+func (r *Repository) renewLease(ctx context.Context, jobID, leaseToken string, workflowGeneration int64) error {
 	// Leave room for request latency and cancellation before the next lease expiry.
 	budget := min(5*time.Second, (r.cfg.LeaseDuration-r.cfg.LeaseRenewInterval)/3)
 	if budget <= 0 {
@@ -598,6 +634,7 @@ func (r *Repository) renewLease(ctx context.Context, jobID, leaseToken string) e
 		Id:                   jobID,
 		LeaseToken:           leaseToken,
 		LeaseDurationSeconds: int32(r.cfg.LeaseDuration.Seconds()),
+		WorkflowGeneration:   workflowGeneration,
 	})
 	if ctx.Err() != nil {
 		return status.FromContextError(ctx.Err()).Err()
@@ -630,7 +667,9 @@ func (r *Repository) cancelClaimedJobWithReason(ctx context.Context, claim *jobs
 func (r *Repository) releaseClaimForSystemRetry(ctx context.Context, claim *jobspb.ClaimJobResponse, cause error, capturedLogs uint64) error {
 	cause = normalizeExecutionError(cause)
 	if int(claim.GetAttempts()) >= r.cfg.SystemRetryLimit {
-		return r.failClaimedJob(ctx, claim, nil, cause, "", capturedLogs)
+		// This path is for system retries. A dependency status such as
+		// FailedPrecondition must not become a user failure at exhaustion.
+		return r.failClaimedJob(ctx, claim, nil, terminalreason.Wrap(terminalreason.SystemError, cause), "", capturedLogs)
 	}
 
 	authCtx, err := r.withAuthorization(ctx)

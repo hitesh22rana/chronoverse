@@ -120,7 +120,7 @@ func TestLeaseRenewalCannotReviveExpiredAuthority(t *testing.T) {
 	query := renewJobLeaseQuery()
 	assertContains(t, query, "job.lease_token = $2")
 	assertContains(t, query, "job.status = 'RUNNING'")
-	assertContains(t, query, "job.lease_expires_at > renewal.renewed_at")
+	assertContains(t, query, "renewal.lease_expires_at > renewal.renewed_at")
 	assertContains(t, query, "RETURNING job.lease_expires_at")
 }
 

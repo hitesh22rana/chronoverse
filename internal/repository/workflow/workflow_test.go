@@ -986,10 +986,11 @@ func TestHandleJobFailedContinuesAfterExistingNotificationDrift(t *testing.T) {
 	}
 
 	err := repo.handleJobFailed(t.Context(), &workflowsmodel.WorkflowEvent{
-		ID:     "workflow-1",
-		UserID: "user-1",
-		Action: workflowsmodel.ActionJobFailed,
-		JobID:  "job-1",
+		ID:         "workflow-1",
+		UserID:     "user-1",
+		Action:     workflowsmodel.ActionJobFailed,
+		JobID:      "job-1",
+		Generation: 1,
 	})
 	if err != nil {
 		t.Fatalf("handleJobFailed() error = %v", err)

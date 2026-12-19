@@ -384,23 +384,26 @@ func TestTerminalEventDependencyFailuresStopLaterEffects(t *testing.T) {
 	}
 }
 
-// TestTerminalJobEventCountsOnlyCurrentUserFailures proves a SYSTEM terminal
-// failure never increments the consecutive-failure counter (a lost key or
-// corrupt payload must not auto-terminate a healthy workflow), a failure from
-// a superseded generation does not either (its counter was already reset by
-// the update or revival), and a current USER failure still does.
-func TestTerminalJobEventCountsOnlyCurrentUserFailures(t *testing.T) {
+// TestTerminalJobEventForwardsClaimGeneration proves the worker delegates
+// superseded-generation decisions to the repository: it forwards the event's
+// claim generation for user failures (so the repository can replay a recorded
+// threshold before fencing) and never calls the counter for system failures
+// (a lost key or corrupt payload must not auto-terminate a healthy workflow).
+func TestTerminalJobEventForwardsClaimGeneration(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name            string
-		failureKind     string
-		eventGeneration int64
-		wantCounter     int
+		name          string
+		failureKind   string
+		generation    int64
+		wantIncrement bool
 	}{
-		{name: "current user failure counts", failureKind: jobsmodel.FailureKindUser.ToString(), wantCounter: 1},
-		{name: "system failure does not count", failureKind: jobsmodel.FailureKindSystem.ToString(), wantCounter: 0},
-		{name: "superseded generation does not count", failureKind: jobsmodel.FailureKindUser.ToString(), eventGeneration: 1, wantCounter: 0},
+		{name: "user failure forwards generation", failureKind: jobsmodel.FailureKindUser.ToString(), wantIncrement: true},
+		{name: "system failure skips counter", failureKind: jobsmodel.FailureKindSystem.ToString(), wantIncrement: false},
+		// The counter RPC requires a positive generation; a generation-less
+		// event must still deliver its notification instead of being
+		// committed as an invalid request.
+		{name: "generation-less failure skips counter", failureKind: jobsmodel.FailureKindUser.ToString(), generation: -1, wantIncrement: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -410,11 +413,12 @@ func TestTerminalJobEventCountsOnlyCurrentUserFailures(t *testing.T) {
 			event.Action = workflowsmodel.ActionJobFailed
 			event.JobID = "job-terminal"
 			event.FailureKind = tc.failureKind
-			event.Generation = workflow.GetGeneration()
-			if tc.eventGeneration > 0 {
-				event.Generation = tc.eventGeneration
+			// A stale claim generation must still reach the repository.
+			event.Generation = workflow.GetGeneration() - 1
+			if tc.generation < 0 {
+				event.Generation = 0
 			}
-			counters := 0
+			increments := 0
 			repo := &Repository{
 				auth: testAuth{},
 				svc: &Services{
@@ -424,7 +428,7 @@ func TestTerminalJobEventCountsOnlyCurrentUserFailures(t *testing.T) {
 							if got := req.GetGeneration(); got != event.Generation {
 								t.Errorf("increment generation = %d, want the event generation %d", got, event.Generation)
 							}
-							counters++
+							increments++
 							return &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse{ThresholdReached: false}, nil
 						},
 					},
@@ -435,10 +439,55 @@ func TestTerminalJobEventCountsOnlyCurrentUserFailures(t *testing.T) {
 			if err := repo.handleJobFailed(t.Context(), event); err != nil {
 				t.Fatalf("handleJobFailed() = %v, want nil", err)
 			}
-			if counters != tc.wantCounter {
-				t.Fatalf("failure counter updates = %d, want %d", counters, tc.wantCounter)
+			want := 0
+			if tc.wantIncrement {
+				want = 1
+			}
+			if increments != want {
+				t.Fatalf("failure counter calls = %d, want %d", increments, want)
 			}
 		})
+	}
+}
+
+// TestTerminalJobEventPublishesTerminationAlertForReplayedThreshold proves the
+// handler publishes the termination notification from the repository's
+// replayed threshold result: the increment RPC is stubbed to return the
+// recorded threshold, as the repository replay does after revival, so the
+// alert is not lost on redelivery. The repository replay itself is pinned by
+// TestIntegrationTerminalFailureReplayAfterRevivalRestoresTerminationAlert.
+func TestTerminalJobEventPublishesTerminationAlertForReplayedThreshold(t *testing.T) {
+	t.Parallel()
+
+	workflow := buildContractWorkflow()
+	event := buildContractEvent()
+	event.Action = workflowsmodel.ActionJobFailed
+	event.JobID = "job-terminal"
+	event.FailureKind = jobsmodel.FailureKindUser.ToString()
+	event.Generation = workflow.GetGeneration() - 1
+	titles := &orderedEvents{}
+	repo := &Repository{
+		auth: testAuth{},
+		svc: &Services{
+			Workflows: &testWorkflowsClient{
+				workflow: workflow,
+				incrementFailures: func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
+					// The repository replays the recorded threshold.
+					return &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse{ThresholdReached: true}, nil
+				},
+			},
+			Notifications: testNotificationsClient{createNotification: func(_ context.Context, req *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+				titles.add(notificationTitle(req.GetPayload()))
+				return &notificationspb.CreateNotificationResponse{Id: "notification"}, nil
+			}},
+		},
+	}
+
+	if err := repo.handleJobFailed(t.Context(), event); err != nil {
+		t.Fatalf("handleJobFailed() = %v, want nil", err)
+	}
+	if !containsEvent(titles.items(), "Workflow Terminated") {
+		t.Fatalf("notifications = %v, want the recorded termination alert restored", titles.items())
 	}
 }
 

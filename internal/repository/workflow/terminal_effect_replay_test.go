@@ -124,11 +124,12 @@ func TestHandleJobFailedReplayReusesDurableIdentities(t *testing.T) {
 	}
 
 	event := &workflowsmodel.WorkflowEvent{
-		EventKey: idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobFailed.ToString()),
-		ID:       workflowID,
-		UserID:   userID,
-		Action:   workflowsmodel.ActionJobFailed,
-		JobID:    jobID,
+		EventKey:   idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobFailed.ToString()),
+		ID:         workflowID,
+		UserID:     userID,
+		Action:     workflowsmodel.ActionJobFailed,
+		JobID:      jobID,
+		Generation: 1,
 	}
 
 	for run := range 2 {

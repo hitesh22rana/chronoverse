@@ -31,6 +31,10 @@ incompatible and must be recreated before rollout.
 Workflow schedules are stored as `workflows.cron_expression TEXT` with
 `workflows.timezone TEXT DEFAULT 'UTC'`.
 
+Deploy `jobs-service` and `execution-worker` from the same release. An older
+`jobs-service` can acknowledge a lease renewal while ignoring the workflow
+generation needed to attribute a manual run to the definition it executes.
+
 For Kubernetes, use the setup script. It preserves valid, complete pre-created Secrets and generates missing bootstrap material:
 
 ```bash

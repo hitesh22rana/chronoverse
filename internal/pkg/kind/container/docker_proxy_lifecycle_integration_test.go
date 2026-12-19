@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	dockerProxyLifecycleImage = "haproxy:3.4.9-alpine3.25"
+	dockerProxyLifecycleImage = "haproxy:3.4.10-alpine3.25"
 	dockerProxyLifecycleToken = "integration-docker-proxy-token"
 	dockerProxyLifecycleHost  = "host.docker.internal"
 	dockerProxyLifecyclePort  = "2376/tcp"

@@ -78,7 +78,7 @@ func (c *durableJobsClient) RenewJobLease(
 	req *jobspb.RenewJobLeaseRequest,
 	_ ...grpc.CallOption,
 ) (*jobspb.RenewJobLeaseResponse, error) {
-	expiresAt, err := c.repo.RenewJobLease(ctx, req.GetId(), req.GetLeaseToken(), time.Duration(req.GetLeaseDurationSeconds())*time.Second)
+	expiresAt, err := c.repo.RenewJobLease(ctx, req.GetId(), req.GetLeaseToken(), time.Duration(req.GetLeaseDurationSeconds())*time.Second, req.GetWorkflowGeneration())
 	if err != nil {
 		return nil, err
 	}
@@ -343,8 +343,9 @@ func (*durableJobsClient) AttachJobContainer(
 type durableWorkflowsClient struct {
 	workflowspb.WorkflowsServiceClient
 
-	repo  *workflowsrepo.Repository
-	onGet func(context.Context)
+	repo          *workflowsrepo.Repository
+	onGet         func(context.Context)
+	beforePayload func() error
 }
 
 func (c *durableWorkflowsClient) GetWorkflowByID(
@@ -352,6 +353,11 @@ func (c *durableWorkflowsClient) GetWorkflowByID(
 	req *workflowspb.GetWorkflowByIDRequest,
 	_ ...grpc.CallOption,
 ) (*workflowspb.GetWorkflowByIDResponse, error) {
+	if c.beforePayload != nil {
+		if err := c.beforePayload(); err != nil {
+			return nil, err
+		}
+	}
 	res, err := c.repo.GetWorkflowByID(ctx, req.GetId())
 	if err != nil {
 		return nil, err
@@ -412,6 +418,7 @@ func (s *rejectingContainerSvc) factory(string, string) (ContainerSvc, error) {
 // durableFixture is one private user, workflow and claimed job, plus the durable
 // identities the assertions need.
 type durableFixture struct {
+	claimed         *jobsmodel.ClaimedJob
 	UserID          string
 	WorkflowID      string
 	JobID           string
@@ -441,6 +448,20 @@ func seedDurableClaim(
 	repo *jobsrepo.Repository,
 	buildStatus string,
 	generation int64,
+) *durableFixture {
+	t.Helper()
+
+	return seedDurableClaimForTrigger(ctx, t, pg, repo, buildStatus, generation, jobsmodel.JobTriggerAutomatic.ToString())
+}
+
+func seedDurableClaimForTrigger(
+	ctx context.Context,
+	t *testing.T,
+	pg *postgres.Postgres,
+	repo *jobsrepo.Repository,
+	buildStatus string,
+	generation int64,
+	trigger string,
 ) *durableFixture {
 	t.Helper()
 
@@ -491,14 +512,18 @@ func seedDurableClaim(
 	}
 
 	lastScheduledAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	scheduleGeneration := generation
+	if trigger == jobsmodel.JobTriggerManual.ToString() {
+		scheduleGeneration = 0
+	}
 	jobID, err := repo.ScheduleJob(
 		ctx,
 		workflowID,
 		userID,
 		lastScheduledAt.Format(time.RFC3339Nano),
-		jobsmodel.JobTriggerAutomatic.ToString(),
+		trigger,
 		"schedule:"+tag,
-		generation,
+		scheduleGeneration,
 	)
 	if err != nil {
 		t.Fatalf("ScheduleJob: %v", err)
@@ -516,6 +541,7 @@ func seedDurableClaim(
 	}
 
 	return &durableFixture{
+		claimed:         claimed,
 		UserID:          userID,
 		WorkflowID:      workflowID,
 		JobID:           jobID,
@@ -529,6 +555,9 @@ func seedDurableClaim(
 
 // claim returns the snapshot the worker received from ClaimJob.
 func (f *durableFixture) claim() *jobspb.ClaimJobResponse {
+	if f.claimed != nil {
+		return f.claimed.ToClaimJobProto(true, "")
+	}
 	return &jobspb.ClaimJobResponse{
 		Claimed:          true,
 		Id:               f.JobID,
@@ -924,6 +953,113 @@ func TestIntegrationClaimedRunCannotCancelJobAfterLeaseIsStolen(t *testing.T) {
 	}
 }
 
+// TestIntegrationClaimedManualRunReacquiresAfterWorkflowUpdate proves a manual
+// claim dispatched before an update is released instead of executing: a manual
+// job runs the current definition, so executing under the old claim would
+// report its failure against a generation the workflow has left.
+func TestIntegrationClaimedManualRunReacquiresAfterWorkflowUpdate(t *testing.T) {
+	ctx := t.Context()
+	pg := testkit.Postgres(t)
+	jobs, workflows := newDurableRepositories(pg)
+	fixture := seedDurableClaimForTrigger(ctx, t, pg, jobs, "COMPLETED", 4, "MANUAL")
+	heartbeat := &recordingHeartbeatSvc{}
+	repo := newDurableExecutor(fixture, jobs, workflows, heartbeat, &rejectingContainerSvc{})
+
+	// The workflow moves on after the manual job was dispatched.
+	if _, err := pg.Exec(ctx, `UPDATE workflows SET generation = generation + 1 WHERE id = $1`, fixture.WorkflowID); err != nil {
+		t.Fatalf("supersede workflow generation: %v", err)
+	}
+
+	claim := fixture.claim()
+	if err := repo.runClaimedWorkflow(ctx, claim, fixture.LastScheduledAt, 4); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim was released", err)
+	}
+
+	state := readDurableJobState(ctx, t, pg, fixture.JobID)
+	if state.Status != jobsmodel.JobStatusPending.ToString() {
+		t.Fatalf("job status = %q, want %q: the manual run must be reacquired, not executed under the old generation", state.Status, jobsmodel.JobStatusPending.ToString())
+	}
+	if state.LeaseToken.Valid {
+		t.Fatalf("lease token = %q, want released", state.LeaseToken.String)
+	}
+	if !state.NextAttemptAt.Valid {
+		t.Fatal("next_attempt_at is NULL, want a retry instant so the scheduler reacquires the run")
+	}
+	if state.TerminalReasonCode.Valid {
+		t.Fatalf("terminal_reason_code = %q, want NULL: the run is retried, not settled", state.TerminalReasonCode.String)
+	}
+	if got := heartbeat.calls.Load(); got != 0 {
+		t.Fatalf("heartbeat executions = %d, want 0 before reacquisition", got)
+	}
+}
+
+// TestIntegrationClaimedManualRunExecutesWhenClaimIsCurrent proves a manual
+// claim made after an update executes even though its Kafka dispatch record
+// carries the older generation: the claim's own recorded generation is the
+// authority for manual runs.
+func TestIntegrationClaimedManualRunExecutesWhenClaimIsCurrent(t *testing.T) {
+	ctx := t.Context()
+	pg := testkit.Postgres(t)
+	jobs, workflows := newDurableRepositories(pg)
+	fixture := seedDurableClaimForTrigger(ctx, t, pg, jobs, "COMPLETED", 4, "MANUAL")
+	heartbeat := &recordingHeartbeatSvc{}
+	repo := newDurableExecutor(fixture, jobs, workflows, heartbeat, &rejectingContainerSvc{})
+
+	claim := fixture.claim()
+	// The dispatch record predates the claim's generation.
+	if err := repo.runClaimedWorkflow(ctx, claim, fixture.LastScheduledAt, 3); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the run settled", err)
+	}
+
+	state := readDurableJobState(ctx, t, pg, fixture.JobID)
+	if state.Status != jobsmodel.JobStatusCompleted.ToString() {
+		t.Fatalf("job status = %q, want %q: a current manual claim must execute", state.Status, jobsmodel.JobStatusCompleted.ToString())
+	}
+	if got := heartbeat.calls.Load(); got != 1 {
+		t.Fatalf("heartbeat executions = %d, want 1", got)
+	}
+}
+
+// TestIntegrationClaimedManualRunExecutesAtRetryLimit proves a superseded
+// manual claim at the retry limit executes instead of being settled as a
+// terminal system failure without running: a generation change is not an
+// infrastructure fault, so the user's request wins.
+func TestIntegrationClaimedManualRunExecutesAtRetryLimit(t *testing.T) {
+	ctx := t.Context()
+	pg := testkit.Postgres(t)
+	jobs, workflows := newDurableRepositories(pg)
+	fixture := seedDurableClaimForTrigger(ctx, t, pg, jobs, "COMPLETED", 4, "MANUAL")
+	heartbeat := &recordingHeartbeatSvc{}
+	repo := newDurableExecutor(fixture, jobs, workflows, heartbeat, &rejectingContainerSvc{})
+
+	if _, err := pg.Exec(ctx, `UPDATE workflows SET generation = generation + 1 WHERE id = $1`, fixture.WorkflowID); err != nil {
+		t.Fatalf("supersede workflow generation: %v", err)
+	}
+
+	claim := fixture.claim()
+	repo.cfg.SystemRetryLimit = 1
+	if err := repo.runClaimedWorkflow(ctx, claim, fixture.LastScheduledAt, 4); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the run settled", err)
+	}
+
+	state := readDurableJobState(ctx, t, pg, fixture.JobID)
+	if state.Status != jobsmodel.JobStatusCompleted.ToString() {
+		t.Fatalf("job status = %q, want %q: the retry limit must not drop a valid manual run", state.Status, jobsmodel.JobStatusCompleted.ToString())
+	}
+	if got := heartbeat.calls.Load(); got != 1 {
+		t.Fatalf("heartbeat executions = %d, want 1", got)
+	}
+	// The claim's recorded generation was rebased to the executed one, so
+	// settlement and recovery attribute the run correctly.
+	var claimedGeneration int64
+	if err := pg.QueryRow(ctx, `SELECT claimed_workflow_generation FROM jobs WHERE id = $1`, fixture.JobID).Scan(&claimedGeneration); err != nil {
+		t.Fatalf("read claimed generation: %v", err)
+	}
+	if claimedGeneration != 5 {
+		t.Fatalf("claimed generation = %d, want rebased 5", claimedGeneration)
+	}
+}
+
 // TestIntegrationClaimedRunAutomaticFollowUpRespectsWorkflowGeneration proves the
 // follow-up schedule is committed for the workflow owner at the generation the job
 // was dispatched for, and that a superseded generation cancels the dispatched
@@ -1129,5 +1265,67 @@ func assertDurableExecutionFailure(t *testing.T, state *durableJobState, attempt
 	}
 	if wantRetry && !state.NextAttemptAt.Time.After(time.Now()) {
 		t.Fatal("retry was not scheduled in the future")
+	}
+}
+
+// The worker may have scheduled a successor before the update, or received
+// FailedPrecondition. The jobs transaction sees the authoritative lifecycle
+// even if the worker cannot fetch another workflow snapshot.
+func TestIntegrationAutomaticFetchFailureSettlesAgainstCurrentWorkflow(t *testing.T) {
+	ctx := t.Context()
+	pg := testkit.Postgres(t)
+	jobs, workflows := newDurableRepositories(pg)
+	for _, tc := range []struct {
+		name           string
+		beforeSchedule bool
+		terminate      bool
+		limit          int
+		want           terminalreason.Code
+	}{
+		{"rejected schedule after termination", true, true, 1, terminalreason.WorkflowTerminated},
+		{"rejected schedule after update", true, false, 3, terminalreason.WorkflowUpdated},
+		{"successful schedule then update at limit", false, false, 1, terminalreason.WorkflowUpdated},
+		{"successful schedule then update with retries", false, false, 3, terminalreason.WorkflowUpdated},
+		{"successful schedule then termination", false, true, 3, terminalreason.WorkflowTerminated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := seedDurableClaim(ctx, t, pg, jobs, "COMPLETED", 3)
+			h := &recordingHeartbeatSvc{}
+			r := newDurableExecutor(f, jobs, workflows, h, &rejectingContainerSvc{})
+			r.cfg.SystemRetryLimit = tc.limit
+			before, err := workflows.GetWorkflowByID(ctx, f.WorkflowID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := func(ctx context.Context) {
+				if tc.terminate {
+					if termErr := workflows.TerminateWorkflow(ctx, f.WorkflowID, f.UserID); termErr != nil {
+						t.Fatal(termErr)
+					}
+				} else if _, updateErr := workflows.UpdateWorkflow(
+					ctx, f.WorkflowID, f.UserID, before.Name, before.Payload,
+					"*/6 * * * *", before.Timezone,
+					before.MaxConsecutiveJobFailuresAllowed, before.ConfigRevision, "cron-"+f.WorkflowID,
+				); updateErr != nil {
+					t.Fatal(updateErr)
+				}
+			}
+			client := &durableWorkflowsClient{repo: workflows}
+			if tc.beforeSchedule {
+				client.onGet = change
+			}
+			client.beforePayload = func() error {
+				if !tc.beforeSchedule {
+					change(ctx)
+				}
+				return status.Error(codes.Unavailable, "temporary outage")
+			}
+			r.svc.Workflows = client
+			runErr := r.runClaimedWorkflow(ctx, f.claim(), f.LastScheduledAt, f.Generation)
+			state := readDurableJobState(ctx, t, pg, f.JobID)
+			if state.Status != "CANCELED" || state.TerminalReasonCode.String != tc.want.String() || state.LeaseToken.Valid || h.calls.Load() != 0 {
+				t.Fatalf("job = %+v, executions = %d, want canceled with %s and no execution (run error %v)", state, h.calls.Load(), tc.want, runErr)
+			}
+		})
 	}
 }

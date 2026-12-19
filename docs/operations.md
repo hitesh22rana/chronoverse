@@ -312,6 +312,10 @@ recreate the database before rollout.
 The bootstrap `workflows` table stores each workflow's schedule as
 `cron_expression TEXT` with `timezone TEXT DEFAULT 'UTC'`.
 
+Deploy `jobs-service` and `execution-worker` from the same release. An older
+`jobs-service` can acknowledge a lease renewal while ignoring the workflow
+generation needed to attribute a manual run to the definition it executes.
+
 ### Rollback
 
 The migration executable applies upgrades only. Restarting an earlier application

@@ -42,7 +42,7 @@ type Repository interface {
 	ClaimJob(ctx context.Context, jobID, workflowID, workerID, processInstanceID, commandID string, leaseDuration time.Duration, dispatchAttempt int32) (*jobsmodel.ClaimedJob, bool, string, error)
 	GetReadyRuntimeNode(ctx context.Context) (*jobsmodel.RuntimeNode, error)
 	ListReadyRuntimeNodes(ctx context.Context) ([]*jobsmodel.RuntimeNode, error)
-	RenewJobLease(ctx context.Context, jobID, leaseToken string, leaseDuration time.Duration) (time.Time, error)
+	RenewJobLease(ctx context.Context, jobID, leaseToken string, leaseDuration time.Duration, workflowGeneration int64) (time.Time, error)
 	AttachJobContainer(ctx context.Context, jobID, leaseToken, containerID, runtimeNodeID, commandID string) error
 	CompleteJob(ctx context.Context, jobID, leaseToken, commandID string, capturedLogs uint64) error
 	FailJob(ctx context.Context, jobID, leaseToken, failureKind, errorCode, errorMessage, terminalReasonCode, commandID string, capturedLogs uint64) error
@@ -277,6 +277,7 @@ type RenewJobLeaseRequest struct {
 	ID                   string `validate:"required"`
 	LeaseToken           string `validate:"required"`
 	LeaseDurationSeconds int32  `validate:"required,min=1"`
+	WorkflowGeneration   int64  `validate:"min=0"`
 }
 
 // RenewJobLease renews a running job lease.
@@ -294,12 +295,13 @@ func (s *Service) RenewJobLease(ctx context.Context, req *jobspb.RenewJobLeaseRe
 		ID:                   req.GetId(),
 		LeaseToken:           req.GetLeaseToken(),
 		LeaseDurationSeconds: req.GetLeaseDurationSeconds(),
+		WorkflowGeneration:   req.GetWorkflowGeneration(),
 	})
 	if err != nil {
 		return time.Time{}, status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
 	}
 
-	return s.repo.RenewJobLease(ctx, req.GetId(), req.GetLeaseToken(), time.Duration(req.GetLeaseDurationSeconds())*time.Second)
+	return s.repo.RenewJobLease(ctx, req.GetId(), req.GetLeaseToken(), time.Duration(req.GetLeaseDurationSeconds())*time.Second, req.GetWorkflowGeneration())
 }
 
 // AttachJobContainerRequest holds the request parameters for attaching a container.

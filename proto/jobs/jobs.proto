@@ -52,19 +52,20 @@ message ClaimJobRequest {
 
 // ClaimJobResponse contains the result of a job claim attempt.
 message ClaimJobResponse {
-  bool   claimed           = 1; // Whether the job was claimed
-  string reason            = 2; // Reason when the job was not claimed
-  string id                = 3; // ID of the job
-  string workflow_id       = 4; // ID of the workflow
-  string user_id           = 5; // ID of the user
-  string trigger           = 6; // Trigger type of the job
-  string scheduled_at      = 7; // Time the job was scheduled to run
-  int32  dispatch_attempts = 8; // Number of dispatch attempts
-  int32  attempts          = 9; // Number of execution attempts
-  string lease_token       = 10; // Lease token required for updates
-  string runtime_node_id   = 11; // Runtime node selected for Docker-backed execution
-  string runtime_endpoint  = 12; // Docker endpoint selected for Docker-backed execution
-  string lease_expires_at  = 13; // Authoritative committed lease expiry
+  bool   claimed             = 1; // Whether the job was claimed
+  string reason              = 2; // Reason when the job was not claimed
+  string id                  = 3; // ID of the job
+  string workflow_id         = 4; // ID of the workflow
+  string user_id             = 5; // ID of the user
+  string trigger             = 6; // Trigger type of the job
+  string scheduled_at        = 7; // Time the job was scheduled to run
+  int32  dispatch_attempts   = 8; // Number of dispatch attempts
+  int32  attempts            = 9; // Number of execution attempts
+  string lease_token         = 10; // Lease token required for updates
+  string runtime_node_id     = 11; // Runtime node selected for Docker-backed execution
+  string runtime_endpoint    = 12; // Docker endpoint selected for Docker-backed execution
+  string lease_expires_at    = 13; // Authoritative committed lease expiry
+  int64  workflow_generation = 14; // Workflow generation recorded when the job was claimed
 }
 
 // GetReadyRuntimeNodeRequest contains the details needed to select a runtime node.
@@ -89,6 +90,7 @@ message RenewJobLeaseRequest {
   string id                     = 1; // ID of the job
   string lease_token            = 2; // Current lease token
   int32  lease_duration_seconds = 3; // Lease duration in seconds
+  int64  workflow_generation    = 4; // Rebase the claim's recorded generation (0 keeps it)
 }
 
 // RenewJobLeaseResponse contains the result of a lease renewal.

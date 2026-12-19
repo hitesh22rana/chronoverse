@@ -203,7 +203,11 @@ workers are deployed together on the user's Kubernetes infrastructure.
 4. Logs are emitted both for live streaming and durable processing when retention
    is enabled.
 5. Completion, user failures, system failures, retries, and cancellations are
-   recorded through lease-token-protected job APIs.
+   recorded through lease-token-protected job APIs. Before running a newer
+   definition on the final manual attempt, the worker renews the lease with
+   that generation. The jobs service serializes this change with lifecycle
+   cancellation. When settling a retry or system failure, it cancels jobs
+   for terminated workflows and automatic jobs from obsolete schedules.
 6. Expired running leases are recovered by workers using the job's stored
    runtime owner and endpoint. If the runtime is unavailable, recovery releases
    or fails the job according to retry policy instead of guessing another node.

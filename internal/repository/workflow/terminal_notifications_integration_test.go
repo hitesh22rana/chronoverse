@@ -270,6 +270,75 @@ func TestIntegrationTerminalFailureReplayAfterPartialPublicationPersistsRemainin
 	durableTerminalAssertCounter(ctx, t, fixture, 1)
 }
 
+// TestIntegrationTerminalFailureReplayAfterRevivalRestoresTerminationAlert
+// proves a termination alert lost to a publish failure is recovered on
+// Kafka redelivery even after the workflow was revived: the repository
+// replays the recorded threshold before enforcing its generation fence, so
+// the alert is not permanently dropped.
+func TestIntegrationTerminalFailureReplayAfterRevivalRestoresTerminationAlert(t *testing.T) {
+	fixture := durableTerminalSeed(t, 1)
+	ctx := t.Context()
+	thresholdJob := durableTerminalJobID(fixture.tag, "revival-replay-threshold-job")
+
+	fixture.repo = durableTerminalRepository(fixture.pg, &durableTerminalFailFirstAlertNotificationsClient{
+		inner:     fixture.notifications,
+		failAlert: true,
+	})
+
+	// max=1, so the first failure is the threshold failure; only the alert publish fails.
+	firstErr := fixture.repo.handleJobFailed(ctx, durableTerminalJobFailedEvent(fixture, thresholdJob))
+	if code := status.Code(firstErr); code != codes.Unavailable {
+		t.Fatalf("handleJobFailed(first) code = %s, want %s (err: %v)", code, codes.Unavailable, firstErr)
+	}
+	durableTerminalAssertCounter(ctx, t, fixture, 1)
+	alertKey := idempotency.WorkflowNotificationEventKey(fixture.workflowID, durableTerminalTerminatedTitle, thresholdJob)
+	durableTerminalAssertNoNotificationKey(t, durableTerminalNotifications(ctx, t, fixture.pg, fixture.userID), alertKey)
+
+	// The user revives the workflow before the record is redelivered.
+	before, err := fixture.workflows.GetWorkflowByID(ctx, fixture.workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowByID before revival: %v", err)
+	}
+	_, updateErr := fixture.workflows.UpdateWorkflow(
+		ctx, fixture.workflowID, fixture.userID,
+		before.Name, before.Payload, before.CronExpression, before.Timezone, 10, before.ConfigRevision,
+		"revival-replay-"+fixture.tag,
+	)
+	if updateErr != nil {
+		t.Fatalf("UpdateWorkflow (revival): %v", updateErr)
+	}
+	revived, err := fixture.workflows.GetWorkflowByID(ctx, fixture.workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowByID after revival: %v", err)
+	}
+	if revived.Generation <= before.Generation || revived.TerminatedAt.Valid {
+		t.Fatalf("revival did not move on: generation %d -> %d, terminated=%v", before.Generation, revived.Generation, revived.TerminatedAt.Valid)
+	}
+
+	if replayErr := fixture.repo.handleJobFailed(ctx, durableTerminalJobFailedEvent(fixture, thresholdJob)); replayErr != nil {
+		t.Fatalf("handleJobFailed(replay after revival) = %v", replayErr)
+	}
+
+	replayed := durableTerminalNotifications(ctx, t, fixture.pg, fixture.userID)
+	alert := durableTerminalNotificationByKey(t, replayed, alertKey)
+	durableTerminalAssertKind(t, alert, notificationsmodel.KindWebAlert.ToString())
+
+	if message := durableTerminalMessage(t, alert.Payload); strings.Contains(message, "10 consecutive job failures") {
+		t.Fatalf("replayed alert used the new limit: %q", message)
+	}
+
+	// The replay restores only the lost alert: it must not re-count the
+	// failure or re-terminate the workflow the user revived.
+	after, err := fixture.workflows.GetWorkflowMetadata(ctx, fixture.workflowID, fixture.userID)
+	if err != nil {
+		t.Fatalf("GetWorkflowMetadata after replay: %v", err)
+	}
+	if after.TerminatedAt.Valid {
+		t.Fatalf("workflow terminated_at = %v after replay, want NULL: the revival must stand", after.TerminatedAt.Time)
+	}
+	durableTerminalAssertCounter(ctx, t, fixture, 0)
+}
+
 func TestIntegrationTerminalReplayAfterTerminationAndDeletionWritesNothing(t *testing.T) {
 	fixture := durableTerminalSeed(t, 1)
 	ctx := t.Context()

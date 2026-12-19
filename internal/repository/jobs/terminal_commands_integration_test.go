@@ -652,6 +652,40 @@ func staleLeaseToken(leaseToken string) string {
 	return worker + ":" + staleLeaseTokenSuffix
 }
 
+// TestIntegrationRenewJobLeaseRebasesClaimedGeneration proves a lease renewal
+// can rebase the claim's recorded generation (used when a manual run executes
+// a newer definition), and that a zero generation keeps the recorded value.
+func TestIntegrationRenewJobLeaseRebasesClaimedGeneration(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+	fixture := seedClaimedJob(ctx, t, pg, repo)
+
+	if _, err := pg.Exec(ctx, `UPDATE workflows SET generation = 2 WHERE id = $1`, fixture.WorkflowID); err != nil {
+		t.Fatalf("bump workflow generation: %v", err)
+	}
+	if _, err := repo.RenewJobLease(ctx, fixture.JobID, fixture.LeaseToken, time.Minute, 2); err != nil {
+		t.Fatalf("RenewJobLease(rebase): %v", err)
+	}
+	claimedGeneration := func() int64 {
+		t.Helper()
+		var generation int64
+		if err := pg.QueryRow(ctx, `SELECT claimed_workflow_generation FROM jobs WHERE id = $1`, fixture.JobID).Scan(&generation); err != nil {
+			t.Fatalf("read claimed generation: %v", err)
+		}
+		return generation
+	}
+	if got := claimedGeneration(); got != 2 {
+		t.Fatalf("claimed generation = %d, want rebased 2", got)
+	}
+	if _, err := repo.RenewJobLease(ctx, fixture.JobID, fixture.LeaseToken, time.Minute, 0); err != nil {
+		t.Fatalf("RenewJobLease(keep): %v", err)
+	}
+	if got := claimedGeneration(); got != 2 {
+		t.Fatalf("claimed generation after zero rebase = %d, want kept 2", got)
+	}
+}
+
 //nolint:gocyclo // One durable failure transition verifies job, lease, runtime, ledger and both outbox effects together.
 func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) {
 	ctx := context.Background()
@@ -1742,4 +1776,33 @@ func TestIntegrationCanceledLogsSurviveOutboxPruning(t *testing.T) {
 			require.False(t, emitted)
 		})
 	}
+}
+
+func TestIntegrationSupersededAutomaticFailureReplaysCancellation(t *testing.T) {
+	ctx := t.Context()
+	repo := newTestRepository(t)
+	pg := repo.pg
+	owner, workflow := seedIsolatedWorkflow(ctx, t, pg)
+	seedReadyRuntimeNode(ctx, t, pg, fixtureTag())
+	job, err := repo.ScheduleJob(ctx, workflow, owner, time.Now().UTC().Format(time.RFC3339Nano), "AUTOMATIC", "schedule-"+fixtureTag(), 1)
+	require.NoError(t, err)
+	queueJob(ctx, t, pg, job)
+	claim, granted, reason, err := repo.ClaimJob(ctx, job, workflow, "worker", uuid.NewString(), "claim-"+fixtureTag(), time.Minute, 1)
+	require.NoError(t, err)
+	require.True(t, granted, reason)
+	_, err = pg.Exec(ctx, "UPDATE workflows SET generation=2 WHERE id=$1", workflow)
+	require.NoError(t, err)
+	_, err = repo.RenewJobLease(ctx, job, claim.LeaseToken, time.Minute, 2)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	command := "failure-" + fixtureTag()
+	require.NoError(t, failJobSystemTerminal(ctx, repo, job, claim.LeaseToken, command))
+	state := readTerminalJobState(ctx, t, pg, job)
+	require.Equal(t, "CANCELED", state.Status)
+	require.Equal(t, terminalreason.WorkflowUpdated.String(), state.TerminalReasonCode.String)
+	assertTerminalLeaseReleased(t, state)
+	// Replay must not replace the recorded reason with a later termination.
+	_, err = pg.Exec(ctx, "UPDATE workflows SET terminated_at=clock_timestamp() WHERE id=$1", workflow)
+	require.NoError(t, err)
+	require.NoError(t, failJobSystemTerminal(ctx, repo, job, claim.LeaseToken, command))
+	require.Equal(t, state, readTerminalJobState(ctx, t, pg, job))
 }

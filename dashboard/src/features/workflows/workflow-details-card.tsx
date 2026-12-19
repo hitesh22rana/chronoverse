@@ -14,12 +14,14 @@ import { getStatusLabel } from "@/features/jobs/job-status"
 import type { Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
+import { canBrowserPreviewTimezone } from "@/features/workflows/cron-schedule"
+import { formatNextCronOccurrence, formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
+import { useMinuteTick } from "@/features/workflows/use-minute-tick"
 
 type WorkflowDetailsCardProps = {
     workflow: WorkflowRecord
     status?: string
     statusMeta: StatusMeta
-    interval: string
     analytics?: WorkflowAnalytics
     analyticsError?: Error | null
     isAnalyticsLoading: boolean
@@ -31,13 +33,25 @@ export function WorkflowDetailsCard({
     workflow,
     status,
     statusMeta,
-    interval,
     analytics,
     analyticsError,
     isAnalyticsLoading,
     isAnalyticsFetching,
     onRetryAnalytics,
 }: WorkflowDetailsCardProps) {
+    const now = useMinuteTick()
+    // Only a completed, non-terminated workflow is runnable; anything else
+    // has no future occurrence to preview. Even then the preview is the
+    // schedule's next cron occurrence, not a queued job.
+    const runnable = workflow.build_status === "COMPLETED" && !workflow.terminated_at
+    const nextOccurrence = runnable
+        ? formatNextCronOccurrence(workflow.cron_expression, workflow.timezone, now)
+        : null
+    // A stored zone this browser's Intl data cannot resolve (added in a
+    // newer tzdata) has no previewable occurrence here; say so instead
+    // of silently omitting the line or claiming it never runs.
+    const previewUnavailable = runnable && !nextOccurrence
+        && !canBrowserPreviewTimezone(workflow.timezone)
     return (
         <Card>
             <CardContent className="space-y-4">
@@ -56,8 +70,16 @@ export function WorkflowDetailsCard({
                     <div className="space-y-2">
                         <span className="text-sm font-medium">Execution schedule</span>
                         <div className="text-sm text-muted-foreground flex items-center gap-2">
-                            <Clock className="h-4 w-4" />
-                            {interval}
+                            <Clock className="h-4 w-4 shrink-0" />
+                            <span>
+                                <span className="block">{formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)}</span>
+                                <span className="block font-mono text-xs">{workflow.cron_expression}</span>
+                                {/* Computed from the browser's Intl data, which can lag
+                                    the server's tzdata: label it a browser preview, as
+                                    the schedule form does, not the authoritative run. */}
+                                {nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone}). Preview uses your browser&apos;s timezone data.</span>}
+                                {previewUnavailable && <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {workflow.timezone}.</span>}
+                            </span>
                         </div>
                     </div>
                     <div className="space-y-2">

@@ -16,6 +16,7 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
@@ -89,7 +90,7 @@ func (r *Repository) runBuildUnderLock(
 		return refreshErr
 	}
 
-	// This handles the condition where the worklow is updated, since the interval might be changed
+	// This handles the condition where the workflow is updated, since the schedule might be changed
 	if err := r.cancelJobsWithStatus(ctx, refreshed, refreshed.GetUserId(), jobsmodel.JobStatusQueued.ToString()); err != nil {
 		return err
 	}
@@ -163,10 +164,14 @@ func (r *Repository) checkBuildLifecycle(
 	// If the build already completed, retry the automatic scheduling side effect
 	// idempotently in case the previous delivery crashed after updating status.
 	if metadata.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		scheduledAt, nextErr := nextCronOccurrence(metadata.GetCronExpression(), metadata.GetTimezone(), time.Now())
+		if nextErr != nil {
+			return nil, false, nextErr
+		}
 		_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 			WorkflowId:         workflowID,
 			UserId:             metadata.GetUserId(),
-			ScheduledAt:        time.Now().Add(time.Minute * time.Duration(metadata.GetInterval())).Format(time.RFC3339Nano),
+			ScheduledAt:        scheduledAt,
 			Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
 			IdempotencyKey:     scheduleIdempotencyKey,
 			WorkflowGeneration: workflowEvent.Generation,
@@ -288,11 +293,17 @@ func (r *Repository) getSchedulableWorkflow(
 	return workflow, true, nil
 }
 
+// scheduleAutomaticJob schedules the first automatic job after build
+// completion at the next cron occurrence strictly after now.
 func (r *Repository) scheduleAutomaticJob(ctx context.Context, workflow workflowLifecycleMetadata, idempotencyKey string) error {
-	_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
+	scheduledAt, err := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
+	if err != nil {
+		return err
+	}
+	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 		WorkflowId:         workflow.GetId(),
 		UserId:             workflow.GetUserId(),
-		ScheduledAt:        time.Now().Add(time.Minute * time.Duration(workflow.GetInterval())).Format(time.RFC3339Nano),
+		ScheduledAt:        scheduledAt,
 		Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
 		IdempotencyKey:     idempotencyKey,
 		WorkflowGeneration: workflow.GetGeneration(),
@@ -621,4 +632,15 @@ func (r *Repository) buildContainerWorkflow(
 	)
 
 	return nil
+}
+
+// nextCronOccurrence formats the first cron occurrence strictly after after
+// for a ScheduleJob request. A stored schedule that does not parse is an
+// internal error: schedules are validated before they are stored.
+func nextCronOccurrence(cronExpression, timezone string, after time.Time) (string, error) {
+	next, err := cronschedule.NextAfter(cronExpression, timezone, after)
+	if err != nil {
+		return "", status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+	}
+	return next.Format(time.RFC3339Nano), nil
 }

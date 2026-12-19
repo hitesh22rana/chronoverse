@@ -77,11 +77,13 @@ const workflow = {
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    interval: 5,
+    cron_expression: "*/5 * * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
+    config_revision: 1,
 }
 
 const log = (sequenceNum: number, label: string) => ({
@@ -1276,7 +1278,9 @@ it("keeps json rendering available only while the job has logs", async () => {
         return workflow
     })
 
-    renderViewer("CANCELED")
+    // An unmapped status, including one naming an Object.prototype
+    // member, falls back to the default empty-logs message.
+    renderViewer("constructor")
     await waitFor(() => expect(screen.getByText("This job did not produce any logs")).toBeTruthy())
     expect(screen.getByRole("switch")).toHaveProperty("disabled", true)
 })

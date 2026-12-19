@@ -13,11 +13,13 @@ const workflow = {
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    interval: 15,
+    cron_expression: "*/15 * * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    config_revision: 1,
 } as Workflow
 
 type DialogProps = Parameters<typeof WorkflowActionDialog>[0]

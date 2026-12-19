@@ -63,7 +63,7 @@ GENERATED_MARKER = re.compile(r"^// Code generated .* DO NOT EDIT\.$")
 # The project's declared generated-code location, kept as a second net.
 GENERATED_TREES = ("pkg/proto/",)
 # These tracked tool directories contain sources, not generated coverage/test output.
-TOOL_SOURCE_TREES = ("scripts/coverage/", "scripts/test/")
+TOOL_SOURCE_TREES = ("scripts/coverage/", "scripts/test/", "scripts/timezone/")
 
 # Enough for that leading comment block, so no source is read in full.
 HEADER_BYTES = 512

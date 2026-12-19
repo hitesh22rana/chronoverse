@@ -13,6 +13,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	mocks "github.com/hitesh22rana/chronoverse/internal/app/workflows/mock"
+	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	pb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -25,7 +26,7 @@ func TestPayloadIsForwardedWithoutDiagnosticDisclosure(t *testing.T) {
 		service := mocks.NewMockService(gomock.NewController(t))
 		app := &Workflows{tp: provider.Tracer("diagnostic-contract"), cfg: &Config{Deadline: time.Second}, svc: service}
 		request := &pb.CreateWorkflowRequest{UserId: "user-1", Payload: payload}
-		service.EXPECT().CreateWorkflow(gomock.Any(), request).Return("resource-1", nil)
+		service.EXPECT().CreateWorkflow(gomock.Any(), request).Return(&workflowsmodel.GetWorkflowResponse{ID: "resource-1", ConfigRevision: 1}, nil)
 		_, err := app.CreateWorkflow(t.Context(), request)
 		require.NoError(t, err)
 		require.Equal(t, payload, request.GetPayload())
@@ -43,7 +44,7 @@ func TestPayloadIsForwardedWithoutDiagnosticDisclosure(t *testing.T) {
 		service := mocks.NewMockService(gomock.NewController(t))
 		app := &Workflows{tp: provider.Tracer("diagnostic-contract"), cfg: &Config{Deadline: time.Second}, svc: service}
 		request := &pb.UpdateWorkflowRequest{UserId: "user-1", Payload: payload}
-		service.EXPECT().UpdateWorkflow(gomock.Any(), request).Return(nil)
+		service.EXPECT().UpdateWorkflow(gomock.Any(), request).Return(int64(2), nil)
 		_, err := app.UpdateWorkflow(t.Context(), request)
 		require.NoError(t, err)
 		require.Equal(t, payload, request.GetPayload())

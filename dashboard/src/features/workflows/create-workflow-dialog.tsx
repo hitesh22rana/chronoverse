@@ -1,6 +1,7 @@
 "use client"
 
-import { WorkflowNumberField } from "./workflow-form-fields"
+import { WorkflowNumberField, WorkflowScheduleFields } from "./workflow-form-fields"
+import { browserTimezone } from "./cron-schedule"
 
 import { useEffect, useRef, useState } from "react"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -54,7 +55,8 @@ import { useWorkflows } from "@/features/workflows/use-workflows"
 type WorkflowFormValues = WorkflowConfigurationValues & {
     name: string
     kind: "HEARTBEAT" | "CONTAINER"
-    interval: number | string
+    cronExpression: string
+    timezone: string
     maxConsecutiveJobFailuresAllowed: number
     retainLogs: boolean
 
@@ -66,7 +68,7 @@ interface CreateWorkflowDialogProps {
 }
 
 const kindType = {
-    'HEARTBEAT': "This workflow is used to monitor the availability of your services. It makes HTTP requests to specified endpoints at defined intervals.",
+    'HEARTBEAT': "This workflow is used to monitor the availability of your services. It makes HTTP requests to specified endpoints on a cron schedule.",
     'CONTAINER': "This workflow is used to run custom code in a containerized environment. It allows you to execute scripts or commands inside a specified container image."
 }
 
@@ -97,7 +99,8 @@ function CreateWorkflowForm({ open, onOpenChange }: CreateWorkflowDialogProps) {
         defaultValues: {
             name: "",
             kind: "HEARTBEAT",
-            interval: 5,
+            cronExpression: "*/5 * * * *",
+            timezone: browserTimezone(),
             maxConsecutiveJobFailuresAllowed: 3,
             retainLogs: true,
             heartbeatPayload: {
@@ -144,7 +147,8 @@ function CreateWorkflowForm({ open, onOpenChange }: CreateWorkflowDialogProps) {
             name: data.name,
             kind: data.kind,
             payload: serializeWorkflowPayload(data.kind, data),
-            interval: data.interval as number,
+            cron_expression: data.cronExpression,
+            timezone: data.timezone,
             max_consecutive_job_failures_allowed: data.maxConsecutiveJobFailuresAllowed,
             log_retention: data.retainLogs
         }, () => onOpenChange(false))
@@ -243,7 +247,7 @@ function CreateWorkflowForm({ open, onOpenChange }: CreateWorkflowDialogProps) {
                                 </div>
                                 <div hidden={step !== 2}>
                                     <div className="flex flex-col gap-6">
-                                        <WorkflowNumberField name="interval" />
+                                        <WorkflowScheduleFields />
 
                                         <WorkflowNumberField name="maxConsecutiveJobFailuresAllowed" />
 

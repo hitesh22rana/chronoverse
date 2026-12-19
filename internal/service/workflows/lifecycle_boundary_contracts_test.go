@@ -19,15 +19,15 @@ func TestWorkflowPayloadAndBuildValidationPrecedesRepository(t *testing.T) {
 	service := servicepkg.New(validator.New(), mocks.NewMockRepository(gomock.NewController(t)))
 	for _, kind := range []string{"HEARTBEAT", "CONTAINER", "UNKNOWN"} {
 		result, err := service.CreateWorkflow(t.Context(), &pb.CreateWorkflowRequest{
-			UserId: "user", Name: "workflow", Payload: `{}`, Kind: kind, Interval: 60,
+			UserId: "user", Name: "workflow", Payload: `{}`, Kind: kind, CronExpression: "0 * * * *", Timezone: "UTC",
 			MaxConsecutiveJobFailuresAllowed: 3, IdempotencyKey: "create",
 		})
 		require.Empty(t, result)
 		require.Equal(t, codes.InvalidArgument, status.Code(err))
 	}
-	err := service.UpdateWorkflow(t.Context(), &pb.UpdateWorkflowRequest{
-		Id: "workflow", UserId: "user", Name: "updated", Payload: `{}`, Interval: 60,
-		MaxConsecutiveJobFailuresAllowed: 3, IdempotencyKey: "update",
+	_, err := service.UpdateWorkflow(t.Context(), &pb.UpdateWorkflowRequest{
+		Id: "workflow", UserId: "user", Name: "updated", Payload: `{}`, CronExpression: "0 * * * *", Timezone: "UTC",
+		MaxConsecutiveJobFailuresAllowed: 3, ExpectedConfigRevision: 1, IdempotencyKey: "update",
 	})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	err = service.UpdateWorkflowBuildStatus(t.Context(), &pb.UpdateWorkflowBuildStatusRequest{

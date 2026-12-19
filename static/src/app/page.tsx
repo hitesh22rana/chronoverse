@@ -45,7 +45,7 @@ import {
 } from "@/lib/site";
 
 const capabilities = [
-  { icon: Workflow, title: "Scheduled workflows", text: "Run interval workloads with generation guards. Build prep runs in the background." },
+  { icon: Workflow, title: "Scheduled workflows", text: "Run cron-scheduled workloads in a chosen IANA timezone, with generation guards. Occurrences that pass during delayed dispatch or claim processing coalesce into the claimed run instead of bursting." },
   { icon: TimerReset, title: "Manual runs", text: "Run jobs now through the same replay-safe path as a scheduled run." },
   { icon: Container, title: "Container execution", text: "Run Docker commands on the owning node, with health checks and a constrained socket proxy." },
   { icon: Activity, title: "Heartbeat checks", text: "Run lightweight service checks. They stay apart from container jobs that keep logs." },
@@ -56,7 +56,7 @@ const capabilities = [
 ];
 
 const reliability = [
-  ["Idempotency keys", "Retry the same command without duplicating a workflow or manual job."],
+  ["Idempotency keys", "Retry the same command without duplicating a workflow or manual job; a stale workflow edit is refused instead of overwriting a newer configuration."],
   ["Transactional outbox", "Commit domain state and publication intent in one PostgreSQL transaction."],
   ["Workflow generations", "Reject build, schedule, terminate, and delete work from an old definition."],
   ["Durable job leases", "Stop stale workers from finishing work after ownership has moved."],
@@ -115,7 +115,7 @@ const imageRef = { "@type": "ImageObject", "@id": `${SITE_URL}/#primaryimage` } 
 const faq = [
   {
     question: "What does Chronoverse actually run?",
-    answer: "Two workflow kinds. A HEARTBEAT workflow is a lightweight service check that produces no logs. A CONTAINER workflow runs a Docker workload and can retain its stdout and stderr. Both can run on an interval or be dispatched by hand, and both go through the same replay-safe lifecycle.",
+    answer: "Two workflow kinds. A HEARTBEAT workflow is a lightweight service check that produces no logs. A CONTAINER workflow runs a Docker workload and can retain its stdout and stderr. Both can run on a cron schedule in a chosen IANA timezone or be dispatched by hand, and both go through the same replay-safe lifecycle. Schedules follow local wall-clock time across daylight-saving changes.",
   },
   {
     question: "How long does a worker hold a job?",

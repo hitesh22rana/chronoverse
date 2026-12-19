@@ -27,8 +27,9 @@ import (
 const (
 	boundaryUserID     = "00000000-0000-4000-8000-000000000031"
 	boundaryWorkflowID = "00000000-0000-4000-8000-000000000032"
-	boundaryCreateJSON = `{"name":"health check","payload":"{\"url\":\"https://example.com\"}","kind":"HEARTBEAT","interval":60,"max_consecutive_job_failures_allowed":3}`
-	boundaryUpdateJSON = `{"name":"updated check","payload":"{\"url\":\"https://example.org\"}","interval":120,"max_consecutive_job_failures_allowed":5}`
+	boundaryCreateJSON = `{"name":"health check","payload":"{\"url\":\"https://example.com\"}","kind":"HEARTBEAT","cron_expression":"0 * * * *","timezone":"UTC","max_consecutive_job_failures_allowed":3}`
+	boundaryUpdateJSON = `{"name":"updated check","payload":"{\"url\":\"https://example.org\"}","cron_expression":"0 */2 * * *",` +
+		`"timezone":"UTC","max_consecutive_job_failures_allowed":5,"expected_config_revision":3}`
 )
 
 type boundaryWorkflowClient struct {
@@ -51,7 +52,7 @@ func (c *boundaryWorkflowClient) CreateWorkflow(
 	if err := c.call(ctx, req); err != nil {
 		return nil, err
 	}
-	return &workflowspb.CreateWorkflowResponse{Id: boundaryWorkflowID}, nil
+	return &workflowspb.CreateWorkflowResponse{Id: boundaryWorkflowID, ConfigRevision: 1}, nil
 }
 
 func (c *boundaryWorkflowClient) UpdateWorkflow(
@@ -65,7 +66,7 @@ func (c *boundaryWorkflowClient) UpdateWorkflow(
 	if err := c.call(ctx, req); err != nil {
 		return nil, err
 	}
-	return &workflowspb.UpdateWorkflowResponse{}, nil
+	return &workflowspb.UpdateWorkflowResponse{ConfigRevision: 4}, nil
 }
 
 func (c *boundaryWorkflowClient) GetWorkflow(
@@ -79,7 +80,7 @@ func (c *boundaryWorkflowClient) GetWorkflow(
 	if err := c.call(ctx, req); err != nil {
 		return nil, err
 	}
-	return &workflowspb.GetWorkflowResponse{Id: boundaryWorkflowID, Name: "health check", Kind: "HEARTBEAT", Interval: 60}, nil
+	return &workflowspb.GetWorkflowResponse{Id: boundaryWorkflowID, Name: "health check", Kind: "HEARTBEAT", CronExpression: "0 * * * *", Timezone: "UTC", ConfigRevision: 4}, nil
 }
 
 func (c *boundaryWorkflowClient) TerminateWorkflow(
@@ -148,21 +149,24 @@ type boundaryEndpoint struct {
 func boundaryEndpoints(userID string) []boundaryEndpoint {
 	return []boundaryEndpoint{
 		{
-			"create", http.MethodPost, "/workflows", boundaryCreateJSON, `{"id":"` + boundaryWorkflowID + `"}`, http.StatusCreated,
+			"create", http.MethodPost, "/workflows", boundaryCreateJSON, `{"id":"` + boundaryWorkflowID + `","config_revision":1}`, http.StatusCreated,
 			&workflowspb.CreateWorkflowRequest{
 				UserId: userID, Name: "health check", Payload: `{"url":"https://example.com"}`, Kind: "HEARTBEAT",
-				Interval: 60, MaxConsecutiveJobFailuresAllowed: 3, IdempotencyKey: "boundary-command",
+				CronExpression: "0 * * * *", Timezone: "UTC", MaxConsecutiveJobFailuresAllowed: 3, IdempotencyKey: "boundary-command",
 			}, (*Server).handleCreateWorkflow,
 		},
 		{
-			"update", http.MethodPut, "/workflows/" + boundaryWorkflowID, boundaryUpdateJSON, "", http.StatusNoContent,
+			"update", http.MethodPut, "/workflows/" + boundaryWorkflowID, boundaryUpdateJSON, `{"config_revision":4}`, http.StatusOK,
 			&workflowspb.UpdateWorkflowRequest{
 				Id: boundaryWorkflowID, UserId: userID, Name: "updated check", Payload: `{"url":"https://example.org"}`,
-				Interval: 120, MaxConsecutiveJobFailuresAllowed: 5, IdempotencyKey: "boundary-command",
+				CronExpression: "0 */2 * * *", Timezone: "UTC", MaxConsecutiveJobFailuresAllowed: 5,
+				ExpectedConfigRevision: 3, IdempotencyKey: "boundary-command",
 			}, (*Server).handleUpdateWorkflow,
 		},
 		{
-			"get", http.MethodGet, "/workflows/" + boundaryWorkflowID, "", `{"id":"` + boundaryWorkflowID + `","name":"health check","kind":"HEARTBEAT","interval":60}`, http.StatusOK,
+			"get", http.MethodGet, "/workflows/" + boundaryWorkflowID, "",
+			`{"id":"` + boundaryWorkflowID + `","name":"health check","kind":"HEARTBEAT","cron_expression":"0 * * * *","timezone":"UTC","config_revision":4}`,
+			http.StatusOK,
 			&workflowspb.GetWorkflowRequest{Id: boundaryWorkflowID, UserId: userID}, (*Server).handleGetWorkflow,
 		},
 		{

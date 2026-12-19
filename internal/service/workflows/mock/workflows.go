@@ -42,18 +42,18 @@ func (m *MockRepository) EXPECT() *MockRepositoryMockRecorder {
 }
 
 // CreateWorkflow mocks base method.
-func (m *MockRepository) CreateWorkflow(ctx context.Context, userID, name, payload, kind string, interval, maxConsecutiveJobFailuresAllowed int32, logRetention bool, idempotencyKey string) (*workflows.GetWorkflowResponse, error) {
+func (m *MockRepository) CreateWorkflow(ctx context.Context, userID, name, payload, kind, cronExpression, timezone string, maxConsecutiveJobFailuresAllowed int32, logRetention bool, idempotencyKey string) (*workflows.GetWorkflowResponse, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CreateWorkflow", ctx, userID, name, payload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, idempotencyKey)
+	ret := m.ctrl.Call(m, "CreateWorkflow", ctx, userID, name, payload, kind, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, logRetention, idempotencyKey)
 	ret0, _ := ret[0].(*workflows.GetWorkflowResponse)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // CreateWorkflow indicates an expected call of CreateWorkflow.
-func (mr *MockRepositoryMockRecorder) CreateWorkflow(ctx, userID, name, payload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, idempotencyKey any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) CreateWorkflow(ctx, userID, name, payload, kind, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, logRetention, idempotencyKey any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateWorkflow", reflect.TypeOf((*MockRepository)(nil).CreateWorkflow), ctx, userID, name, payload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, idempotencyKey)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateWorkflow", reflect.TypeOf((*MockRepository)(nil).CreateWorkflow), ctx, userID, name, payload, kind, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, logRetention, idempotencyKey)
 }
 
 // DeleteWorkflow mocks base method.
@@ -174,17 +174,18 @@ func (mr *MockRepositoryMockRecorder) TerminateWorkflow(ctx, workflowID, userID 
 }
 
 // UpdateWorkflow mocks base method.
-func (m *MockRepository) UpdateWorkflow(ctx context.Context, workflowID, userID, name, payload string, interval, maxConsecutiveJobFailuresAllowed int32, idempotencyKey string) error {
+func (m *MockRepository) UpdateWorkflow(ctx context.Context, workflowID, userID, name, payload, cronExpression, timezone string, maxConsecutiveJobFailuresAllowed int32, expectedConfigRevision int64, idempotencyKey string) (int64, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateWorkflow", ctx, workflowID, userID, name, payload, interval, maxConsecutiveJobFailuresAllowed, idempotencyKey)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret := m.ctrl.Call(m, "UpdateWorkflow", ctx, workflowID, userID, name, payload, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, expectedConfigRevision, idempotencyKey)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // UpdateWorkflow indicates an expected call of UpdateWorkflow.
-func (mr *MockRepositoryMockRecorder) UpdateWorkflow(ctx, workflowID, userID, name, payload, interval, maxConsecutiveJobFailuresAllowed, idempotencyKey any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) UpdateWorkflow(ctx, workflowID, userID, name, payload, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, expectedConfigRevision, idempotencyKey any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateWorkflow", reflect.TypeOf((*MockRepository)(nil).UpdateWorkflow), ctx, workflowID, userID, name, payload, interval, maxConsecutiveJobFailuresAllowed, idempotencyKey)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateWorkflow", reflect.TypeOf((*MockRepository)(nil).UpdateWorkflow), ctx, workflowID, userID, name, payload, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, expectedConfigRevision, idempotencyKey)
 }
 
 // UpdateWorkflowBuildStatus mocks base method.

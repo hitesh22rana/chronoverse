@@ -11,7 +11,7 @@
 
 ## Automatic scheduling
 
-The workflow worker creates `AUTOMATIC` jobs through `ScheduleJob` using an internal admin JWT. The scheduling worker checks workflow generation and build state before emitting replay-safe dispatch events for due jobs. Manual scheduling enters the same job lifecycle with trigger `MANUAL`.
+The workflow worker creates the first `AUTOMATIC` job through `ScheduleJob` using an internal admin JWT, at the first cron occurrence strictly after the time it samples (`time.Now()`) after marking the build `COMPLETED` in the workflow's timezone (there is no separate build-completion event; if it crashes after marking `COMPLETED` but before scheduling, redelivery of the build event retries scheduling and re-samples); a schedule-only update to an already-built workflow re-anchors to the first occurrence strictly after the worker processes the reschedule event, not after the update request. Each follow-up is queued by the execution worker before execution, anchored at the later of the previous run's scheduled time and the current time when the execution worker processes the claim and computes the successor, so occurrences that pass during delayed dispatch or claim processing coalesce into the claimed run instead of bursting. The scheduling worker checks workflow generation and build state before emitting replay-safe dispatch events for due jobs. Manual scheduling enters the same job lifecycle with trigger `MANUAL` and does not move the automatic schedule. See [Scheduling](/docs/concepts/scheduling).
 
 ## Job execution
 

@@ -228,6 +228,38 @@ it("resolves the entry's label through its own datum", () => {
     expect(tooltipHeading(container)?.textContent).toBe("Retained logs")
 })
 
+it("falls back to the label key's own config entry when the datum names no series", () => {
+    const { container } = renderTooltip(
+        [entry({ dataKey: "count", payload: { count: "not_in_config" } })],
+        { labelKey: "count" },
+        { count: { label: "Count" }, total_jobs: seriesConfig.total_jobs },
+    )
+
+    expect(tooltipHeading(container)?.textContent).toBe("Count")
+})
+
+it.each(["constructor", "toString", "__proto__"])(
+    "treats a datum naming %s as naming no series",
+    (name) => {
+        // The datum value is the config lookup key: resolving it through
+        // Object.prototype would find an inherited member with no label
+        // and head the tooltip with nothing, instead of falling back to
+        // the label key's own config entry.
+        const { container } = renderTooltip(
+            [entry({ dataKey: "count", payload: { count: name } })],
+            { labelKey: "count" },
+            { count: { label: "Count" }, total_jobs: seriesConfig.total_jobs },
+        )
+
+        expect(tooltipHeading(container)?.textContent).toBe("Count")
+        cleanup()
+        // The same name as the tooltip's own label names the tooltip
+        // itself when the config has no entry for it.
+        const labelled = renderTooltip([entry()], { label: name })
+        expect(tooltipHeading(labelled.container)?.textContent).toBe(name)
+    },
+)
+
 it("falls back to the entry's own name when the config has nothing for it", () => {
     const { container } = renderTooltip([entry({ dataKey: "raw_series", name: "raw series" })], {}, {
         total_jobs: seriesConfig.total_jobs,

@@ -693,13 +693,15 @@ function LogsViewerView({ model }: { model: any }) {
     )
 }
 
-const emptyLogMessages: Record<string, string> = {
-    RUNNING: "Logs will appear here as the job executes",
-    PENDING: "Job is waiting to start",
-    QUEUED: "Job is waiting to start",
-    FAILED: "Job failed to execute, no logs available",
-    COMPLETED: "Job completed successfully, but no logs were produced",
-}
+// A Map: jobStatus is server-supplied, and a plain object would resolve
+// "constructor" and friends through the prototype chain.
+const emptyLogMessages = new Map<string, string>([
+    ["RUNNING", "Logs will appear here as the job executes"],
+    ["PENDING", "Job is waiting to start"],
+    ["QUEUED", "Job is waiting to start"],
+    ["FAILED", "Job failed to execute, no logs available"],
+    ["COMPLETED", "Job completed successfully, but no logs were produced"],
+])
 
 function LogResults({ model }: { model: any }) {
     const { isLogsLoading, jobStatus, isWorkflowLoading, isLogReadPending, canRefreshLogs, logsError, logs, virtuosoRef, handleScrollerRef, renderLogRow, handleEndReached, handleRenderedRangeChanged, isLogsUnsupportedForKind, isRetentionDisabled, workflowKind, searchQuery, streamFilter } = model
@@ -734,7 +736,7 @@ function LogResults({ model }: { model: any }) {
     )
 
     let title = "No logs available"
-    let description: React.ReactNode = emptyLogMessages[jobStatus] ?? "This job did not produce any logs"
+    let description: React.ReactNode = emptyLogMessages.get(jobStatus) ?? "This job did not produce any logs"
     const kind = <span className="dark:text-white text-black font-semibold">{workflowKind?.charAt(0) + workflowKind?.substring(1).toLowerCase()}</span>
     if (isLogsUnsupportedForKind) {
         description = <>Logs are not available for {kind} workflows.</>

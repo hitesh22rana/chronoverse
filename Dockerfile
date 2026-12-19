@@ -46,7 +46,7 @@ COPY --from=build --chown=app:app /go/bin/service /bin/service
 RUN chmod 500 /bin/service
 
 RUN apk --no-cache upgrade ca-certificates-bundle && \
-    apk --no-cache add "ca-certificates>=20261020-r0" tzdata wget && \
+    apk --no-cache add "ca-certificates>=20261020-r0" "tzdata>=2026e-r0" wget && \
     GRPC_HEALTH_PROBE_VERSION=v0.4.60 && \
     ARCH=$(uname -m) && \
     case ${ARCH} in \

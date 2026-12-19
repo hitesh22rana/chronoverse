@@ -9,13 +9,19 @@ CREATE TABLE IF NOT EXISTS workflows (
     payload TEXT NOT NULL, -- versioned ciphertext; see workflows repository
     kind TEXT NOT NULL,
     build_status WORKFLOW_BUILD_STATUS DEFAULT 'QUEUED' NOT NULL,
-    interval INTEGER NOT NULL CHECK (interval >= 1), -- (in minutes)
+    cron_expression TEXT NOT NULL CHECK (char_length(cron_expression) BETWEEN 1 AND 256), -- five-field cron expression or descriptor
+    timezone TEXT NOT NULL DEFAULT 'UTC' CHECK (char_length(timezone) BETWEEN 1 AND 64), -- IANA timezone for cron_expression
     consecutive_job_failures_count INTEGER DEFAULT 0 NOT NULL CHECK (consecutive_job_failures_count >= 0),
     max_consecutive_job_failures_allowed INTEGER DEFAULT 3 NOT NULL CHECK (max_consecutive_job_failures_allowed > 0),
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT (now() AT TIME ZONE 'utc') NOT NULL,
     updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT (now() AT TIME ZONE 'utc') NOT NULL,
     log_retention BOOLEAN NOT NULL DEFAULT TRUE,
     generation BIGINT NOT NULL DEFAULT 1,
+    -- Optimistic-concurrency revision of the editable configuration only
+    -- (name, payload, schedule, failure threshold). Starts at 1 and moves
+    -- by one per canonically changed configuration; build, failure-count,
+    -- generation and termination/reactivation lifecycle writes never move it.
+    config_revision BIGINT NOT NULL DEFAULT 1 CHECK (config_revision > 0),
     build_hash TEXT DEFAULT NULL,
     resolved_image_ref TEXT DEFAULT NULL,
     resolved_image_digest TEXT DEFAULT NULL,

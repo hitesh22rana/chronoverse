@@ -4,13 +4,22 @@ export type Workflow = {
     kind: string
     payload: string
     build_status: string
-    interval: number
+    cron_expression: string
+    timezone: string
     consecutive_job_failures_count?: number
     max_consecutive_job_failures_allowed: number
     log_retention: boolean
     created_at: string
     updated_at: string
     terminated_at?: string
+    /**
+     * Optimistic-concurrency revision of the editable configuration.
+     * Starts at 1 and bumps only when the configuration canonically
+     * changes: build completion, termination, failure counts and pure
+     * respellings leave it unchanged. Pass it back as
+     * `expected_config_revision` on update.
+     */
+    config_revision: number
 }
 
 export type WorkflowsResponse = {
@@ -22,14 +31,32 @@ export type CreateWorkflowPayload = {
     name: string
     kind: string
     payload: string
-    interval: number
+    cron_expression: string
+    timezone: string
     max_consecutive_job_failures_allowed: number
     log_retention: boolean
+}
+
+export type CreateWorkflowResponse = {
+    id: string
+    config_revision: number
 }
 
 export type UpdateWorkflowDetails = {
     name: string
     payload: string
-    interval: number
+    cron_expression: string
+    timezone: string
     max_consecutive_job_failures_allowed: number
+    /**
+     * Required. The `config_revision` loaded before editing. The server
+     * refuses the update with 409 when the stored revision has moved,
+     * so a stale editor cannot overwrite a newer configuration.
+     */
+    expected_config_revision: number
+}
+
+export type UpdateWorkflowResponse = {
+    /** The `config_revision` after the update; adopt it for the next edit. */
+    config_revision: number
 }

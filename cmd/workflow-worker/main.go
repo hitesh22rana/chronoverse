@@ -1,10 +1,15 @@
 package main
 
+// Embedded tzdata is a fallback only: system zoneinfo (the image
+// tzdata package) takes precedence. It guarantees LoadLocation
+// works identically in every schedule-computing process even if
+// system zoneinfo is absent.
 import (
 	"fmt"
 	"os"
 	"runtime"
 	"runtime/debug"
+	_ "time/tzdata"
 
 	_ "github.com/KimMachineGun/automemlimit"
 	_ "go.uber.org/automaxprocs"

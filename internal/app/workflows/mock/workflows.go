@@ -43,10 +43,10 @@ func (m *MockService) EXPECT() *MockServiceMockRecorder {
 }
 
 // CreateWorkflow mocks base method.
-func (m *MockService) CreateWorkflow(ctx context.Context, req *workflows0.CreateWorkflowRequest) (string, error) {
+func (m *MockService) CreateWorkflow(ctx context.Context, req *workflows0.CreateWorkflowRequest) (*workflows.GetWorkflowResponse, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CreateWorkflow", ctx, req)
-	ret0, _ := ret[0].(string)
+	ret0, _ := ret[0].(*workflows.GetWorkflowResponse)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -175,11 +175,12 @@ func (mr *MockServiceMockRecorder) TerminateWorkflow(ctx, req any) *gomock.Call 
 }
 
 // UpdateWorkflow mocks base method.
-func (m *MockService) UpdateWorkflow(ctx context.Context, req *workflows0.UpdateWorkflowRequest) error {
+func (m *MockService) UpdateWorkflow(ctx context.Context, req *workflows0.UpdateWorkflowRequest) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "UpdateWorkflow", ctx, req)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // UpdateWorkflow indicates an expected call of UpdateWorkflow.

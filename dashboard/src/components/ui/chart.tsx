@@ -192,7 +192,7 @@ function renderTooltipLabel({
     const [item] = payload
     const key = `${labelKey ?? item?.dataKey ?? item?.name ?? "value"}`
     const itemConfig = getPayloadConfigFromPayload(config, item, key)
-    const value = !labelKey && typeof label === "string" ? (config[label]?.label ?? label) : itemConfig?.label
+    const value = !labelKey && typeof label === "string" ? (getOwnConfig(config, label)?.label ?? label) : itemConfig?.label
 
     if (labelFormatter) {
       tooltipLabel = <div className={cn("font-medium", labelClassName)}>{labelFormatter(value, payload)}</div>
@@ -332,6 +332,15 @@ function renderTooltipIndicator({
   )
 }
 
+/**
+ * A config entry by key, own properties only: keys come from datum and
+ * label names, so "constructor"/"toString"/"__proto__" must miss rather
+ * than resolve through Object.prototype.
+ */
+function getOwnConfig(config: ChartConfig, key: string) {
+  return Object.hasOwn(config, key) ? config[key] : undefined
+}
+
 function getPayloadConfigFromPayload(
   config: ChartConfig,
   payload: TooltipPayload[number],
@@ -347,13 +356,13 @@ function getPayloadConfigFromPayload(
   let configLabelKey: string = key
 
   if (
-    key in payload &&
+    Object.hasOwn(payload, key) &&
     typeof payload[key as keyof typeof payload] === "string"
   ) {
     configLabelKey = payload[key as keyof typeof payload] as string
   } else if (
     payloadPayload &&
-    key in payloadPayload &&
+    Object.hasOwn(payloadPayload, key) &&
     typeof payloadPayload[key as keyof typeof payloadPayload] === "string"
   ) {
     configLabelKey = payloadPayload[
@@ -361,7 +370,7 @@ function getPayloadConfigFromPayload(
     ] as string
   }
 
-  return configLabelKey in config ? config[configLabelKey] : config[key]
+  return getOwnConfig(config, configLabelKey) ?? getOwnConfig(config, key)
 }
 
 export {

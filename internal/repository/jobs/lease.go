@@ -817,7 +817,12 @@ func (r *Repository) FailJob(
 		return tx.Commit(ctx)
 	}
 
-	// Executed user failures retain diagnostics even if the workflow changed.
+	// Termination or supersession committed after the claim wins over
+	// failure settlement for system failures, mirroring ReleaseJobForRetry:
+	// unexecuted work settles CANCELED with WORKFLOW_TERMINATED or
+	// WORKFLOW_UPDATED instead of FAILED. An executed user workload failure
+	// keeps its FAILED record, diagnostics and failure event, symmetric with
+	// CompleteJob preserving a racing success.
 	reason, termErr := r.workflowCancellationReason(ctx, tx, jobID)
 	if termErr != nil {
 		return termErr
@@ -875,7 +880,11 @@ func (r *Repository) FailJob(
 	return nil
 }
 
-// Complete the original failure command so replay cannot repeat cancellation.
+// cancelFailedAttempt settles a FailJob command for a job whose workflow was
+// terminated or superseded after the claim: the attempt settles terminally as
+// canceled (analytics only, mirroring the terminated/superseded release path)
+// and the original failure command completes so its replay cannot repeat the
+// cancellation.
 func (r *Repository) cancelFailedAttempt(
 	ctx context.Context, tx pgx.Tx, jobID, leaseToken, commandID, requestHash string,
 	capturedLogs uint64, reason terminalreason.Code,

@@ -217,7 +217,7 @@ Python tooling, minus tests,
 and generated code: files carrying Go's generated-code marker (`// Code generated ... DO NOT
 EDIT.`) and everything under `pkg/proto/` are left out. crapper's own skip list removes
 build output, dependency trees, and report directories. The source directories
-`scripts/coverage/` and `scripts/test/` are explicitly distinguished from generated
+`scripts/coverage/`, `scripts/test/`, and `scripts/timezone/` are explicitly distinguished from generated
 coverage output and test suites; test filenames and nested test/output directories remain excluded.
 `git ls-files` is the starting
 set, so untracked output never enters. The snapshot and the inventory are built from that

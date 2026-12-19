@@ -723,9 +723,9 @@ func TestHandleErrorMapping(t *testing.T) {
 // full "rpc error: code = ... desc = ..." envelope.
 func TestHandleErrorWithoutMessageUsesBackendDetail(t *testing.T) {
 	res := httptest.NewRecorder()
-	handleError(res, status.Error(codes.InvalidArgument, "interval_min must be non-negative"))
+	handleError(res, status.Error(codes.InvalidArgument, "invalid cron expression"))
 
-	want := "rpc error: code = InvalidArgument desc = interval_min must be non-negative\n"
+	want := "rpc error: code = InvalidArgument desc = invalid cron expression\n"
 	if res.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", res.Code, http.StatusBadRequest)
 	}

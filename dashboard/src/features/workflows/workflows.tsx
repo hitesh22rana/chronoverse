@@ -40,14 +40,6 @@ import { Separator } from "@/components/ui/separator"
 import { EmptyState } from "@/components/empty-state"
 import { WorkflowCard, WorkflowCardSkeleton } from "@/features/workflows/workflow-card"
 
-import {
-    isDisallowedIntervalKey,
-    isIntervalRangeInvalid,
-    maximumWorkflowIntervalMinutes,
-    minimumWorkflowIntervalMinutes,
-    normalizeIntervalFilter,
-} from "@/features/workflows/interval-filter"
-
 import { useWorkflows } from "@/features/workflows/use-workflows"
 import type { Workflow } from "@/features/workflows/types"
 
@@ -97,8 +89,6 @@ function useWorkflowsModel() {
     const [filterState, setFilterState] = useState({
         status: "",
         kind: "",
-        intervalMin: "",
-        intervalMax: "",
     })
 
     const {
@@ -108,8 +98,6 @@ function useWorkflowsModel() {
         navigationKey,
         statusFilter,
         kindFilter,
-        intervalMin,
-        intervalMax,
         updateSearchQuery,
         applyAllFilters,
         clearAllFilters,
@@ -194,8 +182,6 @@ function useWorkflowsModel() {
             setFilterState({
                 status: statusFilter || "",
                 kind: kindFilter || "",
-                intervalMin: intervalMin || "",
-                intervalMax: intervalMax || "",
             })
         }
         setIsFiltersOpen(nextOpen)
@@ -207,28 +193,12 @@ function useWorkflowsModel() {
             setFilterState({
                 status: "",
                 kind: "",
-                intervalMin: "",
-                intervalMax: "",
             })
             setIsFiltersOpen(false)
         })
     }
 
-    const activeFiltersCount = [statusFilter, kindFilter, intervalMin, intervalMax].filter(Boolean).length
-
-    const isRangeInvalid = isIntervalRangeInvalid(filterState.intervalMin, filterState.intervalMax)
-
-    const updateIntervalFilter = (field: "intervalMin" | "intervalMax", value: string) => {
-        if (value === "") {
-            setFilterState((previous) => ({ ...previous, [field]: "" }))
-            return
-        }
-
-        const normalizedValue = normalizeIntervalFilter(value)
-        if (normalizedValue) {
-            setFilterState((previous) => ({ ...previous, [field]: normalizedValue }))
-        }
-    }
+    const activeFiltersCount = [statusFilter, kindFilter].filter(Boolean).length
 
     return {
         searchInput,
@@ -243,8 +213,6 @@ function useWorkflowsModel() {
         filterState,
         setFilterState,
         handleClearFilters,
-        isRangeInvalid,
-        updateIntervalFilter,
         handleApplyFilters,
         refetch,
         isLoading,
@@ -265,7 +233,6 @@ function renderWorkflowsView(model: ReturnType<typeof useWorkflowsModel>) {
     )
 }
 
-
 function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView>[0]) {
     const {
         searchInput,
@@ -280,8 +247,6 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
         filterState,
         setFilterState,
         handleClearFilters,
-        isRangeInvalid,
-        updateIntervalFilter,
         handleApplyFilters,
         refetch,
         isLoading,
@@ -371,8 +336,6 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
                                                     (prev: {
                                                         status: string
                                                         kind: string
-                                                        intervalMin: string
-                                                        intervalMax: string
                                                     }) => ({ ...prev, status: value === "ALL" ? "" : value }),
                                                 )
                                             }
@@ -401,8 +364,6 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
                                                     (prev: {
                                                         status: string
                                                         kind: string
-                                                        intervalMin: string
-                                                        intervalMax: string
                                                     }) => ({ ...prev, kind: value === "ALL" ? "" : value }),
                                                 )
                                             }
@@ -421,73 +382,9 @@ function renderWorkflowListControls(model: Parameters<typeof renderWorkflowsView
 
                                 <Separator />
 
-                                <div className="flex flex-col gap-2">
-                                    <Label htmlFor="workflow-interval-min">Interval Range (minutes)</Label>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <Input
-                                                id="workflow-interval-min"
-                                                type="number"
-                                                inputMode="numeric"
-                                                placeholder="Min"
-                                                value={filterState.intervalMin}
-                                                min={minimumWorkflowIntervalMinutes}
-                                                max={maximumWorkflowIntervalMinutes}
-                                                step={1}
-                                                onKeyDown={(event) => {
-                                                    if (isDisallowedIntervalKey(event.key))
-                                                        event.preventDefault()
-                                                }}
-                                                onChange={(event) =>
-                                                    updateIntervalFilter("intervalMin", event.target.value)
-                                                }
-                                                aria-invalid={isRangeInvalid}
-                                                aria-describedby={
-                                                    isRangeInvalid ? "workflow-interval-error" : undefined
-                                                }
-                                            />
-                                        </div>
-                                        <div>
-                                            <Input
-                                                id="workflow-interval-max"
-                                                type="number"
-                                                inputMode="numeric"
-                                                placeholder="Max"
-                                                value={filterState.intervalMax}
-                                                min={minimumWorkflowIntervalMinutes}
-                                                max={maximumWorkflowIntervalMinutes}
-                                                step={1}
-                                                onKeyDown={(event) => {
-                                                    if (isDisallowedIntervalKey(event.key))
-                                                        event.preventDefault()
-                                                }}
-                                                onChange={(event) =>
-                                                    updateIntervalFilter("intervalMax", event.target.value)
-                                                }
-                                                aria-invalid={isRangeInvalid}
-                                                aria-describedby={
-                                                    isRangeInvalid ? "workflow-interval-error" : undefined
-                                                }
-                                            />
-                                        </div>
-                                    </div>
-                                    {isRangeInvalid && (
-                                        <p
-                                            id="workflow-interval-error"
-                                            className="text-xs text-destructive"
-                                            role="alert"
-                                        >
-                                            Maximum must be greater than or equal to minimum.
-                                        </p>
-                                    )}
-                                </div>
-
-                                <Separator />
-
                                 <Button
                                     onClick={handleApplyFilters}
                                     className="w-full"
-                                    disabled={isRangeInvalid}
                                 >
                                     Apply Filters
                                 </Button>

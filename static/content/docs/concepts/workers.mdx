@@ -6,7 +6,7 @@ Workers own asynchronous background processing. Kafka partitions provide distrib
 
 | Worker | Responsibility |
 | --- | --- |
-| Scheduling worker | Finds due workflows and creates dispatch work |
+| Scheduling worker | Finds due jobs and creates dispatch work |
 | Workflow worker | Validates container payloads, resolves image digests, and updates build state |
 | Execution worker | Claims jobs, routes containers to the assigned runtime endpoint, renews leases, and recovers abandoned work |
 | Runtime agent | Registers a Docker-capable runtime node and heartbeats endpoint capacity |

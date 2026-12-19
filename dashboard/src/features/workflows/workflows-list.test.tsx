@@ -78,11 +78,13 @@ const workflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    interval: 15,
+    cron_expression: "*/15 * * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    config_revision: 1,
     ...overrides,
 })
 
@@ -156,8 +158,6 @@ const refreshButton = () => screen.getByRole("button", { name: "Refresh" })
 const nextPageButton = () => screen.getByRole("button", { name: "Next page" })
 const previousPageButton = () => screen.getByRole("button", { name: "Previous page" })
 const applyButton = () => screen.getByRole("button", { name: "Apply Filters" })
-const minInput = () => screen.getByPlaceholderText("Min") as HTMLInputElement
-const maxInput = () => screen.getByPlaceholderText("Max") as HTMLInputElement
 const statusSelect = () => screen.getAllByRole("combobox")[0]
 const kindSelect = () => screen.getAllByRole("combobox")[1]
 
@@ -243,6 +243,8 @@ beforeEach(() => {
     mocks.toast.warning.mockClear()
 
     // `router.push` writes the address, which the mocked search params re-read.
+    // (`router.replace` is never called from the list: deleting a workflow
+    // only replaces the address on its details page.)
     mocks.push.mockImplementation((url: string) => {
         mocks.searchStore.set(url.replace(/^[?]/, ""))
     })
@@ -295,6 +297,23 @@ it("skips the card entrance when the reader prefers reduced motion", async () =>
     expect(await screen.findByText("Nightly container")).toBeTruthy()
 })
 
+it("does not claim a non-runnable workflow runs on its schedule", async () => {
+    mocks.list = {
+        workflows: [
+            workflow({ build_status: "FAILED" }),
+            workflow({ id: "w2", name: "API heartbeat", kind: "HEARTBEAT" }),
+        ],
+    } as WorkflowsResponse
+    renderList()
+
+    expect(await screen.findByText("Nightly container")).toBeTruthy()
+    const failedCard = within(screen.getByRole("link", { name: /Nightly container/ }))
+    const activeCard = within(screen.getByRole("link", { name: /API heartbeat/ }))
+    expect(failedCard.getByText("every 15 minutes (UTC)")).toBeTruthy()
+    expect(failedCard.queryByText(/^Runs /)).toBeNull()
+    expect(activeCard.getByText("Runs every 15 minutes (UTC)")).toBeTruthy()
+})
+
 it("badges a terminated workflow and marks whether each card retains logs", async () => {
     mocks.list = {
         workflows: [
@@ -309,6 +328,7 @@ it("badges a terminated workflow and marks whether each card retains logs", asyn
     const heartbeatCard = within(screen.getByRole("link", { name: /API heartbeat/ }))
     // The lifecycle drives the badge, not the stale build status.
     expect(containerCard.getByText("Terminated")).toBeTruthy()
+    expect(containerCard.queryByText(/^Runs /)).toBeNull()
     expect(containerCard.getByText("Logs retained")).toBeTruthy()
     expect(heartbeatCard.getByText("Active")).toBeTruthy()
     expect(heartbeatCard.getByText("Logs not retained")).toBeTruthy()
@@ -466,106 +486,13 @@ it("reseeds the filter popover from the applied filters and drops abandoned edit
     expect(mocks.push).not.toHaveBeenCalled()
 })
 
-it("refuses to apply an interval range whose maximum is below its minimum", async () => {
-    const { user } = renderList()
-    await screen.findByText("Nightly container")
-
-    await openFilters(user)
-    fireEvent.change(minInput(), { target: { value: "60" } })
-    fireEvent.change(maxInput(), { target: { value: "5" } })
-
-    const rangeError = await screen.findByRole("alert")
-    expect(rangeError.textContent).toBe("Maximum must be greater than or equal to minimum.")
-    expect(minInput().getAttribute("aria-invalid")).toBe("true")
-    expect(maxInput().getAttribute("aria-invalid")).toBe("true")
-    expect(minInput().getAttribute("aria-describedby")).toBe("workflow-interval-error")
-    expect(maxInput().getAttribute("aria-describedby")).toBe("workflow-interval-error")
-    expect(applyButton()).toHaveProperty("disabled", true)
-
-    await user.click(applyButton())
-    expect(mocks.push).not.toHaveBeenCalled()
-
-    // A minimum on its own is a bound, not a range, so it applies right away.
-    fireEvent.change(minInput(), { target: { value: "5" } })
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
-    expect(minInput().getAttribute("aria-invalid")).toBe("false")
-    expect(maxInput().getAttribute("aria-invalid")).toBe("false")
-    expect(minInput().getAttribute("aria-describedby")).toBeNull()
-    expect(maxInput().getAttribute("aria-describedby")).toBeNull()
-    expect(applyButton()).toHaveProperty("disabled", false)
-})
-
-it("accepts a closed interval range and drops bounds outside the allowed minutes", async () => {
-    const { user } = renderList()
-    await screen.findByText("Nightly container")
-
-    await openFilters(user)
-    fireEvent.change(minInput(), { target: { value: "5" } })
-    fireEvent.change(maxInput(), { target: { value: "5" } })
-    expect(screen.queryByRole("alert")).toBeNull()
-    expect(applyButton()).toHaveProperty("disabled", false)
-
-    // Zero, 10081 and a non-numeric bound are all unusable, so each field keeps
-    // the last value it could accept instead of forwarding it.
-    fireEvent.change(minInput(), { target: { value: "0" } })
-    fireEvent.change(maxInput(), { target: { value: "10081" } })
-    expect(minInput()).toHaveProperty("value", "5")
-    expect(maxInput()).toHaveProperty("value", "5")
-
-    // An emptied bound is a removal, which is applied.
-    fireEvent.change(maxInput(), { target: { value: "" } })
-    expect(maxInput()).toHaveProperty("value", "")
-
-    await user.click(applyButton())
-
-    await waitFor(() => expect(lastPush()).toBe("?interval_min=5"))
-    await waitFor(() => expect(lastListRequest()).toBe("/workflows?interval_min=5"))
-    expect(within(filterButton()).getByText("1")).toBeTruthy()
-})
-
-it("blocks the keys that cannot type an interval bound", async () => {
-    const { user } = renderList()
-    await screen.findByText("Nightly container")
-    await openFilters(user)
-    expect(minInput()).toHaveProperty("value", "")
-
-    // A number input answers "e" with scientific notation, so it is refused.
-    expect(fireEvent.keyDown(minInput(), { key: "e" })).toBe(false)
-    expect(fireEvent.keyDown(minInput(), { key: "-" })).toBe(false)
-    expect(fireEvent.keyDown(maxInput(), { key: "." })).toBe(false)
-    // A digit is left to the input on either bound.
-    expect(fireEvent.keyDown(minInput(), { key: "5" })).toBe(true)
-    expect(fireEvent.keyDown(maxInput(), { key: "5" })).toBe(true)
-
-    await user.type(minInput(), "5")
-    expect(minInput()).toHaveProperty("value", "5")
-})
-
-it("applies a rebuilt interval range over the previous one", async () => {
-    const { user } = renderList("interval_min=5&interval_max=60")
-    await waitFor(() => expect(lastListRequest()).toBe("/workflows?interval_min=5&interval_max=60"))
-    expect(within(filterButton()).getByText("2")).toBeTruthy()
-
-    await openFilters(user)
-    expect(minInput()).toHaveProperty("value", "5")
-    expect(maxInput()).toHaveProperty("value", "60")
-
-    fireEvent.change(minInput(), { target: { value: "15" } })
-    fireEvent.change(maxInput(), { target: { value: "" } })
-    await user.click(applyButton())
-
-    await waitFor(() => expect(lastPush()).toBe("?interval_min=15"))
-    await waitFor(() => expect(lastListRequest()).toBe("/workflows?interval_min=15"))
-    expect(within(filterButton()).getByText("1")).toBeTruthy()
-})
-
 it("clears every applied filter but keeps the search text", async () => {
-    const { user } = renderList("query=nightly&status=FAILED&kind=CONTAINER&interval_min=5")
-    await waitFor(() => expect(within(filterButton()).getByText("3")).toBeTruthy())
+    const { user } = renderList("query=nightly&status=FAILED&kind=CONTAINER")
+    await waitFor(() => expect(within(filterButton()).getByText("2")).toBeTruthy())
 
     await openFilters(user)
-    expect(minInput()).toHaveProperty("value", "5")
-    expect(maxInput()).toHaveProperty("value", "")
+    expect(statusSelect().textContent).toBe("Failed")
+    expect(kindSelect().textContent).toBe("Container")
 
     await user.click(screen.getByRole("button", { name: /Clear all/ }))
 
@@ -576,9 +503,10 @@ it("clears every applied filter but keeps the search text", async () => {
     expect(within(filterButton()).queryByText("1")).toBeNull()
     expect(clearSearch()).toBeTruthy()
 
-    // A fresh popover starts empty rather than showing the abandoned bounds.
+    // A fresh popover starts empty rather than showing the abandoned picks.
     await openFilters(user)
-    expect(minInput()).toHaveProperty("value", "")
+    expect(statusSelect().textContent).toBe("All statuses")
+    expect(kindSelect().textContent).toBe("All kinds")
 })
 
 it("re-requests the list on demand and keeps refresh disabled while one is in flight", async () => {

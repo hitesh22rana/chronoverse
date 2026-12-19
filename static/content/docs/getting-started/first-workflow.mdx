@@ -31,11 +31,14 @@ curl -X POST http://localhost:8080/workflows \
     "name": "hello-chronoverse",
     "payload": "{\"image\":\"alpine:3.24.4\",\"cmd\":[\"echo\",\"hello from chronoverse\"]}",
     "kind": "CONTAINER",
-    "interval": 60,
+    "cron_expression": "0 * * * *",
+    "timezone": "UTC",
     "max_consecutive_job_failures_allowed": 3,
     "log_retention": true
   }'
 ```
+
+The 201 response returns the workflow `id` and `config_revision: 1`. Keep that revision: updating the workflow later requires sending the loaded `config_revision` back as `expected_config_revision`, and a stale value is refused with 409 instead of overwriting a newer configuration (see [Workflows](/docs/concepts/workflows)). The `cron_expression` and `timezone` fields schedule automatic runs — here, at minute 0 of every hour UTC, with the first run at the first occurrence strictly after the time the workflow worker samples after marking the build `COMPLETED` and then scheduling. An omitted timezone means `UTC`. See [Scheduling](/docs/concepts/scheduling) for the cron syntax, descriptors such as `@daily`, and how occurrences that pass during delayed dispatch or claim processing coalesce into the claimed run instead of bursting to catch up.
 
 ## Wait for the build
 

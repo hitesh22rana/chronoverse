@@ -84,7 +84,8 @@ func (c buildContractClient) GetWorkflowMetadata(
 		LogRetention:                     workflow.GetLogRetention(),
 		Generation:                       workflow.GetGeneration(),
 		BuildStatus:                      workflow.GetBuildStatus(),
-		Interval:                         workflow.GetInterval(),
+		CronExpression:                   workflow.GetCronExpression(),
+		Timezone:                         workflow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: workflow.GetMaxConsecutiveJobFailuresAllowed(),
 	}, nil
 }
@@ -405,17 +406,23 @@ func assertPrefetchTargets(t *testing.T, builds <-chan string, count int, factor
 
 func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		dependencyErr error
-		want          codes.Code
+		name            string
+		dependencyErr   error
+		invalidSchedule bool
+		want            codes.Code
+		wantCalls       int
 	}{
-		{name: "scheduled"},
-		{name: "generation changed", dependencyErr: status.Error(codes.FailedPrecondition, "generation changed")},
-		{name: "dependency unavailable", dependencyErr: status.Error(codes.Unavailable, "jobs unavailable"), want: codes.Unavailable},
+		{name: "scheduled", wantCalls: 1},
+		{name: "generation changed", dependencyErr: status.Error(codes.FailedPrecondition, "generation changed"), wantCalls: 1},
+		{name: "dependency unavailable", dependencyErr: status.Error(codes.Unavailable, "jobs unavailable"), want: codes.Unavailable, wantCalls: 1},
+		{name: "invalid stored schedule", invalidSchedule: true, want: codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				workflow := buildContractWorkflow()
+				if tc.invalidSchedule {
+					workflow.CronExpression = "not a cron expression"
+				}
 				event := buildContractEvent()
 				key := idempotency.AutomaticScheduleEventKey(event.EventKey)
 				calls := 0
@@ -428,10 +435,10 @@ func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *tes
 					return &jobspb.ScheduleJobResponse{Id: "00000000-0000-4000-8000-000000000103"}, nil
 				}}}}
 				err := repo.scheduleAutomaticJob(t.Context(), workflow, key)
-				if calls != 1 || status.Code(err) != tc.want {
-					t.Fatalf("schedule calls=%d error=%v want %v", calls, err, tc.want)
+				if calls != tc.wantCalls || status.Code(err) != tc.want {
+					t.Fatalf("schedule calls=%d error=%v want %d calls and %v", calls, err, tc.wantCalls, tc.want)
 				}
-				if tc.want != codes.OK && !errors.Is(err, tc.dependencyErr) {
+				if tc.dependencyErr != nil && tc.want != codes.OK && !errors.Is(err, tc.dependencyErr) {
 					t.Fatalf("original dependency failure lost: %v", err)
 				}
 			})

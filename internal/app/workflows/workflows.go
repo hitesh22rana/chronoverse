@@ -41,8 +41,8 @@ var internalAPIs = map[string]bool{
 
 // Service provides workflow related operations.
 type Service interface {
-	CreateWorkflow(ctx context.Context, req *workflowspb.CreateWorkflowRequest) (string, error)
-	UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWorkflowRequest) error
+	CreateWorkflow(ctx context.Context, req *workflowspb.CreateWorkflowRequest) (*workflowsmodel.GetWorkflowResponse, error)
+	UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWorkflowRequest) (int64, error)
 	UpdateWorkflowBuildStatus(ctx context.Context, req *workflowspb.UpdateWorkflowBuildStatusRequest) error
 	GetWorkflow(ctx context.Context, req *workflowspb.GetWorkflowRequest) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, req *workflowspb.GetWorkflowByIDRequest) (*workflowsmodel.GetWorkflowByIDResponse, error)
@@ -203,7 +203,6 @@ func (w *Workflows) CreateWorkflow(
 			attribute.String("user_id", req.GetUserId()),
 			attribute.String("name", req.GetName()),
 			attribute.String("kind", req.GetKind()),
-			attribute.Int("interval", int(req.GetInterval())),
 			attribute.Int("max_consecutive_job_failures_allowed", int(req.GetMaxConsecutiveJobFailuresAllowed())),
 			attribute.Bool("log_retention_set", req.LogRetention != nil),
 			attribute.Bool("log_retention", req.GetLogRetention()),
@@ -220,12 +219,12 @@ func (w *Workflows) CreateWorkflow(
 	ctx, cancel := context.WithTimeout(ctx, w.cfg.Deadline)
 	defer cancel()
 
-	workflowID, err := w.svc.CreateWorkflow(ctx, req)
+	created, err := w.svc.CreateWorkflow(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
-	return &workflowspb.CreateWorkflowResponse{Id: workflowID}, nil
+	return &workflowspb.CreateWorkflowResponse{Id: created.ID, ConfigRevision: created.ConfigRevision}, nil
 }
 
 // UpdateWorkflow updates an existing workflow.
@@ -243,7 +242,6 @@ func (w *Workflows) UpdateWorkflow(
 			attribute.String("id", req.GetId()),
 			attribute.String("user_id", req.GetUserId()),
 			attribute.String("name", req.GetName()),
-			attribute.Int("interval", int(req.GetInterval())),
 			attribute.Int("max_consecutive_job_failures_allowed", int(req.GetMaxConsecutiveJobFailuresAllowed())),
 		),
 	)
@@ -258,12 +256,12 @@ func (w *Workflows) UpdateWorkflow(
 	ctx, cancel := context.WithTimeout(ctx, w.cfg.Deadline)
 	defer cancel()
 
-	err = w.svc.UpdateWorkflow(ctx, req)
+	configRevision, err := w.svc.UpdateWorkflow(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
-	return &workflowspb.UpdateWorkflowResponse{}, nil
+	return &workflowspb.UpdateWorkflowResponse{ConfigRevision: configRevision}, nil
 }
 
 // UpdateWorkflowBuildStatus updates the workflow build status.

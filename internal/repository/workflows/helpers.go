@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
@@ -26,15 +27,40 @@ const (
 	workflowRequestUserIDField                    = "user_id"
 	workflowRequestNameField                      = "name"
 	workflowRequestPayloadField                   = "payload"
-	workflowRequestIntervalField                  = "interval"
+	workflowRequestCronExpressionField            = "cron_expression"
+	workflowRequestTimezoneField                  = "timezone"
 	workflowRequestMaxConsecutiveJobFailuresField = "max_consecutive_job_failures_allowed"
+	workflowRequestExpectedConfigRevisionField    = "expected_config_revision"
 )
 
 type updateWorkflowActionDecision struct {
-	buildRequired      bool
-	rescheduleRequired bool
-	nextGeneration     int64
+	buildRequired            bool
+	rescheduleRequired       bool
+	resetConsecutiveFailures bool
+	nextGeneration           int64
+	// nextConfigRevision is the optimistic-concurrency revision after the
+	// update. It moves by one only when the editable configuration
+	// canonically changes; see decideWorkflowUpdateAction.
+	nextConfigRevision int64
 	buildStatus        string
+}
+
+// checkExpectedConfigRevision refuses an update whose caller loaded an
+// older configuration than the one stored. It runs under the workflow row
+// lock, after the idempotency replay check, so a retry of a recorded
+// command replays instead of conflicting with the revision its own first
+// execution produced. The refusal is Aborted (HTTP 409): the caller must
+// reload and reapply its edit on the current configuration.
+func checkExpectedConfigRevision(expectedConfigRevision, currentConfigRevision int64) error {
+	if expectedConfigRevision == currentConfigRevision {
+		return nil
+	}
+	return status.Errorf(
+		codes.Aborted,
+		"workflow configuration has changed since it was loaded (expected config revision %d, current %d); reload and retry",
+		expectedConfigRevision,
+		currentConfigRevision,
+	)
 }
 
 // validateWorkflowPayloadKind rejects payloads that do not match the
@@ -57,19 +83,24 @@ func validateWorkflowPayloadKind(kind, payload string) error {
 	}
 }
 
+//nolint:gocyclo // One decision matrix keeps build, reschedule, failure-reset and config-revision outcomes consistent.
 func decideWorkflowUpdateAction(
 	currentBuildHash sql.NullString,
 	currentGeneration int64,
-	currentInterval int32,
+	currentConfigRevision int64,
+	currentCronExpression string,
+	currentTimezone string,
 	currentBuildStatus string,
 	reactivatingTerminatedWorkflow bool,
 	currentPayloadUndecryptable bool,
+	otherFieldsChanged bool,
 	newBuildHash string,
 	newBuildHashValid bool,
-	newInterval int32,
+	newCronExpression string,
+	newTimezone string,
 ) updateWorkflowActionDecision {
 	buildHashChanged := currentBuildHash.Valid != newBuildHashValid || currentBuildHash.String != newBuildHash
-	intervalChanged := currentInterval != newInterval
+	scheduleChanged := !schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone)
 	workflowNeedsBuild := currentBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() &&
 		currentBuildStatus != workflowsmodel.WorkflowBuildStatusStarted.ToString()
 	// Replacing an undecryptable stored payload is a repair: the in-flight
@@ -77,15 +108,56 @@ func decideWorkflowUpdateAction(
 	// failure must not land on the repaired workflow unscheduled. Forcing
 	// a rebuild bumps the generation, which fences the stale build's
 	// status transition, and emits the build event for the repaired payload.
-	buildRequired := buildHashChanged || workflowNeedsBuild || reactivatingTerminatedWorkflow || currentPayloadUndecryptable
+	// A workflow that still needs a build only queues one when the update
+	// actually changes something: a pure schedule respelling (equivalent
+	// expression and timezone, nothing else changed) must not replace a
+	// queued build intent, retry a failed or canceled build, or bump the
+	// generation in any state. Reactivation and payload repair above are
+	// genuine changes, so they queue a build even for a respelling.
+	buildRequired := buildHashChanged || reactivatingTerminatedWorkflow || currentPayloadUndecryptable ||
+		(workflowNeedsBuild && (scheduleChanged || otherFieldsChanged))
 	rescheduleRequired := !buildRequired &&
-		intervalChanged &&
+		scheduleChanged &&
 		currentBuildStatus == workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+	// The consecutive failure count is cleared only by a genuine change:
+	// a new name, payload, threshold or schedule predicate, a rebuild, a
+	// reactivation or a payload repair. A pure respelling (equivalent
+	// schedule, nothing else changed) is the same workflow that recorded
+	// those failures, so clearing the count would silently move it away
+	// from the termination threshold. Reactivation resets because the
+	// terminated workflow is being deliberately revived — preserving a
+	// count at the threshold would re-terminate it on its next failure.
+	// Repair resets because the undecryptable payload being replaced
+	// cannot be shown to be the payload that accumulated the failures,
+	// so it counts as changed, as in workflowUpdateOtherFieldsChanged.
+	// This is deliberately not buildRequired||rescheduleRequired: a
+	// genuine change on a started or completed workflow may queue
+	// neither, yet still resets, as it did before respellings existed.
+	resetConsecutiveFailures := buildHashChanged || scheduleChanged || otherFieldsChanged ||
+		reactivatingTerminatedWorkflow || currentPayloadUndecryptable
+	// The config revision tracks the editable configuration only: name,
+	// payload and failure threshold (otherFieldsChanged, payload compared
+	// canonically) and the schedule predicate (scheduleChanged, compared
+	// by canonical key, so alias respellings do not count). Replacing an
+	// undecryptable payload counts, because the replaced configuration
+	// cannot be shown to be the one the caller loaded. Termination and
+	// reactivation are lifecycle, not configuration: neither moves the
+	// revision, so a pure reactivation with identical configuration
+	// keeps it, and a save based on the pre-termination revision still
+	// revives the workflow, as UpdateWorkflow has always done. Build
+	// status, failure count and generation writes outside this decision
+	// never touch the column either.
+	configChanged := scheduleChanged || otherFieldsChanged || currentPayloadUndecryptable
 
 	decision := updateWorkflowActionDecision{
-		buildRequired:      buildRequired,
-		rescheduleRequired: rescheduleRequired,
-		nextGeneration:     currentGeneration,
+		buildRequired:            buildRequired,
+		rescheduleRequired:       rescheduleRequired,
+		resetConsecutiveFailures: resetConsecutiveFailures,
+		nextGeneration:           currentGeneration,
+		nextConfigRevision:       currentConfigRevision,
+	}
+	if configChanged {
+		decision.nextConfigRevision++
 	}
 	if buildRequired || rescheduleRequired {
 		decision.nextGeneration++
@@ -95,6 +167,46 @@ func decideWorkflowUpdateAction(
 	}
 
 	return decision
+}
+
+// workflowUpdateOtherFieldsChanged reports whether an update changes
+// anything besides the schedule: the name, the payload or the failure
+// threshold. The payload is compared in its canonical stored form, so
+// respelling the JSON whitespace, key order or escapes is not a change
+// (numeric tokens are preserved, as in storage and the request hash).
+// An undecryptable current payload counts as changed, because the
+// update replaces ciphertext whose plaintext cannot be compared. The requested payload must already be
+// validated JSON, as UpdateWorkflow guarantees before deciding.
+func workflowUpdateOtherFieldsChanged(
+	currentName string,
+	currentPayload string,
+	currentPayloadUndecryptable bool,
+	currentMaxConsecutiveJobFailuresAllowed int32,
+	name string,
+	payload string,
+	maxConsecutiveJobFailuresAllowed int32,
+) bool {
+	return currentPayloadUndecryptable ||
+		currentName != name ||
+		currentMaxConsecutiveJobFailuresAllowed != maxConsecutiveJobFailuresAllowed ||
+		currentPayload != mustCanonicalPayload(payload)
+}
+
+// schedulesEquivalent reports whether two stored/requested schedules have
+// the same wall-clock predicate (see cronschedule.Canonical), so
+// rewriting "@daily" as "0 0 * * *", "0 0 1-31 * *" as "0 0 * * *" (or
+// Etc/UTC as UTC) neither rebuilds, bumps the generation nor
+// reschedules, and the pending automatic job is preserved; with
+// nothing else changed it also keeps the consecutive failure count.
+// An invalid schedule is never equivalent, not even to itself
+// verbatim, so it always takes the update path.
+func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone string) bool {
+	current, currentErr := cronschedule.Canonical(currentCronExpression, currentTimezone)
+	next, nextErr := cronschedule.Canonical(newCronExpression, newTimezone)
+	if currentErr != nil || nextErr != nil {
+		return false
+	}
+	return current == next
 }
 
 // workflowRequestHash hashes canonical workflow request fields without changing the input.
@@ -109,6 +221,22 @@ func workflowRequestHash(fields map[string]any) (string, error) {
 			return "", status.Errorf(codes.InvalidArgument, "invalid workflow payload JSON: %v", err)
 		}
 		canonicalFields[workflowRequestPayloadField] = string(canonicalPayload)
+	}
+	// Schedules with the same wall-clock predicate hash identically
+	// (see cronschedule.Canonical), so an idempotent replay that
+	// respells the schedule (@daily vs "0 0 * * *", "0 0 1-31 * *" vs
+	// "0 0 * * *", Etc/UTC vs UTC) replays instead of conflicting.
+	if cronExpression, ok := canonicalFields[workflowRequestCronExpressionField].(string); ok {
+		timezone, timezoneOK := canonicalFields[workflowRequestTimezoneField].(string)
+		if !timezoneOK {
+			timezone = ""
+		}
+		canonicalSchedule, err := cronschedule.Canonical(cronExpression, timezone)
+		if err != nil {
+			return "", status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %v", err)
+		}
+		canonicalFields[workflowRequestCronExpressionField] = canonicalSchedule
+		delete(canonicalFields, workflowRequestTimezoneField)
 	}
 	hash, err := idempotency.HashCanonical(canonicalFields)
 	if err != nil {

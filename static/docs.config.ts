@@ -18,15 +18,15 @@ export const docsConfig: DocGroup[] = [
       { slug: "introduction", title: "Introduction", description: "What Chronoverse is and where it fits.", source: "introduction", sourceRefs: ["README.md"] },
       { slug: "quickstart", title: "Quickstart", description: "Run the development stack with Docker Compose.", source: "quickstart", sourceRefs: ["compose.dev.yaml"] },
       { slug: "installation", title: "Installation", description: "Prerequisites and development setup.", source: "installation", sourceRefs: ["README.md", "Makefile"] },
-      { slug: "getting-started/first-workflow", title: "Your first workflow", description: "Create and run a container workflow.", source: "getting-started/first-workflow", sourceRefs: ["internal/server/workflows_handlers.go", "internal/server/jobs_handlers.go"] },
+      { slug: "getting-started/first-workflow", title: "Your first workflow", description: "Create a cron-scheduled container workflow and run it manually.", source: "getting-started/first-workflow", sourceRefs: ["internal/server/workflows_handlers.go", "internal/server/jobs_handlers.go"] },
     ],
   },
   {
     title: "Core Concepts",
     pages: [
-      { slug: "concepts/workflows", title: "Workflows", description: "Definitions, generations, builds, and lifecycle rules.", source: "concepts/workflows", sourceRefs: ["proto/workflows/workflows.proto"] },
+      { slug: "concepts/workflows", title: "Workflows", description: "Definitions, cron schedules, generations, builds, and lifecycle rules.", source: "concepts/workflows", sourceRefs: ["proto/workflows/workflows.proto"] },
       { slug: "concepts/jobs", title: "Jobs", description: "Scheduled execution attempts and state transitions.", source: "concepts/jobs", sourceRefs: ["proto/jobs/jobs.proto"] },
-      { slug: "concepts/scheduling", title: "Scheduling", description: "Automatic polling and manual dispatch.", source: "concepts/scheduling", sourceRefs: ["internal/repository/scheduler/scheduler.go"] },
+      { slug: "concepts/scheduling", title: "Scheduling", description: "Cron expressions, timezones, missed-run coalescing, and manual dispatch.", source: "concepts/scheduling", sourceRefs: ["internal/pkg/cronschedule/cronschedule.go", "internal/repository/workflow/reschedule_workflow.go", "internal/repository/executor/executor.go", "internal/repository/scheduler/scheduler.go"] },
       { slug: "concepts/workers", title: "Workers", description: "Background consumers and their ownership boundaries.", source: "concepts/workers", sourceRefs: ["cmd/scheduling-worker/main.go", "cmd/execution-worker/main.go"] },
       { slug: "concepts/lifecycle-states", title: "Lifecycle states", description: "Workflow build and job execution state machines.", source: "concepts/lifecycle-states", sourceRefs: ["internal/model/jobs/jobs.go", "internal/model/workflows/workflows.go"] },
       { slug: "concepts/log-retention", title: "Log retention", description: "Live output, retained logs, and disabled-retention behavior.", source: "concepts/log-retention", sourceRefs: ["internal/repository/joblogs/joblogs.go"] },
@@ -51,7 +51,7 @@ export const docsConfig: DocGroup[] = [
     title: "Features",
     pages: [
       { slug: "features/workflow-types", title: "Workflow types", description: "Heartbeat and container execution models.", source: "features/workflow-types", sourceRefs: ["internal/model/workflows/workflows.go"] },
-      { slug: "features/job-scheduling", title: "Job scheduling", description: "Interval scheduling and immediate manual runs.", source: "features/job-scheduling", sourceRefs: ["internal/repository/scheduler/scheduler.go"] },
+      { slug: "features/job-scheduling", title: "Job scheduling", description: "Cron scheduling and immediate manual runs.", source: "features/job-scheduling", sourceRefs: ["internal/pkg/cronschedule/cronschedule.go", "internal/repository/workflow/reschedule_workflow.go", "internal/repository/executor/executor.go", "internal/repository/scheduler/scheduler.go"] },
       { slug: "features/log-streaming", title: "Log streaming and search", description: "SSE, retained logs, highlights, filters, and downloads.", source: "features/log-streaming", sourceRefs: ["internal/server/jobs_handlers.go"] },
       { slug: "features/notifications", title: "Notifications", description: "Workflow and job status notifications.", source: "features/notifications", sourceRefs: ["proto/notifications/notifications.proto"] },
       { slug: "features/analytics", title: "Analytics", description: "User and workflow execution aggregates.", source: "features/analytics", sourceRefs: ["proto/analytics/analytics.proto"] },

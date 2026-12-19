@@ -20,6 +20,7 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/joblogevents"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
@@ -394,6 +395,14 @@ func (r *Repository) prepareClaimedExecution(
 	if metadata.GetTerminatedAt() != "" {
 		return nil, false, r.cancelClaimedJob(ctx, claim)
 	}
+	// An automatic claim dispatched for a superseded generation must not
+	// execute: the revival successor already carries the schedule forward,
+	// and running this job would execute the new payload early alongside
+	// it. This fence runs before the build gate: a superseded claim must
+	// cancel even while the revival build is still QUEUED, instead of being
+	// released to wait for that build. A manual claim made before an update
+	// is likewise released for reacquisition under the current generation
+	// while retries remain (see fenceSupersededClaim).
 	if settled, fenceErr := r.fenceSupersededClaim(ctx, claim, workflowGeneration, metadata.GetGeneration()); settled || fenceErr != nil {
 		return nil, false, fenceErr
 	}
@@ -443,6 +452,11 @@ func (r *Repository) recheckClaimedSnapshot(
 	}
 	changed := workflow.GetGeneration() != metadata.GetGeneration()
 	if changed {
+		// The same superseded condition the metadata gate cancels: a
+		// released automatic claim would head-of-line block the revival
+		// successor until retry backoff, or settle FAILED/SYSTEM_ERROR at
+		// the retry limit. Ordered before the build gate for the same
+		// reason it is there.
 		if claim.GetTrigger() == jobsmodel.JobTriggerAutomatic.ToString() && workflowGeneration > 0 {
 			return false, r.cancelClaimedJobWithReason(ctx, claim, terminalreason.WorkflowUpdated)
 		}
@@ -494,10 +508,22 @@ func (r *Repository) scheduleNextAutomaticJob(
 	lastScheduledAt time.Time,
 	workflowGeneration int64,
 ) error {
-	_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
+	// Anchor to the later of the previous scheduled time and now: cadence
+	// does not drift with execution delays, and occurrences missed during
+	// downtime or long delays coalesce into the next future occurrence
+	// instead of bursting as back-to-back catch-up runs.
+	anchor := lastScheduledAt
+	if now := time.Now(); now.After(anchor) {
+		anchor = now
+	}
+	next, err := cronschedule.NextAfter(workflow.GetCronExpression(), workflow.GetTimezone(), anchor)
+	if err != nil {
+		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+	}
+	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 		WorkflowId:         claim.GetWorkflowId(),
 		UserId:             workflow.GetUserId(),
-		ScheduledAt:        lastScheduledAt.Add(time.Minute * time.Duration(workflow.GetInterval())).Format(time.RFC3339Nano),
+		ScheduledAt:        next.Format(time.RFC3339Nano),
 		Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
 		IdempotencyKey:     idempotency.AutomaticScheduleEventKey("job:" + idempotency.CanonicalUUIDText(claim.GetId())),
 		WorkflowGeneration: workflowGeneration,

@@ -45,7 +45,8 @@ type GetWorkflowResponse struct {
 	Payload                          string         `db:"payload"`
 	Kind                             string         `db:"kind"`
 	WorkflowBuildStatus              string         `db:"build_status"`
-	Interval                         int32          `db:"interval"`
+	CronExpression                   string         `db:"cron_expression"`
+	Timezone                         string         `db:"timezone"`
 	ConsecutiveJobFailuresCount      int32          `db:"consecutive_job_failures_count"`
 	MaxConsecutiveJobFailuresAllowed int32          `db:"max_consecutive_job_failures_allowed"`
 	CreatedAt                        time.Time      `db:"created_at"`
@@ -56,6 +57,7 @@ type GetWorkflowResponse struct {
 	BuildHash                        sql.NullString `db:"build_hash,omitempty"`
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
+	ConfigRevision                   int64          `db:"config_revision"`
 }
 
 // ToProto converts the GetWorkflowResponse to its protobuf representation.
@@ -71,7 +73,8 @@ func (r *GetWorkflowResponse) ToProto() *workflowspb.GetWorkflowResponse {
 		Payload:                          r.Payload,
 		Kind:                             r.Kind,
 		BuildStatus:                      r.WorkflowBuildStatus,
-		Interval:                         r.Interval,
+		CronExpression:                   r.CronExpression,
+		Timezone:                         r.Timezone,
 		ConsecutiveJobFailuresCount:      r.ConsecutiveJobFailuresCount,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
 		CreatedAt:                        r.CreatedAt.Format(time.RFC3339Nano),
@@ -81,6 +84,7 @@ func (r *GetWorkflowResponse) ToProto() *workflowspb.GetWorkflowResponse {
 		Generation:                       r.Generation,
 		ResolvedImageRef:                 r.ResolvedImageRef.String,
 		ResolvedImageDigest:              r.ResolvedImageDigest.String,
+		ConfigRevision:                   r.ConfigRevision,
 	}
 }
 
@@ -92,7 +96,8 @@ type GetWorkflowByIDResponse struct {
 	Payload                          string         `db:"payload"`
 	Kind                             string         `db:"kind"`
 	WorkflowBuildStatus              string         `db:"build_status"`
-	Interval                         int32          `db:"interval"`
+	CronExpression                   string         `db:"cron_expression"`
+	Timezone                         string         `db:"timezone"`
 	ConsecutiveJobFailuresCount      int32          `db:"consecutive_job_failures_count"`
 	MaxConsecutiveJobFailuresAllowed int32          `db:"max_consecutive_job_failures_allowed"`
 	CreatedAt                        time.Time      `db:"created_at"`
@@ -103,6 +108,7 @@ type GetWorkflowByIDResponse struct {
 	BuildHash                        sql.NullString `db:"build_hash,omitempty"`
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
+	ConfigRevision                   int64          `db:"config_revision"`
 }
 
 // ToProto converts the GetWorkflowByIDResponse to its protobuf representation.
@@ -119,7 +125,8 @@ func (r *GetWorkflowByIDResponse) ToProto() *workflowspb.GetWorkflowByIDResponse
 		Payload:                          r.Payload,
 		Kind:                             r.Kind,
 		BuildStatus:                      r.WorkflowBuildStatus,
-		Interval:                         r.Interval,
+		CronExpression:                   r.CronExpression,
+		Timezone:                         r.Timezone,
 		ConsecutiveJobFailuresCount:      r.ConsecutiveJobFailuresCount,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
 		CreatedAt:                        r.CreatedAt.Format(time.RFC3339Nano),
@@ -129,6 +136,7 @@ func (r *GetWorkflowByIDResponse) ToProto() *workflowspb.GetWorkflowByIDResponse
 		Generation:                       r.Generation,
 		ResolvedImageRef:                 r.ResolvedImageRef.String,
 		ResolvedImageDigest:              r.ResolvedImageDigest.String,
+		ConfigRevision:                   r.ConfigRevision,
 	}
 }
 
@@ -144,8 +152,10 @@ type GetWorkflowMetadataResponse struct {
 	LogRetention                     bool         `db:"log_retention"`
 	Generation                       int64        `db:"generation"`
 	WorkflowBuildStatus              string       `db:"build_status"`
-	Interval                         int32        `db:"interval"`
+	CronExpression                   string       `db:"cron_expression"`
+	Timezone                         string       `db:"timezone"`
 	MaxConsecutiveJobFailuresAllowed int32        `db:"max_consecutive_job_failures_allowed"`
+	ConfigRevision                   int64        `db:"config_revision"`
 }
 
 // ToProto converts the GetWorkflowMetadataResponse to its protobuf representation.
@@ -164,8 +174,10 @@ func (r *GetWorkflowMetadataResponse) ToProto() *workflowspb.GetWorkflowMetadata
 		LogRetention:                     r.LogRetention,
 		Generation:                       r.Generation,
 		BuildStatus:                      r.WorkflowBuildStatus,
-		Interval:                         r.Interval,
+		CronExpression:                   r.CronExpression,
+		Timezone:                         r.Timezone,
 		MaxConsecutiveJobFailuresAllowed: r.MaxConsecutiveJobFailuresAllowed,
+		ConfigRevision:                   r.ConfigRevision,
 	}
 }
 
@@ -176,7 +188,8 @@ type WorkflowByUserIDResponse struct {
 	Payload                          string         `db:"payload"`
 	Kind                             string         `db:"kind"`
 	WorkflowBuildStatus              string         `db:"build_status"`
-	Interval                         int32          `db:"interval"`
+	CronExpression                   string         `db:"cron_expression"`
+	Timezone                         string         `db:"timezone"`
 	ConsecutiveJobFailuresCount      int32          `db:"consecutive_job_failures_count"`
 	MaxConsecutiveJobFailuresAllowed int32          `db:"max_consecutive_job_failures_allowed"`
 	CreatedAt                        time.Time      `db:"created_at"`
@@ -187,6 +200,7 @@ type WorkflowByUserIDResponse struct {
 	BuildHash                        sql.NullString `db:"build_hash,omitempty"`
 	ResolvedImageRef                 sql.NullString `db:"resolved_image_ref,omitempty"`
 	ResolvedImageDigest              sql.NullString `db:"resolved_image_digest,omitempty"`
+	ConfigRevision                   int64          `db:"config_revision"`
 }
 
 // ListWorkflowsResponse represents the response of ListWorkflowsByUserID.
@@ -212,7 +226,8 @@ func (r *ListWorkflowsResponse) ToProto() *workflowspb.ListWorkflowsResponse {
 			Payload:                          j.Payload,
 			Kind:                             j.Kind,
 			BuildStatus:                      j.WorkflowBuildStatus,
-			Interval:                         j.Interval,
+			CronExpression:                   j.CronExpression,
+			Timezone:                         j.Timezone,
 			ConsecutiveJobFailuresCount:      j.ConsecutiveJobFailuresCount,
 			MaxConsecutiveJobFailuresAllowed: j.MaxConsecutiveJobFailuresAllowed,
 			CreatedAt:                        j.CreatedAt.Format(time.RFC3339Nano),
@@ -221,6 +236,7 @@ func (r *ListWorkflowsResponse) ToProto() *workflowspb.ListWorkflowsResponse {
 			LogRetention:                     j.LogRetention,
 			ResolvedImageRef:                 j.ResolvedImageRef.String,
 			ResolvedImageDigest:              j.ResolvedImageDigest.String,
+			ConfigRevision:                   j.ConfigRevision,
 		}
 	}
 
@@ -236,6 +252,4 @@ type ListWorkflowsFilters struct {
 	Kind         string `validate:"omitempty"`
 	BuildStatus  string `validate:"omitempty"`
 	IsTerminated bool   `validate:"omitempty"`
-	IntervalMin  int32  `validate:"omitempty"`
-	IntervalMax  int32  `validate:"omitempty"`
 }

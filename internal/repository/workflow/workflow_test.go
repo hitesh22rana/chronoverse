@@ -62,6 +62,7 @@ func TestIsStaleWorkflowEvent(t *testing.T) {
 			t.Parallel()
 
 			workflow := &workflowspb.GetWorkflowByIDResponse{
+				CronExpression: "* * * * *", Timezone: "UTC",
 				Generation: tt.current,
 			}
 			event := workflowsmodel.WorkflowEvent{
@@ -124,6 +125,7 @@ func TestBuildWorkflowTransientBuildErrorsDoNotFailWorkflow(t *testing.T) {
 			buildErr := status.Error(tt.code, "transient build error")
 			repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
 				workflow: &workflowspb.GetWorkflowByIDResponse{
+					CronExpression: "* * * * *", Timezone: "UTC",
 					Id:          "workflow-1",
 					UserId:      "user-1",
 					Name:        "workflow",
@@ -162,6 +164,7 @@ func TestBuildWorkflowStartedStatusRetriesBuild(t *testing.T) {
 	statusUpdates := &orderedEvents{}
 	repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
 		workflow: &workflowspb.GetWorkflowByIDResponse{
+			CronExpression: "* * * * *", Timezone: "UTC",
 			Id:          "workflow-1",
 			UserId:      "user-1",
 			Name:        "workflow",
@@ -218,6 +221,7 @@ func TestBuildWorkflowNonTransientBuildErrorsFailWorkflow(t *testing.T) {
 			buildErr := status.Error(tt.code, "non-transient build error")
 			repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
 				workflow: &workflowspb.GetWorkflowByIDResponse{
+					CronExpression: "* * * * *", Timezone: "UTC",
 					Id:          "workflow-1",
 					UserId:      "user-1",
 					Name:        "workflow",
@@ -283,6 +287,7 @@ func TestBuildWorkflowFullFetchErrors(t *testing.T) {
 			builds := &orderedEvents{}
 			repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
 				workflow: &workflowspb.GetWorkflowByIDResponse{
+					CronExpression: "* * * * *", Timezone: "UTC",
 					Id:          "workflow-1",
 					UserId:      "user-1",
 					Name:        "workflow",
@@ -346,12 +351,14 @@ func TestBuildWorkflowRefreshGates(t *testing.T) {
 			Kind:                             workflowsmodel.KindContainer.ToString(),
 			Generation:                       generation,
 			BuildStatus:                      workflowsmodel.WorkflowBuildStatusQueued.ToString(),
-			Interval:                         1,
+			CronExpression:                   "* * * * *",
+			Timezone:                         "UTC",
 			MaxConsecutiveJobFailuresAllowed: 3,
 		}
 	}
 	baseWorkflow := func() *workflowspb.GetWorkflowByIDResponse {
 		return &workflowspb.GetWorkflowByIDResponse{
+			CronExpression: "* * * * *", Timezone: "UTC",
 			Id:          "workflow-1",
 			UserId:      "user-1",
 			Name:        "workflow",
@@ -402,6 +409,19 @@ func TestBuildWorkflowRefreshGates(t *testing.T) {
 			},
 			wantCode:          codes.OK,
 			wantScheduleCalls: 1,
+		},
+		{
+			name: "completed at refresh with invalid stored schedule fails without scheduling",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				func() *workflowspb.GetWorkflowMetadataResponse {
+					m := queuedMetadata(1)
+					m.BuildStatus = workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+					m.CronExpression = "not a cron expression"
+					return m
+				}(),
+			},
+			wantCode: codes.Internal,
 		},
 		{
 			name: "failed status at refresh stops",
@@ -522,11 +542,13 @@ func TestHeartbeatBuildIgnoresPayloadFetchFailure(t *testing.T) {
 			Kind:                             workflowsmodel.KindHeartbeat.ToString(),
 			Generation:                       1,
 			BuildStatus:                      workflowsmodel.WorkflowBuildStatusQueued.ToString(),
-			Interval:                         1,
+			CronExpression:                   "* * * * *",
+			Timezone:                         "UTC",
 			MaxConsecutiveJobFailuresAllowed: 3,
 		}
 	}
 	workflow := &workflowspb.GetWorkflowByIDResponse{
+		CronExpression: "* * * * *", Timezone: "UTC",
 		Id:          "workflow-1",
 		UserId:      "user-1",
 		Name:        "workflow",
@@ -650,6 +672,7 @@ func TestCancelJobsMarksAllJobsCanceledBeforeContainerCleanup(t *testing.T) {
 
 	events := &orderedEvents{}
 	workflow := &workflowspb.GetWorkflowByIDResponse{
+		CronExpression: "* * * * *", Timezone: "UTC",
 		Id:     "workflow-1",
 		UserId: "user-1",
 		Kind:   workflowsmodel.KindContainer.ToString(),
@@ -736,6 +759,7 @@ func TestCancelJobsSkipsCleanupWhenJobAlreadyTerminal(t *testing.T) {
 	cleanupJobs, err := repo.cancelJobs(
 		t.Context(),
 		&workflowspb.GetWorkflowByIDResponse{
+			CronExpression: "* * * * *", Timezone: "UTC",
 			Id:     "workflow-1",
 			UserId: "user-1",
 			Kind:   workflowsmodel.KindContainer.ToString(),
@@ -786,6 +810,7 @@ func TestCleanupCanceledJobContainerRetainsContainerWhenLogPublishFails(t *testi
 	err := repo.cleanupCanceledJobContainer(
 		t.Context(),
 		&workflowspb.GetWorkflowByIDResponse{
+			CronExpression: "* * * * *", Timezone: "UTC",
 			Id:           "workflow-1",
 			Kind:         workflowsmodel.KindContainer.ToString(),
 			LogRetention: true,
@@ -824,6 +849,7 @@ func TestCleanupCanceledJobContainerRejectsContainerWithoutRuntimeEndpoint(t *te
 	err := repo.cleanupCanceledJobContainer(
 		t.Context(),
 		&workflowspb.GetWorkflowByIDResponse{
+			CronExpression: "* * * * *", Timezone: "UTC",
 			Id:   "workflow-1",
 			Kind: workflowsmodel.KindContainer.ToString(),
 		},
@@ -869,6 +895,7 @@ func TestCancelJobsIgnoresNotificationAuthorizationFailure(t *testing.T) {
 	cleanupJobs, err := repo.cancelJobs(
 		t.Context(),
 		&workflowspb.GetWorkflowByIDResponse{
+			CronExpression: "* * * * *", Timezone: "UTC",
 			Id:     "workflow-1",
 			UserId: "user-1",
 			Kind:   workflowsmodel.KindContainer.ToString(),
@@ -914,6 +941,7 @@ func TestSendWorkflowTerminatedNotificationIgnoresAuthorizationFailure(t *testin
 		t.Context(),
 		"user-1",
 		&workflowspb.GetWorkflowByIDResponse{
+			CronExpression: "* * * * *", Timezone: "UTC",
 			Id:   "workflow-1",
 			Name: "workflow",
 		},
@@ -935,6 +963,7 @@ func TestHandleJobFailedContinuesAfterExistingNotificationDrift(t *testing.T) {
 		svc: &Services{
 			Workflows: &testWorkflowsClient{
 				workflow: &workflowspb.GetWorkflowByIDResponse{
+					CronExpression: "* * * * *", Timezone: "UTC",
 					Id:                               "workflow-1",
 					UserId:                           "user-1",
 					Name:                             "renamed workflow",
@@ -1263,7 +1292,8 @@ func (c *testWorkflowsClient) GetWorkflowMetadata(
 		LogRetention:                     c.workflow.GetLogRetention(),
 		Generation:                       c.workflow.GetGeneration(),
 		BuildStatus:                      c.workflow.GetBuildStatus(),
-		Interval:                         c.workflow.GetInterval(),
+		CronExpression:                   c.workflow.GetCronExpression(),
+		Timezone:                         c.workflow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: c.workflow.GetMaxConsecutiveJobFailuresAllowed(),
 	}, nil
 }

@@ -1,9 +1,36 @@
-export function formatWorkflowInterval(interval: number) {
-    if (interval === 1440) return "daily"
+import { describeCronExpression, nextCronRun } from "@/features/workflows/cron-schedule"
 
-    const isHourly = interval % 60 === 0 && interval >= 60
-    const amount = isHourly ? interval / 60 : interval
-    const unit = isHourly ? "hour" : "minute"
+/** "daily at 09:00 (America/New_York)" for cards and the details page. */
+export function formatWorkflowSchedule(cronExpression: string, timezone: string) {
+    return `${describeCronExpression(cronExpression)} (${timezone})`
+}
 
-    return `every ${amount} ${unit}${amount !== 1 ? "s" : ""}`
+const displayFormatters = new Map<string, Intl.DateTimeFormat>()
+
+/**
+ * Next cron occurrence formatted as wall-clock time in the workflow
+ * timezone. This is the schedule's next occurrence, not a queued job.
+ */
+export function formatNextCronOccurrence(cronExpression: string, timezone: string, from: Date = new Date()) {
+    const next = nextCronRun(cronExpression, timezone, from)
+    if (!next) return null
+    try {
+        let formatter = displayFormatters.get(timezone)
+        if (!formatter) {
+            formatter = new Intl.DateTimeFormat(undefined, {
+                timeZone: timezone,
+                weekday: "short",
+                year: "numeric",
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                hourCycle: "h23",
+            })
+            displayFormatters.set(timezone, formatter)
+        }
+        return formatter.format(next)
+    } catch {
+        return next.toISOString()
+    }
 }

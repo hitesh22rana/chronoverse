@@ -212,7 +212,7 @@ count, including
 `0 0 1-31 * MON` (every day) versus `0 0 * * MON` (Mondays only).
 
 `timezone` is an IANA time zone name such as `America/New_York`. On create, an empty or
-omitted timezone means `UTC`; on update it is required. aliases are canonicalized (for example
+omitted timezone means `UTC`; on update it is required. Aliases are canonicalized (for example
 `Etc/UTC` is stored as `UTC`, `US/Eastern` as `America/New_York`, and the
 merged name `Africa/Accra` as `Africa/Abidjan`, the zone the deployment
 image's tzdata links it to), and responses always return the stored
@@ -242,14 +242,25 @@ if it drifts from the timezone manifest); embedded Go tzdata is only a
 fallback if system zoneinfo is absent. Timezone names are accepted
 case-insensitively and stored canonically (`utc` becomes `UTC`). If a
 later tzdata change makes a stored schedule stop occurring, automatic
-scheduling stops instead of retrying forever, and the worker attempts
-one warning notification. Notifications are best-effort: a failed
-attempt is logged and not retried, so the workflow details page is the
-durable signal — a runnable workflow with no future occurrence shows
-an explicit no-upcoming-occurrence state there, and editing the
-workflow revalidates the schedule. The dashboard preview instead
-uses the browser's timezone data, so around a timezone-rule change
-the preview may differ from the server's result. Form validation hard-blocks only syntax errors,
+scheduling stops instead of retrying forever: the server records
+`schedule_quiesced_at` on the workflow, generation-fenced so stale
+scheduling work for an older generation cannot quiesce a newer
+definition. That server field is the durable, authoritative signal —
+the dashboard's explicit **No upcoming occurrence** warning is driven
+by its presence, not by anything the browser computes. The worker also
+attempts one warning notification asynchronously; notifications are
+best-effort, so a failed attempt is logged and not retried and neither
+the alert nor its absence changes the quiesced state. The dashboard
+preview instead uses the browser's timezone data and is advisory
+only: around a timezone-rule change it may differ from the server's
+result, and it neither sets nor clears the warning. Editing the
+workflow revalidates the schedule: saving a schedule that now has an
+occurrence clears `schedule_quiesced_at` and resumes automatic runs,
+and that includes an equivalent save — resubmitting the same schedule
+unchanged — on a quiesced workflow, which requeues automatic
+scheduling if the schedule now validates instead of being treated as
+the usual pure-respelling no-op. Form validation hard-blocks only
+syntax errors,
 an invalid timezone, and timezone-independent impossible calendar dates
 (such as February 30, which never occurs in any zone). Timezone names are
 validated and offered for selection from a server-aligned catalog generated
@@ -309,9 +320,11 @@ theoretical first occurrence after the current time, computed with the
 browser's timezone data (the card says so; that data can lag the
 server's tzdata), not a queued job; it
 is hidden for non-runnable workflows on both the details card and in the
-edit dialog, which shows the configured schedule instead. Only the create
-form preview is prospective, describing the typed expression and timezone
-for a workflow that does not exist yet. Form validation
+edit dialog, which shows the configured schedule instead. The create
+form preview and the runnable edit form preview are prospective: both
+describe the typed expression and timezone rather than the stored
+schedule, and neither changes the stored schedule or any queued job
+until the form is saved. Form validation
 hard-blocks only syntax errors, an invalid timezone, and
 timezone-independent impossible calendar dates; a calendar-possible
 schedule that the browser's timezone data shows never occurring in the
@@ -342,7 +355,9 @@ combined with `terminated=true`.
 
 Response includes `workflows` and `cursor`. Each workflow item always carries
 `cron_expression`, a non-empty canonical `timezone`, and `config_revision`
-(see Update Workflow).
+(see Update Workflow). `schedule_quiesced_at` is present only when
+server-side scheduling has quiesced the workflow because its stored
+schedule has no future occurrence (see [Cron schedules](#cron-schedules)).
 
 ### Create Workflow
 
@@ -401,7 +416,12 @@ Returns workflow fields including:
 - `max_consecutive_job_failures_allowed`
 - `created_at`
 - `updated_at`
-- `terminated_at`
+- `terminated_at`: present only for terminated workflows.
+- `schedule_quiesced_at`: present only when server-side scheduling has
+  quiesced the workflow because its stored schedule has no future
+  occurrence; recorded by the server, generation-fenced. The dashboard
+  **No upcoming occurrence** warning is authoritative from this field,
+  and the browser preview is advisory only.
 - `log_retention`
 - `generation`
 - `config_revision`: the optimistic-concurrency revision of the editable
@@ -467,7 +487,11 @@ undecryptable stored payload, and a genuine change also resets it) nor
 triggers a rebuild does not move an already queued run.
 An update that triggers a rebuild re-anchors the first run to the first
 occurrence strictly after the time the worker samples after marking the
-rebuild `COMPLETED`.
+rebuild `COMPLETED`. An equivalent save on a quiesced workflow
+(`schedule_quiesced_at` present) is an exception to the pure-respelling
+no-op above: if the schedule now has an occurrence and passes server
+validation, the save clears the quiesced state and requeues automatic
+scheduling instead of leaving the workflow stopped.
 
 Returns `200 OK` with `{"config_revision": <revision after the update>}` —
 incremented when the configuration canonically changed or the workflow was

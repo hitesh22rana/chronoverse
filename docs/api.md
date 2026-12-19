@@ -230,7 +230,7 @@ again. Spelling matters: `0 * * * *` repeats in the fold hour while
 `0 0-23 * * *` does not, so they are not equivalent respellings.
 
 The server computes schedules with the deployment image's `tzdata` package,
-verified at image-build time to be exactly version `2026e` (the build fails
+verified at image-build time to be exactly version `2026f` (the build fails
 if it drifts from the timezone manifest); embedded Go tzdata is only a
 fallback if system zoneinfo is absent. Timezone names are accepted
 case-insensitively and stored canonically (`utc` becomes `UTC`). If a
@@ -241,7 +241,7 @@ from the server's result. Form validation hard-blocks only syntax errors,
 an invalid timezone, and timezone-independent impossible calendar dates
 (such as February 30, which never occurs in any zone). Timezone names are
 validated and offered for selection from a server-aligned catalog generated
-from the shared timezone manifest for tzdata `2026e` under the deployment
+from the shared timezone manifest for tzdata `2026f` under the deployment
 image's tzdata build profile (see `scripts/timezone/`), not from the
 browser's Intl data: a zone the server knows but an older browser does not
 (such as `America/Coyhaique`, added in

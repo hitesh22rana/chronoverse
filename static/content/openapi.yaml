@@ -627,8 +627,11 @@ components:
         Standard five-field cron expression (minute 0-59, hour 0-23,
         day-of-month 1-31, month 1-12 or JAN-DEC, day-of-week 0-7 or SUN-SAT
         with 0 and 7 as Sunday; 7 is canonicalized to 0) with lists, ranges, and steps
-        (including N/step, which runs from N through the field maximum; a step
-        value must be positive and at most 10000), or a
+        (including N/step, which runs from N through the field maximum, except in
+        day-of-week where a single starting value is canonicalized first (7
+        becomes 0) and steps over the canonical 0-6 week, so 5/2 is Friday
+        only, 7/2 equals 0/2, and the range 5-7/2 is Friday and Sunday; a
+        step value must be positive and at most 10000), or a
         descriptor (@yearly, @annually, @monthly, @weekly, @daily, @midnight,
         @hourly). Month and weekday names are case-insensitive; descriptors
         are case-sensitive and must be lowercase. A day-of-month or
@@ -710,12 +713,12 @@ components:
         America/Panama) versus Etc/GMT+5, count as a schedule change,
         while an alias-only respelling such as Africa/Abidjan to
         Africa/Accra is not a change. The server computes schedules
-        with the deployment image's tzdata package (exactly 2026e, verified at
+        with the deployment image's tzdata package (exactly 2026f, verified at
         image-build time), with
         embedded Go tzdata only as a fallback if system zoneinfo is absent.
         The dashboard validates and offers timezone names from a
         server-aligned catalog generated from the shared timezone
-        manifest for tzdata 2026e under the deployment image's tzdata
+        manifest for tzdata 2026f under the deployment image's tzdata
         build profile, not from the browser's Intl data: a zone the server knows but an older browser
         does not (such as America/Coyhaique, added in tzdata 2025b) remains
         selectable and submittable, and only its preview is unavailable,

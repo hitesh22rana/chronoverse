@@ -129,7 +129,7 @@ function UpdateWorkflowForm({
     const { conflict, reloadLatest, keepEditing, adoptSavedRevision } = useFormSnapshotSync({
         workflow, form, snapshot, setSnapshot, dismissedConflict, setDismissedConflict,
     })
-    const { saveConflict, setSaveConflict, loadingLatest, submitUpdate } = useWorkflowUpdateSubmission({
+    const { saveConflict, setSaveConflict, loadingLatest, pendingReview, retryReview, submitUpdate } = useWorkflowUpdateSubmission({
         updateWorkflow, refetch, adoptSavedRevision, onOpenChange,
     })
 
@@ -164,7 +164,7 @@ function UpdateWorkflowForm({
     };
 
     return (
-        <Dialog open={open} onOpenChange={(nextOpen) => { if (!busy) onOpenChange(nextOpen) }}>
+        <Dialog open={open} onOpenChange={(nextOpen) => { if (!isUpdating) onOpenChange(nextOpen) }}>
             <DialogContent className="flex max-h-[90dvh] flex-col overflow-clip p-0 sm:max-w-2xl">
                 <DialogHeader className="shrink-0 px-6 pt-6 pr-12">
                     <DialogTitle>Update workflow</DialogTitle>
@@ -198,6 +198,9 @@ function UpdateWorkflowForm({
                                 terminated={Boolean(workflow.terminated_at)}
                                 busy={busy}
                                 loadingLatest={loadingLatest}
+                                reviewPaused={loadingLatest && fetchStatus === "paused"}
+                                pendingReview={pendingReview}
+                                onRetryReview={retryReview}
                                 submitUpdate={submitUpdate}
                                 onReload={reloadAndClear}
                                 onKeepEditing={keepEditingAndClear}
@@ -268,19 +271,36 @@ function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevisi
 }) {
     const [saveConflict, setSaveConflict] = useState<SaveConflict | null>(null)
     const [loadingLatest, setLoadingLatest] = useState(false)
+    const [pendingReview, setPendingReview] = useState<UpdateWorkflowDetails | null>(null)
+    const reviewGeneration = useRef(0)
 
     const reviewLatest = async (submitted: UpdateWorkflowDetails) => {
+        const generation = ++reviewGeneration.current
+        setPendingReview(submitted)
         setLoadingLatest(true)
-        // refetch resolves with the query result even on failure.
+        // refetch resolves with the query result even on failure, but a
+        // paused (offline) fetch does not settle until connectivity
+        // returns. The dialog stays cancellable meanwhile and offers a
+        // retry; a superseded attempt must not clear the newer one.
         await Promise.resolve(refetch())
             .then((result) => {
+                if (generation !== reviewGeneration.current) return
                 if (result?.data && !result.isError) {
                     setSaveConflict({ latest: result.data, submitted })
                 } else {
                     toast.error("This workflow changed elsewhere, but the latest version couldn't be loaded. Your edits are kept; try saving again.")
                 }
             })
-            .finally(() => setLoadingLatest(false))
+            .finally(() => {
+                if (generation === reviewGeneration.current) {
+                    setLoadingLatest(false)
+                    setPendingReview(null)
+                }
+            })
+    }
+
+    const retryReview = (submitted: UpdateWorkflowDetails) => {
+        void reviewLatest(submitted)
     }
 
     const submitUpdate = (payload: UpdateWorkflowDetails) => {
@@ -296,15 +316,18 @@ function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevisi
         })
     }
 
-    return { saveConflict, setSaveConflict, loadingLatest, submitUpdate }
+    return { saveConflict, setSaveConflict, loadingLatest, pendingReview, retryReview, submitUpdate }
 }
 
-function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadingLatest, submitUpdate, onReload, onKeepEditing }: {
+function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadingLatest, reviewPaused, pendingReview, onRetryReview, submitUpdate, onReload, onKeepEditing }: {
     saveConflict: SaveConflict | null
     conflict: Workflow | null
     terminated: boolean
     busy: boolean
     loadingLatest: boolean
+    reviewPaused: boolean
+    pendingReview: UpdateWorkflowDetails | null
+    onRetryReview: (_submitted: UpdateWorkflowDetails) => void
     submitUpdate: (_payload: UpdateWorkflowDetails) => void
     onReload: (_latest: Workflow) => void
     onKeepEditing: (_latest: Workflow) => void
@@ -329,6 +352,14 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                     onKeepEditing={() => onKeepEditing(conflict)}
                 />
             )}
+            {reviewPaused && pendingReview && (
+                <div role="alert" className="mx-6 mb-4 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
+                    <p>This workflow changed elsewhere, but loading the latest version is paused while you are offline. Your edits are kept.</p>
+                    <Button type="button" variant="outline" size="sm" onClick={() => onRetryReview(pendingReview)}>
+                        Retry
+                    </Button>
+                </div>
+            )}
             {terminated && (
                 <div role="alert" className="mx-6 mb-4 shrink-0 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
                     <p>This workflow is terminated. Saving your changes will reactivate it.</p>
@@ -351,7 +382,7 @@ function WorkflowDialogFooter({ busy, frozen, isUpdating, loadingLatest, onCance
                 type="button"
                 variant="outline"
                 onClick={onCancel}
-                disabled={busy}
+                disabled={isUpdating}
                 className="w-full"
             >
                 Cancel

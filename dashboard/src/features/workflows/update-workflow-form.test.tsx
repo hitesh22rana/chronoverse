@@ -8,7 +8,7 @@
  * and the Radix primitives all run for real, so the assertions are about what a
  * user can see and edit, and about the PUT the form actually sends.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
@@ -156,6 +156,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+    onlineManager.setOnline(true)
     vi.useRealTimers()
     cleanup()
     vi.unstubAllGlobals()
@@ -1006,6 +1007,48 @@ it("keeps the edits and explains when the latest version cannot be loaded after 
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "My rename")
     expect(screen.getByRole("button", { name: /Save changes/ })).toHaveProperty("disabled", false)
     expect(onOpenChange).not.toHaveBeenCalled()
+})
+
+it("keeps Cancel usable and retries when the post-409 refresh pauses offline", async () => {
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "My rename" } })
+    })
+    mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
+        mocks.updateCalls.push({ url, init })
+        // Connectivity drops after the 409, so the latest-version
+        // refetch pauses instead of rejecting.
+        onlineManager.setOnline(false)
+        throw Object.assign(new Error("failed to update workflow: configuration changed"), { status: 409 })
+    })
+    mocks.fetchApiJson.mockImplementation(async () => containerWorkflow({
+        name: "Renamed elsewhere",
+        updated_at: "2026-01-05T00:00:00Z",
+        config_revision: 2,
+    }))
+
+    await user.click(saveButton())
+
+    // Paused, not failed: edits kept, Cancel usable, retry offered.
+    expect(await screen.findByText(/loading the latest version is paused/)).toBeTruthy()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "My rename")
+    const cancel = screen.getByRole("button", { name: "Cancel" })
+    expect(cancel).toHaveProperty("disabled", false)
+    await user.click(cancel)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+
+    // Retry while still offline stays paused without losing edits.
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(screen.getByText(/loading the latest version is paused/)).toBeTruthy()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "My rename")
+
+    await act(async () => {
+        onlineManager.setOnline(true)
+    })
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+    expect(screen.getByText("Your edits: My rename")).toBeTruthy()
 })
 
 it("warns that saving reactivates when a refresh shows the workflow terminated, without a conflict", async () => {

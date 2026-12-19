@@ -89,8 +89,10 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
-				// Pure reactivation: lifecycle only, revision unchanged.
-				nextConfigRevision: currentConfigRevision,
+				// Pure reactivation: identical configuration, but the
+				// lifecycle transition itself moves the revision once,
+				// so editors holding the terminated revision conflict.
+				nextConfigRevision: currentConfigRevision + 1,
 				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
@@ -110,7 +112,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				rescheduleRequired:       false,
 				resetConsecutiveFailures: true,
 				nextGeneration:           currentGeneration + 1,
-				nextConfigRevision:       currentConfigRevision,
+				nextConfigRevision:       currentConfigRevision + 1,
 				buildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
@@ -463,6 +465,7 @@ func TestSchedulesEquivalentInvalidSchedule(t *testing.T) {
 	}
 }
 
+//nolint:gocyclo // One matrix pins respelling, reactivation, repair and revision outcomes across every build state.
 func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 	t.Parallel()
 
@@ -511,11 +514,12 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 		nextConfigRevision:       6,
 		buildStatus:              queued,
 	}
-	// Reactivation with only a respelling queues the build and resets
-	// the count, but termination/reactivation are lifecycle, so the
-	// config revision stays.
+	// Reactivation with only a respelling queues the build, resets the
+	// count and moves the config revision once: the caller carried the
+	// current (post-termination) revision past the check in
+	// UpdateWorkflow, so the revival is intentional, and the move fences
+	// out editors still holding the terminated revision.
 	reactivationBuild := build
-	reactivationBuild.nextConfigRevision = 5
 
 	// Equivalent spellings must not reschedule or bump the generation:
 	// with neither build nor reschedule required, the update path leaves
@@ -565,15 +569,27 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 
 	// Controls: reactivating a terminated workflow and repairing an
 	// undecryptable payload are genuine changes even when the schedule
-	// is only respelled, so both still queue a build and reset the
-	// consecutive failure count in every state. Only the repair moves
-	// the config revision: reactivation alone changes no configuration.
+	// is only respelled, so both still queue a build, reset the
+	// consecutive failure count and move the config revision in every
+	// state.
 	for _, buildStatus := range allStatuses {
 		if got := decide(buildStatus, true, false, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != reactivationBuild {
 			t.Errorf("decide(terminated respelling, %s) = %+v, want %+v (reactivation build)", buildStatus, got, reactivationBuild)
 		}
 		if got := decide(buildStatus, false, true, false, "@daily", "UTC", "0 0 * * *", "Etc/UTC"); got != build {
 			t.Errorf("decide(undecryptable respelling, %s) = %+v, want %+v (repair build)", buildStatus, got, build)
+		}
+	}
+
+	// A reactivation that also edits the configuration or repairs the
+	// payload still moves the revision exactly once: it is one update
+	// landing on one new state, not one move per reason.
+	for _, buildStatus := range allStatuses {
+		if got := decide(buildStatus, true, false, true, "@daily", "UTC", "0 1 * * *", "UTC"); got != build {
+			t.Errorf("decide(reactivation with schedule and field changes, %s) = %+v, want %+v (single revision move)", buildStatus, got, build)
+		}
+		if got := decide(buildStatus, true, true, true, "@daily", "UTC", "0 1 * * *", "UTC"); got != build {
+			t.Errorf("decide(reactivation with repair and field changes, %s) = %+v, want %+v (single revision move)", buildStatus, got, build)
 		}
 	}
 

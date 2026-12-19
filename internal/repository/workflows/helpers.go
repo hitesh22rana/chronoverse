@@ -39,18 +39,23 @@ type updateWorkflowActionDecision struct {
 	resetConsecutiveFailures bool
 	nextGeneration           int64
 	// nextConfigRevision is the optimistic-concurrency revision after the
-	// update. It moves by one only when the editable configuration
-	// canonically changes; see decideWorkflowUpdateAction.
+	// update. It moves by one when the editable configuration canonically
+	// changes or the update reactivates a terminated workflow, and by
+	// never more than one per update; see decideWorkflowUpdateAction.
 	nextConfigRevision int64
 	buildStatus        string
 }
 
 // checkExpectedConfigRevision refuses an update whose caller loaded an
-// older configuration than the one stored. It runs under the workflow row
-// lock, after the idempotency replay check, so a retry of a recorded
-// command replays instead of conflicting with the revision its own first
-// execution produced. The refusal is Aborted (HTTP 409): the caller must
-// reload and reapply its edit on the current configuration.
+// older configuration than the one stored. Termination moves the stored
+// revision, so this also refuses a save loaded before the workflow was
+// terminated, which would otherwise clear terminated_at and revive it
+// without the caller ever seeing the termination. It runs under the
+// workflow row lock, after the idempotency replay check, so a retry of a
+// recorded command replays instead of conflicting with the revision its
+// own first execution produced. The refusal is Aborted (HTTP 409): the
+// caller must reload and reapply its edit on the current configuration,
+// reactivating deliberately if that is still what it wants.
 func checkExpectedConfigRevision(expectedConfigRevision, currentConfigRevision int64) error {
 	if expectedConfigRevision == currentConfigRevision {
 		return nil
@@ -135,19 +140,26 @@ func decideWorkflowUpdateAction(
 	// neither, yet still resets, as it did before respellings existed.
 	resetConsecutiveFailures := buildHashChanged || scheduleChanged || otherFieldsChanged ||
 		reactivatingTerminatedWorkflow || currentPayloadUndecryptable
-	// The config revision tracks the editable configuration only: name,
+	// The config revision tracks the editable configuration: name,
 	// payload and failure threshold (otherFieldsChanged, payload compared
 	// canonically) and the schedule predicate (scheduleChanged, compared
 	// by canonical key, so alias respellings do not count). Replacing an
 	// undecryptable payload counts, because the replaced configuration
-	// cannot be shown to be the one the caller loaded. Termination and
-	// reactivation are lifecycle, not configuration: neither moves the
-	// revision, so a pure reactivation with identical configuration
-	// keeps it, and a save based on the pre-termination revision still
-	// revives the workflow, as UpdateWorkflow has always done. Build
-	// status, failure count and generation writes outside this decision
-	// never touch the column either.
-	configChanged := scheduleChanged || otherFieldsChanged || currentPayloadUndecryptable
+	// cannot be shown to be the one the caller loaded. It also tracks
+	// the terminated/active lifecycle: termination moves it (see
+	// IncrementWorkflowConsecutiveJobFailuresCount and
+	// TerminateWorkflow), so an editor still holding the
+	// pre-termination revision conflicts instead of silently reviving
+	// the workflow, and a reactivation through this update moves it
+	// again, so the revival is itself a state other stale editors
+	// conflict with. A save carrying the current revision therefore
+	// reactivates intentionally, even when it only respells the
+	// schedule; a pure respelling of an active workflow stays a no-op
+	// and keeps the revision. The move is a single step however many
+	// of these an update combines. Build status, failure count and
+	// generation writes outside this decision never touch the column.
+	configRevisionMoves := scheduleChanged || otherFieldsChanged || currentPayloadUndecryptable ||
+		reactivatingTerminatedWorkflow
 
 	decision := updateWorkflowActionDecision{
 		buildRequired:            buildRequired,
@@ -156,7 +168,7 @@ func decideWorkflowUpdateAction(
 		nextGeneration:           currentGeneration,
 		nextConfigRevision:       currentConfigRevision,
 	}
-	if configChanged {
+	if configRevisionMoves {
 		decision.nextConfigRevision++
 	}
 	if buildRequired || rescheduleRequired {

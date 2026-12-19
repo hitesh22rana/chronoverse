@@ -379,13 +379,18 @@ func (r *Repository) replayCreatedWorkflow(
 // expectedConfigRevision is required and must be the revision the caller
 // loaded: under the workflow row lock it is compared with the stored
 // revision and a mismatch is refused with Aborted before anything is
-// written, so a stale editor cannot overwrite a newer configuration. The
-// idempotency replay check runs first, so retrying a recorded command
-// under its key replays (returning the revision that execution produced)
-// instead of conflicting with its own now-stale expectation. The
-// expected revision is part of the request hash: the same key with a
-// different expectation is a different request intent and conflicts as
-// key reuse rather than silently replaying.
+// written, so a stale editor cannot overwrite a newer configuration.
+// Termination moves the stored revision, so a save loaded before the
+// workflow terminated is refused the same way instead of silently
+// clearing terminated_at; a save carrying the current revision clears
+// it deliberately and reactivates the workflow, moving the revision
+// once more (see decideWorkflowUpdateAction). The idempotency replay
+// check runs first, so retrying a recorded command under its key
+// replays (returning the revision that execution produced) instead of
+// conflicting with its own now-stale expectation. The expected revision
+// is part of the request hash: the same key with a different
+// expectation is a different request intent and conflicts as key reuse
+// rather than silently replaying.
 //
 //nolint:gocyclo // The cyclomatic complexity is high due to the different conditions and queries.
 func (r *Repository) UpdateWorkflow(
@@ -917,7 +922,12 @@ func mapTerminalLookupError(ctx context.Context, lookupErr error) error {
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCount increments the consecutive failures counter.
-// Returns whether threshold was reached or not.
+// Returns whether threshold was reached or not. Reaching it terminates
+// the workflow and moves config_revision by one in the same statement,
+// so an editor holding the pre-termination revision conflicts on its
+// next save instead of silently reactivating the workflow; failures
+// below the threshold, replays of a recorded failure and late failures
+// against an already-terminated workflow leave the revision alone.
 //
 //nolint:gocyclo,nestif // Failure identity, threshold mutation, termination, and outbox insertion are one transaction.
 func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
@@ -1023,10 +1033,15 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 
 	thresholdReached = consecutiveJobFailuresCount >= maxConsecutiveJobFailuresAllowed
 	if thresholdReached {
+		// The increment above matched only an active workflow at this
+		// generation and holds its row lock, so this transition — and
+		// the revision move fencing stale editors out of reactivating
+		// it — happens exactly once.
 		query = fmt.Sprintf(`
 			UPDATE %s
 			SET
 				terminated_at = clock_timestamp() AT TIME ZONE 'utc',
+				config_revision = config_revision + 1,
 				%s
 			WHERE
 				id = $1
@@ -1136,7 +1151,12 @@ func (r *Repository) ResetWorkflowConsecutiveJobFailuresCount(ctx context.Contex
 	return nil
 }
 
-// TerminateWorkflow terminates a workflow.
+// TerminateWorkflow terminates a workflow. The transition moves
+// config_revision by one, so an editor holding the pre-termination
+// revision conflicts on its next save instead of silently reactivating
+// the workflow; a retry against an already-terminated workflow keeps
+// the first termination instant and the revision, and only re-enqueues
+// the terminate cleanup event.
 func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID string) (err error) {
 	ctx, span := r.tp.Start(ctx, "Repository.TerminateWorkflow")
 	defer func() {
@@ -1193,6 +1213,10 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 		return err
 	}
 
+	// SET expressions read the pre-update row, so the revision moves
+	// exactly on the active-to-terminated transition and a retry
+	// against an already-terminated workflow leaves it where the
+	// first termination put it.
 	query = fmt.Sprintf(`
 		UPDATE %s
 		SET
@@ -1200,6 +1224,10 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 				terminated_at,
 				clock_timestamp() AT TIME ZONE 'utc'
 			),
+			config_revision = CASE
+				WHEN terminated_at IS NULL THEN config_revision + 1
+				ELSE config_revision
+			END,
 			%s
 		WHERE
 			id = $1

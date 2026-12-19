@@ -1873,21 +1873,39 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 // once with the schedule identity, and the user gets the same durable,
 // deduplicated alert the build/reschedule paths send. The alert attempt is
 // synchronous, but its outcome never gates the current job: an already
-// recorded alert, an unavailable notifications service and a missing
-// notifications client all still execute and complete.
+// recorded alert publishes nothing further, while an unavailable
+// notifications service and a missing notifications client publish the
+// deterministic RESCHEDULE event the workflow worker retries the alert
+// from, and even a publish failure on top of that still executes and
+// completes.
 func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name       string
-		notifyErr  error
-		configured bool
-		wantLogs   int
+		name          string
+		notifyErr     error
+		publishErr    error
+		configured    bool
+		wantLogs      int
+		wantPublishes int
 	}{
 		{name: "alert recorded", configured: true, wantLogs: 1},
 		{name: "alert already recorded deduplicates", notifyErr: status.Error(codes.AlreadyExists, "idempotency key was already used with a different request"), configured: true, wantLogs: 1},
-		{name: "alert failure does not block the job", notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), configured: true, wantLogs: 2},
-		{name: "notifications not configured does not block the job", wantLogs: 2},
+		{
+			name:       "alert failure queues reschedule retry and does not block the job",
+			notifyErr:  status.Error(codes.Unavailable, "notifications unavailable"),
+			configured: true, wantLogs: 3, wantPublishes: 1,
+		},
+		{
+			name:       "alert and publish failure do not block the job",
+			notifyErr:  status.Error(codes.Unavailable, "notifications unavailable"),
+			publishErr: status.Error(codes.Unavailable, "broker unavailable"),
+			configured: true, wantLogs: 3, wantPublishes: 1,
+		},
+		{
+			name:     "notifications not configured queues reschedule retry and does not block the job",
+			wantLogs: 3, wantPublishes: 1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1905,6 +1923,8 @@ func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T
 			if tc.configured {
 				fixture.repo.svc.Notifications = notifications
 			}
+			producer := &recordingWorkflowProducer{err: tc.publishErr}
+			fixture.repo.kfk = producer
 
 			provider := sdklog.NewLoggerProvider()
 			t.Cleanup(func() {
@@ -1937,6 +1957,12 @@ func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T
 				assertNoOccurrenceAlert(t, notifications.recorded(), flow)
 			} else if alerts := notifications.recorded(); len(alerts) != 0 {
 				t.Fatalf("alerts = %d, want 0 without a notifications client", len(alerts))
+			}
+			if got := len(producer.recorded()); got != tc.wantPublishes {
+				t.Fatalf("published reschedule events = %d, want %d", got, tc.wantPublishes)
+			}
+			if tc.wantPublishes == 1 {
+				assertRescheduleRecord(t, producer.recorded(), flow.GetGeneration())
 			}
 			assertNoOccurrenceLogs(t, entries.All(), tc.wantLogs, flow.GetGeneration())
 		})
@@ -1988,8 +2014,9 @@ func assertNoOccurrenceAlert(
 }
 
 // assertNoOccurrenceLogs proves the stable quiesce warning was logged
-// once with the schedule identity, plus exactly one alert-failure
-// warning when the alert could not be recorded.
+// once with the schedule identity, plus the alert-failure warning and
+// the reschedule publish outcome when the direct alert could not be
+// recorded.
 func assertNoOccurrenceLogs(t *testing.T, logged []observer.LoggedEntry, wantLogs int, generation int64) {
 	t.Helper()
 
@@ -2013,7 +2040,7 @@ func assertNoOccurrenceLogs(t *testing.T, logged []observer.LoggedEntry, wantLog
 			t.Errorf("log field %s = %v, want %v (all fields %v)", key, fields[key], want, fields)
 		}
 	}
-	if wantLogs == 2 {
+	if wantLogs > 1 {
 		failure := logged[1]
 		if failure.Level != zap.WarnLevel {
 			t.Fatalf("alert failure log level = %s, want Warn: %v", failure.Level, failure)
@@ -2023,6 +2050,18 @@ func assertNoOccurrenceLogs(t *testing.T, logged []observer.LoggedEntry, wantLog
 		}
 		if got := failure.ContextMap()["job_id"]; got != claimedJobID {
 			t.Errorf("alert failure log job_id = %v, want %q", got, claimedJobID)
+		}
+	}
+	if wantLogs == 3 {
+		publish := logged[2]
+		if publish.Level != zap.InfoLevel && publish.Level != zap.ErrorLevel {
+			t.Fatalf("publish log level = %s, want Info on publish success or Error on publish failure: %v", publish.Level, publish)
+		}
+		if got := publish.ContextMap()["event_key"]; got != "job:"+claimedJobID {
+			t.Errorf("publish log event_key = %v, want %q", got, "job:"+claimedJobID)
+		}
+		if got := publish.ContextMap()["workflow_generation"]; got != generation {
+			t.Errorf("publish log workflow_generation = %v, want %d", got, generation)
 		}
 	}
 }

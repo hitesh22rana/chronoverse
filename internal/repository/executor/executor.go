@@ -524,8 +524,10 @@ func (r *Repository) scheduleNextAutomaticJob(
 			// The stored schedule can never fire again, so retrying this
 			// claim can never schedule a successor. Quiesce the chain:
 			// the current job still executes and no follow-up is created.
-			// The user is alerted durably before execution proceeds, but
-			// a failed alert attempt never blocks the current job.
+			// The user is alerted durably before execution proceeds; a
+			// failed direct alert is queued as a reschedule event for
+			// the workflow worker to retry, and neither failure blocks
+			// the current job.
 			loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
 				zap.String("site", "executor.schedule_next_automatic_job"),
 				zap.String("workflow_id", claim.GetWorkflowId()),
@@ -535,7 +537,7 @@ func (r *Repository) scheduleNextAutomaticJob(
 				zap.String("timezone", workflow.GetTimezone()),
 				zap.Error(err),
 			)
-			r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow)
+			r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow, workflowGeneration)
 			return nil
 		}
 		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)

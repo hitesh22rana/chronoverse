@@ -242,9 +242,14 @@ if it drifts from the timezone manifest); embedded Go tzdata is only a
 fallback if system zoneinfo is absent. Timezone names are accepted
 case-insensitively and stored canonically (`utc` becomes `UTC`). If a
 later tzdata change makes a stored schedule stop occurring, automatic
-scheduling stops with a warning notification instead of retrying forever. The dashboard preview instead uses the browser's
-timezone data, so around a timezone-rule change the preview may differ
-from the server's result. Form validation hard-blocks only syntax errors,
+scheduling stops instead of retrying forever, and the worker attempts
+one warning notification. Notifications are best-effort: a failed
+attempt is logged and not retried, so the workflow details page is the
+durable signal — a runnable workflow with no future occurrence shows
+an explicit no-upcoming-occurrence state there, and editing the
+workflow revalidates the schedule. The dashboard preview instead
+uses the browser's timezone data, so around a timezone-rule change
+the preview may differ from the server's result. Form validation hard-blocks only syntax errors,
 an invalid timezone, and timezone-independent impossible calendar dates
 (such as February 30, which never occurs in any zone). Timezone names are
 validated and offered for selection from a server-aligned catalog generated

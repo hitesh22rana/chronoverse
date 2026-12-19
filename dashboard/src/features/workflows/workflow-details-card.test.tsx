@@ -93,17 +93,35 @@ it("caveats the preview as browser timezone data, like the schedule form", () =>
     expect(preview).toContain("Preview uses your browser's timezone data")
 })
 
-it("shows the occurrence advisory when the browser knows the zone but shows no occurrence", () => {
+it("shows the explicit no-upcoming-occurrence state when the browser knows the zone but shows no occurrence", () => {
     // October 1 is a Sunday only when it is Sydney's spring-forward
     // Sunday, so 02:30 that day never occurs there as far as the
-    // browser's timezone data knows. The card must say so advisedly,
-    // reusing the form's wording, instead of omitting the line.
+    // browser's timezone data knows. The runnable card must show the
+    // explicit stopped state — not the form's save advisory, and not a
+    // silently omitted line — since the server's quiesce alert is
+    // best-effort and this state is what keeps it visible.
     renderCard({ cron_expression: "30 2 */100 10 */7", timezone: "Australia/Sydney" })
     expect(screen.getByText(
-        "Your browser's timezone data shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
+        "No upcoming occurrence: this schedule has no future occurrence in Australia/Sydney as far as your browser's timezone data shows, so no automatic run is scheduled. Update the schedule to resume automatic runs.",
     )).toBeTruthy()
     expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
     expect(screen.queryByText(/cannot be previewed in this browser/)).toBeNull()
+    expect(screen.queryByText(/You can still save/)).toBeNull()
+})
+
+it("hides the no-upcoming-occurrence state for non-runnable workflows", () => {
+    for (const overrides of [
+        { build_status: "QUEUED" },
+        { build_status: "COMPLETED", terminated_at: "2026-01-02T00:00:00Z" },
+    ]) {
+        const view = renderCard({
+            cron_expression: "30 2 */100 10 */7",
+            timezone: "Australia/Sydney",
+            ...overrides,
+        })
+        expect(screen.queryByText(/^No upcoming occurrence:/)).toBeNull()
+        view.unmount()
+    }
 })
 
 it("says the occurrence cannot be previewed when Intl does not know the stored zone", async () => {

@@ -14,7 +14,7 @@ import { getStatusLabel } from "@/features/jobs/job-status"
 import type { Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
-import { canBrowserPreviewTimezone, cronScheduleOccurrenceWarningMessage } from "@/features/workflows/cron-schedule"
+import { canBrowserPreviewTimezone } from "@/features/workflows/cron-schedule"
 import { formatNextCronOccurrence, formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
 import { useMinuteTick } from "@/features/workflows/use-minute-tick"
 
@@ -54,9 +54,13 @@ export function WorkflowDetailsCard({
         && !canBrowserPreviewTimezone(workflow.timezone)
     // The browser knows the zone but its timezone data shows no
     // occurrence at all (every occurrence inside a spring-forward gap,
-    // as far as that data knows): show the form's advisory instead of
-    // silently omitting the line, without claiming it never runs.
-    const occurrenceUnavailable = runnable && !nextOccurrence
+    // as far as that data knows): this is the explicit
+    // no-upcoming-occurrence state. A stored schedule can reach it when
+    // a tzdata change stops it occurring; the server then quiesces
+    // automatic scheduling and its warning notification is best-effort,
+    // so this state is what keeps the stopped schedule visible. The
+    // browser-data caveat stays, since its data can lag the server's.
+    const noUpcomingOccurrence = runnable && !nextOccurrence
         && canBrowserPreviewTimezone(workflow.timezone)
     return (
         <Card>
@@ -85,7 +89,7 @@ export function WorkflowDetailsCard({
                                     the schedule form does, not the authoritative run. */}
                                 {nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone}). Preview uses your browser&apos;s timezone data.</span>}
                                 {previewUnavailable && <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {workflow.timezone}.</span>}
-                                {occurrenceUnavailable && <span className="block text-xs">{cronScheduleOccurrenceWarningMessage(workflow.timezone)}</span>}
+                                {noUpcomingOccurrence && <span className="block text-xs font-medium text-amber-600 dark:text-amber-400">No upcoming occurrence: this schedule has no future occurrence in {workflow.timezone} as far as your browser&apos;s timezone data shows, so no automatic run is scheduled. Update the schedule to resume automatic runs.</span>}
                             </span>
                         </div>
                     </div>

@@ -47,20 +47,22 @@ export function WorkflowDetailsCard({
     const nextOccurrence = runnable
         ? formatNextCronOccurrence(workflow.cron_expression, workflow.timezone, now)
         : null
+    // Authoritative quiescence comes from the server: it records
+    // schedule_quiesced_at when a worker finds no future occurrence for
+    // the current generation and clears it when scheduling resumes.
+    // Browser previews below are advisory only — browser timezone data
+    // can lag the server's in either direction, so they never claim
+    // whether an automatic run is actually scheduled.
+    const scheduleQuiesced = runnable && Boolean(workflow.schedule_quiesced_at)
     // A stored zone this browser's Intl data cannot resolve (added in a
     // newer tzdata) has no previewable occurrence here; say so instead
     // of silently omitting the line or claiming it never runs.
-    const previewUnavailable = runnable && !nextOccurrence
+    const previewUnavailable = runnable && !scheduleQuiesced && !nextOccurrence
         && !canBrowserPreviewTimezone(workflow.timezone)
-    // The browser knows the zone but its timezone data shows no
-    // occurrence at all (every occurrence inside a spring-forward gap,
-    // as far as that data knows): this is the explicit
-    // no-upcoming-occurrence state. A stored schedule can reach it when
-    // a tzdata change stops it occurring; the server then quiesces
-    // automatic scheduling and its warning notification is best-effort,
-    // so this state is what keeps the stopped schedule visible. The
-    // browser-data caveat stays, since its data can lag the server's.
-    const noUpcomingOccurrence = runnable && !nextOccurrence
+    // Browser data shows no occurrence: advisory only. The server may
+    // still schedule (its tzdata is authoritative), so this must not
+    // claim the chain stopped — only schedule_quiesced_at does that.
+    const previewNoOccurrence = runnable && !scheduleQuiesced && !nextOccurrence
         && canBrowserPreviewTimezone(workflow.timezone)
     return (
         <Card>
@@ -87,9 +89,10 @@ export function WorkflowDetailsCard({
                                 {/* Computed from the browser's Intl data, which can lag
                                     the server's tzdata: label it a browser preview, as
                                     the schedule form does, not the authoritative run. */}
-                                {nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone}). Preview uses your browser&apos;s timezone data.</span>}
+                                {!scheduleQuiesced && nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone}). Preview uses your browser&apos;s timezone data.</span>}
                                 {previewUnavailable && <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {workflow.timezone}.</span>}
-                                {noUpcomingOccurrence && <span className="block text-xs font-medium text-amber-600 dark:text-amber-400">No upcoming occurrence: this schedule has no future occurrence in {workflow.timezone} as far as your browser&apos;s timezone data shows, so no automatic run is scheduled. Update the schedule to resume automatic runs.</span>}
+                                {scheduleQuiesced && <span className="block text-xs font-medium text-amber-600 dark:text-amber-400">No upcoming occurrence: the server found no future occurrence for this schedule in {workflow.timezone} and stopped automatic scheduling. Update the schedule to resume automatic runs.</span>}
+                                {previewNoOccurrence && <span className="block text-xs">Preview: your browser&apos;s timezone data shows no future occurrence in {workflow.timezone}; the server&apos;s timezone data is authoritative for scheduling.</span>}
                             </span>
                         </div>
                     </div>

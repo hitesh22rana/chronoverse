@@ -21,6 +21,13 @@ export type Workflow = {
      * `expected_config_revision` on update.
      */
     config_revision: number
+    /**
+     * Server-recorded time automatic scheduling quiesced (no future
+     * occurrence) for the current generation. Authoritative: present
+     * only when the server actually stopped the chain. Absent/empty
+     * when scheduling is live.
+     */
+    schedule_quiesced_at?: string
 }
 
 export type WorkflowsResponse = {

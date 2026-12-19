@@ -982,6 +982,53 @@ func TestNoOccurrenceSentinelError(t *testing.T) {
 	}
 }
 
+// TestParseWithoutOccurrenceCheck pins the split the idempotent-replay
+// ordering relies on: deterministic validation (syntax, timezone
+// canonicalization, normalization) still runs, but a schedule with no
+// future occurrence parses, so a caller can identify a recorded
+// command before deciding whether the occurrence check applies.
+func TestParseWithoutOccurrenceCheck(t *testing.T) {
+	for _, tc := range []struct{ expression, timezone string }{
+		{"0 0 30 2 *", "UTC"},
+		{"0 0 31 4 *", "UTC"},
+		// The date matches; the hour always falls in the
+		// spring-forward gap.
+		{"* 2 1-7 10 */7", "Australia/Sydney"},
+	} {
+		schedule, err := cronschedule.ParseWithoutOccurrenceCheck(tc.expression, tc.timezone)
+		if err != nil {
+			t.Errorf("ParseWithoutOccurrenceCheck(%q, %q): %v, want success", tc.expression, tc.timezone, err)
+			continue
+		}
+		if schedule.Expression() != tc.expression || schedule.Timezone() != tc.timezone {
+			t.Errorf("ParseWithoutOccurrenceCheck(%q, %q) = (%q, %q), want the normalized pair unchanged",
+				tc.expression, tc.timezone, schedule.Expression(), schedule.Timezone())
+		}
+		if _, err := cronschedule.Parse(tc.expression, tc.timezone); !errors.Is(err, cronschedule.ErrNoOccurrence) {
+			t.Errorf("Parse(%q, %q) error = %v, want errors.Is ErrNoOccurrence", tc.expression, tc.timezone, err)
+		}
+	}
+
+	schedule, err := cronschedule.ParseWithoutOccurrenceCheck("  0   0 30 2 * ", "etc/utc")
+	if err != nil {
+		t.Fatalf("ParseWithoutOccurrenceCheck(padded impossible schedule): %v", err)
+	}
+	if schedule.Expression() != "0 0 30 2 *" || schedule.Timezone() != "UTC" {
+		t.Errorf("normalized = (%q, %q), want (%q, %q)", schedule.Expression(), schedule.Timezone(), "0 0 30 2 *", "UTC")
+	}
+
+	for _, tc := range []struct{ expression, timezone string }{
+		{"? * * * *", "UTC"},
+		{"*/10001 * * * *", "UTC"},
+		{"0 9 * * *", "Mars/Olympus"},
+		{"0 9 * * *", "Local"},
+	} {
+		if _, err := cronschedule.ParseWithoutOccurrenceCheck(tc.expression, tc.timezone); err == nil || errors.Is(err, cronschedule.ErrNoOccurrence) {
+			t.Errorf("ParseWithoutOccurrenceCheck(%q, %q) error = %v, want a deterministic validation error", tc.expression, tc.timezone, err)
+		}
+	}
+}
+
 func TestNextLeapDayAcrossNonLeapCentury(t *testing.T) {
 	// 2100 is not a leap year, so after 2096 the next February 29 is 2104,
 	// eight years out.

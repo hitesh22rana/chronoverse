@@ -171,6 +171,19 @@ func Parse(expression, timezone string) (*Schedule, error) {
 	return parse(expression, timezone, true)
 }
 
+// ParseWithoutOccurrenceCheck is Parse without the future-occurrence
+// check: syntax, length bounds and timezone canonicalization are still
+// validated, but a schedule that can never occur (for example February
+// 30, or a wall time a timezone-rule change moved into a permanent
+// daylight-saving gap) parses successfully. It exists for callers that
+// must identify a command before deciding whether it is new — an
+// idempotent replay of a command accepted when the schedule still
+// occurred must return its recorded result, so the occurrence check
+// belongs after the replay decision, on new commands only (see Parse).
+func ParseWithoutOccurrenceCheck(expression, timezone string) (*Schedule, error) {
+	return parse(expression, timezone, false)
+}
+
 // parse is Parse with optional occurrence checking. Canonicalization and
 // NextAfter skip the from-now check: NextAfter anchors on its own
 // reference time, and a stored schedule must stay comparable even if it

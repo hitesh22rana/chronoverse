@@ -129,7 +129,8 @@ func (r *Repository) runBuildUnderLock(
 	if workflow.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
 		if err := r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey); err != nil {
 			if errors.Is(err, cronschedule.ErrNoOccurrence) {
-				return r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_completed_schedule", occurrenceKey, err)
+				r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_completed_schedule", occurrenceKey, err)
+				return nil
 			}
 			return err
 		}
@@ -174,7 +175,8 @@ func (r *Repository) checkBuildLifecycle(
 		scheduledAt, nextErr := nextCronOccurrence(metadata.GetCronExpression(), metadata.GetTimezone(), time.Now())
 		if nextErr != nil {
 			if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
-				return nil, false, r.alertNoOccurrenceSchedule(ctx, metadata, "workflow.build_check_lifecycle", workflowEvent.EventKey, nextErr)
+				r.alertNoOccurrenceSchedule(ctx, metadata, "workflow.build_check_lifecycle", workflowEvent.EventKey, nextErr)
+				return nil, false, nil
 			}
 			return nil, false, nextErr
 		}
@@ -277,7 +279,8 @@ func (r *Repository) completeWorkflowBuildAndSchedule(
 		if errors.Is(err, cronschedule.ErrNoOccurrence) {
 			// scheduled=false suppresses the callers' scheduled notice and
 			// image prefetch; the alert is the user-visible signal.
-			return nil, false, r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_complete_and_schedule", workflowEvent.EventKey, err)
+			r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_complete_and_schedule", workflowEvent.EventKey, err)
+			return nil, false, nil
 		}
 		return nil, false, err
 	}
@@ -665,19 +668,25 @@ func nextCronOccurrence(cronExpression, timezone string, after time.Time) (strin
 	return next.Format(time.RFC3339Nano), nil
 }
 
-// alertNoOccurrenceSchedule logs and alerts that a stored schedule can never
-// fire, so automatic scheduling quiesces for this event instead of retrying
-// it forever. The notification is sent synchronously under the event's
-// deterministic key: returning nil lets the caller commit the record, so the
-// alert must be durable first, and a replay after a crash deduplicates on
-// the key. A notification failure is returned so the record retries.
+// alertNoOccurrenceSchedule logs and best-effort alerts that a stored
+// schedule can never fire, so automatic scheduling quiesces for this
+// event instead of retrying it forever. The notification is attempted
+// once, synchronously, under the event's deterministic key, so a replay
+// after a crash deduplicates on the key. Notifications are best-effort
+// system-wide: a failed attempt (or no notifications client) is logged
+// with the schedule identity and dropped, and the caller still commits
+// the record — a notifications outage must not stall workflow
+// scheduling. The workflow details page shows the explicit
+// no-upcoming-occurrence state, so the quiesced schedule stays visible
+// even when the alert is lost.
 func (r *Repository) alertNoOccurrenceSchedule(
 	ctx context.Context,
 	workflow workflowLifecycleMetadata,
 	site, occurrenceKey string,
 	cause error,
-) error {
-	loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
+) {
+	logger := loggerpkg.FromContext(ctx)
+	logger.Warn("cron schedule has no occurrence; automatic scheduling quiesced",
 		zap.String("site", site),
 		zap.String("workflow_id", workflow.GetId()),
 		zap.Int64("workflow_generation", workflow.GetGeneration()),
@@ -685,7 +694,17 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		zap.String("timezone", workflow.GetTimezone()),
 		zap.Error(cause),
 	)
-	return r.sendNotification(
+	if r.svc == nil || r.svc.Notifications == nil {
+		logger.Warn("no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced",
+			zap.String("site", site),
+			zap.String("workflow_id", workflow.GetId()),
+			zap.Int64("workflow_generation", workflow.GetGeneration()),
+			zap.String("cron_expression", workflow.GetCronExpression()),
+			zap.String("timezone", workflow.GetTimezone()),
+		)
+		return
+	}
+	if err := r.sendNotification(
 		ctx,
 		workflow.GetUserId(),
 		workflow.GetId(),
@@ -700,5 +719,15 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		notificationsmodel.KindWebAlert.ToString(),
 		notificationsmodel.EntityWorkflow.ToString(),
 		occurrenceKey,
-	)
+	); err != nil {
+		logger.Warn("no-occurrence alert failed; automatic scheduling remains quiesced",
+			zap.String("site", site),
+			zap.String("workflow_id", workflow.GetId()),
+			zap.Int64("workflow_generation", workflow.GetGeneration()),
+			zap.String("cron_expression", workflow.GetCronExpression()),
+			zap.String("timezone", workflow.GetTimezone()),
+			zap.String("error_code", status.Code(err).String()),
+			zap.Error(err),
+		)
+	}
 }

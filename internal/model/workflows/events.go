@@ -5,14 +5,13 @@ type Action string
 
 // Actions for the workflow.
 const (
-	ActionContainerCleanup  Action = "CONTAINER_CLEANUP"
-	ActionBuild             Action = "BUILD"
-	ActionReschedule        Action = "RESCHEDULE"
-	ActionNoOccurrenceAlert Action = "NO_OCCURRENCE_ALERT"
-	ActionTerminate         Action = "TERMINATE"
-	ActionDelete            Action = "DELETE"
-	ActionJobCompleted      Action = "JOB_COMPLETED"
-	ActionJobFailed         Action = "JOB_FAILED"
+	ActionContainerCleanup Action = "CONTAINER_CLEANUP"
+	ActionBuild            Action = "BUILD"
+	ActionReschedule       Action = "RESCHEDULE"
+	ActionTerminate        Action = "TERMINATE"
+	ActionDelete           Action = "DELETE"
+	ActionJobCompleted     Action = "JOB_COMPLETED"
+	ActionJobFailed        Action = "JOB_FAILED"
 )
 
 // ToString converts the Action to its string representation.

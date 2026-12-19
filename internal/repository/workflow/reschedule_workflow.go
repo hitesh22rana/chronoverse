@@ -51,7 +51,8 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 		scheduledAt, nextErr := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
 		if nextErr != nil {
 			if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
-				return r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", workflowEvent.EventKey, nextErr)
+				r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", workflowEvent.EventKey, nextErr)
+				return nil
 			}
 			return nextErr
 		}

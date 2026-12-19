@@ -50,8 +50,17 @@ func observedLoggerContext(t *testing.T) (context.Context, *observer.ObservedLog
 func assertNoOccurrenceLog(t *testing.T, entries *observer.ObservedLogs, site, workflowID, expression string, generation int64) {
 	t.Helper()
 	logged := entries.All()
-	if len(logged) != 1 {
-		t.Fatalf("log entries = %d, want exactly 1 quiesce warning: %v", len(logged), logged)
+	if len(logged) < 1 || len(logged) > 2 {
+		t.Fatalf("log entries = %d, want the quiesce warning plus at most the dropped-alert warning: %v", len(logged), logged)
+	}
+	if len(logged) == 2 {
+		dropped := logged[1]
+		if dropped.Level != zap.WarnLevel || dropped.Message != "no-occurrence alert failed; automatic scheduling remains quiesced" {
+			t.Fatalf("dropped-alert log = %s %q, want the best-effort alert failure warning", dropped.Level, dropped.Message)
+		}
+		if got := dropped.ContextMap()["site"]; got != site {
+			t.Errorf("dropped-alert log site = %v, want %q", got, site)
+		}
 	}
 	entry := logged[0]
 	if entry.Level != zap.WarnLevel || entry.Message != noOccurrenceLogMessage {
@@ -121,8 +130,9 @@ func TestScheduleAutomaticJobPropagatesNoOccurrenceWithoutScheduling(t *testing.
 
 // TestBuildCheckLifecycleQuiescesNoOccurrence proves a completed build whose
 // schedule can never fire commits (proceed=false, nil) after one alert, that
-// an alert failure stays retryable, and that a malformed stored schedule
-// stays Internal with no alert.
+// an alert failure is logged and dropped (the record still commits, so a
+// notifications outage cannot stall scheduling), and that a malformed
+// stored schedule stays Internal with no alert.
 func TestBuildCheckLifecycleQuiescesNoOccurrence(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -133,7 +143,7 @@ func TestBuildCheckLifecycleQuiescesNoOccurrence(t *testing.T) {
 		wantLogs   int
 	}{
 		{name: "never occurring quiesces", expression: noOccurrenceExpression, wantAlerts: 1, wantLogs: 1},
-		{name: "alert failure retries", expression: noOccurrenceExpression, notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), wantCode: codes.Unavailable, wantAlerts: 1, wantLogs: 1},
+		{name: "alert failure is logged and dropped", expression: noOccurrenceExpression, notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), wantAlerts: 1, wantLogs: 2},
 		{name: "invalid stored schedule stays internal", expression: "not a cron expression", wantCode: codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -372,8 +382,9 @@ func TestBuildWorkflowNoOccurrenceAtCompletedGates(t *testing.T) {
 }
 
 // TestRescheduleWorkflowQuiescesNoOccurrence proves the reschedule record
-// commits after one alert keyed by the event key, an alert failure stays
-// retryable, and a malformed stored schedule stays Internal with no alert.
+// commits after one alert keyed by the event key, an alert failure is
+// logged and dropped (the record still commits), and a malformed stored
+// schedule stays Internal with no alert.
 func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -384,7 +395,7 @@ func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 		wantLogs   int
 	}{
 		{name: "never occurring quiesces", expression: noOccurrenceExpression, wantAlerts: 1, wantLogs: 1},
-		{name: "alert failure retries", expression: noOccurrenceExpression, notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), wantCode: codes.Unavailable, wantAlerts: 1, wantLogs: 1},
+		{name: "alert failure is logged and dropped", expression: noOccurrenceExpression, notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), wantAlerts: 1, wantLogs: 2},
 		{name: "invalid stored schedule stays internal", expression: "not a cron expression", wantCode: codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -419,5 +430,33 @@ func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 				assertNoOccurrenceLog(t, entries, "workflow.reschedule", workflow.GetId(), tc.expression, workflow.GetGeneration())
 			}
 		})
+	}
+}
+
+// TestAlertNoOccurrenceScheduleWithoutNotificationsClient proves the
+// best-effort alert logs and drops instead of panicking or failing the
+// caller when no notifications client is configured.
+func TestAlertNoOccurrenceScheduleWithoutNotificationsClient(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []*Repository{{}, {svc: &Services{}}} {
+		workflow := buildContractWorkflow()
+		workflow.CronExpression = noOccurrenceExpression
+		ctx, entries := observedLoggerContext(t)
+		repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence)
+		logged := entries.All()
+		if len(logged) != 2 {
+			t.Fatalf("log entries = %d, want quiesce plus not-configured warnings: %v", len(logged), logged)
+		}
+		if logged[0].Message != noOccurrenceLogMessage {
+			t.Fatalf("first log = %q, want the quiesce warning", logged[0].Message)
+		}
+		dropped := logged[1]
+		want := "no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced"
+		if dropped.Level != zap.WarnLevel || dropped.Message != want {
+			t.Fatalf("dropped-alert log = %s %q, want Warn %q", dropped.Level, dropped.Message, want)
+		}
+		if got := dropped.ContextMap()["workflow_id"]; got != workflow.GetId() {
+			t.Errorf("dropped-alert log workflow_id = %v, want %q", got, workflow.GetId())
+		}
 	}
 }

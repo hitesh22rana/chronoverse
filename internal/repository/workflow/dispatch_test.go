@@ -20,7 +20,7 @@ import (
 func TestWorkflowDispatchPreservesActionFailures(t *testing.T) {
 	t.Parallel()
 	for _, action := range []workflowsmodel.Action{
-		workflowsmodel.ActionBuild, workflowsmodel.ActionReschedule, workflowsmodel.ActionNoOccurrenceAlert, workflowsmodel.ActionTerminate,
+		workflowsmodel.ActionBuild, workflowsmodel.ActionReschedule, workflowsmodel.ActionTerminate,
 		workflowsmodel.ActionJobCompleted, workflowsmodel.ActionJobFailed,
 	} {
 		t.Run(action.ToString(), func(t *testing.T) {
@@ -54,9 +54,13 @@ func TestWorkflowDispatchPreservesActionFailures(t *testing.T) {
 	})
 	t.Run("unknown action", func(t *testing.T) {
 		t.Parallel()
-		err := (&Repository{}).runTargetWorkflow(t.Context(), lifecycleEvent(workflowsmodel.Action("UNKNOWN")))
-		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "UNKNOWN") {
-			t.Fatalf("unknown action error = %v", err)
+		// NO_OCCURRENCE_ALERT is included: the alert retry action was
+		// removed with its topic, so it must dispatch as unknown.
+		for _, action := range []workflowsmodel.Action{"UNKNOWN", "NO_OCCURRENCE_ALERT"} {
+			err := (&Repository{}).runTargetWorkflow(t.Context(), lifecycleEvent(action))
+			if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), action.ToString()) {
+				t.Fatalf("unknown action %s error = %v", action, err)
+			}
 		}
 	})
 }
@@ -153,30 +157,5 @@ func TestWorkflowDispatchUsesActionIdentity(t *testing.T) {
 				t.Fatalf("terminal command=%q want %q", got, want)
 			}
 		})
-	}
-}
-
-// Alert retries ride their own topic/lane: a failing alert event (for
-// example notifications unavailable) must not prevent a later workflow
-// scheduling event from completing.
-func TestNoOccurrenceAlertFailureDoesNotBlockLaterWorkflowEvent(t *testing.T) {
-	t.Parallel()
-	repo, _ := lifecycleRepository(lifecycleWorkflow())
-	calls := 0
-	repo.auth = testAuth{issueToken: func(context.Context, string) (string, error) {
-		calls++
-		if calls == 1 {
-			return "", status.Error(codes.Unavailable, "notifications unavailable")
-		}
-		return "token", nil
-	}}
-	alert := lifecycleEvent(workflowsmodel.ActionNoOccurrenceAlert)
-	if err := repo.runTargetWorkflow(t.Context(), alert); status.Code(err) != codes.Unavailable {
-		t.Fatalf("alert error = %v, want Unavailable", err)
-	}
-	later := lifecycleEvent(workflowsmodel.ActionReschedule)
-	later.Generation = 2 // stale: completes without side effects
-	if err := repo.runTargetWorkflow(t.Context(), later); err != nil {
-		t.Fatalf("later workflow event error = %v, want nil", err)
 	}
 }

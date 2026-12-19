@@ -156,7 +156,6 @@ type workflowLifecycleMetadata interface {
 	GetLogRetention() bool
 	GetBuildStatus() string
 	GetInterval() int32
-	GetMaxConsecutiveJobFailuresAllowed() int32
 }
 
 func isStaleWorkflowEvent(workflow workflowLifecycleMetadata, workflowEvent *workflowsmodel.WorkflowEvent) bool {

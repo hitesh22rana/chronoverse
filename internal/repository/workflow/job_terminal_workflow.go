@@ -55,12 +55,16 @@ func (r *Repository) handleJobFailed(ctx context.Context, workflowEvent *workflo
 	// the job, and a system failure (corrupt or foreign ciphertext,
 	// infrastructure fault) says nothing about the workflow's health:
 	// counting it would let a lost key terminate healthy workflows after
-	// the threshold. The event's claim generation must still match the
-	// workflow: a failure from before an update or termination-and-revival
-	// belongs to a superseded definition whose counter was already reset.
+	// the threshold. Superseded generations are not filtered here: the
+	// repository replays a recorded threshold first (so a termination alert
+	// lost to a publish failure is recovered even after revival) and only
+	// then fences the increment on the claim generation.
+	// A generation-less failure event (no claim generation recorded) cannot be
+	// fenced by the repository, whose request requires a positive generation.
+	// Skip the counter and keep the notification instead of committing the
+	// event as a non-retryable invalid request.
 	thresholdReached := false
-	if workflowEvent.FailureKind != jobsmodel.FailureKindSystem.ToString() &&
-		workflowEvent.Generation == workflow.GetGeneration() {
+	if workflowEvent.FailureKind != jobsmodel.FailureKindSystem.ToString() && workflowEvent.Generation > 0 {
 		res, err := r.svc.Workflows.IncrementWorkflowConsecutiveJobFailuresCount(authCtx, &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest{
 			Id:         workflow.GetId(),
 			UserId:     workflow.GetUserId(),
@@ -100,7 +104,8 @@ func (r *Repository) handleJobFailed(ctx context.Context, workflowEvent *workflo
 		workflow.GetId(),
 		workflowEvent.JobID,
 		"Workflow Terminated",
-		fmt.Sprintf("Workflow '%s' has been terminated after reaching %d consecutive job failures...", workflow.GetName(), workflow.GetMaxConsecutiveJobFailuresAllowed()),
+		// Replay may follow an edit to the limit. Only the threshold decision is durable.
+		fmt.Sprintf("Workflow '%s' was terminated after reaching its consecutive failure limit.", workflow.GetName()),
 		notificationsmodel.KindWebAlert.ToString(),
 		notificationsmodel.EntityWorkflow.ToString(),
 		workflowEvent.JobID,

@@ -14,7 +14,15 @@ import (
 type Dispatcher struct {
 	slots   chan struct{}
 	timeout time.Duration
-	wg      sync.WaitGroup
+
+	// In-flight tracking without a WaitGroup: a shared WaitGroup's Add
+	// from multiple synctest bubbles (parallel tests sharing a
+	// dispatcher) is a fatal error, and Add racing Wait is misuse.
+	// A mutex-guarded count plus an idle channel closed at zero has
+	// neither restriction.
+	mu       sync.Mutex
+	inflight int
+	idle     chan struct{}
 }
 
 // New creates a dispatcher allowing capacity concurrent attempts, each
@@ -33,10 +41,22 @@ func (d *Dispatcher) Dispatch(ctx context.Context, fn func(context.Context)) boo
 	default:
 		return false
 	}
-	d.wg.Add(1)
+	d.mu.Lock()
+	if d.inflight == 0 {
+		d.idle = make(chan struct{})
+	}
+	d.inflight++
+	d.mu.Unlock()
 	go func() {
-		defer d.wg.Done()
-		defer func() { <-d.slots }()
+		defer func() {
+			<-d.slots
+			d.mu.Lock()
+			d.inflight--
+			if d.inflight == 0 {
+				close(d.idle)
+			}
+			d.mu.Unlock()
+		}()
 		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.timeout)
 		defer cancel()
 		fn(attemptCtx)
@@ -47,5 +67,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, fn func(context.Context)) boo
 // Wait blocks until every dispatched attempt finishes. Tests use it to
 // observe asynchronous delivery deterministically.
 func (d *Dispatcher) Wait() {
-	d.wg.Wait()
+	d.mu.Lock()
+	if d.inflight == 0 {
+		d.mu.Unlock()
+		return
+	}
+	idle := d.idle
+	d.mu.Unlock()
+	<-idle
 }

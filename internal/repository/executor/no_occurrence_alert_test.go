@@ -111,7 +111,7 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 	if err := repo.alertNoOccurrenceSchedule(ctx, claimedJobID, workflow, workflow.GetGeneration()); err != nil {
 		t.Fatalf("alertNoOccurrenceSchedule() error = %v, want nil", err)
 	}
-	noOccurrenceAlertDispatcher.Wait()
+	repo.alertDispatcherFor().Wait()
 
 	alerts := notifications.recorded()
 	if len(alerts) != tc.wantDirect {
@@ -177,7 +177,7 @@ func TestAlertHungNotificationDoesNotBlockCaller(t *testing.T) {
 		t.Fatalf("quiesced calls = %v, want one record", workflows.quiescedCalls)
 	}
 	close(release)
-	noOccurrenceAlertDispatcher.Wait()
+	repo.alertDispatcherFor().Wait()
 }
 
 // TestRecordAndClearScheduleQuiescedGuards covers executor state RPC guards.

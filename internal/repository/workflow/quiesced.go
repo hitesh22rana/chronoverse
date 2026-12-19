@@ -11,9 +11,17 @@ import (
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
-// noOccurrenceAlertDispatcher bounds asynchronous best-effort alert
-// attempts so a hung notifications service never delays scheduling.
-var noOccurrenceAlertDispatcher = alertdispatch.New(32, 5*time.Second)
+// alertDispatcherFor returns this repository's bounded asynchronous
+// alert dispatcher (32 concurrent, 5s per attempt), created lazily so
+// literal-constructed repositories in tests each get their own — a
+// package-global dispatcher would be shared across parallel tests and
+// synctest bubbles.
+func (r *Repository) alertDispatcherFor() *alertdispatch.Dispatcher {
+	r.alertDispatcherOnce.Do(func() {
+		r.alertDispatcher = alertdispatch.New(32, 5*time.Second)
+	})
+	return r.alertDispatcher
+}
 
 // recordScheduleQuiesced persists authoritative quiescence for the
 // workflow's current generation. Already-recorded state is left alone.

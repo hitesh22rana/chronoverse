@@ -1942,7 +1942,7 @@ func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T
 				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
 			}
 
-			noOccurrenceAlertDispatcher.Wait()
+			fixture.repo.alertDispatcherFor().Wait()
 			assertSingleSettlement(t, fixture.log, commandCompleteJob)
 			commands := fixture.log.snapshot()
 			if got := countOp(commands, commandScheduleJob); got != 0 {

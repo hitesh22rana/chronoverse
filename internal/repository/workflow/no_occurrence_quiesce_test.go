@@ -169,7 +169,7 @@ func TestBuildCheckLifecycleQuiescesNoOccurrence(t *testing.T) {
 			}}
 			ctx, entries := observedLoggerContext(t)
 			_, proceed, err := repo.checkBuildLifecycle(ctx, workflow.GetId(), event, idempotency.AutomaticScheduleEventKey(event.EventKey))
-			noOccurrenceAlertDispatcher.Wait()
+			repo.alertDispatcherFor().Wait()
 			if proceed || status.Code(err) != tc.wantCode {
 				t.Fatalf("checkBuildLifecycle() proceed=%v error=%v, want proceed=false code=%s", proceed, err, tc.wantCode)
 			}
@@ -419,7 +419,7 @@ func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 			}}
 			ctx, entries := observedLoggerContext(t)
 			err := repo.rescheduleWorkflow(ctx, event)
-			noOccurrenceAlertDispatcher.Wait()
+			repo.alertDispatcherFor().Wait()
 			if status.Code(err) != tc.wantCode {
 				t.Fatalf("rescheduleWorkflow() code = %s, want %s: %v", status.Code(err), tc.wantCode, err)
 			}
@@ -514,7 +514,7 @@ func TestRescheduleHungNotificationDoesNotBlockLaterWork(t *testing.T) {
 		t.Fatal("later work blocked behind hung notification")
 	}
 	close(release)
-	noOccurrenceAlertDispatcher.Wait()
+	repo.alertDispatcherFor().Wait()
 }
 
 // TestRecordAndClearScheduleQuiescedGuards covers already-recorded,

@@ -5,6 +5,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -44,4 +45,28 @@ func TestDispatchHungAttemptDoesNotBlockCallerAndSaturationDrops(t *testing.T) {
 	default:
 		t.Fatal("second attempt did not run")
 	}
+}
+
+// TestDispatchFromMultipleSynctestBubbles is the regression for the CI
+// fatal: a shared WaitGroup's Add from multiple synctest bubbles (and
+// Add racing Wait) crashes the test binary. The mutex/idle-channel
+// design must tolerate concurrent dispatch and Wait from separate
+// bubbles sharing one dispatcher.
+func TestDispatchFromMultipleSynctestBubbles(t *testing.T) {
+	d := New(4, time.Second)
+	var ran atomic.Int32
+	for range 3 {
+		synctest.Test(t, func(t *testing.T) {
+			if !d.Dispatch(context.Background(), func(context.Context) { ran.Add(1) }) {
+				t.Fatal("dispatch dropped")
+			}
+			synctest.Wait()
+		})
+	}
+	d.Wait()
+	if got := ran.Load(); got != 3 {
+		t.Fatalf("ran = %d, want 3", got)
+	}
+	// Wait with nothing in flight returns immediately.
+	d.Wait()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/meilisearch/meilisearch-go"
@@ -18,6 +19,7 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/clickhouse"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
@@ -88,6 +90,9 @@ type Repository struct {
 	kfk    kafkaProducer
 	runner *kafkapkg.PartitionRunner
 	svc    *Services
+
+	alertDispatcher     *alertdispatch.Dispatcher
+	alertDispatcherOnce sync.Once
 }
 
 // New creates a new workflow repository.

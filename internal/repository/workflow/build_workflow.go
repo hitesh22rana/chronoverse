@@ -686,7 +686,7 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		)
 		return nil
 	}
-	dispatched := noOccurrenceAlertDispatcher.Dispatch(ctx, func(alertCtx context.Context) {
+	dispatched := r.alertDispatcherFor().Dispatch(ctx, func(alertCtx context.Context) {
 		if err := r.sendNotification(
 			alertCtx,
 			workflow.GetUserId(),

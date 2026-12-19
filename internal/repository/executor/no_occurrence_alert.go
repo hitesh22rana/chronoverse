@@ -22,10 +22,17 @@ import (
 // the user sees one wording whichever worker ends the chain.
 const noOccurrenceAlertTitle = "Workflow Schedule Has No Occurrence"
 
-// noOccurrenceAlertDispatcher bounds asynchronous best-effort alert
-// attempts (32 concurrent, 5s each) so a hung notifications service
-// never delays the claimed job or later executions.
-var noOccurrenceAlertDispatcher = alertdispatch.New(32, 5*time.Second)
+// alertDispatcherFor returns this repository's bounded asynchronous
+// alert dispatcher (32 concurrent, 5s per attempt), created lazily so
+// literal-constructed repositories in tests each get their own — a
+// package-global dispatcher would be shared across parallel tests and
+// synctest bubbles.
+func (r *Repository) alertDispatcherFor() *alertdispatch.Dispatcher {
+	r.alertDispatcherOnce.Do(func() {
+		r.alertDispatcher = alertdispatch.New(32, 5*time.Second)
+	})
+	return r.alertDispatcher
+}
 
 // recordScheduleQuiesced persists authoritative quiescence for the
 // generation that could not schedule a successor. Already-recorded
@@ -100,7 +107,7 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		)
 		return nil
 	}
-	dispatched := noOccurrenceAlertDispatcher.Dispatch(ctx, func(alertCtx context.Context) {
+	dispatched := r.alertDispatcherFor().Dispatch(ctx, func(alertCtx context.Context) {
 		r.sendNoOccurrenceAlert(alertCtx, jobID, workflow)
 	})
 	if !dispatched {

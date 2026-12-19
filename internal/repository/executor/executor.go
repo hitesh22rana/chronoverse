@@ -19,6 +19,7 @@ import (
 
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
@@ -112,6 +113,9 @@ type Repository struct {
 
 	runner *kafka.PartitionRunner
 	svc    *Services
+
+	alertDispatcher     *alertdispatch.Dispatcher
+	alertDispatcherOnce sync.Once
 }
 
 // New creates a new executor repository.

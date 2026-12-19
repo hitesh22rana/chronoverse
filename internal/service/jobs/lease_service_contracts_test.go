@@ -324,19 +324,21 @@ func leaseServiceCases() []func() *leaseServiceContract {
 			}
 		},
 		func() *leaseServiceContract {
-			req := &jobspb.RenewJobLeaseRequest{Id: leaseContractJobID, LeaseToken: "lease", LeaseDurationSeconds: 17}
+			req := &jobspb.RenewJobLeaseRequest{Id: leaseContractJobID, LeaseToken: "lease", LeaseDurationSeconds: 17, WorkflowGeneration: 2}
 			return &leaseServiceContract{
 				name: "RenewJobLease", request: req, required: []string{"id", "lease_token", "lease_duration_seconds"},
-				invalid: map[string]protoreflect.Value{"lease_duration_seconds": protoreflect.ValueOfInt32(-1)},
+				invalid: map[string]protoreflect.Value{"lease_duration_seconds": protoreflect.ValueOfInt32(-1), "workflow_generation": protoreflect.ValueOfInt64(-1)},
 				invoke:  func(ctx context.Context, svc *jobs.Service) (any, error) { return svc.RenewJobLease(ctx, req) },
 				expect: func(repo *jobsmock.MockRepository, check func(context.Context), failure error) any {
 					repo.EXPECT().RenewJobLease(gomock.Any(),
 						req.GetId(),
 						req.GetLeaseToken(),
-						17*time.Second).DoAndReturn(func(ctx context.Context,
+						17*time.Second,
+						req.GetWorkflowGeneration()).DoAndReturn(func(ctx context.Context,
 						_ string,
 						_ string,
-						_ time.Duration) (time.Time,
+						_ time.Duration,
+						_ int64) (time.Time,
 						error,
 					) {
 						check(ctx)

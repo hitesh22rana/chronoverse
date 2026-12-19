@@ -63,6 +63,7 @@ func decideWorkflowUpdateAction(
 	currentInterval int32,
 	currentBuildStatus string,
 	reactivatingTerminatedWorkflow bool,
+	currentPayloadUndecryptable bool,
 	newBuildHash string,
 	newBuildHashValid bool,
 	newInterval int32,
@@ -71,7 +72,12 @@ func decideWorkflowUpdateAction(
 	intervalChanged := currentInterval != newInterval
 	workflowNeedsBuild := currentBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() &&
 		currentBuildStatus != workflowsmodel.WorkflowBuildStatusStarted.ToString()
-	buildRequired := buildHashChanged || workflowNeedsBuild || reactivatingTerminatedWorkflow
+	// Replacing an undecryptable stored payload is a repair: the in-flight
+	// build started from the corrupt ciphertext and its late durable
+	// failure must not land on the repaired workflow unscheduled. Forcing
+	// a rebuild bumps the generation, which fences the stale build's
+	// status transition, and emits the build event for the repaired payload.
+	buildRequired := buildHashChanged || workflowNeedsBuild || reactivatingTerminatedWorkflow || currentPayloadUndecryptable
 	rescheduleRequired := !buildRequired &&
 		intervalChanged &&
 		currentBuildStatus == workflowsmodel.WorkflowBuildStatusCompleted.ToString()

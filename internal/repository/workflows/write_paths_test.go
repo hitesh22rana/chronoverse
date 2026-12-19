@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -116,7 +117,7 @@ func TestMapWorkflowWriteErrorKeepsCallerOutcome(t *testing.T) {
 func TestUpdateWorkflowBuildStatusRefusesGenerationsItCannotApply(t *testing.T) {
 	t.Parallel()
 
-	repo := New(&Config{}, nil)
+	repo := New(&Config{}, nil, nil)
 
 	for _, generation := range []int64{0, -1, -1000} {
 		err := repo.UpdateWorkflowBuildStatus(
@@ -361,4 +362,57 @@ func TestExtractDataFromCursorRefusesUnusableCursors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failingRows is a row stream that yields no rows and then reports err,
+// which is how pgx surfaces a connection failure mid-scan.
+type failingRows struct {
+	pgx.Rows
+	err error
+}
+
+func (r failingRows) Next() bool { return false }
+func (r failingRows) Err() error { return r.err }
+func (r failingRows) Close()     {}
+
+// TestCollectCreatedWorkflowReportsRowFailure proves a row-stream failure
+// while scanning the created workflow is reported to the caller instead of
+// being mistaken for a missing row or an undecryptable payload.
+func TestCollectCreatedWorkflowReportsRowFailure(t *testing.T) {
+	t.Parallel()
+
+	fault := errors.New("connection lost while reading created workflow")
+	res, err := (&Repository{}).collectCreatedWorkflow(failingRows{err: fault})
+	if res != nil || !errors.Is(err, fault) {
+		t.Fatalf("collectCreatedWorkflow = (%+v, %v), want nil and %v", res, err, fault)
+	}
+}
+
+// TestMustCanonicalPayloadNormalizesStorageForm proves the sealed form is
+// canonical JSON without HTML escaping: insignificant whitespace and unicode
+// escapes normalize away, keys sort, whitespace inside string values (which
+// is data) survives, and literal <, > and & stay single-byte instead of
+// expanding to six-byte escapes. Invalid JSON panics because every caller
+// validates the payload first.
+func TestMustCanonicalPayloadNormalizesStorageForm(t *testing.T) {
+	t.Parallel()
+
+	padded := `{
+	"image":   "alpine:3.24.2",
+	"cmd":	["echo",  "a  b"],
+	"env": {"GREETING": "<\u0048i> &"}
+}`
+	want := `{"cmd":["echo","a  b"],"env":{"GREETING":"<Hi> &"},"image":"alpine:3.24.2"}`
+	if got := mustCanonicalPayload(padded); got != want {
+		t.Fatalf("mustCanonicalPayload(padded) = %q, want %q", got, want)
+	}
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("mustCanonicalPayload(invalid JSON) did not panic")
+			}
+		}()
+		mustCanonicalPayload("{")
+	}()
 }

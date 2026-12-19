@@ -53,6 +53,15 @@ func TestIntegrationClaimReplayPreservesExactAuthority(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("first claim = %+v, %t, %q, %v", first, ok, reason, err)
 	}
+	// The claim records the workflow generation under its row lock, which is
+	// the authority manual execution fences on.
+	var workflowGeneration int64
+	if readErr := pg.QueryRow(ctx, `SELECT generation FROM workflows WHERE id=$1`, workflowID).Scan(&workflowGeneration); readErr != nil {
+		t.Fatal(readErr)
+	}
+	if first.WorkflowGeneration != workflowGeneration {
+		t.Fatalf("claimed generation = %d, want the workflow generation %d", first.WorkflowGeneration, workflowGeneration)
+	}
 	replay, ok, reason, err := repo.ClaimJob(ctx, jobID, workflowID, "worker", process, command, time.Minute, 1)
 	if err != nil || !ok || !reflect.DeepEqual(first, replay) {
 		t.Fatalf("replay = %+v, %t, %q, %v; first %+v", replay, ok, reason, err, first)

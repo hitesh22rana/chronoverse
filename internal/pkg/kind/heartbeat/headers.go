@@ -81,11 +81,17 @@ func parseHeartbeatHeaders(raw any) (map[string][]string, error) {
 				if !ok {
 					return nil, status.Errorf(codes.InvalidArgument, "header value must be string")
 				}
+				if strings.ContainsRune(strValue, '\x00') {
+					return nil, status.Errorf(codes.InvalidArgument, "header value contains embedded NUL")
+				}
 				strValues[i] = strValue
 				headerBytes += len(name) + len(strValue)
 			}
 			headers[name] = strValues
 		case string:
+			if strings.ContainsRune(val, '\x00') {
+				return nil, status.Errorf(codes.InvalidArgument, "header value contains embedded NUL")
+			}
 			headers[name] = []string{val}
 			headerBytes += len(name) + len(val)
 		default:

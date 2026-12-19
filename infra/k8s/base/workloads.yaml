@@ -170,6 +170,8 @@ spec:
             name: observability-config
         - configMapRef:
             name: workflows-service-config
+        - secretRef:
+            name: chronoverse-workflow-payload-encryption
         resources:
           requests:
             cpu: 100m

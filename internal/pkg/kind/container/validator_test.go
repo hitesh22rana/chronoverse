@@ -36,6 +36,9 @@ func TestExtractAndValidateContainerDetailsInvalidPayload(t *testing.T) {
 		{"mixed command elements", `{"image":"alpine","cmd":["echo",7]}`, codes.InvalidArgument, "cmd contains non-string elements"},
 		{"numeric environment value", `{"image":"alpine","env":{"PORT":8080}}`, codes.InvalidArgument, "env contains non-string values"},
 		{"null environment value", `{"image":"alpine","env":{"PORT":null}}`, codes.InvalidArgument, "env contains non-string values"},
+		{"cmd embedded NUL", `{"image":"alpine","cmd":["echo","a\u0000b"]}`, codes.InvalidArgument, "cmd contains embedded NUL"},
+		{"env key embedded NUL", `{"image":"alpine","env":{"K\u0000EY":"v"}}`, codes.InvalidArgument, "env contains embedded NUL"},
+		{"env value embedded NUL", `{"image":"alpine","env":{"KEY":"a\u0000b"}}`, codes.InvalidArgument, "env contains embedded NUL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

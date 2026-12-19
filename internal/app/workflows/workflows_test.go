@@ -1935,3 +1935,66 @@ func TestListWorkflows(t *testing.T) {
 		})
 	}
 }
+
+func TestGetWorkflowMetadata(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	svc := workflowsmock.NewMockService(ctrl)
+	_auth := authmock.NewMockIAuth(ctrl)
+
+	client, _close := initClient(workflows.New(t.Context(), &workflows.Config{
+		Deadline: 500 * time.Millisecond,
+	}, _auth, svc))
+	defer _close()
+
+	terminatedAt := time.Now()
+	_auth.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleAdmin)), "users-service"), &jwt.Token{}, nil)
+	svc.EXPECT().GetWorkflowMetadata(
+		gomock.Any(),
+		gomock.Any(),
+	).Return(&workflowsmodel.GetWorkflowMetadataResponse{
+		ID:           "workflow_id",
+		UserID:       "user1",
+		Name:         "job1",
+		Kind:         "CONTAINER",
+		TerminatedAt: sql.NullTime{Time: terminatedAt, Valid: true},
+		LogRetention: true,
+		Generation:   3,
+	}, nil)
+
+	res, err := client.GetWorkflowMetadata(
+		auth.WithAuthorizationTokenInMetadata(t.Context(), "token"),
+		&workflowspb.GetWorkflowMetadataRequest{Id: "workflow_id"},
+	)
+	if err != nil {
+		t.Fatalf("GetWorkflowMetadata() error = %v", err)
+	}
+	if res.GetId() != "workflow_id" || res.GetUserId() != "user1" || res.GetName() != "job1" ||
+		res.GetKind() != "CONTAINER" || !res.GetLogRetention() || res.GetGeneration() != 3 ||
+		res.GetTerminatedAt() != terminatedAt.Format(time.RFC3339Nano) {
+		t.Fatalf("GetWorkflowMetadata() = %+v, want metadata fields with terminated_at %s", res, terminatedAt.Format(time.RFC3339Nano))
+	}
+
+	_auth.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleAdmin)), "users-service"), &jwt.Token{}, nil)
+	svc.EXPECT().GetWorkflowMetadata(
+		gomock.Any(),
+		gomock.Any(),
+	).Return(nil, status.Error(codes.Internal, "metadata unavailable"))
+
+	if _, err := client.GetWorkflowMetadata(
+		auth.WithAuthorizationTokenInMetadata(t.Context(), "token"),
+		&workflowspb.GetWorkflowMetadataRequest{Id: "workflow_id"},
+	); status.Code(err) != codes.Internal {
+		t.Fatalf("GetWorkflowMetadata() service error code = %v, want Internal (err: %v)", status.Code(err), err)
+	}
+
+	// The RPC is internal-only: a non-admin principal is refused before the
+	// service (and therefore the payload-free repository read) is reached.
+	_auth.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleUser)), "users-service"), &jwt.Token{}, nil)
+	if _, err := client.GetWorkflowMetadata(
+		auth.WithAuthorizationTokenInMetadata(t.Context(), "token"),
+		&workflowspb.GetWorkflowMetadataRequest{Id: "workflow_id"},
+	); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("GetWorkflowMetadata() non-admin code = %v, want PermissionDenied (err: %v)", status.Code(err), err)
+	}
+}

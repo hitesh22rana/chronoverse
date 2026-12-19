@@ -25,6 +25,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/outbox"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 )
 
 const maxJobErrorMessageLength = 4096
@@ -38,6 +39,10 @@ type terminalJobSnapshot struct {
 	PendingCapturedLogs   uint64
 	LastAttemptLogs       uint64
 	LastAttemptDurationMs uint64
+	// ClaimedWorkflowGeneration is the workflow generation the job was
+	// claimed under; terminal workflow events carry it so lifecycle effects
+	// can be fenced against a workflow that changed since the claim.
+	ClaimedWorkflowGeneration sql.NullInt64
 }
 
 // ClaimJob atomically claims a queued job for execution.
@@ -135,6 +140,7 @@ func (r *Repository) ClaimJob(
 		&claimed.RuntimeNodeID,
 		&claimed.RuntimeEndpoint,
 		&claimed.LeaseExpiresAt,
+		&claimed.WorkflowGeneration,
 	)
 	if err == nil {
 		span.SetAttributes(
@@ -311,7 +317,8 @@ func claimJobQuery() string {
 					lease_token,
 					runtime_node_id,
 					runtime_endpoint,
-					lease_expires_at
+					lease_expires_at,
+					claimed_workflow_generation
 			),
 			increment_runtime AS (
 				UPDATE %s AS rn
@@ -339,7 +346,8 @@ func claimJobQuery() string {
 			lease_token,
 			runtime_node_id,
 			runtime_endpoint,
-			lease_expires_at
+			lease_expires_at,
+			claimed_workflow_generation
 		FROM
 			claimed;
 	`, postgres.TableWorkflows, postgres.TableJobs, postgres.TableRuntimeNodes, postgres.TableJobs, blockedExpression, postgres.TableRuntimeNodes)
@@ -361,7 +369,7 @@ func deferBlockedJobQuery() string {
 
 func workflowClaimBlockedExpression(jobAlias string) string {
 	return fmt.Sprintf(`(
-        workflow_container_blocked(%[3]s.workflow_id) OR
+								workflow_container_blocked(%[3]s.workflow_id) OR
 		EXISTS (
 			SELECT 1
 			FROM %[1]s AS active
@@ -496,6 +504,7 @@ func (r *Repository) RenewJobLease(
 	jobID,
 	leaseToken string,
 	leaseDuration time.Duration,
+	workflowGeneration int64,
 ) (
 	expiresAt time.Time,
 	err error,
@@ -510,7 +519,7 @@ func (r *Repository) RenewJobLease(
 	}()
 
 	query := renewJobLeaseQuery()
-	if err = r.pg.QueryRow(ctx, query, jobID, leaseToken, leaseSeconds(leaseDuration)).Scan(&expiresAt); err != nil {
+	if err = r.pg.QueryRow(ctx, query, jobID, leaseToken, leaseSeconds(leaseDuration), workflowGeneration).Scan(&expiresAt); err != nil {
 		if r.pg.IsNoRows(err) {
 			return time.Time{}, status.Error(grpccodes.FailedPrecondition, "renew job lease: job lease not held")
 		}
@@ -520,26 +529,66 @@ func (r *Repository) RenewJobLease(
 }
 
 func renewJobLeaseQuery() string {
+	// Rebases lock the workflow before the job, as CancelJob does. Ordinary
+	// heartbeats need only the job. Sample the clock after both possible waits.
 	return fmt.Sprintf(`
 		WITH
+			locked_job AS MATERIALIZED (
+				SELECT
+					j.id,
+					j.lease_expires_at
+				FROM
+					%s AS j
+				WHERE
+					j.id = $1
+					AND j.lease_token = $2
+					AND j.status = 'RUNNING'
+					AND (
+						$4::bigint = 0
+						OR (
+							j.trigger = 'MANUAL'
+							AND EXISTS (
+								SELECT
+									1
+								FROM
+									%s AS w
+								WHERE
+									w.id = j.workflow_id
+									AND w.generation = $4
+									AND w.terminated_at IS NULL
+									AND w.build_status = 'COMPLETED'
+								FOR UPDATE OF w
+							)
+						)
+					)
+				FOR UPDATE OF j
+			),
 			renewal AS (
 				SELECT
+					id,
+					lease_expires_at,
 					clock_timestamp() AT TIME ZONE 'utc' AS renewed_at
+				FROM
+					locked_job
 			)
 		UPDATE %s AS job
 		SET
 			lease_expires_at = renewal.renewed_at + ($3::int * interval '1 second'),
-			last_heartbeat_at = renewal.renewed_at
+			last_heartbeat_at = renewal.renewed_at,
+			claimed_workflow_generation = CASE
+				WHEN $4 > 0 THEN $4
+				ELSE claimed_workflow_generation
+			END
 		FROM
 			renewal
 		WHERE
-			job.id = $1
+			job.id = renewal.id
 			AND job.lease_token = $2
 			AND job.status = 'RUNNING'
-			AND job.lease_expires_at > renewal.renewed_at
+			AND renewal.lease_expires_at > renewal.renewed_at
 		RETURNING
 			job.lease_expires_at;
-	`, postgres.TableJobs)
+	`, postgres.TableJobs, postgres.TableWorkflows, postgres.TableJobs)
 }
 
 // AttachJobContainer attaches a Docker container ID to a running claimed job.
@@ -699,7 +748,8 @@ func (r *Repository) CompleteJob(ctx context.Context, jobID, leaseToken, command
 			user_id,
 			started_at,
 			completed_at,
-			OLD.pending_captured_logs;
+			OLD.pending_captured_logs,
+			claimed_workflow_generation;
 	`, postgres.TableJobs)
 
 	snapshot, err := r.scanTerminalJobSnapshot(ctx, tx, query, "complete job", jobID, leaseToken)
@@ -767,6 +817,15 @@ func (r *Repository) FailJob(
 		return tx.Commit(ctx)
 	}
 
+	// Executed user failures retain diagnostics even if the workflow changed.
+	reason, termErr := r.workflowCancellationReason(ctx, tx, jobID)
+	if termErr != nil {
+		return termErr
+	}
+	if reason != "" && failureKind == jobsmodel.FailureKindSystem.ToString() {
+		return r.cancelFailedAttempt(ctx, tx, jobID, leaseToken, commandID, requestHash, capturedLogs, reason)
+	}
+
 	query := fmt.Sprintf(`
 		UPDATE %s
 		SET
@@ -792,7 +851,8 @@ func (r *Repository) FailJob(
 			user_id,
 			started_at,
 			completed_at,
-			OLD.pending_captured_logs;
+			OLD.pending_captured_logs,
+			claimed_workflow_generation;
 	`, postgres.TableJobs)
 
 	truncatedMessage := truncateJobError(errorMessage)
@@ -812,6 +872,24 @@ func (r *Repository) FailJob(
 		return r.mapJobLeaseWriteError(err, "commit fail job transaction")
 	}
 
+	return nil
+}
+
+// Complete the original failure command so replay cannot repeat cancellation.
+func (r *Repository) cancelFailedAttempt(
+	ctx context.Context, tx pgx.Tx, jobID, leaseToken, commandID, requestHash string,
+	capturedLogs uint64, reason terminalreason.Code,
+) error {
+	row := tx.QueryRow(ctx, cancelObsoleteAttemptQuery(), jobID, leaseToken, capturedLogs > 0, reason.String())
+	if settleErr := r.settleTerminalAttempt(ctx, tx, row, "fail job", capturedLogs, false); settleErr != nil {
+		return settleErr
+	}
+	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobFail, commandID, requestHash); completeErr != nil {
+		return completeErr
+	}
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return r.mapJobLeaseWriteError(commitErr, "commit fail job transaction")
+	}
 	return nil
 }
 
@@ -937,19 +1015,18 @@ func (r *Repository) ReleaseJobForRetry(
 		return tx.Commit(ctx)
 	}
 
-	// Single terminated check in shared release path; callers must not re-check.
-	terminated, termErr := r.isWorkflowTerminated(ctx, tx, jobID)
+	reason, termErr := r.workflowCancellationReason(ctx, tx, jobID)
 	if termErr != nil {
 		return termErr
 	}
 	var row pgx.Row
-	if terminated {
-		row = tx.QueryRow(ctx, cancelTerminatedReleaseQuery(), jobID, leaseToken, capturedLogs > 0)
+	if reason != "" {
+		row = tx.QueryRow(ctx, cancelObsoleteAttemptQuery(), jobID, leaseToken, capturedLogs > 0, reason.String())
 	} else {
 		row = tx.QueryRow(ctx, releaseJobForRetryQuery(), jobID, leaseToken, nextAttemptAtTime,
 			jobsmodel.FailureKindSystem.ToString(), errorCode, truncateJobError(errorMessage), capturedLogs)
 	}
-	if logErr := r.settleReleaseAttempt(ctx, tx, row, jobID, terminated, capturedLogs); logErr != nil {
+	if logErr := r.settleReleaseAttempt(ctx, tx, row, jobID, reason != "", capturedLogs); logErr != nil {
 		return logErr
 	}
 	if completeErr := completeJobCommand(ctx, tx, jobID, commandidempotency.OperationJobReleaseForRetry, commandID, requestHash); completeErr != nil {
@@ -1147,14 +1224,13 @@ func releaseJobForRetryQuery() string {
 	`, postgres.TableJobs)
 }
 
-func (r *Repository) isWorkflowTerminated(ctx context.Context, tx pgx.Tx, jobID string) (bool, error) {
-	// Lock the workflow row so this check serializes with TerminateWorkflow,
-	// which takes the same lock: either this release waits and then sees the
-	// termination (job goes CANCELED), or termination waits and its async
-	// handler later cancels the PENDING job this release creates.
+// The workflow lock held by both settlement commands serializes this decision
+// with updates and termination. Only automatic jobs have a pinned schedule.
+func (r *Repository) workflowCancellationReason(ctx context.Context, tx pgx.Tx, jobID string) (terminalreason.Code, error) {
 	query := fmt.Sprintf(`
 		SELECT
-			w.terminated_at IS NOT NULL
+			w.terminated_at IS NOT NULL,
+			j.trigger = 'AUTOMATIC' AND COALESCE(j.workflow_generation > 0 AND j.workflow_generation <> w.generation, FALSE)
 		FROM
 			%s AS w
 			JOIN %s AS j ON j.workflow_id = w.id
@@ -1165,17 +1241,23 @@ func (r *Repository) isWorkflowTerminated(ctx context.Context, tx pgx.Tx, jobID 
 		FOR UPDATE OF
 			w;
 	`, postgres.TableWorkflows, postgres.TableJobs)
-	var terminated bool
-	if err := tx.QueryRow(ctx, query, jobID).Scan(&terminated); err != nil {
+	var terminated, superseded bool
+	if err := tx.QueryRow(ctx, query, jobID).Scan(&terminated, &superseded); err != nil {
 		if r.pg.IsNoRows(err) {
-			return false, nil
+			return "", nil
 		}
-		return false, r.mapJobLeaseReadError(err, "check workflow termination")
+		return "", r.mapJobLeaseReadError(err, "check workflow lifecycle")
 	}
-	return terminated, nil
+	if terminated {
+		return terminalreason.WorkflowTerminated, nil
+	}
+	if superseded {
+		return terminalreason.WorkflowUpdated, nil
+	}
+	return "", nil
 }
 
-func cancelTerminatedReleaseQuery() string {
+func cancelObsoleteAttemptQuery() string {
 	return fmt.Sprintf(`
 		UPDATE %s
 		SET
@@ -1188,7 +1270,7 @@ func cancelTerminatedReleaseQuery() string {
 			lease_process_instance_id = NULL,
 			lease_expires_at = NULL,
 			last_heartbeat_at = NULL,
-			terminal_reason_code = 'WORKFLOW_TERMINATED'
+			terminal_reason_code = $4
 		WHERE
 			id = $1
 			AND lease_token = $2
@@ -1362,6 +1444,7 @@ func (r *Repository) scanTerminalJobSnapshot(
 		&snapshot.StartedAt,
 		&snapshot.CompletedAt,
 		&snapshot.PendingCapturedLogs,
+		&snapshot.ClaimedWorkflowGeneration,
 	)
 	if err == nil {
 		return snapshot, nil
@@ -1393,6 +1476,7 @@ func (r *Repository) insertTerminalJobOutboxEvents(
 		UserID:       job.UserID,
 		Action:       action,
 		JobID:        job.ID,
+		Generation:   job.ClaimedWorkflowGeneration.Int64,
 		FailureKind:  failureKind,
 		ErrorCode:    errorCode,
 		ErrorMessage: errorMessage,
@@ -1476,11 +1560,11 @@ func (r *Repository) settleTerminalAttempt(ctx context.Context, tx pgx.Tx, row p
 	return insertTerminalJobAnalytics(ctx, tx, snapshot, capturedLogs, useLastAttempt)
 }
 
-// settleReleaseAttempt settles a retry release: a terminated workflow turns
+// settleReleaseAttempt settles a retry release: an obsolete job turns
 // the release into a terminal cancellation, otherwise the finished attempt
 // settles logs-only and the job stays countable by its later terminal event.
-func (r *Repository) settleReleaseAttempt(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID string, terminated bool, capturedLogs uint64) error {
-	if terminated {
+func (r *Repository) settleReleaseAttempt(ctx context.Context, tx pgx.Tx, row pgx.Row, jobID string, canceled bool, capturedLogs uint64) error {
+	if canceled {
 		return r.settleTerminalAttempt(ctx, tx, row, "release job for retry", capturedLogs, false)
 	}
 	return r.settleAttemptLogs(ctx, tx, row, jobID, "release job for retry", capturedLogs)

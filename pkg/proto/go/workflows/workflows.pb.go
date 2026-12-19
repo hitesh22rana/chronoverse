@@ -26,7 +26,7 @@ type CreateWorkflowRequest struct {
 	state                            protoimpl.MessageState `protogen:"open.v1"`
 	UserId                           string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                      // ID of the user
 	Name                             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`                                                                                                        // Name of the workflow
-	Payload                          string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload
+	Payload                          string                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload (canonical size limit 256 KiB)
 	Kind                             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                        // Kind of workflow
 	Interval                         int32                  `protobuf:"varint,5,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
 	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,6,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
@@ -173,7 +173,7 @@ type UpdateWorkflowRequest struct {
 	Id                               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                                                            // ID of the workflow
 	UserId                           string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                      // ID of the user
 	Name                             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                                                                                        // Name of the workflow
-	Payload                          string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload
+	Payload                          string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                                  // JSON string for payload (canonical size limit 256 KiB)
 	Interval                         int32                  `protobuf:"varint,5,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                               // Interval measured in minutes
 	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,6,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
 	IdempotencyKey                   string                 `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe update
@@ -674,6 +674,178 @@ func (x *GetWorkflowByIDRequest) GetId() string {
 	return ""
 }
 
+// GetWorkflowMetadataRequest contains the details needed to get workflow lifecycle metadata by workflow_id.
+type GetWorkflowMetadataRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                       // ID of the workflow
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // Optional owner ID; when set, the workflow must belong to this user
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetWorkflowMetadataRequest) Reset() {
+	*x = GetWorkflowMetadataRequest{}
+	mi := &file_workflows_workflows_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWorkflowMetadataRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWorkflowMetadataRequest) ProtoMessage() {}
+
+func (x *GetWorkflowMetadataRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_workflows_workflows_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWorkflowMetadataRequest.ProtoReflect.Descriptor instead.
+func (*GetWorkflowMetadataRequest) Descriptor() ([]byte, []int) {
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *GetWorkflowMetadataRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+// GetWorkflowMetadataResponse contains workflow lifecycle metadata without the payload.
+// Lifecycle operations such as termination use it so they never depend on
+// payload decryption succeeding.
+type GetWorkflowMetadataResponse struct {
+	state                            protoimpl.MessageState `protogen:"open.v1"`
+	Id                               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                                                             // ID of the workflow
+	UserId                           string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                                                       // ID of the user
+	Name                             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                                                                                                         // Name of the workflow
+	Kind                             string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`                                                                                                         // Kind of workflow
+	TerminatedAt                     string                 `protobuf:"bytes,5,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`                                                                     // Time the workflow was terminated
+	LogRetention                     bool                   `protobuf:"varint,6,opt,name=log_retention,json=logRetention,proto3" json:"log_retention,omitempty"`                                                                    // Indicates log retention status
+	Generation                       int64                  `protobuf:"varint,7,opt,name=generation,proto3" json:"generation,omitempty"`                                                                                            // Workflow generation
+	BuildStatus                      string                 `protobuf:"bytes,8,opt,name=build_status,json=buildStatus,proto3" json:"build_status,omitempty"`                                                                        // Build Status of the workflow
+	Interval                         int32                  `protobuf:"varint,9,opt,name=interval,proto3" json:"interval,omitempty"`                                                                                                // Interval measured in minutes
+	MaxConsecutiveJobFailuresAllowed int32                  `protobuf:"varint,10,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
+	unknownFields                    protoimpl.UnknownFields
+	sizeCache                        protoimpl.SizeCache
+}
+
+func (x *GetWorkflowMetadataResponse) Reset() {
+	*x = GetWorkflowMetadataResponse{}
+	mi := &file_workflows_workflows_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWorkflowMetadataResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWorkflowMetadataResponse) ProtoMessage() {}
+
+func (x *GetWorkflowMetadataResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_workflows_workflows_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWorkflowMetadataResponse.ProtoReflect.Descriptor instead.
+func (*GetWorkflowMetadataResponse) Descriptor() ([]byte, []int) {
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetWorkflowMetadataResponse) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetTerminatedAt() string {
+	if x != nil {
+		return x.TerminatedAt
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetLogRetention() bool {
+	if x != nil {
+		return x.LogRetention
+	}
+	return false
+}
+
+func (x *GetWorkflowMetadataResponse) GetGeneration() int64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *GetWorkflowMetadataResponse) GetBuildStatus() string {
+	if x != nil {
+		return x.BuildStatus
+	}
+	return ""
+}
+
+func (x *GetWorkflowMetadataResponse) GetInterval() int32 {
+	if x != nil {
+		return x.Interval
+	}
+	return 0
+}
+
+func (x *GetWorkflowMetadataResponse) GetMaxConsecutiveJobFailuresAllowed() int32 {
+	if x != nil {
+		return x.MaxConsecutiveJobFailuresAllowed
+	}
+	return 0
+}
+
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
 type GetWorkflowByIDResponse struct {
 	state                            protoimpl.MessageState `protogen:"open.v1"`
@@ -699,7 +871,7 @@ type GetWorkflowByIDResponse struct {
 
 func (x *GetWorkflowByIDResponse) Reset() {
 	*x = GetWorkflowByIDResponse{}
-	mi := &file_workflows_workflows_proto_msgTypes[9]
+	mi := &file_workflows_workflows_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -711,7 +883,7 @@ func (x *GetWorkflowByIDResponse) String() string {
 func (*GetWorkflowByIDResponse) ProtoMessage() {}
 
 func (x *GetWorkflowByIDResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[9]
+	mi := &file_workflows_workflows_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -724,7 +896,7 @@ func (x *GetWorkflowByIDResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkflowByIDResponse.ProtoReflect.Descriptor instead.
 func (*GetWorkflowByIDResponse) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{9}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetWorkflowByIDResponse) GetId() string {
@@ -845,13 +1017,14 @@ type IncrementWorkflowConsecutiveJobFailuresCountRequest struct {
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                       // ID of the workflow
 	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // ID of the user
 	JobId         string                 `protobuf:"bytes,3,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`    // ID of the failed job
+	Generation    int64                  `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`      // Workflow generation the failed job was claimed under
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) Reset() {
 	*x = IncrementWorkflowConsecutiveJobFailuresCountRequest{}
-	mi := &file_workflows_workflows_proto_msgTypes[10]
+	mi := &file_workflows_workflows_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -863,7 +1036,7 @@ func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) String() string {
 func (*IncrementWorkflowConsecutiveJobFailuresCountRequest) ProtoMessage() {}
 
 func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[10]
+	mi := &file_workflows_workflows_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -876,7 +1049,7 @@ func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) ProtoReflect() pro
 
 // Deprecated: Use IncrementWorkflowConsecutiveJobFailuresCountRequest.ProtoReflect.Descriptor instead.
 func (*IncrementWorkflowConsecutiveJobFailuresCountRequest) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{10}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) GetId() string {
@@ -900,6 +1073,13 @@ func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) GetJobId() string 
 	return ""
 }
 
+func (x *IncrementWorkflowConsecutiveJobFailuresCountRequest) GetGeneration() int64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
 // IncrementWorkflowConsecutiveJobFailuresCountResponse contains the result of a workflow consecutive job failures count increment attempt.
 type IncrementWorkflowConsecutiveJobFailuresCountResponse struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -910,7 +1090,7 @@ type IncrementWorkflowConsecutiveJobFailuresCountResponse struct {
 
 func (x *IncrementWorkflowConsecutiveJobFailuresCountResponse) Reset() {
 	*x = IncrementWorkflowConsecutiveJobFailuresCountResponse{}
-	mi := &file_workflows_workflows_proto_msgTypes[11]
+	mi := &file_workflows_workflows_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -922,7 +1102,7 @@ func (x *IncrementWorkflowConsecutiveJobFailuresCountResponse) String() string {
 func (*IncrementWorkflowConsecutiveJobFailuresCountResponse) ProtoMessage() {}
 
 func (x *IncrementWorkflowConsecutiveJobFailuresCountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[11]
+	mi := &file_workflows_workflows_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -935,7 +1115,7 @@ func (x *IncrementWorkflowConsecutiveJobFailuresCountResponse) ProtoReflect() pr
 
 // Deprecated: Use IncrementWorkflowConsecutiveJobFailuresCountResponse.ProtoReflect.Descriptor instead.
 func (*IncrementWorkflowConsecutiveJobFailuresCountResponse) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{11}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *IncrementWorkflowConsecutiveJobFailuresCountResponse) GetThresholdReached() bool {
@@ -957,7 +1137,7 @@ type ResetWorkflowConsecutiveJobFailuresCountRequest struct {
 
 func (x *ResetWorkflowConsecutiveJobFailuresCountRequest) Reset() {
 	*x = ResetWorkflowConsecutiveJobFailuresCountRequest{}
-	mi := &file_workflows_workflows_proto_msgTypes[12]
+	mi := &file_workflows_workflows_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -969,7 +1149,7 @@ func (x *ResetWorkflowConsecutiveJobFailuresCountRequest) String() string {
 func (*ResetWorkflowConsecutiveJobFailuresCountRequest) ProtoMessage() {}
 
 func (x *ResetWorkflowConsecutiveJobFailuresCountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[12]
+	mi := &file_workflows_workflows_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -982,7 +1162,7 @@ func (x *ResetWorkflowConsecutiveJobFailuresCountRequest) ProtoReflect() protore
 
 // Deprecated: Use ResetWorkflowConsecutiveJobFailuresCountRequest.ProtoReflect.Descriptor instead.
 func (*ResetWorkflowConsecutiveJobFailuresCountRequest) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{12}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ResetWorkflowConsecutiveJobFailuresCountRequest) GetId() string {
@@ -1015,7 +1195,7 @@ type ResetWorkflowConsecutiveJobFailuresCountResponse struct {
 
 func (x *ResetWorkflowConsecutiveJobFailuresCountResponse) Reset() {
 	*x = ResetWorkflowConsecutiveJobFailuresCountResponse{}
-	mi := &file_workflows_workflows_proto_msgTypes[13]
+	mi := &file_workflows_workflows_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1027,7 +1207,7 @@ func (x *ResetWorkflowConsecutiveJobFailuresCountResponse) String() string {
 func (*ResetWorkflowConsecutiveJobFailuresCountResponse) ProtoMessage() {}
 
 func (x *ResetWorkflowConsecutiveJobFailuresCountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[13]
+	mi := &file_workflows_workflows_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1040,7 +1220,7 @@ func (x *ResetWorkflowConsecutiveJobFailuresCountResponse) ProtoReflect() protor
 
 // Deprecated: Use ResetWorkflowConsecutiveJobFailuresCountResponse.ProtoReflect.Descriptor instead.
 func (*ResetWorkflowConsecutiveJobFailuresCountResponse) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{13}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{15}
 }
 
 // TerminateWorkflowRequest contains the details needed to terminate a workflow.
@@ -1054,7 +1234,7 @@ type TerminateWorkflowRequest struct {
 
 func (x *TerminateWorkflowRequest) Reset() {
 	*x = TerminateWorkflowRequest{}
-	mi := &file_workflows_workflows_proto_msgTypes[14]
+	mi := &file_workflows_workflows_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1066,7 +1246,7 @@ func (x *TerminateWorkflowRequest) String() string {
 func (*TerminateWorkflowRequest) ProtoMessage() {}
 
 func (x *TerminateWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[14]
+	mi := &file_workflows_workflows_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1079,7 +1259,7 @@ func (x *TerminateWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminateWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*TerminateWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{14}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *TerminateWorkflowRequest) GetId() string {
@@ -1105,7 +1285,7 @@ type TerminateWorkflowResponse struct {
 
 func (x *TerminateWorkflowResponse) Reset() {
 	*x = TerminateWorkflowResponse{}
-	mi := &file_workflows_workflows_proto_msgTypes[15]
+	mi := &file_workflows_workflows_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1117,7 +1297,7 @@ func (x *TerminateWorkflowResponse) String() string {
 func (*TerminateWorkflowResponse) ProtoMessage() {}
 
 func (x *TerminateWorkflowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[15]
+	mi := &file_workflows_workflows_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1130,7 +1310,7 @@ func (x *TerminateWorkflowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminateWorkflowResponse.ProtoReflect.Descriptor instead.
 func (*TerminateWorkflowResponse) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{15}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{17}
 }
 
 // DeleteWorkflowRequest contains the details needed to delete a workflow.
@@ -1144,7 +1324,7 @@ type DeleteWorkflowRequest struct {
 
 func (x *DeleteWorkflowRequest) Reset() {
 	*x = DeleteWorkflowRequest{}
-	mi := &file_workflows_workflows_proto_msgTypes[16]
+	mi := &file_workflows_workflows_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1156,7 +1336,7 @@ func (x *DeleteWorkflowRequest) String() string {
 func (*DeleteWorkflowRequest) ProtoMessage() {}
 
 func (x *DeleteWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[16]
+	mi := &file_workflows_workflows_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1169,7 +1349,7 @@ func (x *DeleteWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*DeleteWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{16}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DeleteWorkflowRequest) GetId() string {
@@ -1195,7 +1375,7 @@ type DeleteWorkflowResponse struct {
 
 func (x *DeleteWorkflowResponse) Reset() {
 	*x = DeleteWorkflowResponse{}
-	mi := &file_workflows_workflows_proto_msgTypes[17]
+	mi := &file_workflows_workflows_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1207,7 +1387,7 @@ func (x *DeleteWorkflowResponse) String() string {
 func (*DeleteWorkflowResponse) ProtoMessage() {}
 
 func (x *DeleteWorkflowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[17]
+	mi := &file_workflows_workflows_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1220,7 +1400,7 @@ func (x *DeleteWorkflowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWorkflowResponse.ProtoReflect.Descriptor instead.
 func (*DeleteWorkflowResponse) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{17}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{19}
 }
 
 type ListWorkflowsFilters struct {
@@ -1237,7 +1417,7 @@ type ListWorkflowsFilters struct {
 
 func (x *ListWorkflowsFilters) Reset() {
 	*x = ListWorkflowsFilters{}
-	mi := &file_workflows_workflows_proto_msgTypes[18]
+	mi := &file_workflows_workflows_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1249,7 +1429,7 @@ func (x *ListWorkflowsFilters) String() string {
 func (*ListWorkflowsFilters) ProtoMessage() {}
 
 func (x *ListWorkflowsFilters) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[18]
+	mi := &file_workflows_workflows_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1262,7 +1442,7 @@ func (x *ListWorkflowsFilters) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkflowsFilters.ProtoReflect.Descriptor instead.
 func (*ListWorkflowsFilters) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{18}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListWorkflowsFilters) GetQuery() string {
@@ -1319,7 +1499,7 @@ type ListWorkflowsRequest struct {
 
 func (x *ListWorkflowsRequest) Reset() {
 	*x = ListWorkflowsRequest{}
-	mi := &file_workflows_workflows_proto_msgTypes[19]
+	mi := &file_workflows_workflows_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1331,7 +1511,7 @@ func (x *ListWorkflowsRequest) String() string {
 func (*ListWorkflowsRequest) ProtoMessage() {}
 
 func (x *ListWorkflowsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[19]
+	mi := &file_workflows_workflows_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1344,7 +1524,7 @@ func (x *ListWorkflowsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkflowsRequest.ProtoReflect.Descriptor instead.
 func (*ListWorkflowsRequest) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{19}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListWorkflowsRequest) GetUserId() string {
@@ -1391,7 +1571,7 @@ type WorkflowsByUserIDResponse struct {
 
 func (x *WorkflowsByUserIDResponse) Reset() {
 	*x = WorkflowsByUserIDResponse{}
-	mi := &file_workflows_workflows_proto_msgTypes[20]
+	mi := &file_workflows_workflows_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1403,7 +1583,7 @@ func (x *WorkflowsByUserIDResponse) String() string {
 func (*WorkflowsByUserIDResponse) ProtoMessage() {}
 
 func (x *WorkflowsByUserIDResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[20]
+	mi := &file_workflows_workflows_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1416,7 +1596,7 @@ func (x *WorkflowsByUserIDResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkflowsByUserIDResponse.ProtoReflect.Descriptor instead.
 func (*WorkflowsByUserIDResponse) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{20}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *WorkflowsByUserIDResponse) GetId() string {
@@ -1528,7 +1708,7 @@ type ListWorkflowsResponse struct {
 
 func (x *ListWorkflowsResponse) Reset() {
 	*x = ListWorkflowsResponse{}
-	mi := &file_workflows_workflows_proto_msgTypes[21]
+	mi := &file_workflows_workflows_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1540,7 +1720,7 @@ func (x *ListWorkflowsResponse) String() string {
 func (*ListWorkflowsResponse) ProtoMessage() {}
 
 func (x *ListWorkflowsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_workflows_workflows_proto_msgTypes[21]
+	mi := &file_workflows_workflows_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1553,7 +1733,7 @@ func (x *ListWorkflowsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkflowsResponse.ProtoReflect.Descriptor instead.
 func (*ListWorkflowsResponse) Descriptor() ([]byte, []int) {
-	return file_workflows_workflows_proto_rawDescGZIP(), []int{21}
+	return file_workflows_workflows_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListWorkflowsResponse) GetWorkflows() []*WorkflowsByUserIDResponse {
@@ -1631,7 +1811,24 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x12resolved_image_ref\x18\x0e \x01(\tR\x10resolvedImageRef\x122\n" +
 	"\x15resolved_image_digest\x18\x0f \x01(\tR\x13resolvedImageDigest\"(\n" +
 	"\x16GetWorkflowByIDRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xe2\x04\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"E\n" +
+	"\x1aGetWorkflowMetadataRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xe7\x02\n" +
+	"\x1bGetWorkflowMetadataResponse\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x04 \x01(\tR\x04kind\x12#\n" +
+	"\rterminated_at\x18\x05 \x01(\tR\fterminatedAt\x12#\n" +
+	"\rlog_retention\x18\x06 \x01(\bR\flogRetention\x12\x1e\n" +
+	"\n" +
+	"generation\x18\a \x01(\x03R\n" +
+	"generation\x12!\n" +
+	"\fbuild_status\x18\b \x01(\tR\vbuildStatus\x12\x1a\n" +
+	"\binterval\x18\t \x01(\x05R\binterval\x12N\n" +
+	"$max_consecutive_job_failures_allowed\x18\n" +
+	" \x01(\x05R maxConsecutiveJobFailuresAllowed\"\xe2\x04\n" +
 	"\x17GetWorkflowByIDResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x12\n" +
@@ -1653,11 +1850,14 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"generation\x18\x0e \x01(\x03R\n" +
 	"generation\x12,\n" +
 	"\x12resolved_image_ref\x18\x0f \x01(\tR\x10resolvedImageRef\x122\n" +
-	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\"u\n" +
+	"\x15resolved_image_digest\x18\x10 \x01(\tR\x13resolvedImageDigest\"\x95\x01\n" +
 	"3IncrementWorkflowConsecutiveJobFailuresCountRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x15\n" +
-	"\x06job_id\x18\x03 \x01(\tR\x05jobId\"c\n" +
+	"\x06job_id\x18\x03 \x01(\tR\x05jobId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x04 \x01(\x03R\n" +
+	"generation\"c\n" +
 	"4IncrementWorkflowConsecutiveJobFailuresCountResponse\x12+\n" +
 	"\x11threshold_reached\x18\x01 \x01(\bR\x10thresholdReached\"q\n" +
 	"/ResetWorkflowConsecutiveJobFailuresCountRequest\x12\x0e\n" +
@@ -1706,13 +1906,14 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x15resolved_image_digest\x18\x0e \x01(\tR\x13resolvedImageDigest\"s\n" +
 	"\x15ListWorkflowsResponse\x12B\n" +
 	"\tworkflows\x18\x01 \x03(\v2$.workflows.WorkflowsByUserIDResponseR\tworkflows\x12\x16\n" +
-	"\x06cursor\x18\x02 \x01(\tR\x06cursor2\xd7\b\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor2\xbf\t\n" +
 	"\x10WorkflowsService\x12W\n" +
 	"\x0eCreateWorkflow\x12 .workflows.CreateWorkflowRequest\x1a!.workflows.CreateWorkflowResponse\"\x00\x12W\n" +
 	"\x0eUpdateWorkflow\x12 .workflows.UpdateWorkflowRequest\x1a!.workflows.UpdateWorkflowResponse\"\x00\x12x\n" +
 	"\x19UpdateWorkflowBuildStatus\x12+.workflows.UpdateWorkflowBuildStatusRequest\x1a,.workflows.UpdateWorkflowBuildStatusResponse\"\x00\x12N\n" +
 	"\vGetWorkflow\x12\x1d.workflows.GetWorkflowRequest\x1a\x1e.workflows.GetWorkflowResponse\"\x00\x12Z\n" +
-	"\x0fGetWorkflowByID\x12!.workflows.GetWorkflowByIDRequest\x1a\".workflows.GetWorkflowByIDResponse\"\x00\x12\xb1\x01\n" +
+	"\x0fGetWorkflowByID\x12!.workflows.GetWorkflowByIDRequest\x1a\".workflows.GetWorkflowByIDResponse\"\x00\x12f\n" +
+	"\x13GetWorkflowMetadata\x12%.workflows.GetWorkflowMetadataRequest\x1a&.workflows.GetWorkflowMetadataResponse\"\x00\x12\xb1\x01\n" +
 	",IncrementWorkflowConsecutiveJobFailuresCount\x12>.workflows.IncrementWorkflowConsecutiveJobFailuresCountRequest\x1a?.workflows.IncrementWorkflowConsecutiveJobFailuresCountResponse\"\x00\x12\xa5\x01\n" +
 	"(ResetWorkflowConsecutiveJobFailuresCount\x12:.workflows.ResetWorkflowConsecutiveJobFailuresCountRequest\x1a;.workflows.ResetWorkflowConsecutiveJobFailuresCountResponse\"\x00\x12`\n" +
 	"\x11TerminateWorkflow\x12#.workflows.TerminateWorkflowRequest\x1a$.workflows.TerminateWorkflowResponse\"\x00\x12W\n" +
@@ -1731,7 +1932,7 @@ func file_workflows_workflows_proto_rawDescGZIP() []byte {
 	return file_workflows_workflows_proto_rawDescData
 }
 
-var file_workflows_workflows_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_workflows_workflows_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_workflows_workflows_proto_goTypes = []any{
 	(*CreateWorkflowRequest)(nil),                                // 0: workflows.CreateWorkflowRequest
 	(*CreateWorkflowResponse)(nil),                               // 1: workflows.CreateWorkflowResponse
@@ -1742,45 +1943,49 @@ var file_workflows_workflows_proto_goTypes = []any{
 	(*GetWorkflowRequest)(nil),                                   // 6: workflows.GetWorkflowRequest
 	(*GetWorkflowResponse)(nil),                                  // 7: workflows.GetWorkflowResponse
 	(*GetWorkflowByIDRequest)(nil),                               // 8: workflows.GetWorkflowByIDRequest
-	(*GetWorkflowByIDResponse)(nil),                              // 9: workflows.GetWorkflowByIDResponse
-	(*IncrementWorkflowConsecutiveJobFailuresCountRequest)(nil),  // 10: workflows.IncrementWorkflowConsecutiveJobFailuresCountRequest
-	(*IncrementWorkflowConsecutiveJobFailuresCountResponse)(nil), // 11: workflows.IncrementWorkflowConsecutiveJobFailuresCountResponse
-	(*ResetWorkflowConsecutiveJobFailuresCountRequest)(nil),      // 12: workflows.ResetWorkflowConsecutiveJobFailuresCountRequest
-	(*ResetWorkflowConsecutiveJobFailuresCountResponse)(nil),     // 13: workflows.ResetWorkflowConsecutiveJobFailuresCountResponse
-	(*TerminateWorkflowRequest)(nil),                             // 14: workflows.TerminateWorkflowRequest
-	(*TerminateWorkflowResponse)(nil),                            // 15: workflows.TerminateWorkflowResponse
-	(*DeleteWorkflowRequest)(nil),                                // 16: workflows.DeleteWorkflowRequest
-	(*DeleteWorkflowResponse)(nil),                               // 17: workflows.DeleteWorkflowResponse
-	(*ListWorkflowsFilters)(nil),                                 // 18: workflows.ListWorkflowsFilters
-	(*ListWorkflowsRequest)(nil),                                 // 19: workflows.ListWorkflowsRequest
-	(*WorkflowsByUserIDResponse)(nil),                            // 20: workflows.WorkflowsByUserIDResponse
-	(*ListWorkflowsResponse)(nil),                                // 21: workflows.ListWorkflowsResponse
+	(*GetWorkflowMetadataRequest)(nil),                           // 9: workflows.GetWorkflowMetadataRequest
+	(*GetWorkflowMetadataResponse)(nil),                          // 10: workflows.GetWorkflowMetadataResponse
+	(*GetWorkflowByIDResponse)(nil),                              // 11: workflows.GetWorkflowByIDResponse
+	(*IncrementWorkflowConsecutiveJobFailuresCountRequest)(nil),  // 12: workflows.IncrementWorkflowConsecutiveJobFailuresCountRequest
+	(*IncrementWorkflowConsecutiveJobFailuresCountResponse)(nil), // 13: workflows.IncrementWorkflowConsecutiveJobFailuresCountResponse
+	(*ResetWorkflowConsecutiveJobFailuresCountRequest)(nil),      // 14: workflows.ResetWorkflowConsecutiveJobFailuresCountRequest
+	(*ResetWorkflowConsecutiveJobFailuresCountResponse)(nil),     // 15: workflows.ResetWorkflowConsecutiveJobFailuresCountResponse
+	(*TerminateWorkflowRequest)(nil),                             // 16: workflows.TerminateWorkflowRequest
+	(*TerminateWorkflowResponse)(nil),                            // 17: workflows.TerminateWorkflowResponse
+	(*DeleteWorkflowRequest)(nil),                                // 18: workflows.DeleteWorkflowRequest
+	(*DeleteWorkflowResponse)(nil),                               // 19: workflows.DeleteWorkflowResponse
+	(*ListWorkflowsFilters)(nil),                                 // 20: workflows.ListWorkflowsFilters
+	(*ListWorkflowsRequest)(nil),                                 // 21: workflows.ListWorkflowsRequest
+	(*WorkflowsByUserIDResponse)(nil),                            // 22: workflows.WorkflowsByUserIDResponse
+	(*ListWorkflowsResponse)(nil),                                // 23: workflows.ListWorkflowsResponse
 }
 var file_workflows_workflows_proto_depIdxs = []int32{
-	18, // 0: workflows.ListWorkflowsRequest.filters:type_name -> workflows.ListWorkflowsFilters
-	20, // 1: workflows.ListWorkflowsResponse.workflows:type_name -> workflows.WorkflowsByUserIDResponse
+	20, // 0: workflows.ListWorkflowsRequest.filters:type_name -> workflows.ListWorkflowsFilters
+	22, // 1: workflows.ListWorkflowsResponse.workflows:type_name -> workflows.WorkflowsByUserIDResponse
 	0,  // 2: workflows.WorkflowsService.CreateWorkflow:input_type -> workflows.CreateWorkflowRequest
 	2,  // 3: workflows.WorkflowsService.UpdateWorkflow:input_type -> workflows.UpdateWorkflowRequest
 	4,  // 4: workflows.WorkflowsService.UpdateWorkflowBuildStatus:input_type -> workflows.UpdateWorkflowBuildStatusRequest
 	6,  // 5: workflows.WorkflowsService.GetWorkflow:input_type -> workflows.GetWorkflowRequest
 	8,  // 6: workflows.WorkflowsService.GetWorkflowByID:input_type -> workflows.GetWorkflowByIDRequest
-	10, // 7: workflows.WorkflowsService.IncrementWorkflowConsecutiveJobFailuresCount:input_type -> workflows.IncrementWorkflowConsecutiveJobFailuresCountRequest
-	12, // 8: workflows.WorkflowsService.ResetWorkflowConsecutiveJobFailuresCount:input_type -> workflows.ResetWorkflowConsecutiveJobFailuresCountRequest
-	14, // 9: workflows.WorkflowsService.TerminateWorkflow:input_type -> workflows.TerminateWorkflowRequest
-	16, // 10: workflows.WorkflowsService.DeleteWorkflow:input_type -> workflows.DeleteWorkflowRequest
-	19, // 11: workflows.WorkflowsService.ListWorkflows:input_type -> workflows.ListWorkflowsRequest
-	1,  // 12: workflows.WorkflowsService.CreateWorkflow:output_type -> workflows.CreateWorkflowResponse
-	3,  // 13: workflows.WorkflowsService.UpdateWorkflow:output_type -> workflows.UpdateWorkflowResponse
-	5,  // 14: workflows.WorkflowsService.UpdateWorkflowBuildStatus:output_type -> workflows.UpdateWorkflowBuildStatusResponse
-	7,  // 15: workflows.WorkflowsService.GetWorkflow:output_type -> workflows.GetWorkflowResponse
-	9,  // 16: workflows.WorkflowsService.GetWorkflowByID:output_type -> workflows.GetWorkflowByIDResponse
-	11, // 17: workflows.WorkflowsService.IncrementWorkflowConsecutiveJobFailuresCount:output_type -> workflows.IncrementWorkflowConsecutiveJobFailuresCountResponse
-	13, // 18: workflows.WorkflowsService.ResetWorkflowConsecutiveJobFailuresCount:output_type -> workflows.ResetWorkflowConsecutiveJobFailuresCountResponse
-	15, // 19: workflows.WorkflowsService.TerminateWorkflow:output_type -> workflows.TerminateWorkflowResponse
-	17, // 20: workflows.WorkflowsService.DeleteWorkflow:output_type -> workflows.DeleteWorkflowResponse
-	21, // 21: workflows.WorkflowsService.ListWorkflows:output_type -> workflows.ListWorkflowsResponse
-	12, // [12:22] is the sub-list for method output_type
-	2,  // [2:12] is the sub-list for method input_type
+	9,  // 7: workflows.WorkflowsService.GetWorkflowMetadata:input_type -> workflows.GetWorkflowMetadataRequest
+	12, // 8: workflows.WorkflowsService.IncrementWorkflowConsecutiveJobFailuresCount:input_type -> workflows.IncrementWorkflowConsecutiveJobFailuresCountRequest
+	14, // 9: workflows.WorkflowsService.ResetWorkflowConsecutiveJobFailuresCount:input_type -> workflows.ResetWorkflowConsecutiveJobFailuresCountRequest
+	16, // 10: workflows.WorkflowsService.TerminateWorkflow:input_type -> workflows.TerminateWorkflowRequest
+	18, // 11: workflows.WorkflowsService.DeleteWorkflow:input_type -> workflows.DeleteWorkflowRequest
+	21, // 12: workflows.WorkflowsService.ListWorkflows:input_type -> workflows.ListWorkflowsRequest
+	1,  // 13: workflows.WorkflowsService.CreateWorkflow:output_type -> workflows.CreateWorkflowResponse
+	3,  // 14: workflows.WorkflowsService.UpdateWorkflow:output_type -> workflows.UpdateWorkflowResponse
+	5,  // 15: workflows.WorkflowsService.UpdateWorkflowBuildStatus:output_type -> workflows.UpdateWorkflowBuildStatusResponse
+	7,  // 16: workflows.WorkflowsService.GetWorkflow:output_type -> workflows.GetWorkflowResponse
+	11, // 17: workflows.WorkflowsService.GetWorkflowByID:output_type -> workflows.GetWorkflowByIDResponse
+	10, // 18: workflows.WorkflowsService.GetWorkflowMetadata:output_type -> workflows.GetWorkflowMetadataResponse
+	13, // 19: workflows.WorkflowsService.IncrementWorkflowConsecutiveJobFailuresCount:output_type -> workflows.IncrementWorkflowConsecutiveJobFailuresCountResponse
+	15, // 20: workflows.WorkflowsService.ResetWorkflowConsecutiveJobFailuresCount:output_type -> workflows.ResetWorkflowConsecutiveJobFailuresCountResponse
+	17, // 21: workflows.WorkflowsService.TerminateWorkflow:output_type -> workflows.TerminateWorkflowResponse
+	19, // 22: workflows.WorkflowsService.DeleteWorkflow:output_type -> workflows.DeleteWorkflowResponse
+	23, // 23: workflows.WorkflowsService.ListWorkflows:output_type -> workflows.ListWorkflowsResponse
+	13, // [13:24] is the sub-list for method output_type
+	2,  // [2:13] is the sub-list for method input_type
 	2,  // [2:2] is the sub-list for extension type_name
 	2,  // [2:2] is the sub-list for extension extendee
 	0,  // [0:2] is the sub-list for field type_name
@@ -1792,14 +1997,14 @@ func file_workflows_workflows_proto_init() {
 		return
 	}
 	file_workflows_workflows_proto_msgTypes[0].OneofWrappers = []any{}
-	file_workflows_workflows_proto_msgTypes[19].OneofWrappers = []any{}
+	file_workflows_workflows_proto_msgTypes[21].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_workflows_workflows_proto_rawDesc), len(file_workflows_workflows_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   22,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

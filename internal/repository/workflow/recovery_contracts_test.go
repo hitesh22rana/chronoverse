@@ -384,6 +384,148 @@ func TestTerminalEventDependencyFailuresStopLaterEffects(t *testing.T) {
 	}
 }
 
+// TestTerminalJobEventForwardsClaimGeneration proves the worker delegates
+// superseded-generation decisions to the repository: it forwards the event's
+// claim generation for user failures (so the repository can replay a recorded
+// threshold before fencing) and never calls the counter for system failures
+// (a lost key or corrupt payload must not auto-terminate a healthy workflow).
+func TestTerminalJobEventForwardsClaimGeneration(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		failureKind   string
+		generation    int64
+		wantIncrement bool
+	}{
+		{name: "user failure forwards generation", failureKind: jobsmodel.FailureKindUser.ToString(), wantIncrement: true},
+		{name: "system failure skips counter", failureKind: jobsmodel.FailureKindSystem.ToString(), wantIncrement: false},
+		// The counter RPC requires a positive generation; a generation-less
+		// event must still deliver its notification instead of being
+		// committed as an invalid request.
+		{name: "generation-less failure skips counter", failureKind: jobsmodel.FailureKindUser.ToString(), generation: -1, wantIncrement: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			workflow := buildContractWorkflow()
+			event := buildContractEvent()
+			event.Action = workflowsmodel.ActionJobFailed
+			event.JobID = "job-terminal"
+			event.FailureKind = tc.failureKind
+			// A stale claim generation must still reach the repository.
+			event.Generation = workflow.GetGeneration() - 1
+			if tc.generation < 0 {
+				event.Generation = 0
+			}
+			increments := 0
+			repo := &Repository{
+				auth: testAuth{},
+				svc: &Services{
+					Workflows: &testWorkflowsClient{
+						workflow: workflow,
+						incrementFailures: func(_ context.Context, req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
+							if got := req.GetGeneration(); got != event.Generation {
+								t.Errorf("increment generation = %d, want the event generation %d", got, event.Generation)
+							}
+							increments++
+							return &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse{ThresholdReached: false}, nil
+						},
+					},
+					Notifications: testNotificationsClient{},
+				},
+			}
+
+			if err := repo.handleJobFailed(t.Context(), event); err != nil {
+				t.Fatalf("handleJobFailed() = %v, want nil", err)
+			}
+			want := 0
+			if tc.wantIncrement {
+				want = 1
+			}
+			if increments != want {
+				t.Fatalf("failure counter calls = %d, want %d", increments, want)
+			}
+		})
+	}
+}
+
+// TestTerminalJobEventPublishesTerminationAlertForReplayedThreshold proves the
+// handler publishes the termination notification from the repository's
+// replayed threshold result: the increment RPC is stubbed to return the
+// recorded threshold, as the repository replay does after revival, so the
+// alert is not lost on redelivery. The repository replay itself is pinned by
+// TestIntegrationTerminalFailureReplayAfterRevivalRestoresTerminationAlert.
+func TestTerminalJobEventPublishesTerminationAlertForReplayedThreshold(t *testing.T) {
+	t.Parallel()
+
+	workflow := buildContractWorkflow()
+	event := buildContractEvent()
+	event.Action = workflowsmodel.ActionJobFailed
+	event.JobID = "job-terminal"
+	event.FailureKind = jobsmodel.FailureKindUser.ToString()
+	event.Generation = workflow.GetGeneration() - 1
+	titles := &orderedEvents{}
+	repo := &Repository{
+		auth: testAuth{},
+		svc: &Services{
+			Workflows: &testWorkflowsClient{
+				workflow: workflow,
+				incrementFailures: func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
+					// The repository replays the recorded threshold.
+					return &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse{ThresholdReached: true}, nil
+				},
+			},
+			Notifications: testNotificationsClient{createNotification: func(_ context.Context, req *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+				titles.add(notificationTitle(req.GetPayload()))
+				return &notificationspb.CreateNotificationResponse{Id: "notification"}, nil
+			}},
+		},
+	}
+
+	if err := repo.handleJobFailed(t.Context(), event); err != nil {
+		t.Fatalf("handleJobFailed() = %v, want nil", err)
+	}
+	if !containsEvent(titles.items(), "Workflow Terminated") {
+		t.Fatalf("notifications = %v, want the recorded termination alert restored", titles.items())
+	}
+}
+
+// TestTerminalJobEventIgnoresPayloadFetchFailure proves terminal job events
+// run on metadata alone: a payload that cannot be decrypted must not block
+// failure-counter updates or notifications, so a termination event queued
+// behind this record still processes.
+func TestTerminalJobEventIgnoresPayloadFetchFailure(t *testing.T) {
+	t.Parallel()
+
+	workflow := buildContractWorkflow()
+	event := buildContractEvent()
+	event.Action = workflowsmodel.ActionJobFailed
+	event.JobID = "job-terminal"
+	counters := 0
+	repo := &Repository{
+		auth: testAuth{},
+		svc: &Services{
+			Workflows: &testWorkflowsClient{
+				workflow:   workflow,
+				getByIDErr: status.Error(codes.DataLoss, "failed to decrypt data at rest"),
+				incrementFailures: func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
+					counters++
+					return &workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse{ThresholdReached: false}, nil
+				},
+			},
+			Notifications: testNotificationsClient{},
+		},
+	}
+
+	if err := repo.handleJobFailed(t.Context(), event); err != nil {
+		t.Fatalf("handleJobFailed() = %v, want nil despite the payload fetch failure", err)
+	}
+	if counters != 1 {
+		t.Fatalf("failure counter updates = %d, want 1", counters)
+	}
+}
+
 func TestNotificationRejectsUnknownEntityWithoutRPC(t *testing.T) {
 	repo := &Repository{}
 	if err := repo.sendNotification(t.Context(), "user", "workflow", "job", "title", "message", "WEB_INFO", "UNKNOWN", ""); status.Code(err) != codes.InvalidArgument {

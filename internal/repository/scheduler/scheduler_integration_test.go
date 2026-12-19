@@ -131,6 +131,82 @@ func TestIntegrationScheduleDueJobs(t *testing.T) {
 	if dispatched.JobID != jobID {
 		t.Fatalf("payload job_id = %q, want %q", dispatched.JobID, jobID)
 	}
+
+	// The seeded job stores no workflow generation (manual-job shape), so
+	// dispatch falls back to the workflow's current generation.
+	var workflowGeneration int64
+	if err := pg.QueryRow(ctx, `SELECT generation FROM workflows WHERE id = $1`, dispatched.WorkflowID).Scan(&workflowGeneration); err != nil {
+		t.Fatalf("fetch workflow generation: %v", err)
+	}
+	if dispatched.WorkflowGeneration != workflowGeneration {
+		t.Fatalf("dispatched workflow_generation = %d, want workflow generation %d", dispatched.WorkflowGeneration, workflowGeneration)
+	}
+}
+
+// TestIntegrationScheduleStampsJobGenerationNotCurrent proves a dispatched
+// event carries the job's own stored scheduling generation, not the
+// workflow's current generation. A redispatched job must keep the generation
+// its follow-up schedule was created under, or the successor idempotency hash
+// changes across retries and the recurring chain forks or conflicts.
+func TestIntegrationScheduleStampsJobGenerationNotCurrent(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := New(&Config{BatchSize: 10}, pg)
+
+	seedCounter++
+	userID := testkit.SeedUser(ctx, t, pg, fmt.Sprintf("%s-%d@chronoverse.test", t.Name(), seedCounter))
+	workflowID := testkit.SeedWorkflow(ctx, t, pg, userID, t.Name()+"-workflow")
+
+	var jobID string
+	if err := pg.QueryRow(ctx, `
+		INSERT INTO
+			jobs (workflow_id, user_id, status, scheduled_at, workflow_generation)
+		VALUES
+			(
+				$1,
+				$2,
+				'PENDING',
+				(now() AT TIME ZONE 'utc') - interval '1 minute',
+				1
+			)
+		RETURNING
+			id
+	`, workflowID, userID).Scan(&jobID); err != nil {
+		t.Fatalf("seed job: %v", err)
+	}
+
+	// The workflow moves to a newer generation after the job was scheduled.
+	if _, err := pg.Exec(ctx, `UPDATE workflows SET generation = 2 WHERE id = $1`, workflowID); err != nil {
+		t.Fatalf("bump workflow generation: %v", err)
+	}
+
+	total, err := repo.Run(ctx)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("Run scheduled %d jobs, want 1", total)
+	}
+
+	var payload []byte
+	if err := pg.QueryRow(ctx, `
+		SELECT
+			payload
+		FROM
+			outbox_events
+		WHERE
+			topic = $1
+			AND payload::text LIKE '%' || $2 || '%'
+	`, kafka.TopicJobs, jobID).Scan(&payload); err != nil {
+		t.Fatalf("fetch outbox event: %v", err)
+	}
+	var dispatched jobsmodel.ScheduledJobEntry
+	if err := json.Unmarshal(payload, &dispatched); err != nil {
+		t.Fatalf("unmarshal outbox payload: %v", err)
+	}
+	if dispatched.WorkflowGeneration != 1 {
+		t.Fatalf("dispatched workflow_generation = %d, want the job stored generation 1", dispatched.WorkflowGeneration)
+	}
 }
 
 func TestIntegrationScheduleSkipsFutureJobs(t *testing.T) {

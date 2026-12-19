@@ -241,6 +241,7 @@ secret_keys() {
     meilisearch-secret) echo "MEILISEARCH_MASTER_KEY MEILI_MASTER_KEY" ;;
     kafka-tls-secret) echo "KAFKA_SSL_KEYSTORE_PASSWORD KAFKA_SSL_TRUSTSTORE_PASSWORD KAFKA_SSL_KEY_PASSWORD" ;;
     chronoverse-server-security) echo "CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET" ;;
+    chronoverse-workflow-payload-encryption) echo "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET" ;;
     docker-proxy-auth) echo "DOCKER_PROXY_TOKEN" ;;
     docker-proxy-ca) echo "ca.crt" ;;
     docker-proxy-server) echo "server.pem" ;;
@@ -371,7 +372,7 @@ cleanup() {
 trap cleanup EXIT
 
 create_data_secrets() {
-  local postgres_password postgres_app_password postgres_db admin_postgres_db app_postgres_db clickhouse_password meili_key kafka_keystore kafka_truststore crypto_secret csrf_secret docker_proxy_token
+  local postgres_password postgres_app_password postgres_db admin_postgres_db app_postgres_db clickhouse_password meili_key kafka_keystore kafka_truststore crypto_secret csrf_secret payload_secret docker_proxy_token
   if [ "$MODE" = "local" ]; then
     postgres_password="chronoverse-local-postgres-password"
     postgres_app_password="chronoverse-local-app-postgres-password"
@@ -381,6 +382,7 @@ create_data_secrets() {
     kafka_truststore="chronoverse-local-kafka-truststore-password"
     crypto_secret="chronoverse-local-crypto-key-001"
     csrf_secret="chronoverse-local-csrf-hmac-0001"
+    payload_secret="chronoverse-local-payload-key-01"
   else
     postgres_password="$(random_hex 24)"
     postgres_app_password="$(random_hex 24)"
@@ -390,6 +392,12 @@ create_data_secrets() {
     kafka_truststore="$(random_hex 18)"
     crypto_secret="$(random_hex 16)"
     csrf_secret="$(random_hex 32)"
+    payload_secret="$(random_hex 16)"
+  fi
+  # A payload key shared with a session key voids the isolation the separate
+  # secret exists for. Compare without printing either value.
+  if [ "$payload_secret" = "$crypto_secret" ] || [ "$payload_secret" = "$csrf_secret" ]; then
+    die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from CRYPTO_SECRET and SERVER_CSRF_HMAC_SECRET"
   fi
   docker_proxy_token="$(random_hex 32)"
 
@@ -436,6 +444,8 @@ create_data_secrets() {
     --from-literal=KAFKA_SSL_KEY_PASSWORD="$kafka_keystore"
 
   create_server_security_secret "$crypto_secret" "$csrf_secret"
+
+  create_workflow_payload_secret "$payload_secret"
 
   create_literal_secret docker-proxy-auth \
     --from-literal=DOCKER_PROXY_TOKEN="$docker_proxy_token"
@@ -501,6 +511,96 @@ create_server_security_secret() {
   create_literal_secret "$secret_name" \
     --from-literal=CRYPTO_SECRET="$crypto_secret" \
     --from-literal=SERVER_CSRF_HMAC_SECRET="$csrf_secret"
+}
+
+# compare_payload_key_with_server_security refuses a payload key equal to an
+# existing session key (the isolation the separate secret exists for). Only a
+# genuine NotFound skips the comparison; any other lookup failure is fatal,
+# and values are compared without ever being printed.
+compare_payload_key_with_server_security() {
+  local payload_value="$1"
+  local session_encoded session_key lookup_error=""
+
+  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security 2>&1 >/dev/null)"; then
+    for session_key in CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET; do
+      if ! session_encoded="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security -o "go-template={{ index .data \"$session_key\" }}")"; then
+        die "failed to look up secret chronoverse-server-security"
+      fi
+      if [ -n "$session_encoded" ] && [ "$payload_value" = "$(printf '%s' "$session_encoded" | openssl base64 -d -A)" ]; then
+        die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from $session_key"
+      fi
+    done
+  elif ! printf '%s' "$lookup_error" | grep -q NotFound; then
+    die "failed to look up secret chronoverse-server-security: $lookup_error"
+  fi
+}
+
+validate_workflow_payload_secret() {
+  local secret_name="chronoverse-workflow-payload-encryption"
+  local encoded existing_len existing_payload
+
+  # Every lookup failure is fatal here: a transient error must never be
+  # misread as an invalid or missing key, because the only remediations
+  # callers may apply are keeping the secret or aborting setup. Capture
+  # stdout only: kubectl warnings on stderr are not key data and must not
+  # corrupt the decoded length.
+  validate_secret_complete "$secret_name"
+  if ! encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$secret_name" -o "go-template={{ index .data \"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET\" }}")"; then
+    die "failed to look up secret $secret_name"
+  fi
+  existing_len="$(printf '%s' "$encoded" | openssl base64 -d -A | wc -c | tr -d ' ')"
+  if [ "$existing_len" != "32" ]; then
+    die "secret $secret_name is invalid: WORKFLOW_PAYLOAD_ENCRYPTION_SECRET is $existing_len bytes; expected 32"
+  fi
+
+  # Includes values that predate this run, and the value about to be created,
+  # so a local default colliding with an existing session key is caught now
+  # rather than on the next run.
+  existing_payload="$(printf '%s' "$encoded" | openssl base64 -d -A)"
+  compare_payload_key_with_server_security "$existing_payload"
+}
+
+create_workflow_payload_secret() {
+  local payload_secret="$1"
+  local secret_name="chronoverse-workflow-payload-encryption"
+  local lookup_error=""
+
+  # The payload key is persistent data-encryption material: unlike other
+  # bootstrap secrets it must never be overwritten or deleted, including in
+  # local mode, or stored workflows become undecryptable. Distinguish a
+  # genuine absence from lookup failures and create without apply so a
+  # concurrent setup run keeps the first value.
+  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret "$secret_name" 2>&1 >/dev/null)"; then
+    validate_workflow_payload_secret
+    info "Keeping existing complete secret $secret_name"
+    return
+  elif ! printf '%s' "$lookup_error" | grep -q "NotFound"; then
+    die "failed to look up secret $secret_name: $lookup_error"
+  fi
+
+  info "Creating missing secret $secret_name"
+  warn "back up $secret_name with the database; a regenerated key cannot decrypt existing workflows"
+  compare_payload_key_with_server_security "$payload_secret"
+  local yaml create_output
+  yaml="$(kubectl_cmd -n "$NAMESPACE" create secret generic "$secret_name" \
+    --from-literal=WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$payload_secret" \
+    --dry-run=client -o yaml)"
+  if [ "$DRY_RUN" = true ]; then
+    printf '%s\n' "$yaml" | kubectl_cmd create --dry-run=client -f - >/dev/null
+    return
+  fi
+  if ! create_output="$(printf '%s\n' "$yaml" | kubectl_cmd create -f - 2>&1)"; then
+    case "$create_output" in
+      *AlreadyExists*)
+        validate_workflow_payload_secret
+        info "Keeping existing complete secret $secret_name created concurrently"
+        return
+        ;;
+      *)
+        die "failed to create secret $secret_name: $create_output"
+        ;;
+    esac
+  fi
 }
 
 generate_ca() {

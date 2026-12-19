@@ -295,18 +295,18 @@ func (mr *MockRepositoryMockRecorder) ReleaseJobForRetry(ctx, jobID, leaseToken,
 }
 
 // RenewJobLease mocks base method.
-func (m *MockRepository) RenewJobLease(ctx context.Context, jobID, leaseToken string, leaseDuration time.Duration) (time.Time, error) {
+func (m *MockRepository) RenewJobLease(ctx context.Context, jobID, leaseToken string, leaseDuration time.Duration, workflowGeneration int64) (time.Time, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RenewJobLease", ctx, jobID, leaseToken, leaseDuration)
+	ret := m.ctrl.Call(m, "RenewJobLease", ctx, jobID, leaseToken, leaseDuration, workflowGeneration)
 	ret0, _ := ret[0].(time.Time)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // RenewJobLease indicates an expected call of RenewJobLease.
-func (mr *MockRepositoryMockRecorder) RenewJobLease(ctx, jobID, leaseToken, leaseDuration any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) RenewJobLease(ctx, jobID, leaseToken, leaseDuration, workflowGeneration any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenewJobLease", reflect.TypeOf((*MockRepository)(nil).RenewJobLease), ctx, jobID, leaseToken, leaseDuration)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenewJobLease", reflect.TypeOf((*MockRepository)(nil).RenewJobLease), ctx, jobID, leaseToken, leaseDuration, workflowGeneration)
 }
 
 // ScheduleJob mocks base method.

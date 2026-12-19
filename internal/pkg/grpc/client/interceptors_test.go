@@ -44,7 +44,7 @@ func TestIsCircuitBreakerError(t *testing.T) {
 	counted := map[codes.Code]bool{
 		codes.DeadlineExceeded: true, codes.ResourceExhausted: true,
 		codes.Aborted: true, codes.Unimplemented: true, codes.Internal: true,
-		codes.Unavailable: true, codes.DataLoss: true,
+		codes.Unavailable: true,
 	}
 	for code := codes.OK; code <= codes.Unauthenticated; code++ {
 		err := status.Error(code, "RPC failure")

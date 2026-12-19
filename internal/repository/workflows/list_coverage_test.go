@@ -19,7 +19,7 @@ func TestListWorkflowsRejectsMalformedCursor(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			response, err := New(&Config{FetchLimit: 2}, nil).ListWorkflows(t.Context(), testUserID, tc.cursor, nil)
+			response, err := New(&Config{FetchLimit: 2}, nil, nil).ListWorkflows(t.Context(), testUserID, tc.cursor, nil)
 			if response != nil || status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), tc.message) {
 				t.Fatalf("ListWorkflows = (%+v, %v), want nil and InvalidArgument containing %q", response, err, tc.message)
 			}

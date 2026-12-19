@@ -62,6 +62,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 		currentBuildHash               sql.NullString
 		currentBuildStatus             string
 		reactivatingTerminatedWorkflow bool
+		currentPayloadUndecryptable    bool
 		newBuildHash                   string
 		newBuildHashValid              bool
 		newInterval                    int32
@@ -155,6 +156,47 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
 			},
 		},
+		{
+			// Repairing a corrupt payload during an in-flight build must
+			// fence the stale build by generation, even though the image
+			// (and therefore the build hash) is unchanged.
+			name: "undecryptable payload repair during started build queues build",
+			currentBuildHash: sql.NullString{
+				String: buildHash,
+				Valid:  true,
+			},
+			currentBuildStatus:             workflowsmodel.WorkflowBuildStatusStarted.ToString(),
+			reactivatingTerminatedWorkflow: false,
+			currentPayloadUndecryptable:    true,
+			newBuildHash:                   buildHash,
+			newBuildHashValid:              true,
+			newInterval:                    currentInterval,
+			want: updateWorkflowActionDecision{
+				buildRequired:      true,
+				rescheduleRequired: false,
+				nextGeneration:     currentGeneration + 1,
+				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+			},
+		},
+		{
+			name: "undecryptable payload repair after completion queues build",
+			currentBuildHash: sql.NullString{
+				String: buildHash,
+				Valid:  true,
+			},
+			currentBuildStatus:             workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+			reactivatingTerminatedWorkflow: false,
+			currentPayloadUndecryptable:    true,
+			newBuildHash:                   buildHash,
+			newBuildHashValid:              true,
+			newInterval:                    currentInterval,
+			want: updateWorkflowActionDecision{
+				buildRequired:      true,
+				rescheduleRequired: false,
+				nextGeneration:     currentGeneration + 1,
+				buildStatus:        workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -167,6 +209,7 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				currentInterval,
 				tt.currentBuildStatus,
 				tt.reactivatingTerminatedWorkflow,
+				tt.currentPayloadUndecryptable,
 				tt.newBuildHash,
 				tt.newBuildHashValid,
 				tt.newInterval,
@@ -234,7 +277,7 @@ func TestValidateWorkflowPayloadKind(t *testing.T) {
 
 func TestUpdateWorkflowBuildStatusRejectsMalformedUUIDsBeforeDatabase(t *testing.T) {
 	t.Parallel()
-	repo := New(&Config{FetchLimit: 20}, nil)
+	repo := New(&Config{FetchLimit: 20}, nil, nil)
 	for _, tc := range []struct {
 		name, workflowID, userID string
 	}{

@@ -24,6 +24,7 @@ const (
 	WorkflowsService_UpdateWorkflowBuildStatus_FullMethodName                    = "/workflows.WorkflowsService/UpdateWorkflowBuildStatus"
 	WorkflowsService_GetWorkflow_FullMethodName                                  = "/workflows.WorkflowsService/GetWorkflow"
 	WorkflowsService_GetWorkflowByID_FullMethodName                              = "/workflows.WorkflowsService/GetWorkflowByID"
+	WorkflowsService_GetWorkflowMetadata_FullMethodName                          = "/workflows.WorkflowsService/GetWorkflowMetadata"
 	WorkflowsService_IncrementWorkflowConsecutiveJobFailuresCount_FullMethodName = "/workflows.WorkflowsService/IncrementWorkflowConsecutiveJobFailuresCount"
 	WorkflowsService_ResetWorkflowConsecutiveJobFailuresCount_FullMethodName     = "/workflows.WorkflowsService/ResetWorkflowConsecutiveJobFailuresCount"
 	WorkflowsService_TerminateWorkflow_FullMethodName                            = "/workflows.WorkflowsService/TerminateWorkflow"
@@ -49,6 +50,9 @@ type WorkflowsServiceClient interface {
 	// GetWorkflowByID a workflow by ID.
 	// This is an internal API and should not be exposed to the public.
 	GetWorkflowByID(ctx context.Context, in *GetWorkflowByIDRequest, opts ...grpc.CallOption) (*GetWorkflowByIDResponse, error)
+	// GetWorkflowMetadata gets workflow lifecycle metadata by workflow_id without decrypting the payload.
+	// This is an internal API and should not be exposed to the public.
+	GetWorkflowMetadata(ctx context.Context, in *GetWorkflowMetadataRequest, opts ...grpc.CallOption) (*GetWorkflowMetadataResponse, error)
 	// IncrementWorkflowConsecutiveJobFailuresCount increments the consecutive job failures count of a workflow.
 	// This is an internal API and should not be exposed to the public.
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, in *IncrementWorkflowConsecutiveJobFailuresCountRequest, opts ...grpc.CallOption) (*IncrementWorkflowConsecutiveJobFailuresCountResponse, error)
@@ -115,6 +119,16 @@ func (c *workflowsServiceClient) GetWorkflowByID(ctx context.Context, in *GetWor
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetWorkflowByIDResponse)
 	err := c.cc.Invoke(ctx, WorkflowsService_GetWorkflowByID_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workflowsServiceClient) GetWorkflowMetadata(ctx context.Context, in *GetWorkflowMetadataRequest, opts ...grpc.CallOption) (*GetWorkflowMetadataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWorkflowMetadataResponse)
+	err := c.cc.Invoke(ctx, WorkflowsService_GetWorkflowMetadata_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +203,9 @@ type WorkflowsServiceServer interface {
 	// GetWorkflowByID a workflow by ID.
 	// This is an internal API and should not be exposed to the public.
 	GetWorkflowByID(context.Context, *GetWorkflowByIDRequest) (*GetWorkflowByIDResponse, error)
+	// GetWorkflowMetadata gets workflow lifecycle metadata by workflow_id without decrypting the payload.
+	// This is an internal API and should not be exposed to the public.
+	GetWorkflowMetadata(context.Context, *GetWorkflowMetadataRequest) (*GetWorkflowMetadataResponse, error)
 	// IncrementWorkflowConsecutiveJobFailuresCount increments the consecutive job failures count of a workflow.
 	// This is an internal API and should not be exposed to the public.
 	IncrementWorkflowConsecutiveJobFailuresCount(context.Context, *IncrementWorkflowConsecutiveJobFailuresCountRequest) (*IncrementWorkflowConsecutiveJobFailuresCountResponse, error)
@@ -224,6 +241,9 @@ func (UnimplementedWorkflowsServiceServer) GetWorkflow(context.Context, *GetWork
 }
 func (UnimplementedWorkflowsServiceServer) GetWorkflowByID(context.Context, *GetWorkflowByIDRequest) (*GetWorkflowByIDResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetWorkflowByID not implemented")
+}
+func (UnimplementedWorkflowsServiceServer) GetWorkflowMetadata(context.Context, *GetWorkflowMetadataRequest) (*GetWorkflowMetadataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetWorkflowMetadata not implemented")
 }
 func (UnimplementedWorkflowsServiceServer) IncrementWorkflowConsecutiveJobFailuresCount(context.Context, *IncrementWorkflowConsecutiveJobFailuresCountRequest) (*IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IncrementWorkflowConsecutiveJobFailuresCount not implemented")
@@ -350,6 +370,24 @@ func _WorkflowsService_GetWorkflowByID_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkflowsService_GetWorkflowMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWorkflowMetadataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkflowsServiceServer).GetWorkflowMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkflowsService_GetWorkflowMetadata_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkflowsServiceServer).GetWorkflowMetadata(ctx, req.(*GetWorkflowMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WorkflowsService_IncrementWorkflowConsecutiveJobFailuresCount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(IncrementWorkflowConsecutiveJobFailuresCountRequest)
 	if err := dec(in); err != nil {
@@ -466,6 +504,10 @@ var WorkflowsService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetWorkflowByID",
 			Handler:    _WorkflowsService_GetWorkflowByID_Handler,
+		},
+		{
+			MethodName: "GetWorkflowMetadata",
+			Handler:    _WorkflowsService_GetWorkflowMetadata_Handler,
 		},
 		{
 			MethodName: "IncrementWorkflowConsecutiveJobFailuresCount",

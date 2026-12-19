@@ -32,8 +32,8 @@ func TestWorkflowHashRejectsInvalidPayloadAndUnserializableScalar(t *testing.T) 
 		{map[string]any{"payload": "{"}, codes.InvalidArgument},
 		{map[string]any{"interval": math.Inf(1)}, codes.Internal},
 	} {
-		canonical, err := workflowRequestHash(tc.fields)
+		hash, err := workflowRequestHash(tc.fields)
 		require.Equal(t, tc.code, status.Code(err))
-		require.Empty(t, canonical)
+		require.Empty(t, hash)
 	}
 }

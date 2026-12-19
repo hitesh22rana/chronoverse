@@ -252,6 +252,321 @@ func TestBuildWorkflowNonTransientBuildErrorsFailWorkflow(t *testing.T) {
 	}
 }
 
+func TestBuildWorkflowFullFetchErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		fetchErr    error
+		wantCode    codes.Code
+		wantUpdates []string
+	}{
+		{
+			name:        "undecryptable payload fails build durably",
+			fetchErr:    status.Error(codes.DataLoss, "failed to decrypt data at rest: failed to authenticate ciphertext"),
+			wantCode:    codes.DataLoss,
+			wantUpdates: []string{workflowsmodel.WorkflowBuildStatusFailed.ToString()},
+		},
+		{
+			name:     "transient fetch failure retries without failing build",
+			fetchErr: status.Error(codes.Unavailable, "workflows unavailable"),
+			wantCode: codes.Unavailable,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			statusUpdates := &orderedEvents{}
+			notifications := &orderedEvents{}
+			builds := &orderedEvents{}
+			repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
+				workflow: &workflowspb.GetWorkflowByIDResponse{
+					Id:          "workflow-1",
+					UserId:      "user-1",
+					Name:        "workflow",
+					Kind:        workflowsmodel.KindContainer.ToString(),
+					BuildStatus: workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+					Payload:     `{"image":"alpine:3.22","cmd":["echo","hello"]}`,
+					Generation:  1,
+				},
+				getByIDErr:    tt.fetchErr,
+				builds:        builds,
+				statusUpdates: statusUpdates,
+				notifications: notifications,
+			})
+
+			err := repo.buildWorkflow(t.Context(), &workflowsmodel.WorkflowEvent{
+				ID:         "workflow-1",
+				UserID:     "user-1",
+				Action:     workflowsmodel.ActionBuild,
+				Generation: 1,
+			})
+			if status.Code(err) != tt.wantCode {
+				t.Fatalf("buildWorkflow() code = %s, want %s: %v", status.Code(err), tt.wantCode, err)
+			}
+			if tt.wantUpdates != nil {
+				assertEvents(t, statusUpdates.items(), tt.wantUpdates)
+				if !eventuallyContainsEvent(notifications, "Workflow Build Failed") {
+					t.Fatalf("failure notification was not sent for undecryptable payload: %v", notifications.items())
+				}
+
+				// The redelivery observes the durable FAILED status and
+				// commits without retrying the undecryptable payload, so
+				// the partition can progress past this record.
+				err = repo.buildWorkflow(t.Context(), &workflowsmodel.WorkflowEvent{
+					ID:         "workflow-1",
+					UserID:     "user-1",
+					Action:     workflowsmodel.ActionBuild,
+					Generation: 1,
+				})
+				if err != nil {
+					t.Fatalf("buildWorkflow() redelivery error = %v, want nil", err)
+				}
+				assertEvents(t, statusUpdates.items(), tt.wantUpdates)
+			} else if len(statusUpdates.items()) != 0 {
+				t.Fatalf("statusUpdates = %v, want none for transient fetch failure", statusUpdates.items())
+			}
+			if len(builds.items()) != 0 {
+				t.Fatalf("builds = %v, want none", builds.items())
+			}
+		})
+	}
+}
+
+func TestBuildWorkflowRefreshGates(t *testing.T) {
+	t.Parallel()
+
+	queuedMetadata := func(generation int64) *workflowspb.GetWorkflowMetadataResponse {
+		return &workflowspb.GetWorkflowMetadataResponse{
+			Id:                               "workflow-1",
+			UserId:                           "user-1",
+			Name:                             "workflow",
+			Kind:                             workflowsmodel.KindContainer.ToString(),
+			Generation:                       generation,
+			BuildStatus:                      workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+			Interval:                         1,
+			MaxConsecutiveJobFailuresAllowed: 3,
+		}
+	}
+	baseWorkflow := func() *workflowspb.GetWorkflowByIDResponse {
+		return &workflowspb.GetWorkflowByIDResponse{
+			Id:          "workflow-1",
+			UserId:      "user-1",
+			Name:        "workflow",
+			Kind:        workflowsmodel.KindContainer.ToString(),
+			BuildStatus: workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+			Payload:     `{"image":"alpine:3.22","cmd":["echo","hello"]}`,
+			Generation:  1,
+		}
+	}
+	terminatedAt := "2026-12-15T00:00:00Z"
+
+	tests := []struct {
+		name              string
+		queue             []*workflowspb.GetWorkflowMetadataResponse
+		workflow          *workflowspb.GetWorkflowByIDResponse
+		wantCode          codes.Code
+		wantScheduleCalls int
+	}{
+		{
+			name: "terminated at refresh",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				func() *workflowspb.GetWorkflowMetadataResponse {
+					m := queuedMetadata(1)
+					m.TerminatedAt = terminatedAt
+					return m
+				}(),
+			},
+			wantCode: codes.FailedPrecondition,
+		},
+		{
+			name: "stale at refresh",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				queuedMetadata(2),
+			},
+			wantCode: codes.OK,
+		},
+		{
+			name: "completed at refresh reschedules without building",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				func() *workflowspb.GetWorkflowMetadataResponse {
+					m := queuedMetadata(1)
+					m.BuildStatus = workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+					return m
+				}(),
+			},
+			wantCode:          codes.OK,
+			wantScheduleCalls: 1,
+		},
+		{
+			name: "failed status at refresh stops",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				func() *workflowspb.GetWorkflowMetadataResponse {
+					m := queuedMetadata(1)
+					m.BuildStatus = workflowsmodel.WorkflowBuildStatusFailed.ToString()
+					return m
+				}(),
+			},
+			wantCode: codes.OK,
+		},
+		{
+			name: "terminated at full fetch",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				queuedMetadata(1),
+			},
+			workflow: func() *workflowspb.GetWorkflowByIDResponse {
+				w := baseWorkflow()
+				w.TerminatedAt = terminatedAt
+				return w
+			}(),
+			wantCode: codes.FailedPrecondition,
+		},
+		{
+			name: "stale at full fetch",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				queuedMetadata(1),
+			},
+			workflow: func() *workflowspb.GetWorkflowByIDResponse { w := baseWorkflow(); w.Generation = 2; return w }(),
+			wantCode: codes.OK,
+		},
+		{
+			name: "failed status at full fetch",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				queuedMetadata(1),
+			},
+			workflow: func() *workflowspb.GetWorkflowByIDResponse {
+				w := baseWorkflow()
+				w.BuildStatus = workflowsmodel.WorkflowBuildStatusFailed.ToString()
+				return w
+			}(),
+			wantCode: codes.OK,
+		},
+		{
+			name: "completed at full fetch reschedules without building",
+			queue: []*workflowspb.GetWorkflowMetadataResponse{
+				queuedMetadata(1),
+				queuedMetadata(1),
+			},
+			workflow: func() *workflowspb.GetWorkflowByIDResponse {
+				w := baseWorkflow()
+				w.BuildStatus = workflowsmodel.WorkflowBuildStatusCompleted.ToString()
+				return w
+			}(),
+			wantCode:          codes.OK,
+			wantScheduleCalls: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			workflow := tt.workflow
+			if workflow == nil {
+				workflow = baseWorkflow()
+			}
+			statusUpdates := &orderedEvents{}
+			builds := &orderedEvents{}
+			scheduleCalls := &orderedEvents{}
+			repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
+				workflow:      workflow,
+				metadataQueue: tt.queue,
+				builds:        builds,
+				statusUpdates: statusUpdates,
+				scheduleCalls: scheduleCalls,
+			})
+
+			err := repo.buildWorkflow(t.Context(), &workflowsmodel.WorkflowEvent{
+				ID:         "workflow-1",
+				UserID:     "user-1",
+				Action:     workflowsmodel.ActionBuild,
+				Generation: 1,
+			})
+			if status.Code(err) != tt.wantCode {
+				t.Fatalf("buildWorkflow() code = %s, want %s: %v", status.Code(err), tt.wantCode, err)
+			}
+			if len(builds.items()) != 0 {
+				t.Fatalf("builds = %v, want none at lifecycle gates", builds.items())
+			}
+			if len(statusUpdates.items()) != 0 {
+				t.Fatalf("statusUpdates = %v, want none at lifecycle gates", statusUpdates.items())
+			}
+			if got := len(scheduleCalls.items()); got != tt.wantScheduleCalls {
+				t.Fatalf("schedule calls = %d, want %d", got, tt.wantScheduleCalls)
+			}
+		})
+	}
+}
+
+// TestHeartbeatBuildIgnoresPayloadFetchFailure proves the skipped-build
+// path (complete, schedule, notify) runs on metadata alone: with the
+// payload-bearing fetch failing DataLoss, the build still completes,
+// schedules exactly once, and notifies.
+func TestHeartbeatBuildIgnoresPayloadFetchFailure(t *testing.T) {
+	t.Parallel()
+
+	heartbeatMetadata := func() *workflowspb.GetWorkflowMetadataResponse {
+		return &workflowspb.GetWorkflowMetadataResponse{
+			Id:                               "workflow-1",
+			UserId:                           "user-1",
+			Name:                             "workflow",
+			Kind:                             workflowsmodel.KindHeartbeat.ToString(),
+			Generation:                       1,
+			BuildStatus:                      workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+			Interval:                         1,
+			MaxConsecutiveJobFailuresAllowed: 3,
+		}
+	}
+	workflow := &workflowspb.GetWorkflowByIDResponse{
+		Id:          "workflow-1",
+		UserId:      "user-1",
+		Name:        "workflow",
+		Kind:        workflowsmodel.KindHeartbeat.ToString(),
+		BuildStatus: workflowsmodel.WorkflowBuildStatusQueued.ToString(),
+		Generation:  1,
+	}
+	statusUpdates := &orderedEvents{}
+	notifications := &orderedEvents{}
+	scheduleCalls := &orderedEvents{}
+	repo := newBuildWorkflowTestRepository(t, &buildWorkflowTestOptions{
+		workflow: workflow,
+		// Pre-lock gate, in-lock refresh, post-completion scheduling lookup.
+		metadataQueue: []*workflowspb.GetWorkflowMetadataResponse{heartbeatMetadata(), heartbeatMetadata(), heartbeatMetadata()},
+		getByIDErr:    status.Error(codes.DataLoss, "failed to decrypt data at rest"),
+		statusUpdates: statusUpdates,
+		notifications: notifications,
+		scheduleCalls: scheduleCalls,
+	})
+
+	err := repo.buildWorkflow(t.Context(), &workflowsmodel.WorkflowEvent{
+		ID:         "workflow-1",
+		UserID:     "user-1",
+		Action:     workflowsmodel.ActionBuild,
+		Generation: 1,
+	})
+	if err != nil {
+		t.Fatalf("buildWorkflow() = %v, want nil despite the payload fetch failure", err)
+	}
+	if !containsEvent(statusUpdates.items(), workflowsmodel.WorkflowBuildStatusCompleted.ToString()) {
+		t.Fatalf("status updates = %v, want COMPLETED recorded", statusUpdates.items())
+	}
+	if got := len(scheduleCalls.items()); got != 1 {
+		t.Fatalf("schedule calls = %d, want 1", got)
+	}
+	if !eventuallyContainsEvent(notifications, "Workflow Build Skipped") {
+		t.Fatalf("notifications = %v, want Workflow Build Skipped", notifications.items())
+	}
+}
+
 func TestPrefetchImageToNodesSkipsWarmedNode(t *testing.T) {
 	t.Parallel()
 
@@ -642,10 +957,11 @@ func TestHandleJobFailedContinuesAfterExistingNotificationDrift(t *testing.T) {
 	}
 
 	err := repo.handleJobFailed(t.Context(), &workflowsmodel.WorkflowEvent{
-		ID:     "workflow-1",
-		UserID: "user-1",
-		Action: workflowsmodel.ActionJobFailed,
-		JobID:  "job-1",
+		ID:         "workflow-1",
+		UserID:     "user-1",
+		Action:     workflowsmodel.ActionJobFailed,
+		JobID:      "job-1",
+		Generation: 1,
 	})
 	if err != nil {
 		t.Fatalf("handleJobFailed() error = %v", err)
@@ -726,10 +1042,13 @@ func eventuallyContainsEvent(events *orderedEvents, event string) bool {
 
 type buildWorkflowTestOptions struct {
 	workflow      *workflowspb.GetWorkflowByIDResponse
+	metadataQueue []*workflowspb.GetWorkflowMetadataResponse
+	getByIDErr    error
 	buildErr      error
 	builds        *orderedEvents
 	statusUpdates *orderedEvents
 	notifications *orderedEvents
+	scheduleCalls *orderedEvents
 }
 
 func newBuildWorkflowTestRepository(t *testing.T, opts *buildWorkflowTestOptions) *Repository {
@@ -754,9 +1073,18 @@ func newBuildWorkflowTestRepository(t *testing.T, opts *buildWorkflowTestOptions
 		svc: &Services{
 			Workflows: &testWorkflowsClient{
 				workflow:      opts.workflow,
+				metadataQueue: opts.metadataQueue,
+				getByIDErr:    opts.getByIDErr,
 				statusUpdates: opts.statusUpdates,
 			},
-			Jobs:          &testJobsClient{},
+			Jobs: &testJobsClient{
+				scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+					if opts.scheduleCalls != nil {
+						opts.scheduleCalls.add("scheduled")
+					}
+					return &jobspb.ScheduleJobResponse{Id: "job-1"}, nil
+				},
+			},
 			Notifications: testNotificationsClient{events: opts.notifications},
 			CsvcForEndpoint: func(string, string) (ContainerSvc, error) {
 				return &testContainerSvc{
@@ -887,6 +1215,8 @@ func (c *testJobsClient) ListReadyRuntimeNodes(
 type testWorkflowsClient struct {
 	workflowspb.WorkflowsServiceClient
 	workflow          *workflowspb.GetWorkflowByIDResponse
+	metadataQueue     []*workflowspb.GetWorkflowMetadataResponse
+	getByIDErr        error
 	statusUpdates     *orderedEvents
 	incrementFailures func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error)
 }
@@ -899,10 +1229,43 @@ func (c *testWorkflowsClient) GetWorkflowByID(
 	*workflowspb.GetWorkflowByIDResponse,
 	error,
 ) {
+	if c.getByIDErr != nil {
+		return nil, c.getByIDErr
+	}
 	if c.workflow == nil {
 		return nil, status.Error(codes.NotFound, "workflow not found")
 	}
 	return c.workflow, nil
+}
+
+func (c *testWorkflowsClient) GetWorkflowMetadata(
+	context.Context,
+	*workflowspb.GetWorkflowMetadataRequest,
+	...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	if len(c.metadataQueue) > 0 {
+		metadata := c.metadataQueue[0]
+		c.metadataQueue = c.metadataQueue[1:]
+		return metadata, nil
+	}
+	if c.workflow == nil {
+		return nil, status.Error(codes.NotFound, "workflow not found")
+	}
+	return &workflowspb.GetWorkflowMetadataResponse{
+		Id:                               c.workflow.GetId(),
+		UserId:                           c.workflow.GetUserId(),
+		Name:                             c.workflow.GetName(),
+		Kind:                             c.workflow.GetKind(),
+		TerminatedAt:                     c.workflow.GetTerminatedAt(),
+		LogRetention:                     c.workflow.GetLogRetention(),
+		Generation:                       c.workflow.GetGeneration(),
+		BuildStatus:                      c.workflow.GetBuildStatus(),
+		Interval:                         c.workflow.GetInterval(),
+		MaxConsecutiveJobFailuresAllowed: c.workflow.GetMaxConsecutiveJobFailuresAllowed(),
+	}, nil
 }
 
 func (c *testWorkflowsClient) UpdateWorkflowBuildStatus(

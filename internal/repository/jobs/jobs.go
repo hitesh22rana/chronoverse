@@ -736,7 +736,7 @@ func (r *Repository) GetJobLogs(
 		return nil, err
 	}
 
-	workflow, workflowErr := r.svc.Workflows.GetWorkflow(ctx, &workflowspb.GetWorkflowRequest{
+	workflow, workflowErr := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
 		Id:     workflowID,
 		UserId: userID,
 	})
@@ -929,7 +929,7 @@ func (r *Repository) StreamJobLogs(ctx context.Context, jobID, workflowID, userI
 		return nil, err
 	}
 
-	workflow, workflowErr := r.svc.Workflows.GetWorkflow(ctx, &workflowspb.GetWorkflowRequest{
+	workflow, workflowErr := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
 		Id:     workflowID,
 		UserId: userID,
 	})
@@ -1042,7 +1042,7 @@ func (r *Repository) SearchJobLogs(
 		return nil, err
 	}
 
-	workflow, workflowErr := r.svc.Workflows.GetWorkflow(ctx, &workflowspb.GetWorkflowRequest{
+	workflow, workflowErr := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
 		Id:     workflowID,
 		UserId: userID,
 	})

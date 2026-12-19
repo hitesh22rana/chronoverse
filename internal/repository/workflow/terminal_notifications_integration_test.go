@@ -73,6 +73,9 @@ type durableTerminalFixture struct {
 	name          string
 	userID        string
 	workflowID    string
+	// generation is the workflow generation the terminal events were
+	// claimed under; the worker fences counter effects on it.
+	generation int64
 }
 
 // TestMain provisions the shared containers the durable terminal replay tests
@@ -267,6 +270,75 @@ func TestIntegrationTerminalFailureReplayAfterPartialPublicationPersistsRemainin
 	durableTerminalAssertCounter(ctx, t, fixture, 1)
 }
 
+// TestIntegrationTerminalFailureReplayAfterRevivalRestoresTerminationAlert
+// proves a termination alert lost to a publish failure is recovered on
+// Kafka redelivery even after the workflow was revived: the repository
+// replays the recorded threshold before enforcing its generation fence, so
+// the alert is not permanently dropped.
+func TestIntegrationTerminalFailureReplayAfterRevivalRestoresTerminationAlert(t *testing.T) {
+	fixture := durableTerminalSeed(t, 1)
+	ctx := t.Context()
+	thresholdJob := durableTerminalJobID(fixture.tag, "revival-replay-threshold-job")
+
+	fixture.repo = durableTerminalRepository(fixture.pg, &durableTerminalFailFirstAlertNotificationsClient{
+		inner:     fixture.notifications,
+		failAlert: true,
+	})
+
+	// max=1, so the first failure is the threshold failure; only the alert publish fails.
+	firstErr := fixture.repo.handleJobFailed(ctx, durableTerminalJobFailedEvent(fixture, thresholdJob))
+	if code := status.Code(firstErr); code != codes.Unavailable {
+		t.Fatalf("handleJobFailed(first) code = %s, want %s (err: %v)", code, codes.Unavailable, firstErr)
+	}
+	durableTerminalAssertCounter(ctx, t, fixture, 1)
+	alertKey := idempotency.WorkflowNotificationEventKey(fixture.workflowID, durableTerminalTerminatedTitle, thresholdJob)
+	durableTerminalAssertNoNotificationKey(t, durableTerminalNotifications(ctx, t, fixture.pg, fixture.userID), alertKey)
+
+	// The user revives the workflow before the record is redelivered.
+	before, err := fixture.workflows.GetWorkflowByID(ctx, fixture.workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowByID before revival: %v", err)
+	}
+	updateErr := fixture.workflows.UpdateWorkflow(
+		ctx, fixture.workflowID, fixture.userID,
+		before.Name, before.Payload, before.Interval, 10,
+		"revival-replay-"+fixture.tag,
+	)
+	if updateErr != nil {
+		t.Fatalf("UpdateWorkflow (revival): %v", updateErr)
+	}
+	revived, err := fixture.workflows.GetWorkflowByID(ctx, fixture.workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowByID after revival: %v", err)
+	}
+	if revived.Generation <= before.Generation || revived.TerminatedAt.Valid {
+		t.Fatalf("revival did not move on: generation %d -> %d, terminated=%v", before.Generation, revived.Generation, revived.TerminatedAt.Valid)
+	}
+
+	if replayErr := fixture.repo.handleJobFailed(ctx, durableTerminalJobFailedEvent(fixture, thresholdJob)); replayErr != nil {
+		t.Fatalf("handleJobFailed(replay after revival) = %v", replayErr)
+	}
+
+	replayed := durableTerminalNotifications(ctx, t, fixture.pg, fixture.userID)
+	alert := durableTerminalNotificationByKey(t, replayed, alertKey)
+	durableTerminalAssertKind(t, alert, notificationsmodel.KindWebAlert.ToString())
+
+	if message := durableTerminalMessage(t, alert.Payload); strings.Contains(message, "10 consecutive job failures") {
+		t.Fatalf("replayed alert used the new limit: %q", message)
+	}
+
+	// The replay restores only the lost alert: it must not re-count the
+	// failure or re-terminate the workflow the user revived.
+	after, err := fixture.workflows.GetWorkflowMetadata(ctx, fixture.workflowID, fixture.userID)
+	if err != nil {
+		t.Fatalf("GetWorkflowMetadata after replay: %v", err)
+	}
+	if after.TerminatedAt.Valid {
+		t.Fatalf("workflow terminated_at = %v after replay, want NULL: the revival must stand", after.TerminatedAt.Time)
+	}
+	durableTerminalAssertCounter(ctx, t, fixture, 0)
+}
+
 func TestIntegrationTerminalReplayAfterTerminationAndDeletionWritesNothing(t *testing.T) {
 	fixture := durableTerminalSeed(t, 1)
 	ctx := t.Context()
@@ -336,12 +408,27 @@ func (c durableTerminalWorkflowsClient) GetWorkflowByID(
 	return res.ToProto(), nil
 }
 
+func (c durableTerminalWorkflowsClient) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	res, err := c.repo.GetWorkflowMetadata(ctx, req.GetId(), req.GetUserId())
+	if err != nil {
+		return nil, err
+	}
+	return res.ToProto(), nil
+}
+
 func (c durableTerminalWorkflowsClient) IncrementWorkflowConsecutiveJobFailuresCount(
 	ctx context.Context,
 	req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest,
 	_ ...grpc.CallOption,
 ) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
-	thresholdReached, err := c.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId())
+	thresholdReached, err := c.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId(), req.GetGeneration())
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +499,7 @@ func durableTerminalRepository(pg *postgres.Postgres, client notificationspb.Not
 		auth: testAuth{},
 		svc: &Services{
 			Workflows: durableTerminalWorkflowsClient{
-				repo: workflows.New(&workflows.Config{FetchLimit: 20}, pg),
+				repo: workflows.New(&workflows.Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher()),
 			},
 			Notifications: client,
 		},
@@ -446,7 +533,7 @@ func durableTerminalSeed(t *testing.T, maxConsecutiveFailures int32) *durableTer
 	tag := durableTerminalTag()
 	userID := testkit.SeedUser(ctx, t, pg, "durable-terminal-"+tag+"@chronoverse.test")
 
-	workflowsRepo := workflows.New(&workflows.Config{FetchLimit: 20}, pg)
+	workflowsRepo := workflows.New(&workflows.Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher())
 	name := "durable-terminal-" + tag
 	created, err := workflowsRepo.CreateWorkflow(
 		ctx, userID, name, `{"image":"alpine:3.24.4"}`,
@@ -482,6 +569,7 @@ func durableTerminalSeed(t *testing.T, maxConsecutiveFailures int32) *durableTer
 		repo:          durableTerminalRepository(pg, notificationsClient),
 		workflows:     workflowsRepo,
 		notifications: notificationsClient,
+		generation:    created.Generation,
 		tag:           tag,
 		name:          name,
 		userID:        userID,
@@ -524,21 +612,23 @@ func durableTerminalCleanup(t *testing.T, pg *postgres.Postgres, userID string) 
 // handlers run against the same identities production redelivers.
 func durableTerminalJobFailedEvent(fixture *durableTerminalFixture, jobID string) *workflowsmodel.WorkflowEvent {
 	return &workflowsmodel.WorkflowEvent{
-		EventKey: idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobFailed.ToString()),
-		ID:       fixture.workflowID,
-		UserID:   fixture.userID,
-		Action:   workflowsmodel.ActionJobFailed,
-		JobID:    jobID,
+		EventKey:   idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobFailed.ToString()),
+		ID:         fixture.workflowID,
+		UserID:     fixture.userID,
+		Action:     workflowsmodel.ActionJobFailed,
+		JobID:      jobID,
+		Generation: fixture.generation,
 	}
 }
 
 func durableTerminalJobCompletedEvent(fixture *durableTerminalFixture, jobID string) *workflowsmodel.WorkflowEvent {
 	return &workflowsmodel.WorkflowEvent{
-		EventKey: idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobCompleted.ToString()),
-		ID:       fixture.workflowID,
-		UserID:   fixture.userID,
-		Action:   workflowsmodel.ActionJobCompleted,
-		JobID:    jobID,
+		EventKey:   idempotency.JobWorkflowEventKey(jobID, workflowsmodel.ActionJobCompleted.ToString()),
+		ID:         fixture.workflowID,
+		UserID:     fixture.userID,
+		Action:     workflowsmodel.ActionJobCompleted,
+		JobID:      jobID,
+		Generation: fixture.generation,
 	}
 }
 

@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -61,6 +62,9 @@ func ExtractAndValidateHeartbeatDetails(payload string) (*Details, error) {
 	endpoint, ok := data["endpoint"].(string)
 	if !ok {
 		return details, status.Errorf(codes.InvalidArgument, "invalid endpoint: %v", data["endpoint"])
+	}
+	if strings.ContainsRune(endpoint, '\x00') {
+		return details, status.Error(codes.InvalidArgument, "endpoint contains embedded NUL")
 	}
 	details.Endpoint = endpoint
 

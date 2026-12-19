@@ -254,7 +254,7 @@ func seedFixtureNode(ctx context.Context, t *testing.T, pg *postgres.Postgres, r
 	// Keep spare occupancy backed by independent live allocations; reconciliation
 	// must never preserve an arbitrary counter with no owning job.
 	for range runningJobs - 1 {
-		other := seedWorkflowFixture(ctx, t, pg, New(&Config{FetchLimit: 20}, pg), 3)
+		other := seedWorkflowFixture(ctx, t, pg, New(&Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher()), 3)
 		seedFixtureRunningJob(ctx, t, pg, other, nodeID, "tcp://127.0.0.1:2375")
 	}
 
@@ -682,7 +682,7 @@ func readRuntimeOccupancy(ctx context.Context, t *testing.T, pg *postgres.Postgr
 // incrementFailureError invokes the failure command and returns only its error,
 // so a rejected command can be asserted on its status alone.
 func incrementFailureError(ctx context.Context, repo *Repository, workflowID, userID, jobID string) error {
-	_, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, workflowID, userID, jobID)
+	_, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, workflowID, userID, jobID, 1)
 	return err
 }
 
@@ -799,7 +799,7 @@ func TestIntegrationWorkflowFailureReplayDoesNotRecountOrRepeatEffects(t *testin
 	terminateAction := workflowsmodel.ActionTerminate.ToString()
 
 	// The first failure counts once and does not reach the threshold.
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, replayJobID); err != nil || reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, replayJobID, fixture.Generation); err != nil || reached {
 		t.Fatalf("first failure = (reached %v, err %v), want (false, nil)", reached, err)
 	}
 	afterFirst := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)
@@ -821,7 +821,7 @@ func TestIntegrationWorkflowFailureReplayDoesNotRecountOrRepeatEffects(t *testin
 	}
 
 	// Replaying the same job identity must not count it twice.
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, replayJobID); err != nil || reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, replayJobID, fixture.Generation); err != nil || reached {
 		t.Fatalf("replayed failure = (reached %v, err %v), want (false, nil)", reached, err)
 	}
 	assertFailureState(t, "replayed failure", readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID), afterFirst)
@@ -831,7 +831,7 @@ func TestIntegrationWorkflowFailureReplayDoesNotRecountOrRepeatEffects(t *testin
 
 	// The second failure reaches the threshold, terminates the workflow and
 	// publishes exactly one TERMINATE intent for the current generation.
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, thresholdJobID); err != nil || !reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, thresholdJobID, fixture.Generation); err != nil || !reached {
 		t.Fatalf("threshold failure = (reached %v, err %v), want (true, nil)", reached, err)
 	}
 	afterThreshold := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)
@@ -872,7 +872,7 @@ func TestIntegrationWorkflowFailureReplayDoesNotRecountOrRepeatEffects(t *testin
 
 	// Replaying the threshold-crossing job replays the recorded outcome without
 	// re-terminating or republishing anything.
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, thresholdJobID); err != nil || !reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, thresholdJobID, fixture.Generation); err != nil || !reached {
 		t.Fatalf("replayed threshold failure = (reached %v, err %v), want the recorded (true, nil)", reached, err)
 	}
 	assertFailureState(t, "replayed threshold failure", readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID), afterThreshold)
@@ -892,7 +892,7 @@ func TestIntegrationWorkflowFailureReplayDoesNotRecountOrRepeatEffects(t *testin
 
 	// A failure that arrives after termination is recorded for redrive
 	// diagnostics but must not count again or terminate a second time.
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, lateFailureJobID); err != nil || reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, lateFailureJobID, fixture.Generation); err != nil || reached {
 		t.Fatalf("late failure = (reached %v, err %v), want (false, nil)", reached, err)
 	}
 	assertFailureState(t, "late failure", readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID), afterThreshold)
@@ -960,7 +960,7 @@ func TestIntegrationWorkflowTerminalEffectConflictsLeaveStateUntouched(t *testin
 		Generation:             stranger.Generation,
 	}
 
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, owner.WorkflowID, owner.UserID, conflictedJobID); err != nil || reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, owner.WorkflowID, owner.UserID, conflictedJobID, owner.Generation); err != nil || reached {
 		t.Fatalf("recorded failure = (reached %v, err %v), want (false, nil)", reached, err)
 	}
 	ownerBefore := readWorkflowFailureState(ctx, t, pg, owner.WorkflowID)
@@ -1086,7 +1086,7 @@ func TestIntegrationTerminateWorkflowReplayPublishesOneTermination(t *testing.T)
 	// Terminal job traffic after an explicit termination is recorded but neither
 	// counts failures nor resurrects the workflow.
 	failedJobID := uuid.NewString()
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, failedJobID); err != nil || reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, failedJobID, fixture.Generation); err != nil || reached {
 		t.Fatalf("failure after termination = (reached %v, err %v), want (false, nil)", reached, err)
 	}
 	if err := repo.ResetWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString()); err != nil {
@@ -1274,7 +1274,7 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 	rescheduledAction := workflowsmodel.ActionReschedule.ToString()
 	terminateAction := workflowsmodel.ActionTerminate.ToString()
 
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, oldFailureJobID); err != nil || !reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, oldFailureJobID, fixture.Generation); err != nil || !reached {
 		t.Fatalf("threshold failure = (reached %v, err %v), want (true, nil)", reached, err)
 	}
 	if state := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID); !state.TerminatedAt.Valid {
@@ -1324,7 +1324,7 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 
 	// Redriving the pre-termination failure replays its recorded threshold but
 	// must not terminate or count against the reactivated workflow.
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, oldFailureJobID); err != nil || !reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, oldFailureJobID, fixture.Generation); err != nil || !reached {
 		t.Fatalf("replayed failure after reactivation = (reached %v, err %v), want the recorded (true, nil)", reached, err)
 	}
 	assertFailureState(t, "replayed failure after reactivation", readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID), afterReactivation)
@@ -1338,7 +1338,7 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 	// A genuinely new failure is still counted and still terminates, at the new
 	// generation.
 	newFailureJobID := uuid.NewString()
-	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, newFailureJobID); err != nil || !reached {
+	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, newFailureJobID, reactivated.Generation); err != nil || !reached {
 		t.Fatalf("new failure after reactivation = (reached %v, err %v), want (true, nil)", reached, err)
 	}
 	afterNewFailure := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)
@@ -1383,7 +1383,7 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	preUpdateFailureJobID := uuid.NewString()
 	secondFailureJobID := uuid.NewString()
 	for _, jobID := range []string{preUpdateFailureJobID, secondFailureJobID} {
-		if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID); err != nil || reached {
+		if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID, fixture.Generation); err != nil || reached {
 			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, err)
 		}
 	}
@@ -1573,7 +1573,7 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 
 	// A failure recorded before the update keeps its ledger row and cannot undo
 	// the counter the update reset.
-	replayed, replayErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, preUpdateFailureJobID)
+	replayed, replayErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, preUpdateFailureJobID, fixture.Generation)
 	if replayErr != nil || replayed {
 		t.Fatalf("replayed pre-update failure = (reached %v, err %v), want (false, nil)", replayed, replayErr)
 	}
@@ -1610,7 +1610,7 @@ func TestIntegrationConcurrentWorkflowFailureEffectsAreExactlyOnce(t *testing.T)
 		duplicatedJobID := uuid.NewString()
 
 		reached := runConcurrently(workers, func(_ int) bool {
-			got, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, duplicatedJobID)
+			got, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, duplicatedJobID, fixture.Generation)
 			if err != nil {
 				t.Errorf("IncrementWorkflowConsecutiveJobFailuresCount: %v", err)
 				return false
@@ -1650,7 +1650,7 @@ func TestIntegrationConcurrentWorkflowFailureEffectsAreExactlyOnce(t *testing.T)
 		}
 
 		reached := runConcurrently(workers, func(worker int) bool {
-			got, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobIDs[worker])
+			got, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobIDs[worker], fixture.Generation)
 			if err != nil {
 				t.Errorf("IncrementWorkflowConsecutiveJobFailuresCount: %v", err)
 				return false

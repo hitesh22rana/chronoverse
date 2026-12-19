@@ -315,7 +315,7 @@ func (r *Repository) createContainerIntent(
 			w.log_retention,
 			COALESCE(
 				NULLIF(w.resolved_image_digest, ''),
-				w.payload ->> 'image',
+				NULLIF(w.resolved_image_ref, ''),
 				''
 			)
 		FROM

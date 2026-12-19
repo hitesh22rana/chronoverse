@@ -101,6 +101,17 @@ func (f *fakeWorkflowsService) GetWorkflowByID(
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
+func (f *fakeWorkflowsService) GetWorkflowMetadata(
+	context.Context,
+	*workflowspb.GetWorkflowMetadataRequest,
+	...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	return &workflowspb.GetWorkflowMetadataResponse{LogRetention: true}, nil
+}
+
 func (f *fakeWorkflowsService) IncrementWorkflowConsecutiveJobFailuresCount(
 	context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest, ...grpc.CallOption,
 ) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error) {
@@ -785,6 +796,18 @@ func (c *storedWorkflowLogsClient) GetWorkflow(
 	return workflow.ToProto(), nil
 }
 
+func (c *storedWorkflowLogsClient) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (*workflowspb.GetWorkflowMetadataResponse, error) {
+	workflow, err := c.repo.GetWorkflowMetadata(ctx, req.GetId(), req.GetUserId())
+	if err != nil {
+		return nil, err
+	}
+	return workflow.ToProto(), nil
+}
+
 func verifyDeletedWorkflowDeniesRetainedLogRead(
 	ctx context.Context,
 	t *testing.T,
@@ -793,10 +816,10 @@ func verifyDeletedWorkflowDeniesRetainedLogRead(
 	read func(*jobssvc.Service) (*jobsmodel.GetJobLogsResponse, error),
 ) {
 	t.Helper()
-	workflow := workflowsrepo.New(&workflowsrepo.Config{}, first.pg)
+	workflow := workflowsrepo.New(&workflowsrepo.Config{}, first.pg, testkit.WorkflowPayloadCipher())
 	first.svc.Workflows = &storedWorkflowLogsClient{repo: workflow}
 	second := New(first.cfg, first.auth, first.pg, first.rdb, first.ch, first.ms, &Services{
-		Workflows: &storedWorkflowLogsClient{repo: workflowsrepo.New(&workflowsrepo.Config{}, first.pg)},
+		Workflows: &storedWorkflowLogsClient{repo: workflowsrepo.New(&workflowsrepo.Config{}, first.pg, testkit.WorkflowPayloadCipher())},
 	})
 	page, err := read(jobssvc.New(validator.New(), first))
 	if err != nil || page == nil || len(page.JobLogs) == 0 {

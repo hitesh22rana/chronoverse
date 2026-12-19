@@ -42,6 +42,7 @@ func TestRunRejectsInvalidConfiguration(t *testing.T) {
 		"ENV=development",
 		"CRYPTO_SECRET="+strings.Repeat("a", 32),
 		"SERVER_CSRF_HMAC_SECRET="+strings.Repeat("b", 32),
+		"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="+strings.Repeat("c", 32),
 		"GRPC_PORT=8080",
 		"KAFKA_BROKERS=localhost:9092",
 		"MEILISEARCH_MASTER_KEY=command-startup-fixture",

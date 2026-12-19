@@ -76,7 +76,7 @@ scripts/compose/init-env.sh
 scripts/compose/up.sh
 ```
 
-Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions must remain valid.
+Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired. If the key is written as an interpolation such as `${PAYLOAD_KEY}`, keep the referenced variable exported with the same value whenever Compose runs, or inline the literal key.
 
 ## Verify readiness
 
@@ -238,7 +238,7 @@ Open the job in the dashboard while it is running to use the SSE stream. After c
 <doc title="Workflows" path="./docs/concepts/workflows/">
 # Workflows
 
-A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a minute interval, a failure threshold, and log-retention policy.
+A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a minute interval, a failure threshold, and log-retention policy. The canonical payload is limited to 256 KiB; larger payloads are rejected with a 400 response.
 
 ## Workflow kinds
 
@@ -1414,7 +1414,7 @@ scripts/compose/init-env.sh
 scripts/compose/up.sh
 ```
 
-Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions must remain valid.
+Compose automatically reloads the gitignored `.env` file for later commands and restarts. Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired. If the key is written as an interpolation such as `${PAYLOAD_KEY}`, keep the referenced variable exported with the same value whenever Compose runs, or inline the literal key.
 
 The development stack starts one `runtime-agent` named `local-docker` beside `docker-proxy`. Container job claims use that registered runtime endpoint, so the same runtime ownership path is exercised locally even though there is only one Docker daemon.
 
@@ -1477,16 +1477,29 @@ export CLICKHOUSE_PASSWORD="$(openssl rand -hex 24)"
 export MEILI_MASTER_KEY="$(openssl rand -hex 32)"
 export CRYPTO_SECRET="$(openssl rand -hex 16)"
 export SERVER_CSRF_HMAC_SECRET="$(openssl rand -hex 32)"
+export WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$(openssl rand -hex 16)"
 export GF_SECURITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export KAFKA_SSL_KEYSTORE_PASSWORD="$(openssl rand -hex 32)"
 export KAFKA_SSL_TRUSTSTORE_PASSWORD="$(openssl rand -hex 32)"
 COMPOSE_FILE=compose.prod.yaml scripts/compose/up.sh
 ```
 
-Set all eight values in the shell or copy `.env.example` to `.env` and fill it.
+Set all nine values in the shell or copy `.env.example` to `.env` and fill it.
 Persist them in your secret manager and reuse them across server restarts.
-`CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be distinct. Startup rejects
+`CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be distinct, and
+`WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` must be a separate persistent 32-byte
+value known only to workflows-service (losing it makes stored workflow
+payloads undecryptable). Startup rejects
 empty values and reused server secrets in any environment.
+
+This release requires a fresh database created from the current bootstrap.
+The bootstrap `workflows.payload` column changed from JSONB to TEXT for
+encrypted payloads, so databases created by earlier bootstraps are
+incompatible and must be recreated before rollout.
+
+Deploy `jobs-service` and `execution-worker` from the same release. An older
+`jobs-service` can acknowledge a lease renewal while ignoring the workflow
+generation needed to attribute a manual run to the definition it executes.
 
 For Kubernetes, use the setup script. It preserves valid, complete pre-created Secrets and generates missing bootstrap material:
 
@@ -1587,7 +1600,7 @@ scripts/k8s/setup.sh --mode production --context <context>
 
 `production` is the self-hosted Chronoverse strategy for your Kubernetes infrastructure. It includes the same infrastructure dependencies in-cluster, plus production-oriented PVCs, HorizontalPodAutoscalers for stateless services, KEDA Kafka-lag scaling for consumers, runtime-agent, Docker proxy, PgBouncer, migrations, and topic initialization.
 
-The script keeps valid, complete operator-provided Secrets and generates only missing bootstrap material. Partial Secrets fail with a clear missing-key error. For `chronoverse-server-security`, it also rejects reuse of one value for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET`, and requires `CRYPTO_SECRET` to be exactly 32 bytes. It also creates `docker-proxy-auth` (`DOCKER_PROXY_TOKEN`) and the `docker-proxy` mTLS material (`docker-proxy-ca` `ca.crt`, `docker-proxy-server` `server.pem`, and per-client `docker-proxy-client-*` `tls.crt`/`tls.key` for `runtime-agent`/`workflow-worker`/`execution-worker`).
+The script keeps valid, complete operator-provided Secrets and generates only missing bootstrap material. Partial Secrets fail with a clear missing-key error. For `chronoverse-server-security`, it also rejects reuse of one value for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET`, and requires `CRYPTO_SECRET` to be exactly 32 bytes. It also creates `chronoverse-workflow-payload-encryption` (`WORKFLOW_PAYLOAD_ENCRYPTION_SECRET`, mounted only by workflows-service), `docker-proxy-auth` (`DOCKER_PROXY_TOKEN`) and the `docker-proxy` mTLS material (`docker-proxy-ca` `ca.crt`, `docker-proxy-server` `server.pem`, and per-client `docker-proxy-client-*` `tls.crt`/`tls.key` for `runtime-agent`/`workflow-worker`/`execution-worker`). Back up `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` with the database: losing or regenerating it makes stored workflow payloads undecryptable, and recovery requires restoring the original key.
 
 Useful non-interactive options include:
 
@@ -1790,7 +1803,7 @@ All Go processes accept `ENV` as the runtime mode label. It defaults to `develop
 
 Host and timeouts use `SERVER_HOST`, `SERVER_PORT`, request/read/header/idle timeout values, request body limit, session and CSRF expiry, host URL, allowed origins, same-site mode, optional cookie domain for subdomain sharing, `SERVER_CSRF_HMAC_SECRET`, and `CRYPTO_SECRET`.
 
-Startup requires persistent, distinct values for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` in any environment. Startup rejects empty values and reuse of one value for both purposes. Both Compose profiles require both variables explicitly; the Kubernetes setup workflow validates `chronoverse-server-security`.
+Startup requires persistent, distinct values for `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` in any environment. Startup rejects empty values and reuse of one value for both purposes. Both Compose profiles require both variables explicitly; the Kubernetes setup workflow validates `chronoverse-server-security`. `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` is a separate persistent 32-byte value known only to workflows-service; it encrypts workflow payloads at rest. Back it up with the database: losing or regenerating it makes stored payloads undecryptable, and recovery requires restoring the original key.
 
 ## gRPC
 
@@ -1898,9 +1911,9 @@ The execution-worker identity is node-root-equivalent if its private key and tok
 
 ## Production secrets
 
-Treat generated local material as a development convenience. Production should separately manage private keys, CA lifecycle, database credentials, Meilisearch master key, CSRF HMAC secret, encryption secret, hostnames, and certificate rotation. `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be persistent, distinct values; startup rejects empty or reused values.
+Treat generated local material as a development convenience. Production should separately manage private keys, CA lifecycle, database credentials, Meilisearch master key, CSRF HMAC secret, encryption secret, hostnames, and certificate rotation. `CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be persistent, distinct values; startup rejects empty or reused values. Workflow payloads (container env/commands and heartbeat headers included) are stored encrypted with a separate `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` mounted only into workflows-service; back it up like the database, because losing it makes stored payloads undecryptable.
 
-For Kubernetes, pre-create `chronoverse-server-security`, `chronoverse-auth`, `chronoverse-ca`, `chronoverse-ingress-tls`, `chronoverse-client-tls`, `chronoverse-service-tls`, `chronoverse-infra-tls`, `chronoverse-kafka-tls`, the `docker-proxy-ca`/`docker-proxy-server`/three `docker-proxy-client-*` Secrets, `postgres-secret`, `postgres-app-secret`, `clickhouse-secret`, and `meilisearch-secret` when you need to bring your own material. `postgres-secret` is restricted to PostgreSQL and role bootstrap; application workloads use the `chronoverse_app` non-superuser identity from `postgres-app-secret` through PgBouncer transaction pooling. Both PostgreSQL Secrets must name the same database; PgBouncer generates its single route from `postgres-app-secret.POSTGRES_DB`, and setup rejects mismatches or names unsafe for its configuration. The setup script validates complete pre-created server-security Secrets before preserving them. Internal TLS trust-chain and Docker proxy PKI Secrets are treated as atomic sets; partial material is rejected to avoid mixing certificates from different CAs. Ingress TLS is edge-facing and can be managed independently. Otherwise `scripts/k8s/setup.sh --mode production` generates missing fallback Secrets.
+For Kubernetes, pre-create `chronoverse-server-security`, `chronoverse-workflow-payload-encryption`, `chronoverse-auth`, `chronoverse-ca`, `chronoverse-ingress-tls`, `chronoverse-client-tls`, `chronoverse-service-tls`, `chronoverse-infra-tls`, `chronoverse-kafka-tls`, the `docker-proxy-ca`/`docker-proxy-server`/three `docker-proxy-client-*` Secrets, `postgres-secret`, `postgres-app-secret`, `clickhouse-secret`, and `meilisearch-secret` when you need to bring your own material. `postgres-secret` is restricted to PostgreSQL and role bootstrap; application workloads use the `chronoverse_app` non-superuser identity from `postgres-app-secret` through PgBouncer transaction pooling. Both PostgreSQL Secrets must name the same database; PgBouncer generates its single route from `postgres-app-secret.POSTGRES_DB`, and setup rejects mismatches or names unsafe for its configuration. The setup script validates complete pre-created server-security Secrets before preserving them. Internal TLS trust-chain and Docker proxy PKI Secrets are treated as atomic sets; partial material is rejected to avoid mixing certificates from different CAs. Ingress TLS is edge-facing and can be managed independently. Otherwise `scripts/k8s/setup.sh --mode production` generates missing fallback Secrets.
 
 Use `scripts/k8s/setup.sh --mode production --context <context> --rotate-docker-proxy-certs` for an overlapping-CA Kubernetes rotation after applying current manifests; the standalone `scripts/k8s/rotate-docker-proxy-certs.sh` performs the same rotation without an apply. For Compose, stop the stack, run `init-certs` once with `-e DOCKER_PROXY_ROTATE_CERTS=true`, and recreate the stack. Docker proxy clients mount their isolated role at `/docker-proxy-certs`, separately from the read-only `/certs` application-certificate mount; `make compose/validate` rejects nested read-only mount targets and incomplete role wiring. Both rotations are maintenance operations; the Kubernetes workflow stages old+new trust before replacing clients and server certificates.
 
@@ -2139,6 +2152,7 @@ paths:
         content: {application/json: {schema: {$ref: '#/components/schemas/WorkflowUpdateInput'}}}
       responses:
         '204': {description: Workflow updated}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -2465,7 +2479,7 @@ components:
       required: [name, payload, kind, interval, max_consecutive_job_failures_allowed]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
-        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string}
+        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         kind: {type: string, enum: [HEARTBEAT, CONTAINER]}
         interval: {type: integer, minimum: 1, maximum: 10080, description: Schedule interval in minutes}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
@@ -2475,7 +2489,7 @@ components:
       required: [name, payload, interval, max_consecutive_job_failures_allowed]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
-        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string}
+        payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         interval: {type: integer, minimum: 1, maximum: 10080, description: Schedule interval in minutes}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
     BuildStatus: {type: string, enum: [QUEUED, STARTED, COMPLETED, FAILED, CANCELED]}
@@ -2668,7 +2682,7 @@ Registration, login, user lookup, and preference updates.
 
 ## Workflows service
 
-Workflow CRUD, build status, list filters, failure counters, termination, deletion, and internal lookup by ID.
+Workflow CRUD, build status, list filters, failure counters, termination, deletion, and internal lookup by ID. Workflow payloads are limited to 256 KiB canonical size. `GetWorkflowMetadata` returns lifecycle metadata without the payload for internal termination, rescheduling, terminal-event, and retained-log ownership checks.
 
 ## Jobs service
 
@@ -2681,7 +2695,19 @@ Scheduling, reads, status updates, lease claim and renewal, container attachment
 `workflow_generation`. A user JWT requesting `AUTOMATIC` receives `PermissionDenied`,
 even when the caller owns the workflow.
 
-`FailJob` requires a failure-family terminal reason code, while `CancelJob` and `CancelClaimedJob` require a cancellation-family code. Workers must use the dedicated terminal commands so failure kind, diagnostics, status, reason, and replay identity are recorded together. Workflow-driven `CancelJob` requests must carry the positive lifecycle event generation. New commands with obsolete generation or mismatched termination state return `FailedPrecondition`. A superseded terminate event can still cancel a running job or its pending or queued retry if its most recent claim was granted at or before the termination generation. A job that has never been claimed or has since been claimed under a newer generation is ineligible. Missing or nonpositive lifecycle generations return `InvalidArgument`. An accepted command can still replay its original cleanup snapshot. Operator and lease-bound cancellations use their existing authority. Job list and public detail responses expose only the normalized safe code and message, never the stored raw error.
+`ClaimJob` returns the workflow generation recorded at claim time. Replaying
+the command preserves that generation. A manual worker on its final attempt
+can pass the generation of the ready snapshot to `RenewJobLease` before
+execution. The jobs service checks the live lease and current workflow under
+lock. A rejected renewal stops execution. Ordinary heartbeats omit the
+generation or send zero.
+
+When settling a system failure or retry, the jobs service cancels a terminated
+workflow’s job with `WORKFLOW_TERMINATED`. An automatic job from an older
+schedule is canceled with `WORKFLOW_UPDATED`. The service makes this decision
+even when the workflow payload cannot be read.
+
+`FailJob` requires a failure-family terminal reason code, while `CancelJob` and `CancelClaimedJob` require a cancellation-family code. Workers must use the dedicated terminal commands so failure kind, diagnostics, status, reason, and replay identity are recorded together. Workflow-driven `CancelJob` requests must carry the positive lifecycle event generation. New commands with obsolete generation or mismatched termination state return `FailedPrecondition`. A superseded terminate event can still cancel a running job or its pending or queued retry if its recorded claim generation is at or before the termination generation. A job that has never been claimed or has since been claimed or rebased under a newer generation is ineligible. Missing or nonpositive lifecycle generations return `InvalidArgument`. An accepted command can still replay its original cleanup snapshot. Operator and lease-bound cancellations use their existing authority. Job list and public detail responses expose only the normalized safe code and message, never the stored raw error.
 
 `SearchJobLogs` applies typo-tolerant matching to all of the first ten terms
 that Meilisearch identifies in `filters.message`. Terms after the tenth are

@@ -8,7 +8,7 @@ import { createIdempotencyKey, fetchApi, fetchApiJson } from "@/lib/api/client"
 import { apiEndpoints, withQuery } from "@/lib/api/endpoints"
 import { queryRefetchIntervals, queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
-import type { CreateWorkflowPayload, WorkflowsResponse } from "@/features/workflows/types"
+import type { CreateWorkflowPayload, Workflow, WorkflowsResponse } from "@/features/workflows/types"
 
 import { normalizeIntervalFilter } from "@/features/workflows/interval-filter"
 
@@ -112,6 +112,18 @@ function applyWorkflowFilters(params: URLSearchParams, filters: WorkflowFilters)
     }
 }
 
+// listRefetchInterval polls quickly only while a non-terminated workflow has a
+// build in progress; terminated rows fall back to the idle rate.
+function listRefetchInterval(workflows: Workflow[]): number {
+    const hasBuildInProgress = workflows.some((workflow) =>
+        !workflow.terminated_at &&
+        (workflow.build_status === "QUEUED" || workflow.build_status === "STARTED")
+    )
+    return hasBuildInProgress
+        ? queryRefetchIntervals.activeWorkflowBuild
+        : queryRefetchIntervals.idleWorkflowList
+}
+
 export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
     const queryClient = useQueryClient()
     const { retired, state, isSessionCurrent, sessionSignal } = useWorkflowRetirement()
@@ -141,16 +153,7 @@ export function useWorkflows({ poll = false }: UseWorkflowsOptions = {}) {
             return result
         },
         refetchInterval: poll
-            ? (query) => {
-                const workflows = query.state.data?.workflows ?? []
-                const hasBuildInProgress = workflows.some((workflow) =>
-                    workflow.build_status === "QUEUED" || workflow.build_status === "STARTED"
-                )
-
-                return hasBuildInProgress
-                    ? queryRefetchIntervals.activeWorkflowBuild
-                    : queryRefetchIntervals.idleWorkflowList
-            }
+            ? (query) => listRefetchInterval(query.state.data?.workflows ?? [])
             : false,
         refetchIntervalInBackground: false,
         staleTime: queryStaleTimes.workflowList,

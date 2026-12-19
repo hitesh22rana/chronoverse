@@ -101,6 +101,21 @@ func (mr *MockServiceMockRecorder) GetWorkflowByID(ctx, req any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkflowByID", reflect.TypeOf((*MockService)(nil).GetWorkflowByID), ctx, req)
 }
 
+// GetWorkflowMetadata mocks base method.
+func (m *MockService) GetWorkflowMetadata(ctx context.Context, req *workflows0.GetWorkflowMetadataRequest) (*workflows.GetWorkflowMetadataResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetWorkflowMetadata", ctx, req)
+	ret0, _ := ret[0].(*workflows.GetWorkflowMetadataResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetWorkflowMetadata indicates an expected call of GetWorkflowMetadata.
+func (mr *MockServiceMockRecorder) GetWorkflowMetadata(ctx, req any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkflowMetadata", reflect.TypeOf((*MockService)(nil).GetWorkflowMetadata), ctx, req)
+}
+
 // IncrementWorkflowConsecutiveJobFailuresCount mocks base method.
 func (m *MockService) IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, req *workflows0.IncrementWorkflowConsecutiveJobFailuresCountRequest) (bool, error) {
 	m.ctrl.T.Helper()

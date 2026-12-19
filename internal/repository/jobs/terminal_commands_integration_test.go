@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,7 @@ type terminalJobState struct {
 	RuntimeNodeID          sql.NullString
 	Attempts               int32
 	DispatchAttempts       int32
+	ClaimedGeneration      sql.NullInt64
 }
 
 // jobOutboxEvent is the durable outbox row a terminal command publishes.
@@ -141,6 +143,16 @@ func failJobTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, c
 		ctx, jobID, leaseToken,
 		jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, terminalFailureMessage,
 		terminalreason.NonZeroExit.String(), commandID, 0,
+	)
+}
+
+// failJobSystemTerminal invokes FailJob with the system-failure shape the
+// executor reports when unexecuted work exhausts its retry budget.
+func failJobSystemTerminal(ctx context.Context, repo *Repository, jobID, leaseToken, commandID string) error {
+	return repo.FailJob(
+		ctx, jobID, leaseToken,
+		jobsmodel.FailureKindSystem.ToString(), terminalFailureErrorCode, terminalFailureMessage,
+		terminalreason.SystemError.String(), commandID, 0,
 	)
 }
 
@@ -277,7 +289,8 @@ func readTerminalJobState(ctx context.Context, t *testing.T, pg *postgres.Postgr
 			last_error_message,
 			runtime_node_id,
 			attempts,
-			dispatch_attempts
+			dispatch_attempts,
+			claimed_workflow_generation
 		FROM
 			jobs
 		WHERE
@@ -286,7 +299,7 @@ func readTerminalJobState(ctx context.Context, t *testing.T, pg *postgres.Postgr
 		&state.Status, &state.StartedAt, &state.CompletedAt, &state.LeaseToken, &state.LeasedBy,
 		&state.LeaseProcessInstanceID, &state.LeaseExpiresAt, &state.LastHeartbeatAt,
 		&state.TerminalReasonCode, &state.FailureKind, &state.LastErrorCode, &state.LastErrorMessage,
-		&state.RuntimeNodeID, &state.Attempts, &state.DispatchAttempts,
+		&state.RuntimeNodeID, &state.Attempts, &state.DispatchAttempts, &state.ClaimedGeneration,
 	); err != nil {
 		t.Fatalf("read terminal job state: %v", err)
 	}
@@ -639,6 +652,40 @@ func staleLeaseToken(leaseToken string) string {
 	return worker + ":" + staleLeaseTokenSuffix
 }
 
+// TestIntegrationRenewJobLeaseRebasesClaimedGeneration proves a lease renewal
+// can rebase the claim's recorded generation (used when a manual run executes
+// a newer definition), and that a zero generation keeps the recorded value.
+func TestIntegrationRenewJobLeaseRebasesClaimedGeneration(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+	fixture := seedClaimedJob(ctx, t, pg, repo)
+
+	if _, err := pg.Exec(ctx, `UPDATE workflows SET generation = 2 WHERE id = $1`, fixture.WorkflowID); err != nil {
+		t.Fatalf("bump workflow generation: %v", err)
+	}
+	if _, err := repo.RenewJobLease(ctx, fixture.JobID, fixture.LeaseToken, time.Minute, 2); err != nil {
+		t.Fatalf("RenewJobLease(rebase): %v", err)
+	}
+	claimedGeneration := func() int64 {
+		t.Helper()
+		var generation int64
+		if err := pg.QueryRow(ctx, `SELECT claimed_workflow_generation FROM jobs WHERE id = $1`, fixture.JobID).Scan(&generation); err != nil {
+			t.Fatalf("read claimed generation: %v", err)
+		}
+		return generation
+	}
+	if got := claimedGeneration(); got != 2 {
+		t.Fatalf("claimed generation = %d, want rebased 2", got)
+	}
+	if _, err := repo.RenewJobLease(ctx, fixture.JobID, fixture.LeaseToken, time.Minute, 0); err != nil {
+		t.Fatalf("RenewJobLease(keep): %v", err)
+	}
+	if got := claimedGeneration(); got != 2 {
+		t.Fatalf("claimed generation after zero rebase = %d, want kept 2", got)
+	}
+}
+
 //nolint:gocyclo // One durable failure transition verifies job, lease, runtime, ledger and both outbox effects together.
 func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) {
 	ctx := context.Background()
@@ -718,6 +765,11 @@ func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) 
 	assertNullString(t, "workflow event failure_kind", sql.NullString{String: decodedWorkflow.FailureKind, Valid: true}, jobsmodel.FailureKindUser.ToString())
 	assertNullString(t, "workflow event error_code", sql.NullString{String: decodedWorkflow.ErrorCode, Valid: true}, terminalFailureErrorCode)
 	assertNullString(t, "workflow event error_message", sql.NullString{String: decodedWorkflow.ErrorMessage, Valid: true}, terminalFailureMessage)
+	// The failure event carries the claim generation so the workflow worker
+	// can fence lifecycle effects against a superseded definition.
+	if decodedWorkflow.Generation != state.ClaimedGeneration.Int64 || decodedWorkflow.Generation <= 0 {
+		t.Fatalf("workflow event generation = %d, want the claimed generation %d", decodedWorkflow.Generation, state.ClaimedGeneration.Int64)
+	}
 
 	// Both counters must land on the command's own key count, so a replay that
 	// emitted an extra terminal notification of another shape fails too.
@@ -733,6 +785,155 @@ func TestIntegrationFailJobPersistsTerminalFailureStateAndEffects(t *testing.T) 
 	assertNullString(t, "command resource_id", command.ResourceID, fixture.JobID)
 	if !command.ExpiresAt.Valid || !command.CompletedAt.Valid {
 		t.Fatalf("command completed_at/expires_at = %v/%v, want both set", command.CompletedAt.Valid, command.ExpiresAt.Valid)
+	}
+}
+
+// TestIntegrationFailJobOnTerminatedWorkflowSettlesByFailureKind proves
+// termination committed after the claim wins over settlement only for system
+// failures: unexecuted work settles CANCELED/WORKFLOW_TERMINATED (mirroring
+// ReleaseJobForRetry), while an executed user failure keeps its FAILED
+// record, diagnostics and failure event, symmetric with CompleteJob
+// preserving a racing success.
+func TestIntegrationFailJobOnTerminatedWorkflowSettlesByFailureKind(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	for _, tc := range []struct {
+		name         string
+		fail         func(context.Context, *Repository, string, string, string) error
+		wantStatus   string
+		wantReason   string
+		wantKindKept bool
+	}{
+		{
+			name:       "system failure converts to cancellation",
+			fail:       failJobSystemTerminal,
+			wantStatus: "CANCELED",
+			wantReason: terminalreason.WorkflowTerminated.String(),
+		},
+		{
+			name:         "user failure keeps its diagnostics",
+			fail:         failJobTerminal,
+			wantStatus:   "FAILED",
+			wantReason:   terminalreason.NonZeroExit.String(),
+			wantKindKept: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := seedClaimedJob(ctx, t, pg, repo)
+			if _, err := pg.Exec(ctx, `UPDATE workflows SET terminated_at = now() AT TIME ZONE 'utc' WHERE id = $1`, fixture.WorkflowID); err != nil {
+				t.Fatalf("terminate workflow row: %v", err)
+			}
+
+			if err := tc.fail(ctx, repo, fixture.JobID, fixture.LeaseToken, "fail-terminated-"+fixtureTag()); err != nil {
+				t.Fatalf("FailJob on terminated workflow: %v", err)
+			}
+
+			state := readTerminalJobState(ctx, t, pg, fixture.JobID)
+			if state.Status != tc.wantStatus {
+				t.Fatalf("job status = %q, want %q", state.Status, tc.wantStatus)
+			}
+			assertTerminalLeaseReleased(t, state)
+			assertNullString(t, "terminal_reason_code", state.TerminalReasonCode, tc.wantReason)
+			if tc.wantKindKept {
+				assertNullString(t, "failure_kind", state.FailureKind, jobsmodel.FailureKindUser.ToString())
+				assertNullString(t, "last_error_code", state.LastErrorCode, terminalFailureErrorCode)
+				return
+			}
+			if state.FailureKind.Valid {
+				t.Fatalf("failure_kind = %q, want NULL on cancellation", state.FailureKind.String)
+			}
+			if state.LastErrorCode.Valid || state.LastErrorMessage.Valid {
+				t.Fatalf("last error = (%q, %q), want NULL on cancellation", state.LastErrorCode.String, state.LastErrorMessage.String)
+			}
+			assertRetryCountersUnchanged(t, state, &terminalJobState{Attempts: 1, DispatchAttempts: 1})
+
+			// Terminal analytics still settle exactly once for the canceled attempt.
+			analyticsEvent := readJobOutboxEvent(ctx, t, pg, idempotency.JobCompletedAnalyticsEventKey(fixture.JobID))
+			if analyticsEvent.Topic != "analytics" || analyticsEvent.KafkaKey != fixture.WorkflowID {
+				t.Fatalf("analytics outbox topic/key = %q/%q, want %q/%q", analyticsEvent.Topic, analyticsEvent.KafkaKey, "analytics", fixture.WorkflowID)
+			}
+		})
+	}
+}
+
+// TestIntegrationFailJobTerminatedFaultsRollbackAndPermitSameCommandRetry
+// proves every failure inside the terminated conversion (settlement,
+// command completion, commit) rolls the whole FailJob transaction back, so
+// the same command can retry and land CANCELED exactly once.
+func TestIntegrationFailJobTerminatedFaultsRollbackAndPermitSameCommandRetry(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	for _, fault := range []struct {
+		name, table, event string
+		deferred           bool
+	}{
+		{name: "settlement", table: "jobs", event: "UPDATE"},
+		{name: "completion", table: "command_idempotency_keys", event: "UPDATE"},
+		{name: "commit", table: "jobs", event: "UPDATE", deferred: true},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			fixture := seedClaimedJob(ctx, t, pg, repo)
+			if _, err := pg.Exec(ctx, `UPDATE workflows SET terminated_at = now() AT TIME ZONE 'utc' WHERE id = $1`, fixture.WorkflowID); err != nil {
+				t.Fatalf("terminate workflow row: %v", err)
+			}
+			before := readTerminalJobState(ctx, t, pg, fixture.JobID)
+			commandID := "fail-terminated-fault-" + fixtureTag()
+			fields := map[string]string{"id": fixture.JobID}
+			if fault.table == "command_idempotency_keys" {
+				fields = map[string]string{"scope": commandidempotency.JobScope(fixture.JobID), "operation": commandidempotency.OperationJobFail, "idempotency_key": commandID}
+			}
+			remove := scopedJobFaultTrigger(ctx, t, pg, fault.table, fault.event, fault.deferred, fields)
+			invoke := func() error {
+				return failJobSystemTerminal(ctx, repo, fixture.JobID, fixture.LeaseToken, commandID)
+			}
+			if err := invoke(); status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "job contract fault") {
+				t.Fatalf("fault error=%v, want Internal job contract fault", err)
+			}
+			if after := readTerminalJobState(ctx, t, pg, fixture.JobID); !reflect.DeepEqual(after, before) {
+				t.Fatalf("fault changed job: %+v -> %+v", before, after)
+			}
+			if _, ok := readJobCommand(ctx, t, pg, fixture.JobID, commandidempotency.OperationJobFail, commandID); ok {
+				t.Fatal("fault retained the fail command ledger row")
+			}
+			remove()
+			if err := invoke(); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			final := readTerminalJobState(ctx, t, pg, fixture.JobID)
+			if final.Status != "CANCELED" {
+				t.Fatalf("status=%s, want CANCELED after retry", final.Status)
+			}
+			assertNullString(t, "terminal reason", final.TerminalReasonCode, terminalreason.WorkflowTerminated.String())
+		})
+	}
+}
+
+// TestIntegrationFailJobTerminationLookupCancellationRollsBack proves a
+// cancellation landing exactly on the terminated lookup aborts the whole
+// FailJob transaction (reservation included) instead of settling FAILED.
+func TestIntegrationFailJobTerminationLookupCancellationRollsBack(t *testing.T) {
+	repo := newCommitCancellationRepository(t)
+	pg := testkit.Postgres(t)
+	fixture := seedClaimedJob(t.Context(), t, pg, repo)
+	before := readTerminalJobState(t.Context(), t, pg, fixture.JobID)
+	commandID := "fail-query-cancel-" + fixtureTag()
+
+	ctx, target := cancelAtQueryContext(t, "SELECT", "SELECT w.terminated_at IS NOT NULL")
+	err := repo.FailJob(ctx, fixture.JobID, fixture.LeaseToken,
+		jobsmodel.FailureKindUser.ToString(), terminalFailureErrorCode, terminalFailureMessage,
+		terminalreason.NonZeroExit.String(), commandID, 0)
+	if !target.fired.Load() || ctx.Err() != context.Canceled || status.Code(err) != codes.Canceled {
+		t.Fatalf("target=%t error=%v, want fired cancellation", target.fired.Load(), err)
+	}
+	if after := readTerminalJobState(t.Context(), t, pg, fixture.JobID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("canceled lookup changed job: %+v -> %+v", before, after)
+	}
+	if _, ok := readJobCommand(t.Context(), t, pg, fixture.JobID, commandidempotency.OperationJobFail, commandID); ok {
+		t.Fatal("canceled lookup retained the fail command ledger row")
 	}
 }
 
@@ -1575,4 +1776,33 @@ func TestIntegrationCanceledLogsSurviveOutboxPruning(t *testing.T) {
 			require.False(t, emitted)
 		})
 	}
+}
+
+func TestIntegrationSupersededAutomaticFailureReplaysCancellation(t *testing.T) {
+	ctx := t.Context()
+	repo := newTestRepository(t)
+	pg := repo.pg
+	owner, workflow := seedIsolatedWorkflow(ctx, t, pg)
+	seedReadyRuntimeNode(ctx, t, pg, fixtureTag())
+	job, err := repo.ScheduleJob(ctx, workflow, owner, time.Now().UTC().Format(time.RFC3339Nano), "AUTOMATIC", "schedule-"+fixtureTag(), 1)
+	require.NoError(t, err)
+	queueJob(ctx, t, pg, job)
+	claim, granted, reason, err := repo.ClaimJob(ctx, job, workflow, "worker", uuid.NewString(), "claim-"+fixtureTag(), time.Minute, 1)
+	require.NoError(t, err)
+	require.True(t, granted, reason)
+	_, err = pg.Exec(ctx, "UPDATE workflows SET generation=2 WHERE id=$1", workflow)
+	require.NoError(t, err)
+	_, err = repo.RenewJobLease(ctx, job, claim.LeaseToken, time.Minute, 2)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	command := "failure-" + fixtureTag()
+	require.NoError(t, failJobSystemTerminal(ctx, repo, job, claim.LeaseToken, command))
+	state := readTerminalJobState(ctx, t, pg, job)
+	require.Equal(t, "CANCELED", state.Status)
+	require.Equal(t, terminalreason.WorkflowUpdated.String(), state.TerminalReasonCode.String)
+	assertTerminalLeaseReleased(t, state)
+	// Replay must not replace the recorded reason with a later termination.
+	_, err = pg.Exec(ctx, "UPDATE workflows SET terminated_at=clock_timestamp() WHERE id=$1", workflow)
+	require.NoError(t, err)
+	require.NoError(t, failJobSystemTerminal(ctx, repo, job, claim.LeaseToken, command))
+	require.Equal(t, state, readTerminalJobState(ctx, t, pg, job))
 }

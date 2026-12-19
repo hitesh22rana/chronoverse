@@ -34,7 +34,8 @@ type Repository interface {
 	UpdateWorkflowBuildStatus(ctx context.Context, workflowID, userID, buildStatus string, generation int64, resolvedImageRef, resolvedImageDigest string) error
 	GetWorkflow(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowResponse, error)
 	GetWorkflowByID(ctx context.Context, workflowID string) (*workflowsmodel.GetWorkflowByIDResponse, error)
-	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) (bool, error)
+	GetWorkflowMetadata(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowMetadataResponse, error)
+	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string, generation int64) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) error
 	TerminateWorkflow(ctx context.Context, workflowID, userID string) error
 	DeleteWorkflow(ctx context.Context, workflowID, userID string) error
@@ -319,11 +320,47 @@ func (s *Service) GetWorkflowByID(
 	return s.repo.GetWorkflowByID(ctx, req.GetId())
 }
 
+// GetWorkflowMetadataRequest holds the request parameters for getting workflow metadata by ID.
+type GetWorkflowMetadataRequest struct {
+	ID string `validate:"required"`
+}
+
+// GetWorkflowMetadata returns workflow lifecycle metadata by ID without the payload.
+// Internal lifecycle callers use this method so termination never depends on
+// payload decryption succeeding.
+func (s *Service) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+) (
+	res *workflowsmodel.GetWorkflowMetadataResponse,
+	err error,
+) {
+	ctx, span := s.tp.Start(ctx, "Service.GetWorkflowMetadata")
+	defer func() {
+		if err != nil {
+			span.SetStatus(otelcodes.Error, err.Error())
+			span.RecordError(err)
+		}
+		span.End()
+	}()
+
+	err = s.validator.Struct(&GetWorkflowMetadataRequest{
+		ID: req.GetId(),
+	})
+	if err != nil {
+		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	return s.repo.GetWorkflowMetadata(ctx, req.GetId(), req.GetUserId())
+}
+
 // IncrementWorkflowConsecutiveJobFailuresCountRequest holds the request parameters for incrementing the job consecutive failures count.
 type IncrementWorkflowConsecutiveJobFailuresCountRequest struct {
-	ID     string `validate:"required"`
-	UserID string `validate:"required"`
-	JobID  string `validate:"required"`
+	ID         string `validate:"required"`
+	UserID     string `validate:"required"`
+	JobID      string `validate:"required"`
+	Generation int64  `validate:"required,min=1"`
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCount increments the job consecutive failures count.
@@ -341,16 +378,17 @@ func (s *Service) IncrementWorkflowConsecutiveJobFailuresCount(
 	}()
 
 	err = s.validator.Struct(&IncrementWorkflowConsecutiveJobFailuresCountRequest{
-		ID:     req.GetId(),
-		UserID: req.GetUserId(),
-		JobID:  req.GetJobId(),
+		ID:         req.GetId(),
+		UserID:     req.GetUserId(),
+		JobID:      req.GetJobId(),
+		Generation: req.GetGeneration(),
 	})
 	if err != nil {
 		err = status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
 		return false, err
 	}
 
-	thresholdReached, err = s.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId())
+	thresholdReached, err = s.repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, req.GetId(), req.GetUserId(), req.GetJobId(), req.GetGeneration())
 	if err != nil {
 		return false, err
 	}

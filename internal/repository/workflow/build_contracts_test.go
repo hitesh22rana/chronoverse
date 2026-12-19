@@ -44,8 +44,9 @@ func buildContractEvent() *workflowsmodel.WorkflowEvent {
 
 type buildContractClient struct {
 	workflowspb.WorkflowsServiceClient
-	get    func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error)
-	update func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error
+	get      func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error)
+	metadata func(context.Context, *workflowspb.GetWorkflowMetadataRequest) (*workflowspb.GetWorkflowMetadataResponse, error)
+	update   func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error
 }
 
 func (c buildContractClient) GetWorkflowByID(
@@ -57,6 +58,35 @@ func (c buildContractClient) GetWorkflowByID(
 	error,
 ) {
 	return c.get(ctx, req)
+}
+
+func (c buildContractClient) GetWorkflowMetadata(
+	ctx context.Context,
+	req *workflowspb.GetWorkflowMetadataRequest,
+	_ ...grpc.CallOption,
+) (
+	*workflowspb.GetWorkflowMetadataResponse,
+	error,
+) {
+	if c.metadata != nil {
+		return c.metadata(ctx, req)
+	}
+	workflow, err := c.get(ctx, &workflowspb.GetWorkflowByIDRequest{Id: req.GetId()})
+	if err != nil {
+		return nil, err
+	}
+	return &workflowspb.GetWorkflowMetadataResponse{
+		Id:                               workflow.GetId(),
+		UserId:                           workflow.GetUserId(),
+		Name:                             workflow.GetName(),
+		Kind:                             workflow.GetKind(),
+		TerminatedAt:                     workflow.GetTerminatedAt(),
+		LogRetention:                     workflow.GetLogRetention(),
+		Generation:                       workflow.GetGeneration(),
+		BuildStatus:                      workflow.GetBuildStatus(),
+		Interval:                         workflow.GetInterval(),
+		MaxConsecutiveJobFailuresAllowed: workflow.GetMaxConsecutiveJobFailuresAllowed(),
+	}, nil
 }
 
 func (c buildContractClient) UpdateWorkflowBuildStatus(
@@ -420,6 +450,21 @@ type holdFirstWorkflowSnapshot struct {
 
 func (h *holdFirstWorkflowSnapshot) GetWorkflowByID(ctx context.Context, id string) (*workflowsmodel.GetWorkflowByIDResponse, error) {
 	result, err := h.Repository.GetWorkflowByID(ctx, id)
+	if holdErr := h.holdFirst(ctx); holdErr != nil {
+		return nil, holdErr
+	}
+	return result, err
+}
+
+func (h *holdFirstWorkflowSnapshot) GetWorkflowMetadata(ctx context.Context, id, userID string) (*workflowsmodel.GetWorkflowMetadataResponse, error) {
+	result, err := h.Repository.GetWorkflowMetadata(ctx, id, userID)
+	if holdErr := h.holdFirst(ctx); holdErr != nil {
+		return nil, holdErr
+	}
+	return result, err
+}
+
+func (h *holdFirstWorkflowSnapshot) holdFirst(ctx context.Context) error {
 	hold := false
 	h.first.Do(func() { hold = true })
 	if hold {
@@ -427,10 +472,10 @@ func (h *holdFirstWorkflowSnapshot) GetWorkflowByID(ctx context.Context, id stri
 		select {
 		case <-h.release:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 	}
-	return result, err
+	return nil
 }
 
 func TestIntegrationBuildCurrentGenerationDoesNotShareOldRead(t *testing.T) {
@@ -457,6 +502,12 @@ func TestIntegrationBuildCurrentGenerationDoesNotShareOldRead(t *testing.T) {
 	worker := &Repository{auth: testAuth{}, svc: &Services{
 		Workflows: buildContractClient{get: func(ctx context.Context, req *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error) {
 			result, readErr := svc.GetWorkflowByID(ctx, req)
+			if readErr != nil {
+				return nil, readErr
+			}
+			return result.ToProto(), nil
+		}, metadata: func(ctx context.Context, req *workflowspb.GetWorkflowMetadataRequest) (*workflowspb.GetWorkflowMetadataResponse, error) {
+			result, readErr := svc.GetWorkflowMetadata(ctx, req)
 			if readErr != nil {
 				return nil, readErr
 			}

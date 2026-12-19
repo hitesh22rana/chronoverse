@@ -68,7 +68,7 @@ func workflowLookupRepository(t *testing.T) *Repository {
 	})
 	require.NoError(t, err)
 	t.Cleanup(pg.Close)
-	return New(&Config{FetchLimit: 20}, pg)
+	return New(&Config{FetchLimit: 20}, pg, testkit.WorkflowPayloadCipher())
 }
 
 func TestIntegrationLateFailureLookupCancellationRollsBackIdentity(t *testing.T) {
@@ -89,7 +89,7 @@ func TestIntegrationLateFailureLookupCancellationRollsBackIdentity(t *testing.T)
 	defer cancel()
 	target := &terminalLookupCancel{cancel: cancel}
 	ctx = context.WithValue(ctx, terminalLookupCancelKey{}, target)
-	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID)
+	reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, jobID, fixture.Generation)
 	require.True(t, target.fired.Load())
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.False(t, reached)
@@ -98,7 +98,7 @@ func TestIntegrationLateFailureLookupCancellationRollsBackIdentity(t *testing.T)
 	assertMutationState(t, "canceled late failure", readWorkflowMutationState(t.Context(), t, pg, fixture.WorkflowID), before)
 	require.Zero(t, countTerminalEffects(t.Context(), t, pg, jobID))
 	for range 2 {
-		reached, err = repo.IncrementWorkflowConsecutiveJobFailuresCount(t.Context(), fixture.WorkflowID, fixture.UserID, jobID)
+		reached, err = repo.IncrementWorkflowConsecutiveJobFailuresCount(t.Context(), fixture.WorkflowID, fixture.UserID, jobID, fixture.Generation)
 		require.NoError(t, err)
 		require.False(t, reached)
 		require.Equal(t, 1, countTerminalEffects(t.Context(), t, pg, jobID))
@@ -173,7 +173,7 @@ func TestIntegrationDatabaseDataFaultDoesNotBlameValidatedIdentity(t *testing.T)
 				err = repo.UpdateWorkflowBuildStatus(t.Context(), fixture.WorkflowID, fixture.UserID, "STARTED", fixture.Generation, "", "")
 			} else {
 				var reached bool
-				reached, err = repo.IncrementWorkflowConsecutiveJobFailuresCount(t.Context(), fixture.WorkflowID, fixture.UserID, jobID)
+				reached, err = repo.IncrementWorkflowConsecutiveJobFailuresCount(t.Context(), fixture.WorkflowID, fixture.UserID, jobID, fixture.Generation)
 				require.False(t, reached)
 			}
 			require.Equal(t, codes.Internal, status.Code(err))

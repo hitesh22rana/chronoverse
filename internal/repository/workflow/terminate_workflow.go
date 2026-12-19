@@ -30,7 +30,7 @@ const (
 // cancelJobs marks the workflow jobs as canceled and returns the jobs that need container cleanup.
 func (r *Repository) cancelJobs(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	userID string,
 	jobs *jobspb.ListJobsResponse,
 	excludedJobIDs map[string]struct{},
@@ -99,7 +99,7 @@ func (r *Repository) cancelJobRecord(parentCtx context.Context, jobID, terminalR
 func (r *Repository) sendJobCanceledNotification(
 	parentCtx context.Context,
 	userID string,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	job *jobspb.JobsResponse,
 ) {
 	// Detached context for notifications; ignores cancellation.
@@ -125,7 +125,7 @@ func (r *Repository) sendJobCanceledNotification(
 func (r *Repository) sendWorkflowTerminatedNotification(
 	parentCtx context.Context,
 	userID string,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	workflowEvent *workflowsmodel.WorkflowEvent,
 ) {
 	// Detached context for notifications; ignores cancellation.
@@ -148,13 +148,13 @@ func (r *Repository) sendWorkflowTerminatedNotification(
 	)
 }
 
-func shouldCleanupJobContainer(workflow *workflowspb.GetWorkflowByIDResponse, job *jobspb.JobsResponse) bool {
+func shouldCleanupJobContainer(workflow workflowLifecycleMetadata, job *jobspb.JobsResponse) bool {
 	return workflow.GetKind() == workflowsmodel.KindContainer.ToString() && job.GetContainerId() != ""
 }
 
 func (r *Repository) cleanupCanceledJobContainers(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	jobs []*jobspb.JobsResponse,
 ) error {
 	var firstErr error
@@ -171,7 +171,7 @@ func (r *Repository) cleanupCanceledJobContainers(
 
 func (r *Repository) cleanupCanceledJobContainer(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	job *jobspb.JobsResponse,
 ) (
 	cleanupErr error,
@@ -228,7 +228,7 @@ func (r *Repository) cleanupCanceledJobContainer(
 func (r *Repository) replayCanceledJobContainerLogs(
 	parentCtx context.Context,
 	csvc ContainerSvc,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	job *jobspb.JobsResponse,
 	capturedLogs *uint64,
 ) error {
@@ -289,7 +289,7 @@ func (r *Repository) containerSvcForJob(job *jobspb.JobsResponse) (ContainerSvc,
 
 func (r *Repository) publishCanceledJobLog(
 	ctx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	job *jobspb.JobsResponse,
 	log *jobsmodel.JobLog,
 ) error {
@@ -327,7 +327,7 @@ func (r *Repository) publishCanceledJobLog(
 
 func (r *Repository) cleanupJobsWithStatus(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	userID,
 	status string,
 ) error {
@@ -370,7 +370,7 @@ func (r *Repository) cleanupJobsWithStatus(
 // cancelJobs cancels the jobs of the workflow with the specified status.
 func (r *Repository) cancelJobsWithStatus(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	userID,
 	status string,
 ) error {
@@ -379,7 +379,7 @@ func (r *Repository) cancelJobsWithStatus(
 
 func (r *Repository) cancelJobsWithStatusExcept(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	userID,
 	status string,
 	excludedJobIDs ...string,
@@ -389,7 +389,7 @@ func (r *Repository) cancelJobsWithStatusExcept(
 
 func (r *Repository) cancelJobsWithStatusAndTriggerExcept(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	userID,
 	status,
 	trigger string,
@@ -412,7 +412,7 @@ func (r *Repository) cancelJobsWithStatusAndTriggerExcept(
 
 func (r *Repository) markJobsCanceledWithStatusAndTriggerExcept(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	userID,
 	status,
 	trigger string,
@@ -470,7 +470,7 @@ func (r *Repository) markJobsCanceledWithStatusAndTriggerExcept(
 // markRunningJobsCanceled marks the running jobs of the workflow as canceled.
 func (r *Repository) markRunningJobsCanceled(
 	parentCtx context.Context,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	userID string,
 ) ([]*jobspb.JobsResponse, error) {
 	var cleanupJobs []*jobspb.JobsResponse
@@ -542,7 +542,7 @@ func (r *Repository) terminateWorkflow(parentCtx context.Context, workflowEvent 
 		return err
 	}
 
-	workflow, err := r.svc.Workflows.GetWorkflowByID(ctx, &workflowspb.GetWorkflowByIDRequest{
+	workflow, err := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
 		Id: workflowID,
 	})
 	if err != nil {
@@ -643,7 +643,7 @@ func verifyCleanupRuntime(ctx context.Context, csvc ContainerSvc, expected strin
 func (r *Repository) removeCanceledJobContainer(
 	parentCtx context.Context,
 	csvc ContainerSvc,
-	workflow *workflowspb.GetWorkflowByIDResponse,
+	workflow workflowLifecycleMetadata,
 	job *jobspb.JobsResponse,
 	capturedLogs *uint64,
 ) error {

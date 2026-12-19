@@ -59,6 +59,7 @@ func initializerEnvironment(t *testing.T) {
 		"GRPC_PORT": "50051", "KAFKA_BROKERS": "broker-a:9092,broker-b:9092",
 		"MEILISEARCH_MASTER_KEY": "test-key", "CRYPTO_SECRET": strings.Repeat("a", 32),
 		"SERVER_CSRF_HMAC_SECRET": strings.Repeat("b", 32), "NODE_NAME": "test-node",
+		"WORKFLOW_PAYLOAD_ENCRYPTION_SECRET":  strings.Repeat("c", 32),
 		"COMMAND_IDEMPOTENCY_EVENT_RETENTION": "336h",
 	} {
 		t.Setenv(key, value)
@@ -212,6 +213,27 @@ func TestInitializersEnforceValidation(t *testing.T) {
 		cfg, err = config.InitServerConfig()
 		require.ErrorContains(t, err, "CRYPTO_SECRET must be 32 bytes")
 		require.Nil(t, cfg)
+	})
+	t.Run("workflows payload encryption secret", func(t *testing.T) {
+		cfg, err := config.InitWorkflowsServiceConfig()
+		require.NoError(t, err)
+		require.Equal(t, strings.Repeat("c", 32), cfg.WorkflowPayloadEncryption.Secret)
+		t.Setenv("WORKFLOW_PAYLOAD_ENCRYPTION_SECRET", "short")
+		cfg, err = config.InitWorkflowsServiceConfig()
+		require.ErrorContains(t, err, "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be 32 bytes")
+		require.Nil(t, cfg)
+	})
+	t.Run("workflows fetch limit bounds", func(t *testing.T) {
+		for _, limit := range []string{"0", "101"} {
+			t.Setenv("WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT", limit)
+			cfg, err := config.InitWorkflowsServiceConfig()
+			require.ErrorContains(t, err, "WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT must be between 1 and 100")
+			require.Nil(t, cfg)
+		}
+		t.Setenv("WORKFLOWS_SERVICE_CONFIG_FETCH_LIMIT", "100")
+		cfg, err := config.InitWorkflowsServiceConfig()
+		require.NoError(t, err)
+		require.Equal(t, 100, cfg.FetchLimit)
 	})
 	for _, tc := range []struct {
 		name string

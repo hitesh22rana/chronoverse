@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel"
 	otelcodes "go.opentelemetry.io/otel/codes"
@@ -18,9 +19,9 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/crypto"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/paginate"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
@@ -29,6 +30,34 @@ import (
 const (
 	workflowTerminalEffectCompleted = "COMPLETED"
 	workflowTerminalEffectFailed    = "FAILED"
+
+	// maxWorkflowPayloadBytes bounds the canonical payload sealed at rest.
+	// Single-workflow reads (build, execution) must retrieve it over gRPC,
+	// whose default receive limit is 4 MiB, with room for encoding and
+	// message overhead. The bound applies to the canonical encoding, so
+	// escape-heavy content is measured in the form actually returned.
+	maxWorkflowPayloadBytes = 256 * 1024
+
+	// maxListCiphertextBytes bounds the summed stored payload lengths of a
+	// returned list page, keeping the decrypted response below the same
+	// receive limit. Stored lengths are used because they are available
+	// before decryption and conservative (Base64 inflates the plaintext).
+	maxListCiphertextBytes = 3 * 1024 * 1024
+
+	// listRowOverheadBytes is the per-workflow allowance for the remaining
+	// fixed-size fields when budgeting a list page. Variable-length fields
+	// are measured at their actual lengths in trimListPage.
+	listRowOverheadBytes = 256
+
+	// settleInFlightBuildOnTermination cancels a QUEUED/STARTED build when a
+	// workflow is terminated, so no terminated workflow stays pollable as an
+	// active build forever. Terminal build states are historical and kept,
+	// and revival through UpdateWorkflow always re-queues the build.
+	settleInFlightBuildOnTermination = `build_status = CASE
+				WHEN build_status IN ('QUEUED'::workflow_build_status, 'STARTED'::workflow_build_status)
+					THEN 'CANCELED'::workflow_build_status
+				ELSE build_status
+			END`
 )
 
 // Config represents the repository constants configuration.
@@ -38,18 +67,114 @@ type Config struct {
 
 // Repository provides workflows repository.
 type Repository struct {
-	tp  trace.Tracer
-	cfg *Config
-	pg  *postgres.Postgres
+	tp            trace.Tracer
+	cfg           *Config
+	pg            *postgres.Postgres
+	payloadCipher *crypto.Crypto
 }
 
-// New creates a new workflows repository.
-func New(cfg *Config, pg *postgres.Postgres) *Repository {
+// New creates a new workflows repository. payloadCipher encrypts workflow
+// payloads at rest; it is required on every path that reaches the database.
+func New(cfg *Config, pg *postgres.Postgres, payloadCipher *crypto.Crypto) *Repository {
 	return &Repository{
-		tp:  otel.Tracer(svcpkg.Info().GetName()),
-		cfg: cfg,
-		pg:  pg,
+		tp:            otel.Tracer(svcpkg.Info().GetName()),
+		cfg:           cfg,
+		pg:            pg,
+		payloadCipher: payloadCipher,
 	}
+}
+
+// decryptPayload decrypts a stored payload bound to its workflow ID. Every
+// legitimate write stores versioned ciphertext (even an empty plaintext
+// seals to a non-empty value), so anything else fails closed.
+func (r *Repository) decryptPayload(payload, workflowID string) (string, error) {
+	return r.payloadCipher.DecryptAtRest(payload, workflowID)
+}
+
+// collectCreatedWorkflow scans the INSERT ... RETURNING row and decrypts its
+// payload before the plaintext reaches callers or the idempotency ledger.
+func (r *Repository) collectCreatedWorkflow(rows pgx.Rows) (*workflowsmodel.GetWorkflowResponse, error) {
+	res, err := pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[workflowsmodel.GetWorkflowResponse])
+	if err != nil {
+		return nil, err
+	}
+
+	res.Payload, err = r.decryptPayload(res.Payload, res.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	return res, nil
+}
+
+// sealPayload canonicalizes a validated payload, enforces the stored size
+// bound, and seals it bound to the workflow ID.
+func (r *Repository) sealPayload(payload, workflowID string) (string, error) {
+	canonicalPayload := mustCanonicalPayload(payload)
+	if len(canonicalPayload) > maxWorkflowPayloadBytes {
+		return "", status.Errorf(codes.InvalidArgument, "workflow payload exceeds maximum size of %d bytes", maxWorkflowPayloadBytes)
+	}
+	return r.payloadCipher.EncryptAtRest(canonicalPayload, workflowID)
+}
+
+// mustCanonicalPayload returns the storage representation of a validated
+// workflow payload: canonical JSON (sorted keys, normalized escapes,
+// preserved numeric tokens) encoded without HTML escaping, so neither
+// insignificant whitespace nor Unicode or HTML escape sequences can inflate
+// stored rows or list responses past client receive limits. The request
+// hash keeps using CanonicalJSON, so digests are unchanged. Callers have
+// already validated the payload as JSON (service validation, request-hash
+// canonicalization on create, kind validation on update), so
+// canonicalization cannot fail here.
+func mustCanonicalPayload(payload string) string {
+	canonical, err := idempotency.CanonicalJSONWithoutHTMLEscaping(payload)
+	if err != nil {
+		panic(err)
+	}
+	return string(canonical)
+}
+
+// trimListPage limits fetched rows (page size plus one cursor probe) by
+// count and by summed stored sizes. Variable-length metadata fields are
+// measured at their actual lengths so multibyte names and image references
+// cannot push the response towards the gRPC receive limit uncounted; the
+// fixed allowance covers the remaining scalar fields and framing. The
+// cursor points at the first excluded row, so rows trimmed for size are
+// returned by the next page, not skipped. The first row is always kept:
+// single rows are already bounded by the per-payload size limit.
+func trimListPage(data []*workflowsmodel.WorkflowByUserIDResponse, limit int) (page []*workflowsmodel.WorkflowByUserIDResponse, cursor string) {
+	pageEnd := len(data)
+	if pageEnd > limit {
+		pageEnd = limit
+	}
+	storedBytes := 0
+	for i := 0; i < pageEnd; i++ {
+		rowBytes := len(data[i].Payload) + len(data[i].ID) + len(data[i].Name) + len(data[i].Kind) +
+			len(data[i].WorkflowBuildStatus) + len(data[i].ResolvedImageRef.String) +
+			len(data[i].ResolvedImageDigest.String) + listRowOverheadBytes
+		if i > 0 && storedBytes+rowBytes > maxListCiphertextBytes {
+			pageEnd = i
+			break
+		}
+		storedBytes += rowBytes
+	}
+	if pageEnd < len(data) {
+		next := data[pageEnd]
+		cursor = fmt.Sprintf("%s%c%s", next.ID, delimiter, next.CreatedAt.Format(time.RFC3339Nano))
+	}
+	return data[:pageEnd], cursor
+}
+
+// decryptWorkflowPayloads decrypts every stored payload in place.
+func (r *Repository) decryptWorkflowPayloads(rows []*workflowsmodel.WorkflowByUserIDResponse) error {
+	for i := range rows {
+		payload, err := r.decryptPayload(rows[i].Payload, rows[i].ID)
+		if err != nil {
+			return err
+		}
+		rows[i].Payload = payload
+	}
+	return nil
 }
 
 // CreateWorkflow creates a new workflow.
@@ -76,6 +201,10 @@ func (r *Repository) CreateWorkflow(
 	if err != nil {
 		return nil, err
 	}
+
+	// The ID is generated here (not by the database) so it can bind the
+	// payload ciphertext as AEAD additional data before the INSERT.
+	newWorkflowID := uuid.Must(uuid.NewV7())
 
 	tx, err := r.pg.BeginTx(ctx)
 	if err != nil {
@@ -116,9 +245,15 @@ func (r *Repository) CreateWorkflow(
 		buildHashArg = buildHash
 	}
 
+	encryptedPayload, err := r.sealPayload(payload, newWorkflowID.String())
+	if err != nil {
+		return nil, err
+	}
+
 	query := fmt.Sprintf(`
 		INSERT INTO
 			%s (
+				id,
 				user_id,
 				name,
 				payload,
@@ -129,7 +264,7 @@ func (r *Repository) CreateWorkflow(
 				build_hash
 			)
 		VALUES
-			($1, $2, $3, $4, $5, $6, $7, $8)
+			($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING
 			id,
 			name,
@@ -148,11 +283,11 @@ func (r *Repository) CreateWorkflow(
 			resolved_image_ref,
 			resolved_image_digest;
 	`, postgres.TableWorkflows)
-	args := []any{userID, name, payload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
+	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, interval, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
 
 	rows, err := tx.Query(ctx, query, args...)
 	if err == nil {
-		res, err = pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[workflowsmodel.GetWorkflowResponse])
+		res, err = r.collectCreatedWorkflow(rows)
 	}
 	if err != nil {
 		return nil, mapWorkflowWriteError(err, "failed to insert workflow")
@@ -164,6 +299,12 @@ func (r *Repository) CreateWorkflow(
 		return nil, insertErr
 	}
 
+	// The replay response stores the payload exactly as persisted
+	// (ciphertext); replayCreatedWorkflow decrypts it before returning, so
+	// the idempotency ledger never holds a plaintext copy.
+	storedResponse := *res
+	storedResponse.Payload = encryptedPayload
+
 	completeErr := commandidempotency.Complete(
 		ctx,
 		tx,
@@ -172,7 +313,7 @@ func (r *Repository) CreateWorkflow(
 		idempotencyKey,
 		requestHash,
 		res.ID,
-		res,
+		&storedResponse,
 		commandidempotency.ClientCommandRetention,
 	)
 	if completeErr != nil {
@@ -199,6 +340,31 @@ func (r *Repository) replayCreatedWorkflow(
 	if err := json.Unmarshal(reservation.Response, res); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to decode workflow replay: %v", err)
 	}
+
+	// The ledger ResourceID is authoritative: a snapshot naming any other
+	// workflow is damaged, whatever its payload contains.
+	if res.ID != reservation.ResourceID {
+		return nil, status.Errorf(codes.Internal, "workflow replay identity mismatch: snapshot %s, ledger %s", res.ID, reservation.ResourceID)
+	}
+
+	payload, err := r.decryptPayload(res.Payload, reservation.ResourceID)
+	if err != nil {
+		if status.Code(err) != codes.DataLoss || !r.payloadCipher.WellFormedAtRest(res.Payload) {
+			return nil, err
+		}
+		// Recovery for undecryptable but structurally well-formed
+		// ciphertext: this covers a wrong key, and equally a damaged or
+		// transplanted snapshot, which GCM cannot distinguish from it.
+		// The guarantee is therefore "the recorded ID survives any
+		// undecryptable snapshot of plausible shape", not "wrong key
+		// only". Plaintext or structurally impossible snapshots fail
+		// closed above, and payload reads on their own paths remain
+		// fail-closed.
+		res.Payload = ""
+		return res, nil
+	}
+	res.Payload = payload
+
 	return res, nil
 }
 
@@ -274,12 +440,24 @@ func (r *Repository) UpdateWorkflow(
 	newBuildHash, _ := idempotency.WorkflowBuildHash(current.kind, payload)
 
 	newBuildHashValid := newBuildHash != ""
+
+	encryptedPayload, encErr := r.sealPayload(payload, workflowID)
+	if encErr != nil {
+		return encErr
+	}
+
+	// A stored payload that no longer decrypts is being repaired by this
+	// update; deciding under the same row lock makes the rebuild fence
+	// atomic against a late build-failure transition for the old payload.
+	_, decryptErr := r.decryptPayload(current.payload, workflowID)
+
 	decision := decideWorkflowUpdateAction(
 		current.buildHash,
 		current.generation,
 		current.interval,
 		current.buildStatus,
 		current.terminatedAt.Valid,
+		decryptErr != nil,
 		newBuildHash,
 		newBuildHashValid,
 		interval,
@@ -317,7 +495,7 @@ func (r *Repository) UpdateWorkflow(
 			id = $7
 			AND user_id = $8;
 	`, postgres.TableWorkflows, buildStatus, boolSQL(decision.buildRequired), boolSQL(decision.buildRequired))
-	ct, err := tx.Exec(ctx, query, name, payload, interval, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
+	ct, err := tx.Exec(ctx, query, name, encryptedPayload, interval, maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration, workflowID, userID)
 	if err != nil {
 		return mapWorkflowWriteError(err, "failed to update workflow")
 	}
@@ -406,13 +584,15 @@ func (r *Repository) UpdateWorkflowBuildStatus(
 	var kind, currentStatus string
 	var currentGeneration int64
 	var currentRef, currentDigest sql.NullString
+	var terminatedAt sql.NullTime
 	query := fmt.Sprintf(`
 		SELECT
 			kind,
 			build_status,
 			generation,
 			resolved_image_ref,
-			resolved_image_digest
+			resolved_image_digest,
+			terminated_at
 		FROM
 			%s
 		WHERE
@@ -420,14 +600,14 @@ func (r *Repository) UpdateWorkflowBuildStatus(
 			AND user_id = $2
 		FOR UPDATE;
 	`, postgres.TableWorkflows)
-	if err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&kind, &currentStatus, &currentGeneration, &currentRef, &currentDigest); err != nil {
+	if err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&kind, &currentStatus, &currentGeneration, &currentRef, &currentDigest, &terminatedAt); err != nil {
 		if r.pg.IsNoRows(err) {
 			return status.Error(codes.NotFound, "workflow not found")
 		}
 		return status.Errorf(codes.Internal, "failed to read workflow build state: %v", err)
 	}
-	if currentGeneration != generation {
-		return status.Error(codes.FailedPrecondition, "workflow generation mismatch")
+	if fenceErr := validateWorkflowBuildFence(currentGeneration, generation, terminatedAt); fenceErr != nil {
+		return fenceErr
 	}
 	if identityErr := validateBuildImageIdentity(kind, buildStatus, resolvedImageRef, resolvedImageDigest); identityErr != nil {
 		return identityErr
@@ -528,6 +708,11 @@ func (r *Repository) GetWorkflow(ctx context.Context, workflowID, userID string)
 		return nil, r.mapWorkflowReadError(err, "workflow not found or not owned by user")
 	}
 
+	res.Payload, err = r.decryptPayload(res.Payload, res.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	return res, nil
 }
 
@@ -580,6 +765,67 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 		return nil, r.mapWorkflowReadError(err, "workflow not found")
 	}
 
+	res.Payload, err = r.decryptPayload(res.Payload, res.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	return res, nil
+}
+
+// GetWorkflowMetadata returns lifecycle metadata for a workflow without
+// reading or decrypting its payload, so termination and cleanup can proceed
+// even when the stored payload is corrupt or the encryption key is wrong.
+func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID, userID string) (res *workflowsmodel.GetWorkflowMetadataResponse, err error) {
+	ctx, span := r.tp.Start(ctx, "Repository.GetWorkflowMetadata")
+	defer func() {
+		if err != nil {
+			span.SetStatus(otelcodes.Error, err.Error())
+			span.RecordError(err)
+		}
+		span.End()
+	}()
+
+	query := fmt.Sprintf(`
+		SELECT
+			id,
+			user_id,
+			name,
+			kind,
+			terminated_at,
+			log_retention,
+			generation,
+			build_status,
+			interval,
+			max_consecutive_job_failures_allowed
+		FROM
+			%s
+		WHERE
+			id = $1
+	`, postgres.TableWorkflows)
+	args := []any{workflowID}
+	if userID != "" {
+		query += fmt.Sprintf(`
+			AND user_id = $%d
+		`, len(args)+1)
+		args = append(args, userID)
+	}
+	query += `
+		LIMIT
+			1;
+	`
+
+	rows, err := r.pg.Query(ctx, query, args...)
+	if err == nil {
+		res, err = pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByName[workflowsmodel.GetWorkflowMetadataResponse])
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return nil, status.FromContextError(err).Err()
+	}
+	if err != nil {
+		return nil, r.mapWorkflowReadError(err, "workflow not found")
+	}
+
 	return res, nil
 }
 
@@ -600,6 +846,7 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 	workflowID,
 	userID,
 	jobID string,
+	generation int64,
 ) (
 	thresholdReached bool,
 	err error,
@@ -650,6 +897,7 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 			id = $1
 			AND user_id = $2
 			AND terminated_at IS NULL
+			AND generation = $3
 		RETURNING
 			consecutive_job_failures_count,
 			max_consecutive_job_failures_allowed,
@@ -657,8 +905,8 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 	`, postgres.TableWorkflows)
 
 	var consecutiveJobFailuresCount, maxConsecutiveJobFailuresAllowed int32
-	var generation int64
-	err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&consecutiveJobFailuresCount, &maxConsecutiveJobFailuresAllowed, &generation)
+	var workflowGeneration int64
+	err = tx.QueryRow(ctx, query, workflowID, userID, generation).Scan(&consecutiveJobFailuresCount, &maxConsecutiveJobFailuresAllowed, &workflowGeneration)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = status.Error(codes.DeadlineExceeded, err.Error())
@@ -699,16 +947,17 @@ func (r *Repository) IncrementWorkflowConsecutiveJobFailuresCount(
 		query = fmt.Sprintf(`
 			UPDATE %s
 			SET
-				terminated_at = clock_timestamp() AT TIME ZONE 'utc'
+				terminated_at = clock_timestamp() AT TIME ZONE 'utc',
+				%s
 			WHERE
 				id = $1
 				AND user_id = $2
 				AND terminated_at IS NULL;
-		`, postgres.TableWorkflows)
+		`, postgres.TableWorkflows, settleInFlightBuildOnTermination)
 		if _, err = tx.Exec(ctx, query, workflowID, userID); err != nil {
 			return false, status.Errorf(codes.Internal, "failed to terminate threshold workflow: %v", err)
 		}
-		if outboxErr := insertWorkflowOutboxEvent(ctx, tx, workflowEventPayload(workflowID, userID, workflowsmodel.ActionTerminate, generation)); outboxErr != nil {
+		if outboxErr := insertWorkflowOutboxEvent(ctx, tx, workflowEventPayload(workflowID, userID, workflowsmodel.ActionTerminate, workflowGeneration)); outboxErr != nil {
 			return false, outboxErr
 		}
 	}
@@ -871,11 +1120,12 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 			terminated_at = COALESCE(
 				terminated_at,
 				clock_timestamp() AT TIME ZONE 'utc'
-			)
+			),
+			%s
 		WHERE
 			id = $1
 			AND user_id = $2;
-	`, postgres.TableWorkflows)
+	`, postgres.TableWorkflows, settleInFlightBuildOnTermination)
 	if _, err = tx.Exec(ctx, query, workflowID, userID); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = status.Error(codes.DeadlineExceeded, err.Error())
@@ -1085,6 +1335,8 @@ func (r *Repository) DeleteWorkflow(ctx context.Context, workflowID, userID stri
 }
 
 // ListWorkflows returns workflows by user ID.
+//
+//nolint:gocyclo // The filter matrix and payload decryption share one query build.
 func (r *Repository) ListWorkflows(
 	ctx context.Context,
 	userID,
@@ -1196,14 +1448,18 @@ func (r *Repository) ListWorkflows(
 		return nil, err
 	}
 
-	data, cursor = paginate.TrimWithCursor(data, r.cfg.FetchLimit, func(v *workflowsmodel.WorkflowByUserIDResponse) string {
-		return fmt.Sprintf(
-			"%s%c%s",
-			v.ID,
-			delimiter,
-			v.CreatedAt.Format(time.RFC3339Nano),
-		)
-	})
+	// shortcut: the whole FetchLimit+1 page is loaded before byte trimming,
+	// so the working set reaches (fetch cap 100 + 1) x 256 KiB worst case
+	// while the returned page stays within the 3 MiB budget. Prefer a
+	// SQL-side length trim or an id-first two-phase fetch if this
+	// amplification ever matters.
+	data, cursor = trimListPage(data, r.cfg.FetchLimit)
+
+	// Decrypt only the returned page: the extra fetched row exists solely to
+	// compute the cursor, so its corruption must not fail this page.
+	if err := r.decryptWorkflowPayloads(data); err != nil {
+		return nil, err
+	}
 
 	return &workflowsmodel.ListWorkflowsResponse{
 		Workflows: data,
@@ -1225,6 +1481,10 @@ func mapWorkflowWriteError(err error, message string) error {
 		return status.Error(codes.DeadlineExceeded, err.Error())
 	case errors.Is(err, context.Canceled):
 		return status.Error(codes.Canceled, err.Error())
+	case status.Code(err) == codes.DataLoss:
+		// Persistent decrypt failures (corrupt ciphertext or wrong key) keep
+		// their code so callers can distinguish them from transient failures.
+		return err
 	default:
 		return status.Errorf(codes.Internal, "%s: %v", message, err)
 	}
@@ -1323,6 +1583,21 @@ func cancelStaleWorkflowJobs(ctx context.Context, tx pgx.Tx, workflowID, userID 
 	return nil
 }
 
+// validateWorkflowBuildFence fences a build result to the generation it was
+// issued for and refuses terminated workflows. Termination does not bump the
+// generation, so the generation check alone would let a result land after
+// termination (for example the durable FAILED written for an undecryptable
+// payload); the caller's row lock serializes against TerminateWorkflow's.
+func validateWorkflowBuildFence(currentGeneration, generation int64, terminatedAt sql.NullTime) error {
+	if currentGeneration != generation {
+		return status.Error(codes.FailedPrecondition, "workflow generation mismatch")
+	}
+	if terminatedAt.Valid {
+		return status.Error(codes.FailedPrecondition, "workflow is terminated")
+	}
+	return nil
+}
+
 func validateBuildImageIdentity(kind, buildStatus, resolvedImageRef, resolvedImageDigest string) error {
 	if buildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() && (resolvedImageRef != "" || resolvedImageDigest != "") {
 		return status.Error(codes.InvalidArgument, "resolved image identity is only valid for completed builds")
@@ -1362,6 +1637,7 @@ type workflowUpdateState struct {
 	interval     int32
 	buildStatus  string
 	terminatedAt sql.NullTime
+	payload      string
 }
 
 // loadWorkflowUpdateState reads UUIDs already canonicalized by UpdateWorkflow.
@@ -1375,7 +1651,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 			generation,
 			interval,
 			build_status,
-			terminated_at
+			terminated_at,
+			payload
 		FROM
 			%s
 		WHERE
@@ -1392,6 +1669,7 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 		&state.interval,
 		&state.buildStatus,
 		&state.terminatedAt,
+		&state.payload,
 	); err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):

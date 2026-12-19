@@ -3,6 +3,7 @@ package container
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -68,25 +69,51 @@ func ExtractAndValidateContainerDetails(payload string) (*Details, error) {
 
 	cmd, ok := data["cmd"].([]any)
 	if ok {
-		for _, c := range cmd {
-			cStr, _ok := c.(string)
-			if !_ok {
-				return details, status.Error(codes.InvalidArgument, "cmd contains non-string elements")
-			}
-			details.Cmd = append(details.Cmd, cStr)
+		parsedCmd, cmdErr := parseContainerCmd(cmd)
+		if cmdErr != nil {
+			return details, cmdErr
 		}
+		details.Cmd = parsedCmd
 	}
 
 	env, ok := data["env"].(map[string]any)
 	if ok {
-		for key, value := range env {
-			valueStr, _ok := value.(string)
-			if !_ok {
-				return details, status.Error(codes.InvalidArgument, "env contains non-string values")
-			}
-			details.Env = append(details.Env, fmt.Sprintf("%s=%s", key, valueStr))
+		parsedEnv, envErr := parseContainerEnv(env)
+		if envErr != nil {
+			return details, envErr
 		}
+		details.Env = parsedEnv
 	}
 
 	return details, nil
+}
+
+func parseContainerCmd(cmd []any) ([]string, error) {
+	parsed := make([]string, 0, len(cmd))
+	for _, c := range cmd {
+		cStr, ok := c.(string)
+		if !ok {
+			return nil, status.Error(codes.InvalidArgument, "cmd contains non-string elements")
+		}
+		if strings.ContainsRune(cStr, '\x00') {
+			return nil, status.Error(codes.InvalidArgument, "cmd contains embedded NUL")
+		}
+		parsed = append(parsed, cStr)
+	}
+	return parsed, nil
+}
+
+func parseContainerEnv(env map[string]any) ([]string, error) {
+	parsed := make([]string, 0, len(env))
+	for key, value := range env {
+		valueStr, ok := value.(string)
+		if !ok {
+			return nil, status.Error(codes.InvalidArgument, "env contains non-string values")
+		}
+		if strings.ContainsRune(key, '\x00') || strings.ContainsRune(valueStr, '\x00') {
+			return nil, status.Error(codes.InvalidArgument, "env contains embedded NUL")
+		}
+		parsed = append(parsed, fmt.Sprintf("%s=%s", key, valueStr))
+	}
+	return parsed, nil
 }

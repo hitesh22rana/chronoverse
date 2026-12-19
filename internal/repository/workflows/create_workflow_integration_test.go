@@ -161,6 +161,10 @@ func TestIntegrationCreateWorkflowCanonicalReplayAndConflict(t *testing.T) {
 	if replay.ID != created.ID || !replay.CreatedAt.Equal(created.CreatedAt) {
 		t.Fatalf("replay=%+v, created=%+v", replay, created)
 	}
+	// The stored replay response carries ciphertext; replay must return plaintext.
+	if replay.Payload != created.Payload {
+		t.Fatalf("replay payload = %q, want created payload %q", replay.Payload, created.Payload)
+	}
 	assertCreateEffects(ctx, t, repo, userID, 1, 1, 1)
 	assertBuildEvent(ctx, t, repo, created.ID, created.Generation)
 	conflict, err := repo.CreateWorkflow(ctx, userID, "changed", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT", 60, 3, true, key)

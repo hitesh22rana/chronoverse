@@ -1,6 +1,6 @@
 # Workflows
 
-A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a minute interval, a failure threshold, and log-retention policy.
+A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a minute interval, a failure threshold, and log-retention policy. The canonical payload is limited to 256 KiB; larger payloads are rejected with a 400 response.
 
 ## Workflow kinds
 

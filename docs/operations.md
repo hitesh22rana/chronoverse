@@ -32,7 +32,7 @@ scripts/compose/up.sh
 ```
 
 Compose automatically reloads the gitignored `.env` file in later shells.
-Preserve it while existing encrypted sessions must remain valid.
+Preserve it while existing encrypted sessions or stored workflows must remain valid. Changing `WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` makes stored payloads undecryptable, even after every session has expired. If the key is written as an interpolation such as `${PAYLOAD_KEY}`, keep the referenced variable exported with the same value whenever Compose runs, or inline the literal key.
 
 Useful endpoints:
 
@@ -54,15 +54,19 @@ export CLICKHOUSE_PASSWORD="$(openssl rand -hex 24)"
 export MEILI_MASTER_KEY="$(openssl rand -hex 32)"
 export CRYPTO_SECRET="$(openssl rand -hex 16)"
 export SERVER_CSRF_HMAC_SECRET="$(openssl rand -hex 32)"
+export WORKFLOW_PAYLOAD_ENCRYPTION_SECRET="$(openssl rand -hex 16)"
 export GF_SECURITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export KAFKA_SSL_KEYSTORE_PASSWORD="$(openssl rand -hex 32)"
 export KAFKA_SSL_TRUSTSTORE_PASSWORD="$(openssl rand -hex 32)"
 COMPOSE_FILE=compose.prod.yaml scripts/compose/up.sh
 ```
 
-Set all eight values in the shell or copy `.env.example` to `.env` and fill it.
+Set all nine values in the shell or copy `.env.example` to `.env` and fill it.
 Persist them in your secret manager and reuse them across server restarts.
-`CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be distinct.
+`CRYPTO_SECRET` and `SERVER_CSRF_HMAC_SECRET` must be distinct, and
+`WORKFLOW_PAYLOAD_ENCRYPTION_SECRET` must be a separate persistent 32-byte
+value known only to workflows-service (losing it makes stored workflow
+payloads undecryptable).
 
 Useful endpoints:
 
@@ -296,6 +300,18 @@ Before schema-changing releases, take and verify database backups and review
 migration compatibility with the running application. Pause traffic and workers
 when a migration requires exclusive access or changes the schema expected by
 running services.
+
+Workflow payload encryption changes the bootstrap `workflows.payload` column
+from JSONB to TEXT in migration 000002 and stores versioned ciphertext instead
+of plaintext JSON. Databases created by an earlier bootstrap already applied
+that migration, so they keep JSONB and are incompatible with this release: new
+writes fail JSON validation and stored plaintext fails decrypt. Deploy this
+release only against a fresh database created from the current bootstrap, or
+recreate the database before rollout.
+
+Deploy `jobs-service` and `execution-worker` from the same release. An older
+`jobs-service` can acknowledge a lease renewal while ignoring the workflow
+generation needed to attribute a manual run to the definition it executes.
 
 ### Rollback
 

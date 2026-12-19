@@ -57,13 +57,6 @@ export function WorkflowDetailsCard({
     // A stored zone this browser's Intl data cannot resolve (added in a
     // newer tzdata) has no previewable occurrence here; say so instead
     // of silently omitting the line or claiming it never runs.
-    const previewUnavailable = runnable && !scheduleQuiesced && !nextOccurrence
-        && !canBrowserPreviewTimezone(workflow.timezone)
-    // Browser data shows no occurrence: advisory only. The server may
-    // still schedule (its tzdata is authoritative), so this must not
-    // claim the chain stopped — only schedule_quiesced_at does that.
-    const previewNoOccurrence = runnable && !scheduleQuiesced && !nextOccurrence
-        && canBrowserPreviewTimezone(workflow.timezone)
     return (
         <Card>
             <CardContent className="space-y-4">
@@ -89,10 +82,12 @@ export function WorkflowDetailsCard({
                                 {/* Computed from the browser's Intl data, which can lag
                                     the server's tzdata: label it a browser preview, as
                                     the schedule form does, not the authoritative run. */}
-                                {!scheduleQuiesced && nextOccurrence && <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({workflow.timezone}). Preview uses your browser&apos;s timezone data.</span>}
-                                {previewUnavailable && <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {workflow.timezone}.</span>}
-                                {scheduleQuiesced && <span className="block text-xs font-medium text-amber-600 dark:text-amber-400">No upcoming occurrence: the server found no future occurrence for this schedule in {workflow.timezone} and stopped automatic scheduling. Update the schedule to resume automatic runs.</span>}
-                                {previewNoOccurrence && <span className="block text-xs">Preview: your browser&apos;s timezone data shows no future occurrence in {workflow.timezone}; the server&apos;s timezone data is authoritative for scheduling.</span>}
+                                <ScheduleOccurrenceLine
+                                    runnable={runnable}
+                                    scheduleQuiesced={scheduleQuiesced}
+                                    nextOccurrence={nextOccurrence}
+                                    timezone={workflow.timezone}
+                                />
                             </span>
                         </div>
                     </div>
@@ -176,4 +171,32 @@ export function WorkflowDetailsCard({
             </CardFooter>
         </Card>
     )
+}
+
+// ScheduleOccurrenceLine renders the authoritative server quiescence
+// warning, or an advisory browser preview. Browser data showing no
+// occurrence never claims the chain stopped — only the server-recorded
+// schedule_quiesced_at does that.
+function ScheduleOccurrenceLine({
+    runnable,
+    scheduleQuiesced,
+    nextOccurrence,
+    timezone,
+}: {
+    runnable: boolean
+    scheduleQuiesced: boolean
+    nextOccurrence: string | null
+    timezone: string
+}) {
+    if (!runnable) return null
+    if (scheduleQuiesced) {
+        return <span className="block text-xs font-medium text-amber-600 dark:text-amber-400">No upcoming occurrence: the server found no future occurrence for this schedule in {timezone} and stopped automatic scheduling. Update the schedule to resume automatic runs.</span>
+    }
+    if (nextOccurrence) {
+        return <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({timezone}). Preview uses your browser&apos;s timezone data.</span>
+    }
+    if (!canBrowserPreviewTimezone(timezone)) {
+        return <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {timezone}.</span>
+    }
+    return <span className="block text-xs">Preview: your browser&apos;s timezone data shows no future occurrence in {timezone}; the server&apos;s timezone data is authoritative for scheduling.</span>
 }

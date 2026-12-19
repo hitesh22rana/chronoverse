@@ -239,9 +239,9 @@ paths:
       operationId: updateWorkflow
       summary: Update a workflow
       description: >-
-        Update replaces the whole workflow definition. Warning: an empty or
-        omitted timezone resets the workflow to UTC; resend the current
-        timezone to keep it. An expression with no occurrence within the
+        Update replaces the whole workflow definition. The timezone is
+        required: an empty or omitted timezone is rejected, so an update
+        cannot silently reset the schedule to UTC. An expression with no occurrence within the
         400-year search horizon (one full Gregorian cycle) is rejected with
         400, while sparse pinned dates such as 0 0 29 2 */7 are accepted. A
         schedule-only change to an already-built workflow re-anchors the
@@ -789,15 +789,15 @@ components:
     WorkflowUpdateInput:
       type: object
       description: >-
-        Full-replacement update body. cron_expression and
+        Full-replacement update body. cron_expression, timezone, and
         expected_config_revision are required; an empty or omitted
-        timezone resets the workflow to UTC.
-      required: [name, payload, cron_expression, max_consecutive_job_failures_allowed, expected_config_revision]
+        timezone is rejected rather than resetting the schedule to UTC.
+      required: [name, payload, cron_expression, timezone, max_consecutive_job_failures_allowed, expected_config_revision]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
-        timezone: {$ref: '#/components/schemas/TimezoneRequest', description: 'IANA time zone name, trimmed with the 64-character limit applying after trimming (no raw maxLength); WARNING: empty, whitespace-only, or omitted on update resets the workflow to UTC, so resend the current timezone to keep it. Host-dependent names such as Local are rejected.'}
+        timezone: {$ref: '#/components/schemas/TimezoneRequest', description: 'IANA time zone name, trimmed with the 64-character limit applying after trimming (no raw maxLength); Required on update: empty, whitespace-only, or omitted is rejected, so resend the current timezone to keep it. Host-dependent names such as Local are rejected.'}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
         expected_config_revision:
           type: integer

@@ -211,3 +211,20 @@ func TestCreateWorkflowRejectsImpossibleSchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateWorkflowRequiresTimezone(t *testing.T) {
+	t.Parallel()
+	repo := workflowsmock.NewMockRepository(gomock.NewController(t))
+	svc := workflows.New(validator.New(), repo)
+	for _, timezone := range []string{"", "   "} {
+		_, err := svc.UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
+			Id: "workflow1", UserId: "user1", Name: "workflow1",
+			Payload: scheduleHeartbeatPayload, CronExpression: "@daily",
+			Timezone: timezone, MaxConsecutiveJobFailuresAllowed: 5,
+			ExpectedConfigRevision: 1, IdempotencyKey: "workflow-key",
+		})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("timezone %q: code = %v, want InvalidArgument (err: %v)", timezone, status.Code(err), err)
+		}
+	}
+}

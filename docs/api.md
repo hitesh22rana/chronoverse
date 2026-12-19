@@ -211,8 +211,8 @@ state. Spellings that change the schedule still
 count, including
 `0 0 1-31 * MON` (every day) versus `0 0 * * MON` (Mondays only).
 
-`timezone` is an IANA time zone name such as `America/New_York`. An empty or
-omitted timezone means `UTC`; aliases are canonicalized (for example
+`timezone` is an IANA time zone name such as `America/New_York`. On create, an empty or
+omitted timezone means `UTC`; on update it is required. aliases are canonicalized (for example
 `Etc/UTC` is stored as `UTC`, `US/Eastern` as `America/New_York`, and the
 merged name `Africa/Accra` as `Africa/Abidjan`, the zone the deployment
 image's tzdata links it to), and responses always return the stored
@@ -444,8 +444,8 @@ and even if the workflow has since moved on, while the same key with a
 different expected revision is a different logical request and returns
 `409 Conflict` as key reuse.
 
-> **Warning:** `timezone` is not preserved by omission. An empty or omitted
-> `timezone` on update resets the workflow to `UTC`. Always resend the current
+> `timezone` is required on update: an empty or omitted value is rejected
+> rather than resetting the workflow to `UTC`. Always resend the current
 > timezone (at most 64 characters; host-dependent names such as `Local` are
 > rejected) to keep a non-UTC
 > schedule.

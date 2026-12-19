@@ -5,6 +5,7 @@ package workflows
 import (
 	"context"
 	"encoding/base64"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/go-playground/validator/v10"
@@ -163,7 +164,7 @@ type UpdateWorkflowRequest struct {
 	Name                             string `validate:"required,min=1,max=255"`
 	Payload                          string `validate:"required"`
 	CronExpression                   string `validate:"required"`               // Five-field cron expression or descriptor; normalized length capped by cronschedule.Parse
-	Timezone                         string `validate:"omitempty"`              // IANA timezone; empty means UTC; normalized length capped by cronschedule.Parse
+	Timezone                         string `validate:"required"`               // IANA timezone, required on update so omission cannot reset to UTC; normalized length capped by cronschedule.Parse
 	MaxConsecutiveJobFailuresAllowed int32  `validate:"required,min=3,max=100"` // Max consecutive job failures allowed
 	ExpectedConfigRevision           int64  `validate:"required,min=1"`         // Config revision the caller loaded; a moved revision refuses the update with Aborted
 	IdempotencyKey                   string `validate:"required"`
@@ -187,7 +188,7 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *workflowspb.UpdateWor
 		Name:                             req.GetName(),
 		Payload:                          req.GetPayload(),
 		CronExpression:                   req.GetCronExpression(),
-		Timezone:                         req.GetTimezone(),
+		Timezone:                         strings.TrimSpace(req.GetTimezone()),
 		MaxConsecutiveJobFailuresAllowed: req.GetMaxConsecutiveJobFailuresAllowed(),
 		ExpectedConfigRevision:           req.GetExpectedConfigRevision(),
 		IdempotencyKey:                   req.GetIdempotencyKey(),

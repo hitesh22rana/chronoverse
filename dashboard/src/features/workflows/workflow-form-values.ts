@@ -94,6 +94,166 @@ const maxJsonNestingDepth = 100
 
 const jsonNumberPattern = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
 
+const simpleJsonEscapes: Record<string, string> = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    b: "\b",
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    t: "\t",
+}
+
+// Parser state threaded through the top-level helpers below: the text
+// being canonicalized and the offset of the next unconsumed character.
+type JsonParserState = {
+    text: string
+    index: number
+}
+
+function failJsonParse(): never {
+    throw new Error("invalid JSON")
+}
+
+function skipJsonWhitespace(state: JsonParserState) {
+    while (state.index < state.text.length && " \t\n\r".includes(state.text[state.index])) state.index++
+}
+
+function parseJsonUnicodeEscape(state: JsonParserState, backslashIndex: number): number {
+    const hex = state.text.slice(backslashIndex + 2, backslashIndex + 6)
+    if (!/^[0-9a-fA-F]{4}$/.test(hex)) return failJsonParse()
+    return Number.parseInt(hex, 16)
+}
+
+function parseJsonEscape(state: JsonParserState): string {
+    // state.text[state.index] is the backslash.
+    const escaped = state.text[state.index + 1]
+    if (escaped !== undefined && Object.hasOwn(simpleJsonEscapes, escaped)) {
+        state.index += 2
+        return simpleJsonEscapes[escaped]
+    }
+    if (escaped !== "u") return failJsonParse()
+    const code = parseJsonUnicodeEscape(state, state.index)
+    state.index += 6
+    if (code >= 0xd800 && code <= 0xdbff) {
+        // A high surrogate is only valid paired with a low one.
+        if (state.text[state.index] !== "\\" || state.text[state.index + 1] !== "u") return failJsonParse()
+        const low = parseJsonUnicodeEscape(state, state.index)
+        if (low < 0xdc00 || low > 0xdfff) return failJsonParse()
+        state.index += 6
+        return String.fromCharCode(code, low)
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return failJsonParse()
+    return String.fromCharCode(code)
+}
+
+function parseJsonString(state: JsonParserState): string {
+    // state.text[state.index] is the opening quote.
+    state.index++
+    let decoded = ""
+    while (state.index < state.text.length) {
+        const char = state.text[state.index]
+        if (char === '"') {
+            state.index++
+            return decoded
+        }
+        if (char === "\\") {
+            decoded += parseJsonEscape(state)
+            continue
+        }
+        if (char < " ") failJsonParse()
+        decoded += char
+        state.index++
+    }
+    return failJsonParse()
+}
+
+function parseJsonValue(state: JsonParserState, depth: number): string {
+    if (depth > maxJsonNestingDepth) failJsonParse()
+    skipJsonWhitespace(state)
+    const char = state.text[state.index]
+    if (char === "{") return parseJsonObject(state, depth)
+    if (char === "[") return parseJsonArray(state, depth)
+    if (char === '"') return JSON.stringify(parseJsonString(state))
+    for (const literal of ["true", "false", "null"]) {
+        if (state.text.startsWith(literal, state.index)) {
+            state.index += literal.length
+            return literal
+        }
+    }
+    jsonNumberPattern.lastIndex = state.index
+    const number = jsonNumberPattern.exec(state.text)
+    if (number === null) return failJsonParse()
+    state.index += number[0].length
+    // The token is kept verbatim: 1, 1.0 and 1e2 stay distinct.
+    return number[0]
+}
+
+function compareJsonObjectEntries([leftKey]: [string, string], [rightKey]: [string, string]): number {
+    return leftKey < rightKey ? -1 : 1
+}
+
+function formatJsonObjectEntry([key, value]: [string, string]): string {
+    return `${JSON.stringify(key)}:${value}`
+}
+
+function parseJsonObject(state: JsonParserState, depth: number): string {
+    state.index++
+    const entries = new Map<string, string>()
+    skipJsonWhitespace(state)
+    if (state.text[state.index] === "}") {
+        state.index++
+        return "{}"
+    }
+    for (;;) {
+        skipJsonWhitespace(state)
+        if (state.text[state.index] !== '"') failJsonParse()
+        const key = parseJsonString(state)
+        if (entries.has(key)) failJsonParse()
+        skipJsonWhitespace(state)
+        if (state.text[state.index] !== ":") failJsonParse()
+        state.index++
+        entries.set(key, parseJsonValue(state, depth + 1))
+        skipJsonWhitespace(state)
+        if (state.text[state.index] === ",") {
+            state.index++
+            continue
+        }
+        if (state.text[state.index] === "}") {
+            state.index++
+            break
+        }
+        failJsonParse()
+    }
+    const sorted = [...entries].sort(compareJsonObjectEntries)
+    return `{${sorted.map(formatJsonObjectEntry).join(",")}}`
+}
+
+function parseJsonArray(state: JsonParserState, depth: number): string {
+    state.index++
+    const items: string[] = []
+    skipJsonWhitespace(state)
+    if (state.text[state.index] === "]") {
+        state.index++
+        return "[]"
+    }
+    for (;;) {
+        items.push(parseJsonValue(state, depth + 1))
+        skipJsonWhitespace(state)
+        if (state.text[state.index] === ",") {
+            state.index++
+            continue
+        }
+        if (state.text[state.index] === "]") {
+            state.index++
+            break
+        }
+        failJsonParse()
+    }
+    return `[${items.join(",")}]`
+}
+
 /**
  * Canonical JSON text for one JSON value, or null when the text is not
  * a single valid JSON value. Numbers keep their original lexical
@@ -101,156 +261,11 @@ const jsonNumberPattern = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
  * the same string canonicalize together; object keys are sorted.
  */
 function canonicalJsonText(text: string): string | null {
-    let index = 0
-
-    function fail(): never {
-        throw new Error("invalid JSON")
-    }
-
-    function skipWhitespace() {
-        while (index < text.length && " \t\n\r".includes(text[index])) index++
-    }
-
-    function parseString(): string {
-        // text[index] is the opening quote.
-        index++
-        let decoded = ""
-        while (index < text.length) {
-            const char = text[index]
-            if (char === '"') {
-                index++
-                return decoded
-            }
-            if (char === "\\") {
-                decoded += parseEscape()
-                continue
-            }
-            if (char < " ") fail()
-            decoded += char
-            index++
-        }
-        return fail()
-    }
-
-    function parseEscape(): string {
-        // text[index] is the backslash.
-        const escaped = text[index + 1]
-        const simple: Record<string, string> = {
-            '"': '"',
-            "\\": "\\",
-            "/": "/",
-            b: "\b",
-            f: "\f",
-            n: "\n",
-            r: "\r",
-            t: "\t",
-        }
-        if (escaped !== undefined && Object.hasOwn(simple, escaped)) {
-            index += 2
-            return simple[escaped]
-        }
-        if (escaped !== "u") return fail()
-        const code = parseUnicodeEscape(index)
-        index += 6
-        if (code >= 0xd800 && code <= 0xdbff) {
-            // A high surrogate is only valid paired with a low one.
-            if (text[index] !== "\\" || text[index + 1] !== "u") return fail()
-            const low = parseUnicodeEscape(index)
-            if (low < 0xdc00 || low > 0xdfff) return fail()
-            index += 6
-            return String.fromCharCode(code, low)
-        }
-        if (code >= 0xdc00 && code <= 0xdfff) return fail()
-        return String.fromCharCode(code)
-    }
-
-    function parseUnicodeEscape(backslashIndex: number): number {
-        const hex = text.slice(backslashIndex + 2, backslashIndex + 6)
-        if (!/^[0-9a-fA-F]{4}$/.test(hex)) return fail()
-        return Number.parseInt(hex, 16)
-    }
-
-    function parseValue(depth: number): string {
-        if (depth > maxJsonNestingDepth) fail()
-        skipWhitespace()
-        const char = text[index]
-        if (char === "{") return parseObject(depth)
-        if (char === "[") return parseArray(depth)
-        if (char === '"') return JSON.stringify(parseString())
-        for (const literal of ["true", "false", "null"]) {
-            if (text.startsWith(literal, index)) {
-                index += literal.length
-                return literal
-            }
-        }
-        jsonNumberPattern.lastIndex = index
-        const number = jsonNumberPattern.exec(text)
-        if (number === null) return fail()
-        index += number[0].length
-        // The token is kept verbatim: 1, 1.0 and 1e2 stay distinct.
-        return number[0]
-    }
-
-    function parseObject(depth: number): string {
-        index++
-        const entries = new Map<string, string>()
-        skipWhitespace()
-        if (text[index] === "}") {
-            index++
-            return "{}"
-        }
-        for (;;) {
-            skipWhitespace()
-            if (text[index] !== '"') fail()
-            const key = parseString()
-            if (entries.has(key)) fail()
-            skipWhitespace()
-            if (text[index] !== ":") fail()
-            index++
-            entries.set(key, parseValue(depth + 1))
-            skipWhitespace()
-            if (text[index] === ",") {
-                index++
-                continue
-            }
-            if (text[index] === "}") {
-                index++
-                break
-            }
-            fail()
-        }
-        const sorted = [...entries].sort(([leftKey], [rightKey]) => (leftKey < rightKey ? -1 : 1))
-        return `{${sorted.map(([key, value]) => `${JSON.stringify(key)}:${value}`).join(",")}}`
-    }
-
-    function parseArray(depth: number): string {
-        index++
-        const items: string[] = []
-        skipWhitespace()
-        if (text[index] === "]") {
-            index++
-            return "[]"
-        }
-        for (;;) {
-            items.push(parseValue(depth + 1))
-            skipWhitespace()
-            if (text[index] === ",") {
-                index++
-                continue
-            }
-            if (text[index] === "]") {
-                index++
-                break
-            }
-            fail()
-        }
-        return `[${items.join(",")}]`
-    }
-
+    const state: JsonParserState = { text, index: 0 }
     try {
-        const canonical = parseValue(0)
-        skipWhitespace()
-        return index === text.length ? canonical : null
+        const canonical = parseJsonValue(state, 0)
+        skipJsonWhitespace(state)
+        return state.index === state.text.length ? canonical : null
     } catch {
         return null
     }

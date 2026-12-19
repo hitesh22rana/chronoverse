@@ -327,7 +327,7 @@ services:
       - chronoverse
 
   docker-proxy:
-    image: haproxy:3.4.9-alpine3.25
+    image: haproxy:3.4.10-alpine3.25
     container_name: docker-proxy
     user: root
     read_only: true

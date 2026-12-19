@@ -137,7 +137,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
       - name: docker-proxy
-        image: haproxy:3.4.9-alpine3.25
+        image: haproxy:3.4.10-alpine3.25
         imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-ec"]
         args:

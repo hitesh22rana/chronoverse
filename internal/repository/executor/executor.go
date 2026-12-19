@@ -30,6 +30,7 @@ import (
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
+	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -66,6 +67,7 @@ type HeartBeatSvc interface {
 type Services struct {
 	Workflows       workflowspb.WorkflowsServiceClient
 	Jobs            jobspb.JobsServiceClient
+	Notifications   notificationspb.NotificationsServiceClient
 	CsvcForEndpoint ContainerSvcFactory
 	Hsvc            HeartBeatSvc
 }
@@ -522,6 +524,8 @@ func (r *Repository) scheduleNextAutomaticJob(
 			// The stored schedule can never fire again, so retrying this
 			// claim can never schedule a successor. Quiesce the chain:
 			// the current job still executes and no follow-up is created.
+			// The user is alerted durably before execution proceeds, but
+			// a failed alert attempt never blocks the current job.
 			loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
 				zap.String("site", "executor.schedule_next_automatic_job"),
 				zap.String("workflow_id", claim.GetWorkflowId()),
@@ -531,6 +535,7 @@ func (r *Repository) scheduleNextAutomaticJob(
 				zap.String("timezone", workflow.GetTimezone()),
 				zap.Error(err),
 			)
+			r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow)
 			return nil
 		}
 		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
@@ -967,6 +972,7 @@ func (r *Repository) withAuthorization(parentCtx context.Context) (context.Conte
 		authSubject,
 		auth.ServiceNameJobs,
 		auth.ServiceNameWorkflows,
+		auth.ServiceNameNotifications,
 	)
 }
 

@@ -3,6 +3,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -20,12 +21,15 @@ import (
 	"google.golang.org/grpc/status"
 
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
+	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	containerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
+	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -403,6 +407,38 @@ type scriptedWorkflowsClient struct {
 	failure      error
 	// byIDFailure fails only the payload-bearing read.
 	byIDFailure error
+}
+
+// scriptedNotificationsClient records every CreateNotification request
+// and leaves the outcome to the test. A nil hook succeeds.
+type scriptedNotificationsClient struct {
+	notificationspb.NotificationsServiceClient
+
+	mu       sync.Mutex
+	requests []*notificationspb.CreateNotificationRequest
+	create   func(context.Context, *notificationspb.CreateNotificationRequest) error
+}
+
+func (c *scriptedNotificationsClient) CreateNotification(
+	ctx context.Context,
+	req *notificationspb.CreateNotificationRequest,
+	_ ...grpc.CallOption,
+) (*notificationspb.CreateNotificationResponse, error) {
+	c.mu.Lock()
+	c.requests = append(c.requests, req)
+	c.mu.Unlock()
+	if c.create != nil {
+		if err := c.create(ctx, req); err != nil {
+			return nil, err
+		}
+	}
+	return &notificationspb.CreateNotificationResponse{}, nil
+}
+
+func (c *scriptedNotificationsClient) recorded() []*notificationspb.CreateNotificationRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]*notificationspb.CreateNotificationRequest(nil), c.requests...)
 }
 
 func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
@@ -1833,45 +1869,132 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 // TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain proves a
 // stored schedule that can never fire again does not release the claim for a
 // system retry that could never schedule a successor: the current job still
-// executes and completes, no follow-up is scheduled, and the quiesce is
-// logged once with the schedule identity.
+// executes and completes, no follow-up is scheduled, the quiesce is logged
+// once with the schedule identity, and the user gets the same durable,
+// deduplicated alert the build/reschedule paths send. The alert attempt is
+// synchronous, but its outcome never gates the current job: an already
+// recorded alert, an unavailable notifications service and a missing
+// notifications client all still execute and complete.
 func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T) {
 	t.Parallel()
 
-	flow := containerWorkflow()
-	flow.CronExpression = "0 0 30 2 *"
-	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+	for _, tc := range []struct {
+		name       string
+		notifyErr  error
+		configured bool
+		wantLogs   int
+	}{
+		{name: "alert recorded", configured: true, wantLogs: 1},
+		{name: "alert already recorded deduplicates", notifyErr: status.Error(codes.AlreadyExists, "idempotency key was already used with a different request"), configured: true, wantLogs: 1},
+		{name: "alert failure does not block the job", notifyErr: status.Error(codes.Unavailable, "notifications unavailable"), configured: true, wantLogs: 2},
+		{name: "notifications not configured does not block the job", wantLogs: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	provider := sdklog.NewLoggerProvider()
-	t.Cleanup(func() {
-		if err := provider.Shutdown(context.WithoutCancel(t.Context())); err != nil {
-			t.Errorf("shutdown log provider: %v", err)
+			flow := containerWorkflow()
+			flow.Name = "nightly-report"
+			flow.CronExpression = "0 0 30 2 *"
+			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+			notifications := &scriptedNotificationsClient{}
+			if tc.notifyErr != nil {
+				notifications.create = func(context.Context, *notificationspb.CreateNotificationRequest) error {
+					return tc.notifyErr
+				}
+			}
+			if tc.configured {
+				fixture.repo.svc.Notifications = notifications
+			}
+
+			provider := sdklog.NewLoggerProvider()
+			t.Cleanup(func() {
+				if err := provider.Shutdown(context.WithoutCancel(t.Context())); err != nil {
+					t.Errorf("shutdown log provider: %v", err)
+				}
+			})
+			ctx, logger := loggerpkg.Init(t.Context(), "executor-no-occurrence-test", provider)
+			core, entries := observer.New(zap.InfoLevel)
+			*logger = *logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core }))
+
+			if err := fixture.repo.runClaimedWorkflow(ctx, claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
+				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+			}
+
+			assertSingleSettlement(t, fixture.log, commandCompleteJob)
+			commands := fixture.log.snapshot()
+			if got := countOp(commands, commandScheduleJob); got != 0 {
+				t.Fatalf("follow-up schedules = %d, want 0: the chain ends", got)
+			}
+			if got := countOp(commands, commandReleaseRetry); got != 0 {
+				t.Fatalf("system retries = %d, want 0 for a schedule that can never fire", got)
+			}
+			if got := fixture.container.executionCount(); got != 1 {
+				t.Fatalf("container executions = %d, want 1: the current job still runs", got)
+			}
+			assertNoOwnershipStealing(t, fixture.log)
+
+			if tc.configured {
+				assertNoOccurrenceAlert(t, notifications.recorded(), flow)
+			} else if alerts := notifications.recorded(); len(alerts) != 0 {
+				t.Fatalf("alerts = %d, want 0 without a notifications client", len(alerts))
+			}
+			assertNoOccurrenceLogs(t, entries.All(), tc.wantLogs, flow.GetGeneration())
+		})
+	}
+}
+
+// assertNoOccurrenceAlert proves exactly one durable alert was recorded
+// for the claimed job, addressed to the workflow owner with the same
+// title, message and entity link the build/reschedule paths send, under
+// a key deterministic on this job so a claim retry or redelivery
+// deduplicates instead of alerting twice.
+func assertNoOccurrenceAlert(
+	t *testing.T,
+	alerts []*notificationspb.CreateNotificationRequest,
+	flow *workflowspb.GetWorkflowByIDResponse,
+) {
+	t.Helper()
+
+	if len(alerts) != 1 {
+		t.Fatalf("alerts = %d, want exactly 1 durable user alert", len(alerts))
+	}
+	alert := alerts[0]
+	if alert.GetUserId() != flow.GetUserId() || alert.GetKind() != notificationsmodel.KindWebAlert.ToString() {
+		t.Fatalf("alert user/kind = %q/%q, want %q/%q", alert.GetUserId(), alert.GetKind(), flow.GetUserId(), notificationsmodel.KindWebAlert)
+	}
+	wantKey := idempotency.WorkflowNotificationEventKey(claimedWorkflowID, noOccurrenceAlertTitle, "job:"+claimedJobID)
+	if alert.GetIdempotencyKey() != wantKey {
+		t.Fatalf("alert idempotency key = %q, want deterministic %q", alert.GetIdempotencyKey(), wantKey)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(alert.GetPayload()), &payload); err != nil {
+		t.Fatalf("alert payload is not JSON: %v", err)
+	}
+	wantPayload := map[string]string{
+		"title":       noOccurrenceAlertTitle,
+		"message":     "Workflow 'nightly-report' has a cron schedule (0 0 30 2 * in UTC) with no future occurrence, so no automatic run was scheduled. Update the schedule to resume automatic runs.",
+		"entity_id":   claimedWorkflowID,
+		"entity_type": notificationsmodel.EntityWorkflow.ToString(),
+		"action_url":  "/workflows/" + claimedWorkflowID,
+	}
+	if len(payload) != len(wantPayload) {
+		t.Fatalf("alert payload = %v, want %v", payload, wantPayload)
+	}
+	for key, want := range wantPayload {
+		if payload[key] != want {
+			t.Errorf("alert payload %s = %q, want %q", key, payload[key], want)
 		}
-	})
-	ctx, logger := loggerpkg.Init(t.Context(), "executor-no-occurrence-test", provider)
-	core, entries := observer.New(zap.InfoLevel)
-	*logger = *logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core }))
+	}
+}
 
-	if err := fixture.repo.runClaimedWorkflow(ctx, claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
-		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
-	}
+// assertNoOccurrenceLogs proves the stable quiesce warning was logged
+// once with the schedule identity, plus exactly one alert-failure
+// warning when the alert could not be recorded.
+func assertNoOccurrenceLogs(t *testing.T, logged []observer.LoggedEntry, wantLogs int, generation int64) {
+	t.Helper()
 
-	assertSingleSettlement(t, fixture.log, commandCompleteJob)
-	commands := fixture.log.snapshot()
-	if got := countOp(commands, commandScheduleJob); got != 0 {
-		t.Fatalf("follow-up schedules = %d, want 0: the chain ends", got)
-	}
-	if got := countOp(commands, commandReleaseRetry); got != 0 {
-		t.Fatalf("system retries = %d, want 0 for a schedule that can never fire", got)
-	}
-	if got := fixture.container.executionCount(); got != 1 {
-		t.Fatalf("container executions = %d, want 1: the current job still runs", got)
-	}
-	assertNoOwnershipStealing(t, fixture.log)
-
-	logged := entries.All()
-	if len(logged) != 1 {
-		t.Fatalf("log entries = %d, want exactly 1 quiesce warning: %v", len(logged), logged)
+	if len(logged) != wantLogs {
+		t.Fatalf("log entries = %d, want %d: %v", len(logged), wantLogs, logged)
 	}
 	entry := logged[0]
 	if entry.Level != zap.WarnLevel || entry.Message != "cron schedule has no occurrence; automatic scheduling quiesced" {
@@ -1882,12 +2005,24 @@ func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T
 		"site":                "executor.schedule_next_automatic_job",
 		"workflow_id":         claimedWorkflowID,
 		"job_id":              claimedJobID,
-		"workflow_generation": flow.GetGeneration(),
+		"workflow_generation": generation,
 		"cron_expression":     "0 0 30 2 *",
 		"timezone":            "UTC",
 	} {
 		if fields[key] != want {
 			t.Errorf("log field %s = %v, want %v (all fields %v)", key, fields[key], want, fields)
+		}
+	}
+	if wantLogs == 2 {
+		failure := logged[1]
+		if failure.Level != zap.WarnLevel {
+			t.Fatalf("alert failure log level = %s, want Warn: %v", failure.Level, failure)
+		}
+		if got := failure.ContextMap()["workflow_id"]; got != claimedWorkflowID {
+			t.Errorf("alert failure log workflow_id = %v, want %q", got, claimedWorkflowID)
+		}
+		if got := failure.ContextMap()["job_id"]; got != claimedJobID {
+			t.Errorf("alert failure log job_id = %v, want %q", got, claimedJobID)
 		}
 	}
 }

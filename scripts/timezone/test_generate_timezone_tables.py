@@ -42,12 +42,12 @@ BASE_FILES = {
 
 
 class GenerateTimezoneTablesTest(unittest.TestCase):
-    def generate(self, files: dict[str, str], version: str = "2026e") -> tuple[str, str]:
+    def generate(self, files: dict[str, str], version: str = "2026e") -> tuple[str, str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             return gen.generate(write_profile(Path(tmp), files, version))
 
     def test_merged_name_is_alias_not_canonical(self) -> None:
-        manifest, go_table = self.generate(BASE_FILES)
+        manifest, go_table, go_canonical = self.generate(BASE_FILES)
         parsed = json.loads(manifest)
         self.assertEqual(parsed["version"], "2026e")
         self.assertEqual(parsed["canonical"], ["Africa/Abidjan", "UTC"])
@@ -58,6 +58,11 @@ class GenerateTimezoneTablesTest(unittest.TestCase):
         self.assertIn('"Africa/Accra":', go_table)
         self.assertIn('"Africa/Abidjan",', go_table)
         self.assertNotIn('"UTC":', go_table)
+        # The canonical table lists exactly the manifest canonical
+        # names, in order, and no alias.
+        self.assertIn("var timezoneCanonicalNames = []string{", go_canonical)
+        self.assertIn('\t"Africa/Abidjan",\n\t"UTC",\n}', go_canonical)
+        self.assertNotIn("Africa/Accra", go_canonical)
 
     def test_backzone_is_not_an_input(self) -> None:
         self.assertNotIn("backzone", gen.PROFILE_FILES)
@@ -66,7 +71,7 @@ class GenerateTimezoneTablesTest(unittest.TestCase):
     def test_link_chains_resolve_to_stored_canonical(self) -> None:
         files = dict(BASE_FILES)
         files["backward"] += "Link\tAfrica/Accra\tAfrica/Timbuktu\n"
-        manifest, _ = self.generate(files)
+        manifest, _, _ = self.generate(files)
         self.assertIn(["Africa/Timbuktu", "Africa/Abidjan"], json.loads(manifest)["aliases"])
 
     def test_rejects_bad_profiles(self) -> None:
@@ -128,13 +133,14 @@ class GenerateTimezoneTablesTest(unittest.TestCase):
     def test_check_mode_reports_missing_outputs_as_stale(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = write_profile(Path(tmp) / "src", BASE_FILES)
-            original = (gen.MANIFEST_PATH, gen.GO_TABLE_PATH)
+            original = (gen.MANIFEST_PATH, gen.GO_ALIAS_TABLE_PATH, gen.GO_CANONICAL_TABLE_PATH)
             gen.MANIFEST_PATH = Path(tmp) / "missing-manifest.json"
-            gen.GO_TABLE_PATH = Path(tmp) / "missing-aliases.go"
+            gen.GO_ALIAS_TABLE_PATH = Path(tmp) / "missing-aliases.go"
+            gen.GO_CANONICAL_TABLE_PATH = Path(tmp) / "missing-canonical.go"
             try:
                 self.assertEqual(gen.main(["--check", str(root)]), 1)
             finally:
-                gen.MANIFEST_PATH, gen.GO_TABLE_PATH = original
+                gen.MANIFEST_PATH, gen.GO_ALIAS_TABLE_PATH, gen.GO_CANONICAL_TABLE_PATH = original
 
     def test_module_entry_point_exits_with_main_status(self) -> None:
         # --check against the synthetic profile: the committed tables
@@ -151,15 +157,20 @@ class GenerateTimezoneTablesTest(unittest.TestCase):
             root = write_profile(Path(tmp) / "src", BASE_FILES)
             manifest_path = Path(tmp) / "manifest.json"
             go_path = Path(tmp) / "aliases.go"
-            original = (gen.MANIFEST_PATH, gen.GO_TABLE_PATH)
-            gen.MANIFEST_PATH, gen.GO_TABLE_PATH = manifest_path, go_path
+            canonical_path = Path(tmp) / "canonical.go"
+            original = (gen.MANIFEST_PATH, gen.GO_ALIAS_TABLE_PATH, gen.GO_CANONICAL_TABLE_PATH)
+            gen.MANIFEST_PATH = manifest_path
+            gen.GO_ALIAS_TABLE_PATH = go_path
+            gen.GO_CANONICAL_TABLE_PATH = canonical_path
             try:
                 self.assertEqual(gen.main([str(root)]), 0)
                 self.assertEqual(gen.main(["--check", str(root)]), 0)
             finally:
-                gen.MANIFEST_PATH, gen.GO_TABLE_PATH = original
+                gen.MANIFEST_PATH, gen.GO_ALIAS_TABLE_PATH, gen.GO_CANONICAL_TABLE_PATH = original
             self.assertIn("Africa/Accra", manifest_path.read_text(encoding="utf-8"))
             self.assertIn("Africa/Accra", go_path.read_text(encoding="utf-8"))
+            self.assertIn('"Africa/Abidjan",', canonical_path.read_text(encoding="utf-8"))
+            self.assertNotIn("Africa/Accra", canonical_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

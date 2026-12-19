@@ -2,6 +2,7 @@ package cronschedule_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"regexp"
 	"slices"
@@ -217,6 +218,56 @@ func TestNextSteppedDayStarSemantics(t *testing.T) {
 	}
 }
 
+// TestNextDayOfWeekSeven pins day-of-week 7 as Sunday: ranges treat it
+// positionally as the day after Saturday, expansion canonicalizes it
+// to 0, and stepped forms keep the meanings they had before 7 was
+// accepted. 2026-01-01 is a Thursday, so January 2-5 2026 are Friday
+// through Monday.
+func TestNextDayOfWeekSeven(t *testing.T) {
+	utc := time.UTC
+	tests := []struct {
+		name       string
+		expression string
+		after      time.Time
+		want       time.Time
+	}{
+		{"7 is Sunday", "0 0 * * 7", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+		{"7-7 is Sunday", "0 0 * * 7-7", time.Date(2026, 1, 4, 0, 0, 0, 0, utc), time.Date(2026, 1, 11, 0, 0, 0, 0, utc)},
+		{"5-7 is Friday through Sunday", "0 0 * * 5-7", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 2, 0, 0, 0, 0, utc)},
+		{"5-7 reaches Sunday", "0 0 * * 5-7", time.Date(2026, 1, 3, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+		{"5-7 wraps to Friday", "0 0 * * 5-7", time.Date(2026, 1, 4, 0, 0, 0, 0, utc), time.Date(2026, 1, 9, 0, 0, 0, 0, utc)},
+		{"0-7 is every day", "0 0 * * 0-7", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 2, 0, 0, 0, 0, utc)},
+		{"SUN-7 is every day", "0 0 * * SUN-7", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 2, 0, 0, 0, 0, utc)},
+		{"SAT-7 is the weekend", "0 0 * * SAT-7", time.Date(2026, 1, 2, 0, 0, 0, 0, utc), time.Date(2026, 1, 3, 0, 0, 0, 0, utc)},
+		{"SAT-7 reaches Sunday", "0 0 * * SAT-7", time.Date(2026, 1, 3, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+		{"list with 7", "0 0 * * 7,1", time.Date(2026, 1, 2, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+		{"list with 7 and 0 deduplicates Sunday", "0 0 * * 0,7", time.Date(2026, 1, 4, 0, 0, 0, 0, utc), time.Date(2026, 1, 11, 0, 0, 0, 0, utc)},
+		// Stepped ranges step positionally through 7.
+		{"5-7/2 is Friday and Sunday", "0 0 * * 5-7/2", time.Date(2026, 1, 2, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+		{"0-7/2 is Sunday Tuesday Thursday Saturday", "0 0 * * 0-7/2", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 3, 0, 0, 0, 0, utc)},
+		{"1-7/2 adds Sunday", "0 0 * * 1-7/2", time.Date(2026, 1, 2, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+		{"0-7/7 is Sunday alone", "0 0 * * 0-7/7", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+		// A single value with a step starts at its canonical value,
+		// so 7/2 means the same as SUN/2 and 0/2, and forms that
+		// predate 7 keep their meaning: 1/2 has no Sunday and 5/2
+		// is Friday alone.
+		{"7/2 is Sunday Tuesday Thursday Saturday", "0 0 * * 7/2", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 3, 0, 0, 0, 0, utc)},
+		{"7/1 is every day", "0 0 * * 7/1", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 2, 0, 0, 0, 0, utc)},
+		{"1/2 unchanged without Sunday", "0 0 * * 1/2", time.Date(2026, 1, 2, 0, 0, 0, 0, utc), time.Date(2026, 1, 5, 0, 0, 0, 0, utc)},
+		{"5/2 unchanged Friday alone", "0 0 * * 5/2", time.Date(2026, 1, 2, 0, 0, 0, 0, utc), time.Date(2026, 1, 9, 0, 0, 0, 0, utc)},
+		{"star step unchanged", "0 0 * * */2", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 3, 0, 0, 0, 0, utc)},
+		{"star step 7 is Sunday", "0 0 * * */7", time.Date(2026, 1, 1, 0, 0, 0, 0, utc), time.Date(2026, 1, 4, 0, 0, 0, 0, utc)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustNext(t, tc.expression, "UTC", tc.after)
+			if !got.Equal(tc.want) {
+				t.Fatalf("next = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDescriptorEquivalence(t *testing.T) {
 	after := time.Date(2026, 6, 15, 12, 34, 56, 0, time.UTC)
 	descriptors := map[string]string{
@@ -273,7 +324,9 @@ func TestParseRejects(t *testing.T) {
 		{"day out of range", "0 0 32 * *", "UTC"},
 		{"month out of range", "0 0 1 13 *", "UTC"},
 		{"weekday out of range", "0 0 * * 8", "UTC"},
-		{"weekday 7 not accepted", "0 0 * * 7", "UTC"},
+		{"weekday range beyond 7", "0 0 * * 7-8", "UTC"},
+		{"weekday range from 7 backwards", "0 0 * * 7-SUN", "UTC"},
+		{"weekday range from 7 to Saturday", "0 0 * * 7-SAT", "UTC"},
 		{"zero step", "*/0 * * * *", "UTC"},
 		{"garbage", "not a cron expression", "UTC"},
 		{"invalid timezone", "0 9 * * *", "Mars/Olympus"},
@@ -289,10 +342,14 @@ func TestParseRejects(t *testing.T) {
 	}
 }
 
-func TestNextFallBackSecondFoldAnchor(t *testing.T) {
-	// 2026-11-01 America/New_York falls back at 02:00 EDT to 01:00 EST, so
-	// 01:30 local occurs at 05:30Z (EDT) and again at 06:30Z (EST). The
-	// schedule runs once, at the first instant, wherever the anchor sits.
+// TestNextFallBackFoldSplit pins the fall-back split: a schedule whose
+// minute or hour field carries the star bit fires at both instants of
+// an ambiguous wall time, keeping its cadence through the fold, while a
+// fixed-time schedule (neither field starts with "*") fires once, at
+// the first instant, wherever the anchor sits. 2026-11-01
+// America/New_York falls back at 02:00 EDT to 01:00 EST, so 01:30 local
+// occurs at 05:30Z (EDT) and again at 06:30Z (EST).
+func TestNextFallBackFoldSplit(t *testing.T) {
 	tests := []struct {
 		name       string
 		expression string
@@ -300,34 +357,98 @@ func TestNextFallBackSecondFoldAnchor(t *testing.T) {
 		want       time.Time
 	}{
 		{
-			name:       "anchor inside second fold skips to next day",
+			name:       "fixed time anchor inside second fold skips to next day",
 			expression: "30 1 * * *",
 			after:      time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC), // 01:15 EST, second pass
 			want:       time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
 		},
 		{
-			name:       "anchor at second fold start skips to next day",
+			name:       "fixed time anchor at second fold start skips to next day",
 			expression: "30 1 * * *",
 			after:      time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC), // 01:00 EST, second pass
 			want:       time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
 		},
 		{
-			name:       "every minute anchored in repeated hour skips to 02:00 EST",
-			expression: "* * * * *",
-			after:      time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC), // 01:15 EST, second pass
-			want:       time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+			name:       "fixed time fires at first instant only",
+			expression: "30 1 * * *",
+			after:      time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC), // 01:30 EDT, first pass
+			want:       time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
 		},
 		{
-			name:       "every minute at end of first pass skips repeated hour",
+			// A list that does not start with a star item carries
+			// no star bit, so this is a fixed-time schedule even
+			// though its minute set came from a stepped item.
+			name:       "star item later in minute list is fixed",
+			expression: "45,*/30 1 * * *",
+			after:      time.Date(2026, 11, 1, 5, 45, 0, 0, time.UTC), // 01:45 EDT, first pass
+			want:       time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC),
+		},
+		{
+			name:       "every minute anchored in repeated hour continues in second pass",
+			expression: "* * * * *",
+			after:      time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC), // 01:15 EST, second pass
+			want:       time.Date(2026, 11, 1, 6, 16, 0, 0, time.UTC),
+		},
+		{
+			name:       "every minute at end of first pass enters second pass",
 			expression: "* * * * *",
 			after:      time.Date(2026, 11, 1, 5, 59, 0, 0, time.UTC), // 01:59 EDT, first pass
-			want:       time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+			want:       time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),  // 01:00 EST, second pass
 		},
 		{
 			name:       "every minute before repeated hour enters first pass",
 			expression: "* * * * *",
 			after:      time.Date(2026, 11, 1, 4, 59, 0, 0, time.UTC), // 00:59 EDT
 			want:       time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC),
+		},
+		{
+			// Wall order is not instant order across the fold:
+			// 01:01 first-fold (05:01Z) precedes 01:00 second-fold
+			// (06:00Z), so the earliest candidate past the anchor
+			// wins, not the first in wall order.
+			name:       "every minute inside first pass stays in first pass",
+			expression: "* * * * *",
+			after:      time.Date(2026, 11, 1, 5, 0, 30, 0, time.UTC), // 01:00:30 EDT, first pass
+			want:       time.Date(2026, 11, 1, 5, 1, 0, 0, time.UTC),
+		},
+		{
+			name:       "stepped minute star fires in second pass",
+			expression: "*/5 * * * *",
+			after:      time.Date(2026, 11, 1, 5, 55, 0, 0, time.UTC), // 01:55 EDT, first pass
+			want:       time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),  // 01:00 EST, second pass
+		},
+		{
+			name:       "stepped minute star in fixed hour fires in second pass",
+			expression: "*/5 1 * * *",
+			after:      time.Date(2026, 11, 1, 6, 55, 0, 0, time.UTC), // 01:55 EST, second pass
+			want:       time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC),
+		},
+		{
+			name:       "star hour fires at both folds",
+			expression: "0 * * * *",
+			after:      time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC), // 01:00 EDT, first pass
+			want:       time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC), // 01:00 EST, second pass
+		},
+		{
+			name:       "star list minute fires in second pass",
+			expression: "*/30,45 1 * * *",
+			after:      time.Date(2026, 11, 1, 5, 45, 0, 0, time.UTC), // 01:45 EDT, first pass
+			want:       time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),  // 01:00 EST, second pass
+		},
+		{
+			// The gap side is unchanged: a star schedule does not
+			// fire inside the spring-forward gap. 2026-03-08
+			// springs forward 02:00 EST to 03:00 EDT.
+			name:       "every minute across spring forward gap",
+			expression: "* * * * *",
+			after:      time.Date(2026, 3, 8, 6, 59, 0, 0, time.UTC), // 01:59 EST
+			want:       time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),  // 03:00 EDT
+		},
+		{
+			name:       "stepped minute star in gap hour waits a day",
+			expression: "*/5 2 * * *",
+			after:      time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC),
+			want:       time.Date(2026, 3, 9, 6, 0, 0, 0, time.UTC), // Mar 9 02:00 EDT
 		},
 	}
 	for _, tc := range tests {
@@ -337,6 +458,95 @@ func TestNextFallBackSecondFoldAnchor(t *testing.T) {
 				t.Fatalf("next = %s, want %s", got, tc.want)
 			}
 		})
+	}
+
+	// Sequences through the fold: both passes fire, in instant order,
+	// with no gap or repeat in the cadence.
+	sequences := []struct {
+		name       string
+		expression string
+		after      time.Time
+		want       []time.Time
+	}{
+		{
+			name:       "every minute sequence",
+			expression: "* * * * *",
+			after:      time.Date(2026, 11, 1, 5, 58, 0, 0, time.UTC),
+			want: []time.Time{
+				time.Date(2026, 11, 1, 5, 59, 0, 0, time.UTC), // 01:59 EDT
+				time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),  // 01:00 EST
+				time.Date(2026, 11, 1, 6, 1, 0, 0, time.UTC),
+				time.Date(2026, 11, 1, 6, 2, 0, 0, time.UTC),
+			},
+		},
+		{
+			name:       "stepped minute sequence",
+			expression: "*/5 * * * *",
+			after:      time.Date(2026, 11, 1, 5, 50, 0, 0, time.UTC),
+			want: []time.Time{
+				time.Date(2026, 11, 1, 5, 55, 0, 0, time.UTC), // 01:55 EDT
+				time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),  // 01:00 EST
+				time.Date(2026, 11, 1, 6, 5, 0, 0, time.UTC),
+				time.Date(2026, 11, 1, 6, 10, 0, 0, time.UTC),
+			},
+		},
+		{
+			name:       "hourly sequence",
+			expression: "0 * * * *",
+			after:      time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC), // 00:00 EDT
+			want: []time.Time{
+				time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC), // 01:00 EDT
+				time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC), // 01:00 EST
+				time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC), // 02:00 EST
+			},
+		},
+	}
+	for _, tc := range sequences {
+		t.Run(tc.name, func(t *testing.T) {
+			after := tc.after
+			for _, want := range tc.want {
+				got := mustNext(t, tc.expression, "America/New_York", after)
+				if !got.Equal(want) {
+					t.Fatalf("next after %s = %s, want %s", after, got, want)
+				}
+				after = got
+			}
+		})
+	}
+
+	// A sub-hour fold: Lord Howe falls back 2026-04-05 02:00+11:00 to
+	// 01:30+10:30, so 01:30-01:59 repeat for thirty minutes. The
+	// every-minute cadence continues into the second pass.
+	after := time.Date(2026, 4, 4, 14, 59, 0, 0, time.UTC) // Apr 5 01:59+11:00, first pass
+	for _, want := range []time.Time{
+		time.Date(2026, 4, 4, 15, 0, 0, 0, time.UTC),  // Apr 5 01:30+10:30, second pass
+		time.Date(2026, 4, 4, 15, 1, 0, 0, time.UTC),  // Apr 5 01:31+10:30
+		time.Date(2026, 4, 4, 15, 29, 0, 0, time.UTC), // Apr 5 01:59+10:30
+		time.Date(2026, 4, 4, 15, 30, 0, 0, time.UTC), // Apr 5 02:00+10:30
+	} {
+		// Step through every minute of the second pass.
+		for after.Add(time.Minute).Before(want) {
+			after = mustNext(t, "* * * * *", "Australia/Lord_Howe", after)
+		}
+		got := mustNext(t, "* * * * *", "Australia/Lord_Howe", after)
+		if !got.Equal(want) {
+			t.Fatalf("next after %s = %s, want %s", after, got, want)
+		}
+		after = got
+	}
+
+	// An ambiguous interval crossing midnight: America/Goose_Bay fell
+	// back 2010-11-07 00:01 ADT (-03:00) to 23:01 AST (-04:00) on
+	// November 6, so 23:01-23:59 on November 6 and 00:00 on November 7
+	// repeat. Anchored at 00:00 first-fold, the every-minute schedule
+	// next fires at 23:01 second-fold on the previous wall date.
+	got := mustNext(t, "* * * * *", "America/Goose_Bay", time.Date(2010, 11, 7, 3, 0, 0, 0, time.UTC))
+	if want := time.Date(2010, 11, 7, 3, 1, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("midnight-crossing fold next = %s, want %s (Nov 6 23:01-04:00, second pass)", got, want)
+	}
+	got = mustNext(t, "* * * * *", "America/Goose_Bay", time.Date(2010, 11, 7, 3, 59, 0, 0, time.UTC))
+	if want := time.Date(2010, 11, 7, 4, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("midnight-crossing fold next = %s, want %s (Nov 7 00:00-04:00, second pass)", got, want)
 	}
 }
 
@@ -712,6 +922,51 @@ func TestNextAfterRejectsInvalidSchedule(t *testing.T) {
 	}
 }
 
+// TestNoOccurrenceSentinelError pins ErrNoOccurrence: Parse and
+// NextAfter wrap it exactly when the schedule can never fire, so
+// callers can distinguish that from a malformed expression or timezone
+// with errors.Is.
+func TestNoOccurrenceSentinelError(t *testing.T) {
+	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ expression, timezone string }{
+		{"0 0 30 2 *", "UTC"},
+		{"0 0 31 4 *", "UTC"},
+		// The date matches; the hour always falls in the
+		// spring-forward gap.
+		{"* 2 1-7 10 */7", "Australia/Sydney"},
+	} {
+		if _, err := cronschedule.Parse(tc.expression, tc.timezone); !errors.Is(err, cronschedule.ErrNoOccurrence) {
+			t.Errorf("Parse(%q, %q) error = %v, want errors.Is ErrNoOccurrence", tc.expression, tc.timezone, err)
+		}
+		next, err := cronschedule.NextAfter(tc.expression, tc.timezone, after)
+		if !errors.Is(err, cronschedule.ErrNoOccurrence) {
+			t.Errorf("NextAfter(%q, %q) error = %v, want errors.Is ErrNoOccurrence", tc.expression, tc.timezone, err)
+		}
+		if !next.IsZero() {
+			t.Errorf("NextAfter(%q, %q) = %s, want zero time on error", tc.expression, tc.timezone, next)
+		}
+	}
+	for _, tc := range []struct{ expression, timezone string }{
+		{"not a cron expression", "UTC"},
+		{"60 * * * *", "UTC"},
+		{"0 0 * * 8", "UTC"},
+		{"0 9 * * *", "Mars/Olympus"},
+		{"0 9 * * *", "mars/olympus"},
+	} {
+		if _, err := cronschedule.Parse(tc.expression, tc.timezone); err == nil || errors.Is(err, cronschedule.ErrNoOccurrence) {
+			t.Errorf("Parse(%q, %q) error = %v, want non-ErrNoOccurrence error", tc.expression, tc.timezone, err)
+		}
+		if _, err := cronschedule.NextAfter(tc.expression, tc.timezone, after); err == nil || errors.Is(err, cronschedule.ErrNoOccurrence) {
+			t.Errorf("NextAfter(%q, %q) error = %v, want non-ErrNoOccurrence error", tc.expression, tc.timezone, err)
+		}
+	}
+	// Canonical does not check occurrence, so a never-occurring
+	// schedule still canonicalizes without the sentinel.
+	if _, err := cronschedule.Canonical("0 0 30 2 *", "UTC"); err != nil {
+		t.Errorf("Canonical never-occurring: %v, want success", err)
+	}
+}
+
 func TestNextLeapDayAcrossNonLeapCentury(t *testing.T) {
 	// 2100 is not a leap year, so after 2096 the next February 29 is 2104,
 	// eight years out.
@@ -793,7 +1048,20 @@ func TestCanonicalEquivalence(t *testing.T) {
 		{{"0 0 1-31 * *", "UTC"}, {"@daily", "UTC"}},
 		{{"0 0 * * 0-6", "UTC"}, {"0 0 * * *", "UTC"}},
 		{{"0 0 * * SUN-SAT", "UTC"}, {"@midnight", "UTC"}},
-		{{"0-59 0-23 1-31 1-12 0-6", "UTC"}, {"* * * * *", "UTC"}},
+		// Which of the minute/hour fields carries the star bit does
+		// not matter, only the combined fold mode: both of these
+		// fire at both folds with full value sets.
+		{{"*/1 0-23 * * *", "UTC"}, {"0-59 */1 * * *", "UTC"}},
+		{{"0 * * * *", "america/new_york"}, {"@hourly", "America/New_York"}},
+		{{"0 0 * * *", "etc/utc"}, {"@daily", "utc"}},
+		{{"0 0 * * *", "US/EASTERN"}, {"0 0 * * *", "America/New_York"}},
+		// Day-of-week 7 canonicalizes to Sunday 0.
+		{{"0 0 * * 7", "UTC"}, {"0 0 * * SUN", "UTC"}},
+		{{"0 0 * * 5-7", "UTC"}, {"0 0 * * FRI,SAT,SUN", "UTC"}},
+		{{"0 0 * * 0-7", "UTC"}, {"0 0 * * *", "UTC"}},
+		{{"0 0 * * 7-7", "UTC"}, {"0 0 * * 0", "UTC"}},
+		{{"0 0 * * 7/2", "UTC"}, {"0 0 * * SUN/2", "UTC"}},
+		{{"0 0 * * 5-7/2", "UTC"}, {"0 0 * * 5,0", "UTC"}},
 		{{"*/1 */1 */1 */1 */1", "UTC"}, {"* * * * *", "UTC"}},
 		{{"0 0 * JAN-DEC *", "UTC"}, {"0 0 * * *", "UTC"}},
 		// OR simplifications: a covering day-of-month or a full
@@ -824,6 +1092,9 @@ func TestCanonicalEquivalence(t *testing.T) {
 		// time fields say.
 		{{"0 0 31 4 *", "UTC"}, {"30 1 30 2 *", "UTC"}},
 		{{"0 0 31 4 */2", "UTC"}, {"0 0 30 2 *", "UTC"}},
+		// Fold mode is irrelevant when the day predicate never
+		// matches: neither schedule has any firing instant.
+		{{"* * 31 4 *", "UTC"}, {"0 0 30 2 *", "UTC"}},
 	}
 	for _, pair := range equivalent {
 		a, err := cronschedule.Canonical(pair[0][0], pair[0][1])
@@ -840,6 +1111,19 @@ func TestCanonicalEquivalence(t *testing.T) {
 	}
 
 	distinct := [][2]string{
+		// Fold mode: a star minute or hour field fires at both
+		// instants of an ambiguous wall time, the fixed spelling of
+		// the same value set only at the first, so they are
+		// different schedules even though their wall-clock
+		// predicates match.
+		{"0 * * * *", "0 0-23 * * *"},
+		{"*/1 0 * * *", "0-59 0 * * *"},
+		{"* * * * *", "0-59 0-23 1-31 1-12 0-6"},
+		{"*/15 1 * * *", "0,15,30,45 1 * * *"},
+		{"@hourly", "0 0-23 * * *"},
+		// A stepped day-of-week range through 7 adds Sunday that
+		// the single-value step does not have.
+		{"0 0 * * 1-7/2", "0 0 * * 1/2"},
 		// Restricted day-of-month covering every day ORs with the weekday,
 		// so it runs daily, unlike the star form which runs Mondays only.
 		{"0 0 1-31 * 1", "0 0 * * 1"},
@@ -916,8 +1200,34 @@ func TestTimezoneCanonicalization(t *testing.T) {
 		"CET":                "Europe/Brussels",
 		"EST":                "America/Panama",
 		"America/New_York":   "America/New_York",
-		"Africa/Abidjan":     "Africa/Abidjan",
-		"  Asia/Kolkata  ":   "Asia/Kolkata",
+		// Letter case is ignored for manifest names, canonical and
+		// alias alike, and the canonical spelling is stored.
+		"utc":              "UTC",
+		"Utc":              "UTC",
+		"america/new_york": "America/New_York",
+		"AMERICA/NEW_YORK": "America/New_York",
+		"America/new_york": "America/New_York",
+		"etc/utc":          "UTC",
+		"ETC/UTC":          "UTC",
+		"us/eastern":       "America/New_York",
+		"US/EASTERN":       "America/New_York",
+		"asia/kolkata":     "Asia/Kolkata",
+		"asia/calcutta":    "Asia/Kolkata",
+		"africa/accra":     "Africa/Abidjan",
+		"AFRICA/ABIDJAN":   "Africa/Abidjan",
+		// Canonical names that no alias points at resolve too:
+		// the index covers the whole manifest, not just the
+		// alias table.
+		"africa/algiers":       "Africa/Algiers",
+		"AFRICA/CASABLANCA":    "Africa/Casablanca",
+		"europe/paris":         "Europe/Paris",
+		"etc/gmt+5":            "Etc/GMT+5",
+		"cst6cdt":              "CST6CDT",
+		"gmt":                  "UTC",
+		"greenwich":            "UTC",
+		"  america/new_york  ": "America/New_York",
+		"Africa/Abidjan":       "Africa/Abidjan",
+		"  Asia/Kolkata  ":     "Asia/Kolkata",
 	}
 	for input, want := range tests {
 		schedule, err := cronschedule.Parse("0 0 * * *", input)
@@ -929,7 +1239,11 @@ func TestTimezoneCanonicalization(t *testing.T) {
 			t.Errorf("Timezone(%q) = %q, want %q", input, got, want)
 		}
 	}
-	for _, input := range []string{"Factory", "factory", "localtime", "posixrules", "Local", "LOCAL", "local"} {
+	for _, input := range []string{
+		"Mars/Olympus", "mars/olympus", "america/new_yorkk", "not-a-zone",
+		"etc/utc/extra", "america/", "Factory", "factory", "localtime",
+		"posixrules", "Local", "LOCAL", "local",
+	} {
 		if _, err := cronschedule.Parse("0 0 * * *", input); err == nil {
 			t.Errorf("Parse timezone %q succeeded, want error", input)
 		}
@@ -1002,10 +1316,12 @@ func TestParseLengthBoundaries(t *testing.T) {
 }
 
 // TestNextOracleSweep compares Next against a brute-force oracle that
-// scans instants minute by minute and takes the first matching wall
-// time's first instant strictly after the anchor. Anchors step across
-// transition weekends in zones with sub-hour, multi-hour, midnight and
-// full-day shifts, where wall-clock and instant orderings diverge.
+// scans instants minute by minute and takes the first matching firing
+// instant strictly after the anchor, applying the fold split: a star
+// minute or hour field fires at both instants of a repeated wall time,
+// fixed fields only at the first. Anchors step across transition
+// weekends in zones with sub-hour, multi-hour, midnight and full-day
+// shifts, where wall-clock and instant orderings diverge.
 func TestNextOracleSweep(t *testing.T) {
 	utc := time.UTC
 	cases := []struct {
@@ -1040,6 +1356,15 @@ func TestNextOracleSweep(t *testing.T) {
 		{"America/Santiago", "30 0 * * *", time.Date(2026, 9, 3, 0, 0, 0, 0, utc)},
 		{"Pacific/Norfolk", "45 1 * * *", time.Date(2026, 4, 3, 0, 0, 0, 0, utc)},
 		{"Pacific/Norfolk", "15 2 * * *", time.Date(2026, 10, 2, 0, 0, 0, 0, utc)},
+		// Both-folds schedules across folds, including a
+		// midnight-crossing ambiguous interval (Goose Bay 2010)
+		// and a sub-hour fold (Lord Howe).
+		{"America/New_York", "0 * * * *", time.Date(2026, 10, 31, 0, 0, 0, 0, utc)},
+		{"America/New_York", "*/5 * * * *", time.Date(2026, 10, 31, 0, 0, 0, 0, utc)},
+		{"America/New_York", "*/5 1 * * *", time.Date(2026, 10, 31, 0, 0, 0, 0, utc)},
+		{"Australia/Lord_Howe", "* * * * *", time.Date(2026, 4, 3, 0, 0, 0, 0, utc)},
+		{"America/Goose_Bay", "* * * * *", time.Date(2010, 11, 6, 0, 0, 0, 0, utc)},
+		{"America/Goose_Bay", "30 23 * * *", time.Date(2010, 11, 6, 0, 0, 0, 0, utc)},
 	}
 	for _, tc := range cases {
 		for step := 0; step < 17; step++ {
@@ -1104,12 +1429,15 @@ func parseOracleField(t *testing.T, field string, lowBound, highBound int) oracl
 	return parsed
 }
 
-// oracleNext scans instants minute by minute from before the anchor,
-// remembering wall minutes already seen so a repeated wall time counts
-// only at its first instant, and returns the first matching instant
-// strictly after the anchor. The lookback exceeds the longest fold in
-// the sweep zones (Troll's two hours), so first passes are recorded
-// before their second pass can be mistaken for an occurrence.
+// oracleNext scans instants minute by minute from before the anchor
+// and returns the first matching firing instant strictly after it.
+// For a fixed-time schedule (neither minute nor hour field carries the
+// star bit) wall minutes already seen are remembered so a repeated
+// wall time counts only at its first instant; a star minute or hour
+// field fires at both instants, so nothing is deduplicated. The
+// lookback exceeds the longest fold in the sweep zones (Troll's two
+// hours), so first passes are recorded before their second pass can
+// be mistaken for an occurrence.
 func oracleNext(t *testing.T, expression, timezone string, after time.Time) time.Time {
 	t.Helper()
 	location, err := time.LoadLocation(timezone)
@@ -1126,16 +1454,19 @@ func oracleNext(t *testing.T, expression, timezone string, after time.Time) time
 		fields[i] = parseOracleField(t, token, bounds[i][0], bounds[i][1])
 	}
 
+	bothFolds := fields[0].star || fields[1].star
 	seen := make(map[int64]bool)
 	start := after.Add(-8 * time.Hour).Truncate(time.Minute)
 	end := after.Add(72 * time.Hour)
 	for instant := start; !instant.After(end); instant = instant.Add(time.Minute) {
 		local := instant.In(location)
-		wallMinute := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), 0, 0, time.UTC).Unix()
-		if seen[wallMinute] {
-			continue
+		if !bothFolds {
+			wallMinute := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), 0, 0, time.UTC).Unix()
+			if seen[wallMinute] {
+				continue
+			}
+			seen[wallMinute] = true
 		}
-		seen[wallMinute] = true
 		if instant.After(after) && oracleMatches(fields, local) {
 			return instant.UTC()
 		}
@@ -1166,8 +1497,10 @@ func oracleMatches(fields []oracleField, local time.Time) bool {
 // table generated from a host tzdata.zi built with backzone would
 // split them into separate canonical zones and fail here. Every
 // manifest canonical name must be accepted and stored as itself, and
-// every alias must canonicalize to the claimed name, so the Go alias
-// table cannot drift from the manifest. The dashboard catalog must
+// every alias must canonicalize to the claimed name, in the manifest
+// spelling and in lowercase, so the Go alias and canonical-name tables
+// cannot drift from the manifest and case-insensitive resolution
+// covers every manifest name. The dashboard catalog must
 // equal the manifest exactly (version, canonical names, alias pairs),
 // so regenerating one side without the other fails here instead of
 // making a stored zone uneditable or splitting a schedule key.
@@ -1238,27 +1571,25 @@ func checkTimezoneManifestNames(t *testing.T, manifest timezoneManifest) {
 		}
 		storedByLowerCase[strings.ToLower(name)] = stored
 	}
+	check := func(name, stored string) {
+		for _, spelling := range []string{name, strings.ToLower(name), strings.ToUpper(name)} {
+			schedule, parseErr := cronschedule.Parse("@daily", spelling)
+			if parseErr != nil {
+				t.Errorf("Parse manifest timezone %q: %v", spelling, parseErr)
+				continue
+			}
+			if got := schedule.Timezone(); got != stored {
+				t.Errorf("manifest timezone %q stored as %q, want %q", spelling, got, stored)
+			}
+		}
+	}
 	for _, zone := range manifest.Canonical {
 		record(zone, zone)
-		schedule, parseErr := cronschedule.Parse("@daily", zone)
-		if parseErr != nil {
-			t.Errorf("Parse canonical manifest zone %q: %v", zone, parseErr)
-			continue
-		}
-		if got := schedule.Timezone(); got != zone {
-			t.Errorf("canonical manifest zone %q stored as %q", zone, got)
-		}
+		check(zone, zone)
 	}
 	for _, pair := range manifest.Aliases {
 		record(pair[0], pair[1])
-		schedule, parseErr := cronschedule.Parse("@daily", pair[0])
-		if parseErr != nil {
-			t.Errorf("Parse manifest alias %q: %v", pair[0], parseErr)
-			continue
-		}
-		if got := schedule.Timezone(); got != pair[1] {
-			t.Errorf("manifest alias %q stored as %q, manifest claims %q", pair[0], got, pair[1])
-		}
+		check(pair[0], pair[1])
 	}
 }
 

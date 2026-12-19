@@ -5,25 +5,31 @@
 // day-of-month, month, day-of-week) or one of the descriptors @yearly,
 // @annually, @monthly, @weekly, @daily, @midnight and @hourly, evaluated in
 // an IANA timezone. Lists, ranges, steps and month/weekday names are
-// supported, with the usual cron day-of-month/day-of-week semantics: a
-// day field starting with "*" (including a stepped form such as "*/2")
-// carries the star bit, and when either day field carries it both fields
-// must match (the stepped set still restricts); only when both day fields
-// are restricted (neither starts with "*") does either field matching
-// suffice. Seconds fields, @every, TZ=/CRON_TZ=
-// prefixes, "?" placeholders and signed numbers are rejected: the timezone
-// is a separate, explicit input. Expressions that can never occur (for
-// example February 30) are rejected by Parse.
+// supported, as is day-of-week 7 for Sunday. The usual cron
+// day-of-month/day-of-week semantics apply: a day field starting with "*"
+// (including a stepped form such as "*/2") carries the star bit, and when
+// either day field carries it both fields must match (the stepped set
+// still restricts); only when both day fields are restricted (neither
+// starts with "*") does either field matching suffice. Seconds fields,
+// @every, TZ=/CRON_TZ= prefixes, "?" placeholders and signed numbers are
+// rejected: the timezone is a separate, explicit input. Expressions that
+// can never occur (for example February 30) are rejected by Parse.
 //
 // Next returns the first occurrence strictly after a reference time. Wall
-// clock times that fall in a daylight-saving gap do not occur that day;
-// ambiguous wall clock times during fall-back occur once, at their first
-// (earlier) instant, regardless of where the reference time sits. Missed
+// clock times that fall in a daylight-saving gap do not occur that day.
+// Ambiguous wall clock times during fall-back depend on the minute and
+// hour fields: when either carries the star bit (the field starts with
+// "*", including stepped forms such as "*/5") the schedule fires at both
+// instants of the repeated wall time, so an every-minute or hourly
+// schedule keeps its cadence through the fold; when both fields are
+// fixed (neither starts with "*") it fires once, at the first (earlier)
+// instant, regardless of where the reference time sits. Missed
 // occurrences are the caller's concern: scheduling sites anchor the
 // reference time so missed runs coalesce instead of bursting.
 package cronschedule
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -59,6 +65,14 @@ const (
 // subtracting dates 400 years apart silently yields 106751 days.
 const nextHorizonDays = 146097
 
+// ErrNoOccurrence reports that a schedule has no occurrence within the
+// search horizon: the date predicate never matches (February 30), or
+// every matching wall time falls in a daylight-saving gap in its
+// timezone. Parse and NextAfter wrap it, so callers can distinguish a
+// schedule that can never fire from a malformed expression or timezone
+// with errors.Is.
+var ErrNoOccurrence = errors.New("no occurrence")
+
 var descriptors = map[string]string{
 	"@yearly":   "0 0 1 1 *",
 	"@annually": "0 0 1 1 *",
@@ -70,10 +84,21 @@ var descriptors = map[string]string{
 }
 
 type fieldSpec struct {
-	name  string
-	min   int
-	max   int
-	names map[string]int
+	name string
+	min  int
+	// max is the largest canonical value: "*" and a single value with
+	// a step expand up to it.
+	max int
+	// inputMax is the largest explicit token accepted. It exceeds max
+	// only for day-of-week, where 7 is an alias spelling of Sunday
+	// (0): ranges treat it positionally, as the day after Saturday,
+	// so "5-7" is Friday through Sunday and "7-7" is Sunday alone,
+	// while expansion canonicalizes it to 0.
+	inputMax int
+	names    map[string]int
+	// aliases maps an accepted input value to its canonical value
+	// (day-of-week 7 to Sunday 0).
+	aliases map[int]int
 }
 
 var monthNames = map[string]int{
@@ -95,20 +120,26 @@ const (
 )
 
 var fieldSpecs = []fieldSpec{
-	{name: "minute", min: 0, max: 59},
-	{name: "hour", min: 0, max: 23},
-	{name: "day-of-month", min: 1, max: 31},
-	{name: "month", min: 1, max: 12, names: monthNames},
-	{name: "day-of-week", min: 0, max: 6, names: weekdayNames},
+	{name: "minute", min: 0, max: 59, inputMax: 59},
+	{name: "hour", min: 0, max: 23, inputMax: 23},
+	{name: "day-of-month", min: 1, max: 31, inputMax: 31},
+	{name: "month", min: 1, max: 12, inputMax: 12, names: monthNames},
+	{
+		name: "day-of-week", min: 0, max: 6, inputMax: 7,
+		names: weekdayNames, aliases: map[int]int{7: 0},
+	},
 }
 
-// parsedField is one cron field expanded to its value set. star reports
-// whether the field carries the cron star bit, which decides the
-// day-of-month/day-of-week AND/OR rule: following Vixie cron, a field
-// whose first character is "*" carries it, including stepped forms such
-// as "*/2" (whose value set still restricts matching) and lists starting
-// with a star item such as "*/2,15". A star item later in a list
-// ("15,*/2") does not carry it.
+// parsedField is one cron field expanded to its canonical value set
+// (day-of-week 7 is stored as Sunday 0). star reports whether the field
+// carries the cron star bit: following Vixie cron, a field whose first
+// character is "*" carries it, including stepped forms such as "*/2"
+// (whose value set still restricts matching) and lists starting with a
+// star item such as "*/2,15"; a star item later in a list ("15,*/2")
+// does not. The bit decides the day-of-month/day-of-week AND/OR rule,
+// and for the minute and hour fields it also decides fall-back
+// behavior: a schedule whose minute or hour field carries it fires at
+// both instants of an ambiguous wall time (see Schedule.Next).
 type parsedField struct {
 	values []int
 	// mask has bit v set for each value v, for O(1) matching in Next.
@@ -127,12 +158,15 @@ type Schedule struct {
 
 // Parse validates and normalizes a cron expression and timezone. The
 // expression is trimmed with internal whitespace collapsed to single spaces;
-// an empty timezone becomes UTC. The timezone must be a valid IANA name and
-// is canonicalized through the IANA alias links (for example Etc/UTC,
+// an empty timezone becomes UTC. The timezone must be a valid IANA name
+// and is canonicalized through the IANA alias links (for example Etc/UTC,
 // US/Eastern and Africa/Accra become UTC, America/New_York and
-// Africa/Abidjan); host-dependent names such as
-// "Local" are rejected. An expression with no occurrence within the search
-// horizon (for example February 30) is rejected.
+// Africa/Abidjan); letter case is ignored for names in the timezone
+// manifest, so "america/new_york" and "etc/utc" resolve to
+// America/New_York and UTC. Host-dependent names such as "Local" are
+// rejected in any letter case. An expression with no occurrence within
+// the search horizon (for example February 30) is rejected with an error
+// wrapping ErrNoOccurrence.
 func Parse(expression, timezone string) (*Schedule, error) {
 	return parse(expression, timezone, true)
 }
@@ -191,7 +225,7 @@ func parse(expression, timezone string, checkOccurrence bool) (*Schedule, error)
 		fields:     parsed,
 	}
 	if checkOccurrence && schedule.Next(time.Now()).IsZero() {
-		return nil, fmt.Errorf("cron expression %q has no occurrence in timezone %s; check the scheduled time as well as the day-of-month and month fields", normalized, zone)
+		return nil, fmt.Errorf("cron expression %q has %w in timezone %s; check the scheduled time as well as the day-of-month and month fields", normalized, ErrNoOccurrence, zone)
 	}
 	return schedule, nil
 }
@@ -242,13 +276,22 @@ func parseField(field string, spec fieldSpec) (parsedField, error) {
 			}
 			low = value
 			// "2/3" means every 3 starting at 2, as in standard cron.
+			// The step runs over canonical values up to spec.max, so
+			// day-of-week "7/2" starts at Sunday and means the same
+			// as "SUN/2" and "0/2", and existing forms keep their
+			// meaning: "1/2" is Monday/Wednesday/Friday and "5/2"
+			// is Friday alone, with no Sunday appearing from the
+			// alias value 7. A stepped range, by contrast, steps
+			// positionally through its endpoints: "5-7/2" is
+			// Friday and Sunday, "1-7/2" adds Sunday to "1/2".
 			high = value
 			if hasStep {
+				low = canonicalFieldValue(value, spec)
 				high = spec.max
 			}
 		}
 		for value := low; value <= high; value += step {
-			seen[value] = true
+			seen[canonicalFieldValue(value, spec)] = true
 		}
 	}
 
@@ -262,9 +305,21 @@ func parseField(field string, spec fieldSpec) (parsedField, error) {
 	return parsedField{values: values, mask: mask, star: star}, nil
 }
 
+// canonicalFieldValue maps an accepted input value to the value stored
+// in the field's set: day-of-week 7 becomes Sunday 0, every other value
+// is itself.
+func canonicalFieldValue(value int, spec fieldSpec) int {
+	if canonical, ok := spec.aliases[value]; ok {
+		return canonical
+	}
+	return value
+}
+
 // parseFieldValue parses a single unsigned number or field name within
-// the field bounds. Signed numbers, "?" and names in numeric fields are
-// rejected.
+// the field's input bounds (day-of-week accepts 7 as well as 0-6 and
+// SUN-SAT; the alias is canonicalized during expansion, not here, so
+// range endpoints keep their positional order). Signed numbers, "?"
+// and names in numeric fields are rejected.
 func parseFieldValue(token string, spec fieldSpec) (int, error) {
 	if spec.names != nil {
 		if value, ok := spec.names[strings.ToLower(token)]; ok {
@@ -275,8 +330,8 @@ func parseFieldValue(token string, spec fieldSpec) (int, error) {
 		return 0, fmt.Errorf("invalid %s value %q", spec.name, token)
 	}
 	value, err := strconv.Atoi(token)
-	if err != nil || value < spec.min || value > spec.max {
-		return 0, fmt.Errorf("%s value %q out of range (%d-%d)", spec.name, token, spec.min, spec.max)
+	if err != nil || value < spec.min || value > spec.inputMax {
+		return 0, fmt.Errorf("%s value %q out of range (%d-%d)", spec.name, token, spec.min, spec.inputMax)
 	}
 	return value, nil
 }
@@ -317,12 +372,20 @@ func isDigits(token string) bool {
 // some year (February counts leap years, so 29). Indexed by month-1.
 var maxDayOfMonth = []int{31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 
-// canonicalExpression renders the schedule's wall-clock predicate in a
-// normalized form: minute, hour and month as sorted value sets (so
-// respellings such as @daily vs "0 0 * * *", MON vs 1, full ranges,
-// leading zeros and reordered lists compare equal), and the
-// day-of-month/day-of-week predicate reduced to a representative that
-// depends only on which calendar dates match:
+// canonicalExpression renders the schedule's wall-clock predicate and
+// fall-back fold mode in a normalized form: minute, hour and month as
+// sorted value sets (so respellings such as @daily vs "0 0 * * *", MON
+// vs 1, SUN vs 7, leading zeros and reordered lists compare equal), a
+// trailing fold-mode token, and the day-of-month/day-of-week predicate
+// reduced to a representative that depends only on which calendar dates
+// match. The fold mode is part of the schedule's firing instants, not
+// just its spelling: "0 * * * *" fires at both instants of an ambiguous
+// wall time while "0 0-23 * * *" fires only at the first, and
+// "*/1 0 * * *" likewise differs from "0-59 0 * * *", so the token
+// separates them. Only the combined mode matters — whether the minute
+// field, the hour field or both carry the star bit — because that
+// alone decides both-folds versus first-fold firing; which field
+// carries it does not change the instants when the value sets agree.
 //
 //   - Day-of-month values that exist in none of the selected months are
 //     dropped ("30,31" in April is "30"; "31" in April alone never
@@ -345,14 +408,14 @@ var maxDayOfMonth = []int{31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 //   - A day predicate that matches no date at all (AND mode with a
 //     day-of-month set existing in none of the selected months, such as
 //     "31 4 *" or "31 4 */2") renders as "never", whatever the time
-//     fields say.
+//     fields and fold mode say: it has no firing instants either way.
 //
 // Covering is judged against the selected months, so "1-29 2 *" is every
 // day in February while "1-29 2,3 *" is not every day in March, and
 // "1-28 2 *" misses leap day. With the timezone held fixed, two
 // schedules share a canonical form exactly when their wall-clock
-// predicates match the same dates and times; see Schedule.Canonical for
-// the limits of that statement.
+// predicates match the same dates and times and their fold modes agree;
+// see Schedule.Canonical for the limits of that statement.
 func canonicalExpression(fields []parsedField) string {
 	months := fields[monthField].values
 	dayOfMonth := fields[dayOfMonthField]
@@ -441,8 +504,9 @@ func coversMonths(days, months []int) bool {
 }
 
 // renderCanonical renders the minute/hour value sets with the normalized
-// day predicate: day-of-month and day-of-week sets annotated with the
-// representative star flags.
+// day predicate (day-of-month and day-of-week sets annotated with the
+// representative star flags) and the fold mode decided by the minute
+// and hour star bits.
 func renderCanonical(fields []parsedField, days []int, daysStar bool, months, weekdays []int, weekdaysStar bool) string {
 	return strings.Join([]string{
 		joinValues(fields[minuteField].values),
@@ -450,7 +514,24 @@ func renderCanonical(fields []parsedField, days []int, daysStar bool, months, we
 		joinValues(days) + starSuffix(daysStar),
 		joinValues(months),
 		joinValues(weekdays) + starSuffix(weekdaysStar),
+		foldMode(fields),
 	}, " ")
+}
+
+// foldMode names the schedule's fall-back behavior: both instants of an
+// ambiguous wall time when the minute or hour field carries the star
+// bit, the first instant only when both are fixed.
+func foldMode(fields []parsedField) string {
+	if fields[minuteField].star || fields[hourField].star {
+		return "both-folds"
+	}
+	return "first-fold"
+}
+
+// bothFolds reports whether the schedule fires at both instants of an
+// ambiguous wall time; see foldMode.
+func (s *Schedule) bothFolds() bool {
+	return s.fields[minuteField].star || s.fields[hourField].star
 }
 
 func starSuffix(star bool) string {
@@ -500,14 +581,48 @@ func validTimezoneSpelling(zone string) bool {
 	return true
 }
 
-// canonicalTimezone validates a timezone name and resolves IANA aliases to
-// the canonical zone name that gets stored, so equivalent inputs (empty,
-// UTC, Etc/UTC; Africa/Accra, Africa/Abidjan) store and compare
-// identically. The alias table is generated from the deployment image's
-// tzdata build profile (see scripts/timezone), under which merged names
-// are links to their canonical zone; a name the table does not know is
-// stored as itself if the image tzdata can load it, so a zone added by
-// a newer tzdata than the table still works.
+// timezoneByLowercase folds every manifest name — canonical names and
+// aliases alike — through its lowercase form to the canonical name that
+// gets stored, so letter case never splits a schedule: "utc",
+// "america/new_york", "etc/utc" and "us/eastern" resolve to UTC,
+// America/New_York, UTC and America/New_York. The tables are generated
+// from the deployment image's tzdata build profile (see
+// scripts/timezone), under which merged names are links to their
+// canonical zone.
+var timezoneByLowercase = mustBuildTimezoneIndex(timezoneCanonicalNames, timezoneAliases)
+
+// mustBuildTimezoneIndex builds the lowercase timezone index. Two names
+// folding to the same lowercase form must denote the same canonical
+// zone; a collision denoting two zones would make case-insensitive
+// resolution ambiguous, so it is a generated-data error and panics at
+// startup rather than silently picking one (the manifest generator
+// rejects such collisions too).
+func mustBuildTimezoneIndex(canonicalNames []string, aliases map[string]string) map[string]string {
+	index := make(map[string]string, len(canonicalNames)+len(aliases))
+	record := func(name, canonical string) {
+		lower := strings.ToLower(name)
+		if previous, ok := index[lower]; ok && previous != canonical {
+			panic(fmt.Sprintf("cronschedule: timezone name %q denotes both %q and %q", lower, previous, canonical))
+		}
+		index[lower] = canonical
+	}
+	for _, name := range canonicalNames {
+		record(name, name)
+	}
+	for alias, canonical := range aliases {
+		record(alias, canonical)
+	}
+	return index
+}
+
+// canonicalTimezone validates a timezone name and resolves it, ignoring
+// letter case for manifest names, through the IANA alias links to the
+// canonical zone name that gets stored, so equivalent inputs (empty,
+// UTC, utc, Etc/UTC; Africa/Accra, africa/accra, Africa/Abidjan) store
+// and compare identically. A name the manifest does not know is stored
+// as itself if the image tzdata can load it under that exact spelling,
+// so a zone added by a newer tzdata than the manifest still works;
+// an unknown name in any other spelling is rejected.
 func canonicalTimezone(timezone string) (string, *time.Location, error) {
 	zone := strings.TrimSpace(timezone)
 	if zone == "" {
@@ -523,18 +638,16 @@ func canonicalTimezone(timezone string) (string, *time.Location, error) {
 		return "", nil, fmt.Errorf("invalid timezone %q", timezone)
 	}
 
+	// The index resolves canonical names to themselves and aliases
+	// directly to their canonical zone (the generated tables contain
+	// no alias chains; the manifest alignment test pins every alias
+	// to its claimed canonical name).
 	canonical := zone
-	seen := make(map[string]bool)
-	for {
-		target, isAlias := timezoneAliases[canonical]
-		if !isAlias || seen[canonical] {
-			break
-		}
-		seen[canonical] = true
-		canonical = target
+	if resolved, ok := timezoneByLowercase[strings.ToLower(zone)]; ok {
+		canonical = resolved
 	}
-	// No second length check: canonical is the bounded input, UTC, or an
-	// alias target from the generated table (all well under the bound).
+	// No second length check: canonical is the bounded input, UTC, or a
+	// manifest name from the generated tables (all well under the bound).
 	location, err := time.LoadLocation(canonical)
 	if err != nil {
 		return "", nil, fmt.Errorf("invalid timezone %q", timezone)
@@ -554,19 +667,25 @@ func (s *Schedule) Timezone() string {
 }
 
 // Canonical returns a form in which schedules with the same wall-clock
-// predicate compare equal: descriptors expanded, names and leading zeros
-// resolved to sorted value sets, the day predicate reduced to the
-// calendar dates it matches (see canonicalExpression), and the timezone
-// canonicalized. For a fixed canonical timezone, equal canonical forms
-// denote the same wall-clock schedule and distinct forms denote
-// different ones. The limits are the timezone itself, which compares by
-// canonical IANA name rather than by offset rules (Europe/Paris and
-// Europe/Berlin compare distinct), and daylight-saving gaps: a wall time
-// that always falls in a gap in its timezone never occurs, yet its
-// canonical form still describes the wall-clock predicate, so it
-// compares distinct from a schedule whose date predicate never matches.
-// It is for equality checks (idempotency hashes, change detection), not
-// for display or storage.
+// predicate and fall-back fold mode compare equal: descriptors expanded,
+// names and leading zeros resolved to sorted value sets, the day
+// predicate reduced to the calendar dates it matches (see
+// canonicalExpression), the fold mode recorded (a star minute or hour
+// field fires at both instants of an ambiguous wall time, fixed fields
+// only at the first, so "0 * * * *" and "0 0-23 * * *" compare
+// distinct), and the timezone canonicalized. For a fixed canonical
+// timezone, equal canonical forms denote the same firing instants. The
+// limits are the timezone itself, which compares by canonical IANA name
+// rather than by offset rules (Europe/Paris and Europe/Berlin compare
+// distinct), daylight-saving gaps (a wall time that always falls in a
+// gap in its timezone never occurs, yet its canonical form still
+// describes the wall-clock predicate, so it compares distinct from a
+// schedule whose date predicate never matches), and the fold mode
+// itself, which is recorded whether or not the timezone ever folds a
+// selected wall time: in UTC, or for an hour the fold never reaches,
+// both-folds and first-fold forms fire at the same instants yet compare
+// distinct. It is for equality checks (idempotency hashes, change
+// detection), not for display or storage.
 func (s *Schedule) Canonical() string {
 	return s.canonical + " @ " + s.timezone
 }
@@ -583,20 +702,31 @@ func Canonical(expression, timezone string) (string, error) {
 
 // Next returns the first occurrence strictly after after, in UTC, or the
 // zero time when the schedule has no occurrence within the search
-// horizon.
+// horizon (NextAfter reports that case as an error wrapping
+// ErrNoOccurrence).
 //
 // The search walks wall-clock dates in the schedule's timezone, starting
-// at the reference time's local date, and within each matching date the
-// sorted hour/minute combinations. Each wall time is converted to its
-// first instant (see firstInstant): wall times in a daylight-saving gap
-// have no instant and are skipped that day, and ambiguous wall times
-// during fall-back resolve to their earlier instant only, so they run
-// once even when the reference time sits inside the repeated hour. The
-// first instant strictly after after wins. Walking wall dates instead
-// of instants keeps sub-hour and multi-hour shifts (Lord Howe, Chatham,
-// Troll), midnight transitions (Beirut, Cairo) and full-day skips
-// (Pacific/Apia in 2011) correct, where instant-stepping searches return
-// past, non-matching or second-fold occurrences or never terminate.
+// at the reference time's local date — one date earlier for a
+// both-folds schedule, whose second-fold occurrence can belong to the
+// previous wall date when the ambiguous interval crosses midnight
+// (America/Goose_Bay fell back 00:01 to 23:01 in 2010, so an
+// every-minute schedule anchored at 00:00 first-fold next fires at
+// 23:01 second-fold on the previous date) — and within each matching
+// date the sorted hour/minute combinations. Wall times in a
+// daylight-saving gap have no instant and are skipped that day.
+// Ambiguous wall times during fall-back fire at both instants when the
+// minute or hour field carries the star bit, keeping an every-minute
+// or hourly cadence through the repeated hour, and at their earlier
+// instant only when both fields are fixed, so a fixed-time schedule
+// runs once even when the reference time sits inside the repeated hour.
+// The earliest firing instant strictly after after wins; candidate
+// instants are compared as instants, not in wall order, because the
+// second fold of an early wall time precedes the first fold of a later
+// one. Walking wall dates instead of instants keeps sub-hour and
+// multi-hour shifts (Lord Howe, Chatham, Troll), midnight transitions
+// (Beirut, Cairo) and full-day skips (Pacific/Apia in 2011) correct,
+// where instant-stepping searches return past, non-matching or
+// wrong-fold occurrences or never terminate.
 //
 // The timezone's UTC-offset segments are resolved once per matching
 // date (see dayOffsetSegments) and every hour/minute combination that
@@ -611,13 +741,25 @@ func (s *Schedule) Next(after time.Time) time.Time {
 	reference := after.In(s.location)
 	year, month, day := reference.Date()
 	weekday := int(reference.Weekday())
+	offset := 0
+	if s.bothFolds() {
+		// A second-fold occurrence on the previous wall date can
+		// still lie ahead when the ambiguous interval crosses
+		// midnight; examine that date too. The offset starts at -1
+		// so the horizon still ends one Gregorian cycle after the
+		// reference date.
+		previous := time.Date(year, month, day-1, 0, 0, 0, 0, time.UTC)
+		year, month, day = previous.Date()
+		weekday = (weekday + 6) % 7
+		offset = -1
+	}
 	// The walk is integer calendar arithmetic over wall dates, skipping
 	// unselected months whole, so even a full-horizon search (a schedule
 	// that never occurs) is a bounded loop over selected-month days. The
 	// inclusive bound examines the reference date plus the same calendar
 	// date one Gregorian cycle later.
 	monthMask := s.fields[monthField].mask
-	for offset := 0; offset <= nextHorizonDays; {
+	for offset <= nextHorizonDays {
 		if monthMask&(1<<uint(month)) == 0 {
 			skip := daysInMonth(year, int(month)) - day + 1
 			offset += skip
@@ -684,22 +826,61 @@ func containsValue(values []int, value int) bool {
 	return index < len(values) && values[index] == value
 }
 
-// nextOnDay returns the first occurrence on one matching wall-clock
+// nextOnDay returns the earliest occurrence on one matching wall-clock
 // date strictly after after, in UTC. The date's offset segments are
 // resolved once, so the hour/minute combinations cost only arithmetic
 // however many of them fall in a gap or at or before after.
+//
+// Under each segment's offset a wall time maps to one candidate
+// instant, which occurs exactly when it lies inside that segment: a
+// wall time in a spring-forward gap (or on a skipped day) yields no
+// candidate, and an ambiguous fall-back wall time yields one per
+// segment. A both-folds schedule (star minute or hour field) fires at
+// every occurring candidate; a fixed-time schedule fires only at the
+// first, so its later candidates are not considered even when the
+// reference time sits between the folds. On a date with an offset
+// transition every combination is examined and the earliest candidate
+// strictly after after wins, because wall order is not instant order
+// across a fold: the second fold of 01:00 precedes the first fold of
+// 01:59, so returning the first candidate past after in wall order
+// would skip occurrences. On a single-segment date candidates ascend
+// with wall time, so the first candidate past after is the earliest,
+// and a date lying wholly at or before after (the previous date a
+// both-folds search examines) needs no scan at all.
 func (s *Schedule) nextOnDay(year int, month time.Month, day int, after time.Time) (time.Time, bool) {
 	dayStart := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 	segments := dayOffsetSegments(dayStart, s.location)
+	if len(segments) == 1 &&
+		!dayStart.Add(24*time.Hour-time.Duration(segments[0].offset)*time.Second).After(after) {
+		return time.Time{}, false
+	}
+	bothFolds := s.bothFolds()
+	var best time.Time
+	found := false
 	for _, hour := range s.fields[hourField].values {
 		for _, minute := range s.fields[minuteField].values {
 			wall := dayStart.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
-			if instant, ok := firstInstant(wall, segments); ok && instant.After(after) {
-				return instant.UTC(), true
+			for i, segment := range segments {
+				candidate := wall.Add(-time.Duration(segment.offset) * time.Second)
+				if i > 0 && candidate.Before(segment.start) {
+					continue
+				}
+				if i+1 < len(segments) && !candidate.Before(segments[i+1].start) {
+					continue
+				}
+				if candidate.After(after) && (!found || candidate.Before(best)) {
+					best, found = candidate, true
+					if len(segments) == 1 {
+						return best.UTC(), true
+					}
+				}
+				if !bothFolds {
+					break
+				}
 			}
 		}
 	}
-	return time.Time{}, false
+	return best.UTC(), found
 }
 
 // offsetSegment is a span of instants over which a location's UTC
@@ -762,33 +943,11 @@ func offsetTransition(lo, hi time.Time, loOffset int, location *time.Location) t
 	return time.Unix(hiSecond, 0).UTC()
 }
 
-// firstInstant converts a wall-clock time (carried in a UTC container)
-// to the first instant at which the location's local fields equal it,
-// given the offset segments covering the wall date. Under each
-// segment's offset the wall time maps to one candidate instant, which
-// occurs exactly when it lies inside that segment: a wall time in a
-// spring-forward gap (or on a skipped day) yields no candidate, and
-// an ambiguous fall-back wall time yields one per segment. Candidates
-// lie in their segments, whose intervals are ordered, so the first
-// occurring candidate is the earliest instant.
-func firstInstant(wall time.Time, segments []offsetSegment) (time.Time, bool) {
-	for i, segment := range segments {
-		candidate := wall.Add(-time.Duration(segment.offset) * time.Second)
-		if i > 0 && candidate.Before(segment.start) {
-			continue
-		}
-		if i+1 < len(segments) && !candidate.Before(segments[i+1].start) {
-			continue
-		}
-		return candidate, true
-	}
-	return time.Time{}, false
-}
-
 // NextAfter parses the schedule and returns the first occurrence strictly
 // after after, in UTC. It errors when the schedule has no occurrence
-// within the search horizon, so callers never format a zero time as a
-// scheduled instant.
+// within the search horizon, wrapping ErrNoOccurrence so callers can
+// distinguish that case from a malformed schedule and never format a
+// zero time as a scheduled instant.
 func NextAfter(expression, timezone string, after time.Time) (time.Time, error) {
 	schedule, err := parse(expression, timezone, false)
 	if err != nil {
@@ -796,7 +955,7 @@ func NextAfter(expression, timezone string, after time.Time) (time.Time, error) 
 	}
 	next := schedule.Next(after)
 	if next.IsZero() {
-		return time.Time{}, fmt.Errorf("cron expression %q has no occurrence after %s", schedule.expression, after.Format(time.RFC3339))
+		return time.Time{}, fmt.Errorf("cron expression %q has %w after %s", schedule.expression, ErrNoOccurrence, after.Format(time.RFC3339))
 	}
 	return next, nil
 }

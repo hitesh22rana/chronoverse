@@ -2,7 +2,7 @@
 
 ## PostgreSQL
 
-Stores users, workflows (including each workflow's `cron_expression` and canonical `timezone`), jobs, runtime nodes, notification state, analytics aggregates, idempotency records, outbox rows, job leases, retry metadata, and processed-event identity.
+Stores users, workflows (including each workflow's schedule, stored as `cron_expression` and canonical `timezone` columns and carried nested as `schedule` on workflow contracts), jobs, runtime nodes, notification state, analytics aggregates, idempotency records, outbox rows, job leases, retry metadata, and processed-event identity.
 
 ### Container lifecycle records
 

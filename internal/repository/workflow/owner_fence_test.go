@@ -71,3 +71,26 @@ func TestWorkflowEventOwnerFence(t *testing.T) {
 		}
 	}
 }
+
+// TestEventOwnerMatchesUUIDSpellings proves equivalent UUID spellings
+// of the owner match, while a different or empty identity does not.
+func TestEventOwnerMatchesUUIDSpellings(t *testing.T) {
+	t.Parallel()
+	workflow := lifecycleWorkflow()
+	workflow.UserId = "01a29376-3c36-7b37-a9f6-e45636e3b12d"
+	for _, tc := range []struct {
+		eventUser string
+		want      bool
+	}{
+		{eventUser: "01a29376-3c36-7b37-a9f6-e45636e3b12d", want: true},
+		{eventUser: "01A29376-3C36-7B37-A9F6-E45636E3B12D", want: true},
+		{eventUser: "01a29376-3c36-7b37-a9f6-e45636e3b12e", want: false},
+		{eventUser: "", want: false},
+	} {
+		event := lifecycleEvent(workflowsmodel.ActionTerminate)
+		event.UserID = tc.eventUser
+		if got := eventOwnerMatches(workflow, event); got != tc.want {
+			t.Errorf("eventOwnerMatches(%q) = %v, want %v", tc.eventUser, got, tc.want)
+		}
+	}
+}

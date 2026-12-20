@@ -401,7 +401,7 @@ func (r *Repository) prepareClaimedExecution(
 	// The claim's user comes from the job row; successor scheduling
 	// and quiescence use the workflow owner, so a mismatch is corrupt
 	// identity data and must not execute or schedule for the owner.
-	if claim.GetUserId() == "" || claim.GetUserId() != metadata.GetUserId() {
+	if claim.GetUserId() == "" || idempotency.CanonicalUUIDText(claim.GetUserId()) != idempotency.CanonicalUUIDText(metadata.GetUserId()) {
 		cause := terminalreason.Wrap(terminalreason.SystemError,
 			status.Error(codes.FailedPrecondition, "claimed job user does not match workflow owner"))
 		return nil, false, r.releaseClaimForSystemRetry(ctx, claim, cause, 0)

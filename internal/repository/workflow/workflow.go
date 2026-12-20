@@ -176,7 +176,12 @@ func isStaleWorkflowEvent(workflow workflowLifecycleMetadata, workflowEvent *wor
 // dropped like stale work before any effect, rather than acting on
 // the owner's workflow.
 func eventOwnerMatches(workflow workflowLifecycleMetadata, workflowEvent *workflowsmodel.WorkflowEvent) bool {
-	return workflowEvent.UserID != "" && workflowEvent.UserID == workflow.GetUserId()
+	// Compare parsed UUID identities, as authorization does: an
+	// equivalent spelling (e.g. uppercase) of the owner's UUID is the
+	// owner, not a mismatch. Non-UUID identities fall back to exact
+	// comparison via CanonicalUUIDText.
+	return workflowEvent.UserID != "" &&
+		idempotency.CanonicalUUIDText(workflowEvent.UserID) == idempotency.CanonicalUUIDText(workflow.GetUserId())
 }
 
 // Run starts the workflow event execution loop.

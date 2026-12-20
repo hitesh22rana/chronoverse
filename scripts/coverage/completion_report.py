@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Report absolute completion debt without enabling a required global gate."""
+"""Report absolute completion debt and fail when the whole-scope gate is unmet."""
 
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+import sys
 
 from pr_report import read_inventory
 
@@ -62,7 +63,7 @@ def evaluate(functions: list, scope: dict | None) -> dict:
     # Infrastructure contracts also require evidence outside supported languages.
     unavailable = ["repository statement/line totals", "supported branch totals",
                    "infrastructure and unsupported-language contracts"]
-    return {"mode": "report-only", "complete": False,
+    return {"mode": "absolute-gate", "complete": False,
             "function_policy_satisfied": bool(functions) and not debt and not blockers,
             "functions": len(functions), "function_debt": debt,
             "scope_blockers": blockers, "unavailable_metrics": unavailable}
@@ -70,7 +71,7 @@ def evaluate(functions: list, scope: dict | None) -> dict:
 
 def markdown(report: dict) -> str:
     lines = ["## Complete coverage readiness", "",
-             "Mode: **report-only**. Repository completion: **not established**.", "",
+             "Mode: **absolute gate**. Repository completion: **not established**.", "",
              f"Functions inventoried: {report['functions']}; "
              f"functions below the absolute policy: {len(report['function_debt'])}.",
              "Policy: every function measured at 100% coverage and CRAP strictly below 30.", ""]
@@ -78,8 +79,9 @@ def markdown(report: dict) -> str:
         lines.append(f"- {blocker}")
     for metric in report["unavailable_metrics"]:
         lines.append(f"- Unavailable completion evidence: {metric}.")
-    lines.extend(["", "See completion.json for each function's debt. "
-                  "This report does not change the changed-function regression gate.", ""])
+    lines.extend(["", "See completion.json for each function's debt. CI fails when any "
+                  "function is below this policy or a scope blocker exists, whether or not "
+                  "the function changed; the changed-function regression gate also applies.", ""])
     return "\n".join(lines)
 
 
@@ -94,6 +96,12 @@ def main(argv=None) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "completion.json").write_text(json.dumps(report, indent=2) + "\n")
     (args.output / "completion.md").write_text(markdown(report))
+    if not report["function_policy_satisfied"]:
+        print(f"Absolute coverage gate failed: {len(report['function_debt'])} of "
+              f"{report['functions']} functions below 100% coverage / CRAP < 30, "
+              f"{len(report['scope_blockers'])} scope blockers. "
+              "See completion.json for each function.", file=sys.stderr)
+        return 1
     return 0
 
 

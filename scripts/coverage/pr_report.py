@@ -283,8 +283,9 @@ def metric(value: dict | None, field: str, percent: bool = False) -> str:
 
 def debt_markdown(debt: dict, limit: int = 20) -> list[str]:
     lines = ["", "### Whole-scope coverage debt", "",
-             "These current-revision measurements include unchanged functions. They are "
-             "investigation candidates, not additional changed-function gate failures.", ""]
+             "These current-revision measurements include unchanged functions. Any row "
+             "here fails the absolute whole-scope gate: every inventoried function must be "
+             "measured at 100% coverage with CRAP strictly below 30.", ""]
     for key, title in (("high_crap", "Measured CRAP ≥ 30"),
                        ("partial", "Measured coverage below 100%"),
                        ("unmeasured", "Functions without a coverage record")):
@@ -314,8 +315,9 @@ def markdown(report: dict, limit: int = 50) -> str:
         f"Regressions: **{report['regressions']}**; uncomparable identities: **{report['uncomparable']}**.", "",
     ]
     if report["comparison"] == "unavailable":
-        lines += ["No verified inventory exists for the exact base revision. This is a report-only run; "
-                  "it does not establish that coverage or CRAP did not regress.", ""]
+        lines += ["No verified inventory exists for the exact base revision, so the regression "
+                  "comparison is unavailable; it does not establish that coverage or CRAP did not "
+                  "regress. The absolute whole-scope gate still applies to this revision.", ""]
         if report.get("baseline_reason"):
             lines += ["Baseline unavailable: " + escape(report["baseline_reason"]), ""]
     if report["uncomparable"] and report["comparison"] != "unavailable":
@@ -330,7 +332,9 @@ def markdown(report: dict, limit: int = 50) -> str:
               "overall statement or branch coverage. The gate rejects coverage losses over 0.01 percentage points, "
               "lost measurements, and CRAP increases over 0.01 when the resulting score is at least 30. "
               "New functions need a coverage record and CRAP below 30. Existing high CRAP alone and "
-              "increases remaining below 30 do not fail the gate.", "",
+              "increases remaining below 30 do not fail the regression gate, but the absolute "
+              "whole-scope gate fails CI for any inventoried function that is unmeasured, below "
+              "100% coverage, or at CRAP 30 or above, changed or not.", "",
               "### Changed functions", ""]
     if not report["rows"]:
         lines += ["No changed application functions were identified in the diff.", ""]

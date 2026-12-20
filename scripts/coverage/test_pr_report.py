@@ -158,7 +158,9 @@ class ChangedFunctionReportTests(unittest.TestCase):
                          [function(coverage="100", crap="2")], patch())
         self.assertEqual(result["gate"], "passed")
         self.assertIn("informational", result["rows"][0]["note"])
-        self.assertIn("increases remaining below 30 do not fail", markdown(result))
+        self.assertIn("increases remaining below 30 do not fail the regression gate",
+                      markdown(result))
+        self.assertIn("absolute whole-scope gate fails CI", markdown(result))
 
     def test_crossing_threshold_or_worsening_high_crap_fails(self):
         for before, after in (("29", "30"), ("40", "41")):
@@ -190,12 +192,13 @@ class ChangedFunctionReportTests(unittest.TestCase):
         self.assertEqual(zero["gate"], "passed")
         self.assertEqual(zero["totals"]["head"]["measured"], 1)
 
-    def test_missing_baseline_is_report_only_and_not_a_pass(self):
+    def test_missing_baseline_skips_regression_but_not_absolute_gate(self):
         result = compare([function(coverage=None)], None, patch())
         self.assertEqual(result["gate"], "comparison-unavailable")
         self.assertEqual(result["regressions"], 0)
         text = markdown(result)
         self.assertIn("does not establish", text)
+        self.assertIn("absolute whole-scope gate still applies", text)
         self.assertIn("unmeasured", text)
         self.assertNotIn("No regression.", text)
 

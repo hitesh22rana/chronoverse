@@ -4,7 +4,7 @@ package workflows
 import (
 	"context"
 	"fmt"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,39 +125,141 @@ func TestIntegrationQuiescenceReplaySafeAcrossPaths(t *testing.T) {
 	})
 }
 
-// TestIntegrationQuiescenceConcurrentWithSchedule races quiescence
-// recording against automatic scheduling for the same identity: the
-// outcome is always the accepted job with live state, never quiesced
-// with a pending job.
+// waitForWorkflowRowWaiters waits until a backend is blocked on a
+// workflow-row lock while running a statement matching pattern. Observing
+// the waiter in pg_stat_activity is what makes the lock-acquisition order
+// in TestIntegrationQuiescenceConcurrentWithSchedule deterministic: the
+// operation started first is provably queued first on the row lock the
+// test holds, so it acquires the lock first once the test releases it.
+func waitForWorkflowRowWaiters(ctx context.Context, t *testing.T, pg *postgres.Postgres, pattern string) {
+	t.Helper()
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), blockedStatementTimeout)
+	defer cancel()
+	for {
+		var waiting int
+		if err := pg.QueryRow(probeCtx, `
+			SELECT
+				count(*)
+			FROM
+				pg_stat_activity
+			WHERE
+				datname = current_database()
+				AND pid <> pg_backend_pid()
+				AND state = 'active'
+				AND wait_event_type = 'Lock'
+				AND regexp_replace(query, '\s+', ' ', 'g') LIKE $1
+		`, pattern).Scan(&waiting); err != nil {
+			t.Fatalf("probe for backends blocked in %q: %v", pattern, err)
+		}
+		if waiting > 0 {
+			return
+		}
+		select {
+		case <-probeCtx.Done():
+			t.Fatalf("no backend blocked in %q within %s", pattern, blockedStatementTimeout)
+		case <-time.After(blockedStatementPoll):
+		}
+	}
+}
+
+// TestIntegrationQuiescenceConcurrentWithSchedule forces both
+// lock-acquisition orders between quiescence recording and automatic
+// scheduling for the same identity. The test holds the workflow row lock,
+// queues the two operations behind it in a known order (observed via
+// pg_stat_activity), then releases: PostgreSQL grants the row lock to the
+// first waiter, so each subtest exercises exactly one order. Either way
+// the outcome is the accepted job with live state, never quiesced with a
+// pending job; only the quiescence applied result differs by order.
 func TestIntegrationQuiescenceConcurrentWithSchedule(t *testing.T) {
 	ctx := context.Background()
 	pg := testkit.Postgres(t)
 	scheduledAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 
-	for round := range 8 {
-		repo, jobs, userID, workflowID := quiesceFixture(ctx, t, pg, fmt.Sprintf("race-%d", round))
-		key := idempotency.AutomaticScheduleEventKey("workflow:" + workflowID + ":RESCHEDULE:1")
-		var wg sync.WaitGroup
-		errs := make([]error, 2)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			_, errs[0] = jobs.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", key, 1)
-		}()
-		go func() {
-			defer wg.Done()
-			_, errs[1] = repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key)
-		}()
-		wg.Wait()
-		if errs[0] != nil || errs[1] != nil {
-			t.Fatalf("round %d errors = %v / %v, want both nil", round, errs[0], errs[1])
-		}
-		if quiescedState(ctx, t, pg, workflowID) {
-			t.Fatalf("round %d: quiesced despite accepted job", round)
-		}
-		if count := automaticJobCount(ctx, t, pg, workflowID, key); count != 1 {
-			t.Fatalf("round %d: automatic jobs = %d, want 1", round, count)
-		}
+	// The two lock statements, whitespace-normalised as pg_stat_activity
+	// reports them, so each waiter is identified by its own operation.
+	const (
+		scheduleLockPattern = "%SELECT id FROM workflows WHERE id = $1 AND user_id = $2 FOR UPDATE%"
+		quiesceLockPattern  = "%SELECT generation, terminated_at, build_status FROM workflows WHERE id = $1 AND user_id = $2 FOR UPDATE%"
+	)
+
+	orders := []struct {
+		name          string
+		scheduleFirst bool
+		wantApplied   bool
+	}{
+		{name: "scheduling first", scheduleFirst: true, wantApplied: false},
+		{name: "quiescence first", scheduleFirst: false, wantApplied: true},
+	}
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
+			repo, jobs, userID, workflowID := quiesceFixture(ctx, t, pg, strings.ReplaceAll(order.name, " ", "-"))
+			key := idempotency.AutomaticScheduleEventKey("workflow:" + workflowID + ":RESCHEDULE:1")
+
+			// Hold the workflow row so both operations queue behind the
+			// test in the order they are started.
+			lockTx, err := pg.BeginTx(ctx)
+			if err != nil {
+				t.Fatalf("begin lock tx: %v", err)
+			}
+			//nolint:errcheck // Rollback is a no-op once released explicitly.
+			defer lockTx.Rollback(ctx)
+			if _, execErr := lockTx.Exec(ctx, fmt.Sprintf(
+				`SELECT id FROM %s WHERE id = $1 FOR UPDATE`, postgres.TableWorkflows,
+			), workflowID); execErr != nil {
+				t.Fatalf("lock workflow row: %v", execErr)
+			}
+
+			type scheduleResult struct{ err error }
+			type quiesceResult struct {
+				applied bool
+				err     error
+			}
+			scheduleDone := make(chan scheduleResult, 1)
+			quiesceDone := make(chan quiesceResult, 1)
+			startSchedule := func() {
+				go func() {
+					_, scheduleErr := jobs.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", key, 1)
+					scheduleDone <- scheduleResult{err: scheduleErr}
+				}()
+			}
+			startQuiesce := func() {
+				go func() {
+					applied, quiesceErr := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key)
+					quiesceDone <- quiesceResult{applied: applied, err: quiesceErr}
+				}()
+			}
+			if order.scheduleFirst {
+				startSchedule()
+				waitForWorkflowRowWaiters(ctx, t, pg, scheduleLockPattern)
+				startQuiesce()
+				waitForWorkflowRowWaiters(ctx, t, pg, quiesceLockPattern)
+			} else {
+				startQuiesce()
+				waitForWorkflowRowWaiters(ctx, t, pg, quiesceLockPattern)
+				startSchedule()
+				waitForWorkflowRowWaiters(ctx, t, pg, scheduleLockPattern)
+			}
+			// Both operations are queued behind the test in the intended
+			// order; releasing the row lets the first waiter run first.
+			if rollbackErr := lockTx.Rollback(ctx); rollbackErr != nil {
+				t.Fatalf("release workflow row: %v", rollbackErr)
+			}
+
+			schedule := <-scheduleDone
+			quiesce := <-quiesceDone
+			if schedule.err != nil || quiesce.err != nil {
+				t.Fatalf("errors = %v / %v, want both nil", schedule.err, quiesce.err)
+			}
+			if quiesce.applied != order.wantApplied {
+				t.Fatalf("quiescence applied = %v, want %v when %s", quiesce.applied, order.wantApplied, order.name)
+			}
+			if quiescedState(ctx, t, pg, workflowID) {
+				t.Fatal("quiesced despite accepted job")
+			}
+			if count := automaticJobCount(ctx, t, pg, workflowID, key); count != 1 {
+				t.Fatalf("automatic jobs = %d, want 1", count)
+			}
+		})
 	}
 }
 

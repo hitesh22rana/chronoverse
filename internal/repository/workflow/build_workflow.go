@@ -673,8 +673,19 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		zap.String("timezone", workflow.GetTimezone()),
 		zap.Error(cause),
 	)
-	if err := r.recordScheduleQuiesced(ctx, workflow); err != nil {
+	applied, err := r.recordScheduleQuiesced(ctx, workflow, idempotency.AutomaticScheduleEventKey(occurrenceKey))
+	if err != nil {
 		return err
+	}
+	if !applied {
+		// Fenced or already accepted as a job on an earlier delivery:
+		// scheduling state did not stop, so no alert.
+		logger.Info("no-occurrence quiescence not applied; alert suppressed",
+			zap.String("site", site),
+			zap.String("workflow_id", workflow.GetId()),
+			zap.Int64("workflow_generation", workflow.GetGeneration()),
+		)
+		return nil
 	}
 	if r.svc == nil || r.svc.Notifications == nil {
 		logger.Warn("no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced",

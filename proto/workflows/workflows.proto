@@ -206,14 +206,17 @@ message ResetWorkflowConsecutiveJobFailuresCountResponse {}
 // clear it when automatic scheduling is re-established. Generation-fenced:
 // a stale generation never marks or clears a newer schedule.
 message SetWorkflowScheduleQuiescedRequest {
-  string id         = 1; // ID of the workflow
-  string user_id    = 2; // ID of the user
-  int64  generation = 3; // Workflow generation the state applies to
-  bool   quiesced   = 4; // True records quiescence; false clears it
+  string id                        = 1; // ID of the workflow
+  string user_id                   = 2; // ID of the user
+  int64  generation                = 3; // Workflow generation the state applies to
+  bool   quiesced                  = 4; // True records quiescence; false clears it
+  string scheduling_idempotency_key = 5; // Deterministic automatic-scheduling identity whose accepted job must not be quiesced on redelivery; required when quiesced is true
 }
 
 // SetWorkflowScheduleQuiescedResponse contains the result.
-message SetWorkflowScheduleQuiescedResponse {}
+message SetWorkflowScheduleQuiescedResponse {
+  bool applied = 1; // True when the requested state is recorded for the generation; false when fenced (stale generation, terminated, non-completed build) or the scheduling identity was already accepted
+}
 
 // TerminateWorkflowRequest contains the details needed to terminate a workflow.
 message TerminateWorkflowRequest {

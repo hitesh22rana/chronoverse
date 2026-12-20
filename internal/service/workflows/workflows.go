@@ -45,7 +45,7 @@ type Repository interface {
 	GetWorkflowMetadata(ctx context.Context, workflowID, userID string) (*workflowsmodel.GetWorkflowMetadataResponse, error)
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string, generation int64) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, workflowID, userID, jobID string) error
-	SetWorkflowScheduleQuiesced(ctx context.Context, workflowID, userID string, generation int64, quiesced bool) error
+	SetWorkflowScheduleQuiesced(ctx context.Context, workflowID, userID string, generation int64, quiesced bool, schedulingKey string) (bool, error)
 	TerminateWorkflow(ctx context.Context, workflowID, userID string) error
 	DeleteWorkflow(ctx context.Context, workflowID, userID string) error
 	ListWorkflows(ctx context.Context, userID, cursor string, filters *workflowsmodel.ListWorkflowsFilters) (*workflowsmodel.ListWorkflowsResponse, error)
@@ -479,7 +479,7 @@ type SetWorkflowScheduleQuiescedRequest struct {
 func (s *Service) SetWorkflowScheduleQuiesced(
 	ctx context.Context,
 	req *workflowspb.SetWorkflowScheduleQuiescedRequest,
-) (err error) {
+) (applied bool, err error) {
 	ctx, span := s.tp.Start(ctx, "Service.SetWorkflowScheduleQuiesced")
 	defer func() {
 		if err != nil {
@@ -493,9 +493,12 @@ func (s *Service) SetWorkflowScheduleQuiesced(
 		UserID:     req.GetUserId(),
 		Generation: req.GetGeneration(),
 	}); err != nil {
-		return status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
+		return false, status.Errorf(codes.InvalidArgument, "invalid request: %v", err)
 	}
-	return s.repo.SetWorkflowScheduleQuiesced(ctx, req.GetId(), req.GetUserId(), req.GetGeneration(), req.GetQuiesced())
+	return s.repo.SetWorkflowScheduleQuiesced(
+		ctx, req.GetId(), req.GetUserId(), req.GetGeneration(), req.GetQuiesced(),
+		req.GetSchedulingIdempotencyKey(),
+	)
 }
 
 // TerminateWorkflowRequest holds the request parameters for terminating a workflow.

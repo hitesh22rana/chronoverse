@@ -24,23 +24,33 @@ func (r *Repository) alertDispatcherFor() *alertdispatch.Dispatcher {
 }
 
 // recordScheduleQuiesced persists authoritative quiescence for the
-// workflow's current generation. Already-recorded state is left alone.
-// A failure is returned so the Kafka record retries: the dashboard state
-// must not depend on the best-effort notification landing.
-func (r *Repository) recordScheduleQuiesced(ctx context.Context, workflow workflowLifecycleMetadata) error {
-	if workflow.GetScheduleQuiescedAt() != "" {
-		return nil
-	}
+// workflow's current generation under this event's deterministic
+// automatic-scheduling identity, and reports whether quiescence is
+// recorded for the generation (applied). Applied is false when the
+// write was fenced (stale generation, terminated, non-completed) or
+// the identity was already accepted as a job on an earlier delivery:
+// neither outcome may alert. A failure is returned so the Kafka record
+// retries: the dashboard state must not depend on the best-effort
+// notification landing.
+func (r *Repository) recordScheduleQuiesced(
+	ctx context.Context,
+	workflow workflowLifecycleMetadata,
+	schedulingKey string,
+) (bool, error) {
 	if r.svc == nil || r.svc.Workflows == nil {
-		return status.Error(codes.FailedPrecondition, "workflows service is not configured")
+		return false, status.Error(codes.FailedPrecondition, "workflows service is not configured")
 	}
-	_, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
-		Id:         workflow.GetId(),
-		UserId:     workflow.GetUserId(),
-		Generation: workflow.GetGeneration(),
-		Quiesced:   true,
+	res, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
+		Id:                       workflow.GetId(),
+		UserId:                   workflow.GetUserId(),
+		Generation:               workflow.GetGeneration(),
+		Quiesced:                 true,
+		SchedulingIdempotencyKey: schedulingKey,
 	})
-	return err
+	if err != nil {
+		return false, err
+	}
+	return res.GetApplied(), nil
 }
 
 // clearScheduleQuiesced clears recorded quiescence after automatic

@@ -161,11 +161,12 @@ func (mr *MockServiceMockRecorder) ResetWorkflowConsecutiveJobFailuresCount(ctx,
 }
 
 // SetWorkflowScheduleQuiesced mocks base method.
-func (m *MockService) SetWorkflowScheduleQuiesced(ctx context.Context, req *workflows0.SetWorkflowScheduleQuiescedRequest) error {
+func (m *MockService) SetWorkflowScheduleQuiesced(ctx context.Context, req *workflows0.SetWorkflowScheduleQuiescedRequest) (bool, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SetWorkflowScheduleQuiesced", ctx, req)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // SetWorkflowScheduleQuiesced indicates an expected call of SetWorkflowScheduleQuiesced.

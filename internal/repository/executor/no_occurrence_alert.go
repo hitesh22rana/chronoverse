@@ -35,27 +35,34 @@ func (r *Repository) alertDispatcherFor() *alertdispatch.Dispatcher {
 }
 
 // recordScheduleQuiesced persists authoritative quiescence for the
-// generation that could not schedule a successor. Already-recorded
-// state is left alone; failure is returned so the claim retries rather
-// than the stopped chain staying invisible.
+// generation that could not schedule a successor, under this job's
+// deterministic successor-scheduling identity, and reports whether
+// quiescence is recorded for the generation (applied). Applied is
+// false when fenced or when the successor was already accepted on an
+// earlier claim attempt: neither may alert. Failure is returned so
+// the claim retries rather than the stopped chain staying invisible.
 func (r *Repository) recordScheduleQuiesced(
 	ctx context.Context,
+	jobID string,
 	workflow *workflowspb.GetWorkflowMetadataResponse,
 	generation int64,
-) error {
-	if workflow.GetScheduleQuiescedAt() != "" && generation == workflow.GetGeneration() {
-		return nil
-	}
+) (bool, error) {
 	if r.svc == nil || r.svc.Workflows == nil {
-		return status.Error(codes.FailedPrecondition, "workflows service is not configured")
+		return false, status.Error(codes.FailedPrecondition, "workflows service is not configured")
 	}
-	_, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
+	res, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
 		Id:         workflow.GetId(),
 		UserId:     workflow.GetUserId(),
 		Generation: generation,
 		Quiesced:   true,
+		SchedulingIdempotencyKey: idempotency.AutomaticScheduleEventKey(
+			"job:" + idempotency.CanonicalUUIDText(jobID),
+		),
 	})
-	return err
+	if err != nil {
+		return false, err
+	}
+	return res.GetApplied(), nil
 }
 
 // clearScheduleQuiesced clears recorded quiescence after a successor is
@@ -94,8 +101,17 @@ func (r *Repository) alertNoOccurrenceSchedule(
 	workflow *workflowspb.GetWorkflowMetadataResponse,
 	generation int64,
 ) error {
-	if err := r.recordScheduleQuiesced(ctx, workflow, generation); err != nil {
+	applied, err := r.recordScheduleQuiesced(ctx, jobID, workflow, generation)
+	if err != nil {
 		return err
+	}
+	if !applied {
+		loggerpkg.FromContext(ctx).Info("no-occurrence quiescence not applied; alert suppressed",
+			zap.String("site", "executor.schedule_next_automatic_job"),
+			zap.String("workflow_id", workflow.GetId()),
+			zap.String("job_id", jobID),
+		)
+		return nil
 	}
 	if r.svc == nil || r.svc.Notifications == nil {
 		loggerpkg.FromContext(ctx).Warn("no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced",

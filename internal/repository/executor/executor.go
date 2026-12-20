@@ -528,9 +528,10 @@ func (r *Repository) scheduleNextAutomaticJob(
 			// The stored schedule can never fire again, so retrying this
 			// claim can never schedule a successor. Quiesce the chain:
 			// the current job still executes and no follow-up is created.
-			// The user alert is best-effort: one direct attempt before
-			// execution proceeds, logged and dropped on failure, and
-			// never blocking the current job.
+			// Quiescence is recorded synchronously (replay-safe against
+			// an already-accepted successor); the user alert is then
+			// dispatched asynchronously, best-effort, and never blocks
+			// the current job.
 			loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
 				zap.String("site", "executor.schedule_next_automatic_job"),
 				zap.String("workflow_id", claim.GetWorkflowId()),

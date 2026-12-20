@@ -50,7 +50,7 @@ type Service interface {
 	GetWorkflowMetadata(ctx context.Context, req *workflowspb.GetWorkflowMetadataRequest) (*workflowsmodel.GetWorkflowMetadataResponse, error)
 	IncrementWorkflowConsecutiveJobFailuresCount(ctx context.Context, req *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (bool, error)
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, req *workflowspb.ResetWorkflowConsecutiveJobFailuresCountRequest) error
-	SetWorkflowScheduleQuiesced(ctx context.Context, req *workflowspb.SetWorkflowScheduleQuiescedRequest) error
+	SetWorkflowScheduleQuiesced(ctx context.Context, req *workflowspb.SetWorkflowScheduleQuiescedRequest) (bool, error)
 	TerminateWorkflow(ctx context.Context, req *workflowspb.TerminateWorkflowRequest) error
 	DeleteWorkflow(ctx context.Context, req *workflowspb.DeleteWorkflowRequest) error
 	ListWorkflows(ctx context.Context, req *workflowspb.ListWorkflowsRequest) (*workflowsmodel.ListWorkflowsResponse, error)
@@ -493,10 +493,11 @@ func (w *Workflows) SetWorkflowScheduleQuiesced(
 	}()
 	ctx, cancel := context.WithTimeout(ctx, w.cfg.Deadline)
 	defer cancel()
-	if err := w.svc.SetWorkflowScheduleQuiesced(ctx, req); err != nil {
+	applied, err := w.svc.SetWorkflowScheduleQuiesced(ctx, req)
+	if err != nil {
 		return nil, err
 	}
-	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: applied}, nil
 }
 
 // TerminateWorkflow terminates a workflow.

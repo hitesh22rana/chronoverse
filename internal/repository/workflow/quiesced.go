@@ -52,21 +52,3 @@ func (r *Repository) recordScheduleQuiesced(
 	}
 	return res.GetApplied(), nil
 }
-
-// clearScheduleQuiesced clears recorded quiescence after automatic
-// scheduling is re-established for the current generation.
-func (r *Repository) clearScheduleQuiesced(ctx context.Context, workflow workflowLifecycleMetadata) error {
-	if workflow.GetScheduleQuiescedAt() == "" {
-		return nil
-	}
-	if r.svc == nil || r.svc.Workflows == nil {
-		return status.Error(codes.FailedPrecondition, "workflows service is not configured")
-	}
-	_, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
-		Id:         workflow.GetId(),
-		UserId:     workflow.GetUserId(),
-		Generation: workflow.GetGeneration(),
-		Quiesced:   false,
-	})
-	return err
-}

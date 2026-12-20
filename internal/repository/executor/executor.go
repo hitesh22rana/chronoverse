@@ -567,9 +567,6 @@ func (r *Repository) scheduleNextAutomaticJob(
 	// scheduler preserved the job generation, or a concurrent claim): the
 	// successor exists, so retrying this claim can never succeed.
 	if status.Code(err) == codes.AlreadyExists {
-		if clearErr := r.clearScheduleQuiesced(ctx, workflow, workflowGeneration); clearErr != nil {
-			return clearErr
-		}
 		loggerpkg.FromContext(ctx).Info("automatic follow-up already scheduled for job",
 			zap.String("job_id", claim.GetId()),
 			zap.String("workflow_id", claim.GetWorkflowId()),
@@ -581,7 +578,9 @@ func (r *Repository) scheduleNextAutomaticJob(
 	if err != nil {
 		return err
 	}
-	return r.clearScheduleQuiesced(ctx, workflow, workflowGeneration)
+	// A fresh successor insert clears recorded quiescence inside the
+	// ScheduleJob transaction; a replay must not.
+	return nil
 }
 
 func (r *Repository) acquireExecutionSlot(ctx context.Context) error {

@@ -182,9 +182,9 @@ func TestAlertHungNotificationDoesNotBlockCaller(t *testing.T) {
 	repo.alertDispatcherFor().Wait()
 }
 
-// TestRecordAndClearScheduleQuiescedGuards covers executor state RPC
+// TestRecordScheduleQuiescedGuards covers executor state RPC
 // guards and the applied outcome that gates the alert.
-func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
+func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{Id: claimedWorkflowID, UserId: "user-1", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z"}
@@ -192,21 +192,10 @@ func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
 	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s", status.Code(err))
 	}
-	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("unconfigured clear code = %s", status.Code(err))
-	}
-	workflow.ScheduleQuiescedAt = ""
-	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); err != nil {
-		t.Fatalf("already clear: %v", err)
-	}
 	client := &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")}
 	repo = &Repository{svc: &Services{Workflows: client}}
 	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.Unavailable {
 		t.Fatalf("record error code = %s", status.Code(err))
-	}
-	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
-	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.Unavailable {
-		t.Fatalf("clear error code = %s", status.Code(err))
 	}
 	client.quiescedErr = nil
 	client.quiescedNotApplied = true
@@ -220,9 +209,10 @@ func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
 	}
 }
 
-// TestScheduleNextClearsRecordedQuiescence proves a scheduled successor
-// clears authoritative quiescence.
-func TestScheduleNextClearsRecordedQuiescence(t *testing.T) {
+// TestScheduleNextDoesNotClearRecordedQuiescence proves the executor
+// never clears authoritative state itself: only a fresh successor
+// insert clears, inside the ScheduleJob transaction.
+func TestScheduleNextDoesNotClearRecordedQuiescence(t *testing.T) {
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", CronExpression: "*/5 * * * *",
 		Timezone: "UTC", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
@@ -236,8 +226,8 @@ func TestScheduleNextClearsRecordedQuiescence(t *testing.T) {
 	if err := repo.scheduleNextAutomaticJob(t.Context(), claim, workflow, time.Now(), 7); err != nil {
 		t.Fatalf("scheduleNextAutomaticJob: %v", err)
 	}
-	if len(workflows.quiescedCalls) != 1 || workflows.quiescedCalls[0].GetQuiesced() {
-		t.Fatalf("quiesced calls = %v, want one clear", workflows.quiescedCalls)
+	if len(workflows.quiescedCalls) != 0 {
+		t.Fatalf("quiesced calls = %v, want no worker-side clear", workflows.quiescedCalls)
 	}
 }
 
@@ -303,10 +293,10 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 	})
 }
 
-// TestScheduleNextAlreadyExistsClearFailure proves the already-accepted
-// successor path propagates a quiescence-clear failure so the claim
-// retries instead of leaving stale stopped state.
-func TestScheduleNextAlreadyExistsClearFailure(t *testing.T) {
+// TestScheduleNextAlreadyExistsDoesNotClear proves the already-accepted
+// successor path neither clears quiescence nor fails: a replay creates
+// no job, so recorded stopped state must survive it.
+func TestScheduleNextAlreadyExistsDoesNotClear(t *testing.T) {
 	t.Parallel()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", CronExpression: "*/5 * * * *",
@@ -318,8 +308,15 @@ func TestScheduleNextAlreadyExistsClearFailure(t *testing.T) {
 			return status.Error(codes.AlreadyExists, "successor already accepted")
 		}},
 	}}
+	workflows, ok := repo.svc.Workflows.(*scriptedWorkflowsClient)
+	if !ok {
+		t.Fatal("workflows client is not the scripted fake")
+	}
 	err := repo.scheduleNextAutomaticJob(t.Context(), claimedJob(1), workflow, time.Now(), 7)
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("code = %s, want clear failure propagated", status.Code(err))
+	if err != nil {
+		t.Fatalf("scheduleNextAutomaticJob: %v, want nil for already-accepted successor", err)
+	}
+	if len(workflows.quiescedCalls) != 0 {
+		t.Fatalf("quiesced calls = %v, want no worker-side clear", workflows.quiescedCalls)
 	}
 }

@@ -98,58 +98,81 @@ func TestIntegrationScheduleJobAutomaticQuiescenceLockFaults(t *testing.T) {
 	}
 }
 
-// TestIntegrationScheduleJobReplayQuiescenceClearFault covers the
-// replay path: an accepted automatic schedule replayed while the
-// quiescence clear faults must surface the error, not replay.
-func TestIntegrationScheduleJobReplayQuiescenceClearFault(t *testing.T) {
+// TestIntegrationScheduleJobReplayPreservesQuiescence is the regression
+// test for an old retry hiding a stopped schedule: schedule a job,
+// record quiescence (its successor could not be scheduled), then replay
+// the original request through both the ledger-replay path and, after
+// expiring the idempotency record, the existing-job upsert path.
+// Neither replay creates a job, so neither may clear quiescence. A
+// fresh automatic job still clears it.
+func TestIntegrationScheduleJobReplayPreservesQuiescence(t *testing.T) {
 	ctx := context.Background()
 	pg := testkit.Postgres(t)
 	repo := newTestRepository(t)
 	scheduledAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	userID, workflowID := seedIsolatedWorkflow(ctx, t, pg)
+	const key = "replay-preserves:automatic-job"
 
-	if _, execErr := pg.Exec(ctx, `
-		CREATE OR REPLACE FUNCTION cv_test_fail_statement() RETURNS trigger
-		LANGUAGE plpgsql AS $body$
-		BEGIN
-			RAISE EXCEPTION 'injected statement failure on %', TG_TABLE_NAME;
-		END;
-		$body$
-	`); execErr != nil {
-		t.Fatalf("create fault function: %v", execErr)
-	}
-	triggerName := "cv_test_" + fixtureTag()
-	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		defer cleanupCancel()
-		if _, execErr := pg.Exec(cleanupCtx, fmt.Sprintf(
-			`DROP TRIGGER IF EXISTS %s ON %s`, triggerName, postgres.TableWorkflows,
-		)); execErr != nil {
-			t.Errorf("drop fault trigger: %v", execErr)
-		}
-	})
-
-	// Replay clear failure: an accepted automatic schedule replayed
-	// under the same fault must surface the clear error, not replay.
-	jobID, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "replay-clear-fault:automatic-job", 1)
+	jobID, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", key, 1)
 	if err != nil || jobID == "" {
 		t.Fatalf("ScheduleJob = %q, %v; want accepted job", jobID, err)
 	}
+	seedQuiescence := func() {
+		t.Helper()
+		if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
+			UPDATE %s
+			SET schedule_quiesced_at = now(), schedule_quiesced_generation = 1
+			WHERE id = $1
+		`, postgres.TableWorkflows), workflowID); execErr != nil {
+			t.Fatalf("seed quiescence: %v", execErr)
+		}
+	}
+	quiesced := func() bool {
+		t.Helper()
+		var at *time.Time
+		if scanErr := pg.QueryRow(ctx, fmt.Sprintf(
+			`SELECT schedule_quiesced_at FROM %s WHERE id = $1`, postgres.TableWorkflows,
+		), workflowID).Scan(&at); scanErr != nil {
+			t.Fatalf("read quiescence: %v", scanErr)
+		}
+		return at != nil
+	}
+
+	// Ledger replay of the original request.
+	seedQuiescence()
+	replayedID, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", key, 1)
+	if err != nil || replayedID != jobID {
+		t.Fatalf("ledger replay = %q, %v; want original job %q", replayedID, err, jobID)
+	}
+	if !quiesced() {
+		t.Fatal("ledger replay cleared recorded quiescence")
+	}
+
+	// Expire the idempotency record so the replay takes the
+	// existing-job upsert path instead.
 	if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s
-		SET schedule_quiesced_at = now(), schedule_quiesced_generation = 1
-		WHERE id = $1
-	`, postgres.TableWorkflows), workflowID); execErr != nil {
-		t.Fatalf("reseed quiescence: %v", execErr)
+		SET expires_at = (clock_timestamp() AT TIME ZONE 'utc') - interval '1 hour'
+		WHERE idempotency_key = $1
+	`, postgres.TableCommandIdempotencyKeys), key); execErr != nil {
+		t.Fatalf("expire idempotency record: %v", execErr)
 	}
-	if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
-		CREATE TRIGGER %s
-		BEFORE UPDATE ON %s
-		FOR EACH ROW EXECUTE FUNCTION cv_test_fail_statement()
-	`, triggerName, postgres.TableWorkflows)); execErr != nil {
-		t.Fatalf("reinstall fault trigger: %v", execErr)
+	replayedID, err = repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", key, 1)
+	if err != nil || replayedID != jobID {
+		t.Fatalf("upsert replay = %q, %v; want original job %q", replayedID, err, jobID)
 	}
-	if _, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "replay-clear-fault:automatic-job", 1); err == nil {
-		t.Fatal("ScheduleJob replay succeeded despite quiescence-clear fault")
+	if !quiesced() {
+		t.Fatal("existing-job upsert replay cleared recorded quiescence")
+	}
+	if count := countWorkflowJobs(ctx, t, pg, workflowID); count != 1 {
+		t.Fatalf("jobs after replays = %d, want still 1", count)
+	}
+
+	// A fresh automatic job re-establishes scheduling and clears.
+	if _, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "fresh:automatic-job", 1); err != nil {
+		t.Fatalf("fresh ScheduleJob: %v", err)
+	}
+	if quiesced() {
+		t.Fatal("fresh automatic job did not clear recorded quiescence")
 	}
 }

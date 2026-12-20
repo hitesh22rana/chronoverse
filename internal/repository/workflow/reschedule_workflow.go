@@ -70,6 +70,6 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 			return err
 		}
 
-		return r.clearScheduleQuiesced(ctx, workflow)
+		return nil // fresh-insert clear happens in ScheduleJob tx
 	})
 }

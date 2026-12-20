@@ -518,10 +518,10 @@ func TestRescheduleHungNotificationDoesNotBlockLaterWork(t *testing.T) {
 	repo.alertDispatcherFor().Wait()
 }
 
-// TestRecordAndClearScheduleQuiescedGuards covers unconfigured and
+// TestRecordScheduleQuiescedGuards covers unconfigured and
 // error propagation for the authoritative state RPC, plus the applied
 // outcome that gates the alert.
-func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
+func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	workflow := buildContractWorkflow()
@@ -529,28 +529,15 @@ func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
 	if _, err := repo.recordScheduleQuiesced(ctx, workflow, "key:automatic-job"); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s, want FailedPrecondition", status.Code(err))
 	}
-	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
-	if err := repo.clearScheduleQuiesced(ctx, workflow); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("unconfigured clear code = %s, want FailedPrecondition", status.Code(err))
-	}
-	workflow.ScheduleQuiescedAt = ""
-	if err := repo.clearScheduleQuiesced(ctx, workflow); err != nil {
-		t.Fatalf("already clear: %v", err)
-	}
 	client := &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")}
 	repo = &Repository{svc: &Services{Workflows: client}}
-	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
-	if err := repo.clearScheduleQuiesced(ctx, workflow); status.Code(err) != codes.Unavailable {
-		t.Fatalf("clear error code = %s, want Unavailable propagated", status.Code(err))
-	}
-	workflow.ScheduleQuiescedAt = ""
 	if _, err := repo.recordScheduleQuiesced(ctx, workflow, "key:automatic-job"); status.Code(err) != codes.Unavailable {
 		t.Fatalf("record error code = %s, want Unavailable propagated", status.Code(err))
 	}
-	if len(client.quiescedCalls) != 2 {
-		t.Fatalf("quiesced calls = %d, want 2", len(client.quiescedCalls))
+	if len(client.quiescedCalls) != 1 {
+		t.Fatalf("quiesced calls = %d, want 1", len(client.quiescedCalls))
 	}
-	if got := client.quiescedCalls[1].GetSchedulingIdempotencyKey(); got != "key:automatic-job" {
+	if got := client.quiescedCalls[0].GetSchedulingIdempotencyKey(); got != "key:automatic-job" {
 		t.Fatalf("scheduling key = %q, want identity passed through", got)
 	}
 	// Fenced outcome propagates as applied=false with no error.
@@ -562,9 +549,11 @@ func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
 	}
 }
 
-// TestRescheduleClearsRecordedQuiescence proves scheduling re-established
-// clears the authoritative state.
-func TestRescheduleClearsRecordedQuiescence(t *testing.T) {
+// TestRescheduleDoesNotClearRecordedQuiescence proves the worker never
+// clears authoritative state itself: only a fresh automatic job insert
+// clears, inside the ScheduleJob transaction, so a replayed schedule
+// cannot hide a stopped chain.
+func TestRescheduleDoesNotClearRecordedQuiescence(t *testing.T) {
 	workflow := lifecycleWorkflow()
 	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
 	repo, _ := lifecycleRepository(workflow)
@@ -578,11 +567,8 @@ func TestRescheduleClearsRecordedQuiescence(t *testing.T) {
 	if err := repo.rescheduleWorkflow(t.Context(), lifecycleEvent(workflowsmodel.ActionReschedule)); err != nil {
 		t.Fatalf("rescheduleWorkflow: %v", err)
 	}
-	if len(client.quiescedCalls) != 1 || client.quiescedCalls[0].GetQuiesced() {
-		t.Fatalf("quiesced calls = %v, want one clear", client.quiescedCalls)
-	}
-	if workflow.GetScheduleQuiescedAt() != "" {
-		t.Fatal("quiescence not cleared")
+	if len(client.quiescedCalls) != 0 {
+		t.Fatalf("quiesced calls = %v, want no worker-side clear", client.quiescedCalls)
 	}
 }
 

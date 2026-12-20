@@ -223,11 +223,10 @@ func (r *Repository) ScheduleJob(
 		return "", err
 	}
 	if reservation.Replay {
-		if automatic {
-			if clearErr := clearScheduleQuiescedTx(ctx, tx, workflowID, userID, workflowGeneration); clearErr != nil {
-				return "", clearErr
-			}
-		}
+		// Replay creates no new job, so it must not clear recorded
+		// quiescence: the accepted job may since have failed to
+		// schedule a successor and quiesced the chain, and an old
+		// retry must not hide that stopped state.
 		if err = tx.Commit(ctx); err != nil {
 			return "", status.Errorf(codes.Internal, "failed to commit schedule replay: %v", err)
 		}
@@ -238,6 +237,7 @@ func (r *Repository) ScheduleJob(
 		storedUserID             string
 		storedTrigger            string
 		storedWorkflowGeneration sql.NullInt64
+		inserted                 bool
 	)
 	query, args, err := scheduleJobInsertStatement(
 		workflowID,
@@ -258,6 +258,7 @@ func (r *Repository) ScheduleJob(
 		&storedUserID,
 		&storedTrigger,
 		&storedWorkflowGeneration,
+		&inserted,
 	); err != nil {
 		return "", r.mapScheduleInsertError(err, trigger, workflowGeneration)
 	}
@@ -278,10 +279,14 @@ func (r *Repository) ScheduleJob(
 	if completeErr := commandidempotency.Complete(ctx, tx, scope, operation, idempotencyKey, requestHash, jobID, map[string]string{"id": jobID}, retention); completeErr != nil {
 		return "", completeErr
 	}
-	if automatic {
-		// Scheduling is (re-)established: clear recorded quiescence for
-		// this generation in the same transaction, so the dashboard
-		// state can never claim stopped while this job is pending.
+	if automatic && inserted {
+		// A fresh automatic job (re-)establishes scheduling: clear
+		// recorded quiescence for this generation in the same
+		// transaction, so the dashboard state can never claim stopped
+		// while this job is pending. An existing-job upsert (the
+		// idempotency record expired and this is a replay of an old
+		// request) creates nothing and must not clear: that job may
+		// since have quiesced the chain.
 		if clearErr := clearScheduleQuiescedTx(ctx, tx, workflowID, userID, workflowGeneration); clearErr != nil {
 			return "", clearErr
 		}
@@ -428,7 +433,8 @@ func scheduleJobInsertStatement(
 				workflow_id,
 				user_id,
 				trigger,
-				workflow_generation;
+				workflow_generation,
+			(xmax = 0) AS inserted;
 		`, postgres.TableJobs, postgres.TableWorkflows), args, nil
 	case trigger == jobsmodel.JobTriggerAutomatic.ToString():
 		guard := automaticScheduleGuardSQL()
@@ -460,7 +466,8 @@ func scheduleJobInsertStatement(
 				workflow_id,
 				user_id,
 				trigger,
-				workflow_generation;
+				workflow_generation,
+			(xmax = 0) AS inserted;
 		`, postgres.TableJobs, guard), args, nil
 	default:
 		return "", nil, status.Errorf(codes.InvalidArgument, "invalid job trigger: %s", trigger)

@@ -65,28 +65,6 @@ func (r *Repository) recordScheduleQuiesced(
 	return res.GetApplied(), nil
 }
 
-// clearScheduleQuiesced clears recorded quiescence after a successor is
-// scheduled for the current generation.
-func (r *Repository) clearScheduleQuiesced(
-	ctx context.Context,
-	workflow *workflowspb.GetWorkflowMetadataResponse,
-	generation int64,
-) error {
-	if workflow.GetScheduleQuiescedAt() == "" {
-		return nil
-	}
-	if r.svc == nil || r.svc.Workflows == nil {
-		return status.Error(codes.FailedPrecondition, "workflows service is not configured")
-	}
-	_, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
-		Id:         workflow.GetId(),
-		UserId:     workflow.GetUserId(),
-		Generation: generation,
-		Quiesced:   false,
-	})
-	return err
-}
-
 // alertNoOccurrenceSchedule records authoritative quiescence, then
 // dispatches the best-effort user alert asynchronously under a
 // deterministic key (this job's identity), so a claim retry

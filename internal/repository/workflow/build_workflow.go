@@ -311,7 +311,7 @@ func (r *Repository) scheduleAutomaticJob(ctx context.Context, workflow workflow
 	if err != nil {
 		return err
 	}
-	return r.clearScheduleQuiesced(ctx, workflow)
+	return nil // fresh-insert clear happens in ScheduleJob tx
 }
 
 // prefetchImageToNodes pulls image on up to MaxFanout READY nodes except the warmed one.
@@ -737,7 +737,8 @@ func (r *Repository) alertNoOccurrenceSchedule(
 
 // retryCompletedBuildSchedule retries the idempotent scheduling side
 // effect for an already-completed build, recording quiescence when the
-// schedule can no longer occur and clearing it once scheduled.
+// schedule can no longer occur. Clearing on a fresh job insert
+// happens inside the ScheduleJob transaction.
 func (r *Repository) retryCompletedBuildSchedule(
 	ctx context.Context,
 	workflowID string,
@@ -766,5 +767,5 @@ func (r *Repository) retryCompletedBuildSchedule(
 	if scheduleErr != nil {
 		return scheduleErr
 	}
-	return r.clearScheduleQuiesced(ctx, metadata)
+	return nil // fresh-insert clear happens in ScheduleJob tx
 }

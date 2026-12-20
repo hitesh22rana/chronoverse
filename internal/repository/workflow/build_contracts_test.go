@@ -136,6 +136,7 @@ func TestSkippedBuildCompletesBeforeSchedulingAndNotifying(t *testing.T) {
 		{name: "new generation after completion", stale: true, wantGets: 1},
 		{name: "terminated after completion", terminated: true, wantGets: 1},
 		{name: "schedule failure", scheduleErr: failure, wantErr: failure, wantGets: 1, wantSchedules: 1},
+		{name: "schedule generation race", scheduleErr: status.Error(codes.FailedPrecondition, "generation changed"), wantGets: 1, wantSchedules: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -433,8 +434,9 @@ func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *tes
 		invalidSchedule bool
 		want            codes.Code
 		wantCalls       int
+		wantScheduled   bool
 	}{
-		{name: "scheduled", wantCalls: 1},
+		{name: "scheduled", wantCalls: 1, wantScheduled: true},
 		{name: "generation changed", dependencyErr: status.Error(codes.FailedPrecondition, "generation changed"), wantCalls: 1},
 		{name: "dependency unavailable", dependencyErr: status.Error(codes.Unavailable, "jobs unavailable"), want: codes.Unavailable, wantCalls: 1},
 		{name: "invalid stored schedule", invalidSchedule: true, want: codes.Internal},
@@ -458,9 +460,9 @@ func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *tes
 				}}}}
 				scheduled, err := repo.scheduleOrQuiesce(t.Context(), workflow, workflow.GetId(), workflow.GetUserId(), event.Generation,
 					"workflow.test", event.EventKey, key)
-				if calls != tc.wantCalls || status.Code(err) != tc.want || scheduled != (tc.want == codes.OK) {
+				if calls != tc.wantCalls || status.Code(err) != tc.want || scheduled != tc.wantScheduled {
 					t.Fatalf("schedule calls=%d scheduled=%v error=%v want %d calls, scheduled=%v and %v",
-						calls, scheduled, err, tc.wantCalls, tc.want == codes.OK, tc.want)
+						calls, scheduled, err, tc.wantCalls, tc.wantScheduled, tc.want)
 				}
 				if tc.dependencyErr != nil && tc.want != codes.OK && !errors.Is(err, tc.dependencyErr) {
 					t.Fatalf("original dependency failure lost: %v", err)

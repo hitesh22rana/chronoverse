@@ -289,9 +289,10 @@ func (r *Repository) getSchedulableWorkflow(
 // scheduleOrQuiesce schedules the automatic job at the next cron
 // occurrence strictly after now, or records quiescence and alerts
 // when the schedule can never occur again. It reports scheduled=false
-// only for that quiesced outcome; a FailedPrecondition from
-// ScheduleJob (a generation race fenced the insert) still reports
-// scheduled, as the scheduling side effect is complete either way.
+// for that quiesced outcome or a FailedPrecondition from ScheduleJob
+// (a generation race fenced the insert): neither accepted a job, so
+// callers skip prefetch and the scheduled notice, while the nil error
+// still acknowledges the stale event.
 //
 // workflowID, userID and generation are explicit rather than read
 // from workflow: the reschedule site fences on the event's user and
@@ -319,7 +320,7 @@ func (r *Repository) scheduleOrQuiesce(
 		WorkflowGeneration: generation,
 	})
 	if status.Code(err) == codes.FailedPrecondition {
-		return true, nil
+		return false, nil
 	}
 	if err != nil {
 		return false, err

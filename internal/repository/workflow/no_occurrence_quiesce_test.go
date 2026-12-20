@@ -320,6 +320,61 @@ func TestContainerBuildQuiescesNoOccurrenceWithoutPrefetchOrCompletedNotice(t *t
 	})
 }
 
+// TestContainerBuildFencedScheduleSkipsPrefetchAndCompletedNotice proves a
+// generation-fenced ScheduleJob is acknowledged without claiming scheduled.
+func TestContainerBuildFencedScheduleSkipsPrefetchAndCompletedNotice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		workflow := buildContractWorkflow()
+		workflow.Kind = workflowsmodel.KindContainer.ToString()
+		workflow.BuildStatus = workflowsmodel.WorkflowBuildStatusStarted.ToString()
+		workflow.Payload = `{"image":"alpine:3.22","cmd":["echo","hello"]}`
+		event := buildContractEvent()
+		schedules, prefetches := 0, 0
+		notifications := make(chan *notificationspb.CreateNotificationRequest, 3)
+		client := buildContractClient{
+			update: func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error { return nil },
+			get: func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error) {
+				return workflow, nil
+			},
+		}
+		repo := &Repository{auth: testAuth{}, svc: &Services{
+			Workflows: client,
+			Jobs: &testJobsClient{
+				getReadyRuntimeNode: func(context.Context, *jobspb.GetReadyRuntimeNodeRequest) (*jobspb.GetReadyRuntimeNodeResponse, error) {
+					return &jobspb.GetReadyRuntimeNodeResponse{RuntimeNodeId: "runtime-node", RuntimeEndpoint: "tcp://runtime:2376"}, nil
+				},
+				scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+					schedules++
+					return nil, status.Error(codes.FailedPrecondition, "generation changed")
+				},
+				listReadyRuntimeNodes: func(context.Context, *jobspb.ListReadyRuntimeNodesRequest) (*jobspb.ListReadyRuntimeNodesResponse, error) {
+					prefetches++
+					return &jobspb.ListReadyRuntimeNodesResponse{}, nil
+				},
+			},
+			CsvcForEndpoint: func(string, string) (ContainerSvc, error) { return &testContainerSvc{}, nil },
+			ImagePrefetch:   ImagePrefetchConfig{Enabled: true, MaxFanout: 2},
+			Notifications: testNotificationsClient{createNotification: func(_ context.Context, req *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+				notifications <- req
+				return &notificationspb.CreateNotificationResponse{}, nil
+			}},
+		}}
+		err := repo.buildContainerWorkflow(t.Context(), t.Context(), t.Context(), workflow, event, idempotency.AutomaticScheduleEventKey(event.EventKey), event.EventKey)
+		if err != nil {
+			t.Fatalf("buildContainerWorkflow() error = %v, want nil so the stale record commits", err)
+		}
+		synctest.Wait()
+		if schedules != 1 || prefetches != 0 {
+			t.Fatalf("schedules/prefetch listings = %d/%d, want 1/0", schedules, prefetches)
+		}
+		for len(notifications) > 0 {
+			if title := notificationTitle((<-notifications).GetPayload()); title == "Workflow Build Completed" {
+				t.Fatal("fenced build sent the scheduled completion notice")
+			}
+		}
+	})
+}
+
 // TestBuildWorkflowNoOccurrenceAtCompletedGates covers the two remaining
 // build entries through buildWorkflow: completion observed at the in-lock
 // refresh, and completion observed only at the full fetch. A malformed

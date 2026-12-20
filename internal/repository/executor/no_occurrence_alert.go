@@ -90,6 +90,14 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		)
 		return nil
 	}
+	loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
+		zap.String("site", "executor.schedule_next_automatic_job"),
+		zap.String("workflow_id", workflow.GetId()),
+		zap.String("job_id", jobID),
+		zap.Int64("workflow_generation", generation),
+		zap.String("cron_expression", workflow.GetCronExpression()),
+		zap.String("timezone", workflow.GetTimezone()),
+	)
 	if r.svc == nil || r.svc.Notifications == nil {
 		loggerpkg.FromContext(ctx).Warn("no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced",
 			zap.String("site", "executor.schedule_next_automatic_job"),
@@ -125,9 +133,10 @@ func (r *Repository) sendNoOccurrenceAlert(
 ) {
 	// Recheck inside the bounded callback: a save or fresh insert may
 	// have restored scheduling after the quiescence write committed.
-	if current, err := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
+	current, err := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
 		Id: workflow.GetId(), UserId: workflow.GetUserId(),
-	}); err == nil && (current.GetGeneration() != generation || current.GetScheduleQuiescedAt() == "") {
+	})
+	if status.Code(err) == codes.NotFound || (err == nil && (current.GetGeneration() != generation || current.GetScheduleQuiescedAt() == "" || current.GetTerminatedAt() != "")) {
 		loggerpkg.FromContext(ctx).Info("no-occurrence alert suppressed: scheduling already restored",
 			zap.String("site", "executor.schedule_next_automatic_job"),
 			zap.String("workflow_id", workflow.GetId()),
@@ -149,7 +158,7 @@ func (r *Repository) sendNoOccurrenceAlert(
 	)
 	occurrenceKey := "job:" + idempotency.CanonicalUUIDText(jobID)
 
-	_, err := r.svc.Notifications.CreateNotification(ctx, &notificationspb.CreateNotificationRequest{
+	_, err = r.svc.Notifications.CreateNotification(ctx, &notificationspb.CreateNotificationRequest{
 		UserId:  workflow.GetUserId(),
 		Kind:    notificationsmodel.KindWebAlert.ToString(),
 		Payload: payload,

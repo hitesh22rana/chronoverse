@@ -698,9 +698,10 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		return nil
 	}
 	dispatched := r.alertDispatcherFor().Dispatch(ctx, func(alertCtx context.Context) {
-		if current, err := r.svc.Workflows.GetWorkflowMetadata(alertCtx, &workflowspb.GetWorkflowMetadataRequest{
+		current, err := r.svc.Workflows.GetWorkflowMetadata(alertCtx, &workflowspb.GetWorkflowMetadataRequest{
 			Id: workflow.GetId(), UserId: workflow.GetUserId(),
-		}); err == nil && (current.GetGeneration() != workflow.GetGeneration() || current.GetScheduleQuiescedAt() == "") {
+		})
+		if status.Code(err) == codes.NotFound || (err == nil && (current.GetGeneration() != workflow.GetGeneration() || current.GetScheduleQuiescedAt() == "" || current.GetTerminatedAt() != "")) {
 			logger.Info("no-occurrence alert suppressed: scheduling already restored",
 				zap.String("site", site),
 				zap.String("workflow_id", workflow.GetId()),

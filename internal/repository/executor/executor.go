@@ -532,15 +532,6 @@ func (r *Repository) scheduleNextAutomaticJob(
 			// an already-accepted successor); the user alert is then
 			// dispatched asynchronously, best-effort, and never blocks
 			// the current job.
-			loggerpkg.FromContext(ctx).Warn("cron schedule has no occurrence; automatic scheduling quiesced",
-				zap.String("site", "executor.schedule_next_automatic_job"),
-				zap.String("workflow_id", claim.GetWorkflowId()),
-				zap.String("job_id", claim.GetId()),
-				zap.Int64("workflow_generation", workflowGeneration),
-				zap.String("cron_expression", workflow.GetCronExpression()),
-				zap.String("timezone", workflow.GetTimezone()),
-				zap.Error(err),
-			)
 			return r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow, workflowGeneration)
 		}
 		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)

@@ -1253,7 +1253,10 @@ type testWorkflowsClient struct {
 	quiescedNotApplied bool
 	// recoveredAfterQuiesce simulates a save restoring scheduling
 	// between the quiescence write and the async alert dispatch.
-	recoveredAfterQuiesce bool
+	recoveredAfterQuiesce   bool
+	terminatedAfterQuiesce  bool
+	deletedAfterQuiesce     bool
+	metadataErrAfterQuiesce error
 }
 
 func (c *testWorkflowsClient) GetWorkflowByID(
@@ -1281,6 +1284,12 @@ func (c *testWorkflowsClient) GetWorkflowMetadata(
 	*workflowspb.GetWorkflowMetadataResponse,
 	error,
 ) {
+	if c.deletedAfterQuiesce && len(c.quiescedCalls) > 0 {
+		return nil, status.Error(codes.NotFound, "workflow not found")
+	}
+	if c.metadataErrAfterQuiesce != nil && len(c.quiescedCalls) > 0 {
+		return nil, c.metadataErrAfterQuiesce
+	}
 	if len(c.metadataQueue) > 0 {
 		metadata := c.metadataQueue[0]
 		c.metadataQueue = c.metadataQueue[1:]
@@ -1319,6 +1328,9 @@ func (c *testWorkflowsClient) SetWorkflowScheduleQuiesced(
 		if c.recoveredAfterQuiesce {
 			c.workflow.Generation++
 			c.workflow.ScheduleQuiescedAt = ""
+		}
+		if c.terminatedAfterQuiesce {
+			c.workflow.TerminatedAt = "2026-01-02T00:00:00Z"
 		}
 	}
 	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: !c.quiescedNotApplied}, nil

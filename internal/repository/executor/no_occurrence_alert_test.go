@@ -93,7 +93,9 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 			return tc.notifyErr
 		}
 	}
-	repo := &Repository{svc: &Services{Workflows: &scriptedWorkflowsClient{}}}
+	current := *workflow
+	current.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	repo := &Repository{svc: &Services{Workflows: &scriptedWorkflowsClient{metadataFlow: &current}}}
 	if !tc.svcNil {
 		if tc.configured {
 			repo.svc.Notifications = notifications
@@ -127,16 +129,19 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 	}
 
 	logged := entries.All()
+	if len(logged) == 0 || logged[0].Message != "cron schedule has no occurrence; automatic scheduling quiesced" {
+		t.Fatalf("first log = %v, want applied quiescence warning", logged)
+	}
 	if tc.wantMessage == "" {
-		if len(logged) != 0 {
-			t.Fatalf("log entries = %d, want none on alert success: %v", len(logged), logged)
+		if len(logged) != 1 {
+			t.Fatalf("log entries = %d, want only quiescence warning: %v", len(logged), logged)
 		}
 		return
 	}
-	if len(logged) != 1 {
-		t.Fatalf("log entries = %d, want exactly the dropped-alert warning: %v", len(logged), logged)
+	if len(logged) != 2 {
+		t.Fatalf("log entries = %d, want quiescence + dropped-alert warnings: %v", len(logged), logged)
 	}
-	entry := logged[0]
+	entry := logged[1]
 	if entry.Level != zap.WarnLevel || entry.Message != tc.wantMessage {
 		t.Fatalf("log entry = %s %q, want Warn %q", entry.Level, entry.Message, tc.wantMessage)
 	}
@@ -341,5 +346,39 @@ func TestSendNoOccurrenceAlertSuppressedAfterRecovery(t *testing.T) {
 	repo.sendNoOccurrenceAlert(t.Context(), claimedJobID, workflow, 7)
 	if len(notifications.recorded()) != 0 {
 		t.Fatal("obsolete alert sent after scheduling recovered")
+	}
+}
+
+func TestSendNoOccurrenceAlertSuppressedWhenTerminatedOrDeleted(t *testing.T) {
+	t.Parallel()
+	workflow := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly",
+		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+		ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+	}
+	terminated := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", Generation: 7,
+		ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+		TerminatedAt:       "2026-01-02T00:00:00Z",
+	}
+	cases := []struct {
+		name   string
+		client *scriptedWorkflowsClient
+		want   int
+	}{
+		{"terminated", &scriptedWorkflowsClient{metadataFlow: terminated}, 0},
+		{"deleted", &scriptedWorkflowsClient{failure: status.Error(codes.NotFound, "gone")}, 0},
+		{"transient fails open", &scriptedWorkflowsClient{failure: status.Error(codes.Unavailable, "down")}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			notifications := &scriptedNotificationsClient{}
+			repo := &Repository{svc: &Services{Workflows: tc.client, Notifications: notifications}}
+			repo.sendNoOccurrenceAlert(t.Context(), claimedJobID, workflow, 7)
+			if got := len(notifications.recorded()); got != tc.want {
+				t.Fatalf("alerts = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

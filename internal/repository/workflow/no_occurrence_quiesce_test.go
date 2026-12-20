@@ -694,3 +694,56 @@ func TestAlertSuppressedWhenSchedulingRecoveredBeforeDispatch(t *testing.T) {
 		t.Fatal("obsolete alert sent after scheduling recovered")
 	}
 }
+
+func alertCountingRepo(client *testWorkflowsClient, alerts *int) *Repository {
+	return &Repository{svc: &Services{
+		Workflows: client,
+		Notifications: testNotificationsClient{
+			createNotification: func(
+				context.Context,
+				*notificationspb.CreateNotificationRequest,
+			) (*notificationspb.CreateNotificationResponse, error) {
+				*alerts++
+				return &notificationspb.CreateNotificationResponse{}, nil
+			},
+		},
+	}}
+}
+
+func TestAlertSuppressedWhenTerminatedOrDeletedBeforeDispatch(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		client *testWorkflowsClient
+		want   int
+	}{
+		{"terminated", &testWorkflowsClient{terminatedAfterQuiesce: true}, 0},
+		{"deleted", &testWorkflowsClient{deletedAfterQuiesce: true}, 0},
+		{
+			"transient fails open",
+			&testWorkflowsClient{metadataErrAfterQuiesce: status.Error(codes.Unavailable, "down")},
+			1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workflow := buildContractWorkflow()
+			workflow.CronExpression = noOccurrenceExpression
+			tc.client.workflow = workflow
+			alerts := 0
+			repo := alertCountingRepo(tc.client, &alerts)
+			ctx, _ := observedLoggerContext(t)
+			err := repo.alertNoOccurrenceSchedule(
+				ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence,
+			)
+			if err != nil {
+				t.Fatalf("alertNoOccurrenceSchedule: %v", err)
+			}
+			repo.alertDispatcherFor().Wait()
+			if alerts != tc.want {
+				t.Fatalf("alerts = %d, want %d", alerts, tc.want)
+			}
+		})
+	}
+}

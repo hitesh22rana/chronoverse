@@ -361,7 +361,7 @@ func TestIntegrationTerminateUppercaseUUIDWorkerCancelsJobs(t *testing.T) {
 		}
 	})
 
-	jobs := jobsrepo.New(&jobsrepo.Config{}, nil, pg, nil, nil, nil, nil)
+	jobs := jobsrepo.New(&jobsrepo.Config{FetchLimit: 20}, nil, pg, nil, nil, nil, nil)
 	scheduledAt := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Hour)
 	priorKey := idempotency.AutomaticScheduleEventKey(
 		idempotency.WorkflowEventKey(fixture.workflowID, workflowsmodel.ActionBuild.ToString(), fixture.generation),

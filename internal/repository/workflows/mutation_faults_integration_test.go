@@ -56,7 +56,7 @@ func lockWorkflowStateRead(fixture *workflowFixture) interruptionLock {
 // row lock on. The pattern names that read's own projection, not a general
 // workflows read, so a probe cannot mistake another command's read for it.
 func lockTerminateStateRead(*workflowFixture) interruptionLock {
-	return lockWholeTable(postgres.TableWorkflows, "%SELECT generation%FROM "+postgres.TableWorkflows+"%")
+	return lockWholeTable(postgres.TableWorkflows, "%SELECT id::text, user_id::text, generation%FROM "+postgres.TableWorkflows+"%")
 }
 
 // cancelBlockedStatement cancels, inside PostgreSQL, the statement the command is

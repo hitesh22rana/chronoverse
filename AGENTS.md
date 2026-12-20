@@ -196,7 +196,11 @@ clone before running it, run tests with fake secrets, keep credentials at the
 smallest scope that works, and prefer a sandbox or disposable environment for
 long unattended runs so a wrong command cannot reach real secrets or data.
 Update configuration references when defaults or validation change.
-Recreate only explicitly disposable development databases.
+Recreate only explicitly disposable development databases; deployment data
+needs an appropriate migration/rollback plan, not an assumed reset. When the
+user explicitly confirms fresh bootstrap is sufficient, prefer updating the
+existing bootstrap schema over adding upgrade-only migration or compatibility
+code. Record the assumption and test against a fresh database.
 
 ## Go Style & Naming Conventions
 

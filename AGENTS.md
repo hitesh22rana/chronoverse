@@ -119,8 +119,9 @@ generated. Tests sit beside Go source.
 ## Setup, Commands & Validation
 
 Use the Go version in `go.mod`, Node/toolchain versions in CI, and committed npm
-lockfiles (`npm ci` separately in `dashboard/` and `static/`). Install Buf on
-`PATH`; `make tools` installs Go generators and pinned lint into `.bin/`.
+lockfiles (`npm ci` separately in `dashboard/` and `static/`). `make tools`
+installs pinned Buf, Go generators and pinned lint into `.bin/` (the Makefile
+puts `.bin/` on `PATH` for its recipes).
 Docker is required for infrastructure tests; integration launchers also use Python.
 See the [development workflow](static/content/docs/contributing/development.mdx)
 for setup and generation commands.
@@ -275,8 +276,10 @@ the reported reason and passes on the fix when practical.
 ## Commit & Pull Request Guidelines
 
 Read the implementation and callers before editing; prefer `rg` for searches.
-Preserve unrelated local changes. Use descriptive prefixes (`fix:`, `style:`,
-`docs:`). Make multiple logical commits rather than one squashed commit, and
+Preserve unrelated local changes. Use descriptive prefixes (`feat:`, `fix:`,
+`refactor:`, `chore:`, `docs:`, `style:`, `perf:`, `test:`, `ci:`), with a
+scope where it helps. Make multiple logical commits rather than one squashed
+commit, and
 sign and verify every commit; never bypass signing. Before committing or
 pushing, run lint, unit tests and all non-Docker checks locally first; only
 Docker-dependent integration tests are left to CI. If a specific local step
@@ -322,7 +325,9 @@ correctness of every important function and path, omits CI/CRAP material when
 CI is already clean and omits the direction challenge when the direction is
 locked, and frames decisions already taken softly as context for a fresh
 reviewer: flag a decision only on evidence of a concrete defect, not
-preference. Do not monitor CI continuously after pushing unless asked. Merge
+preference. Do not monitor CI continuously after pushing unless asked, except
+to confirm it green where this file requires that before a complete or final
+review prompt, a merge, or a coverage-gate claim. Merge
 or delete branches only when authorized; offer merge and cleanup once when a
 PR looks done, then leave the pace to the owner. Report checks actually run,
 failures and skipped validation.

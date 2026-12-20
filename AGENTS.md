@@ -134,40 +134,75 @@ the pinned binary and direct Go commands below.
 | --- | --- |
 | Go | Root: `go build ./...`, `go vet ./...`, `make test/short`, `./.bin/golangci-lint run ./...` |
 | Database/concurrency | Root: e.g. `TESTKIT_STRICT=1 go test -race ./internal/repository/jobs -count=1`; full infrastructure gate: `make test/integration` |
-| Dashboard | `dashboard/`: `npm test`, `npm run lint`, `npm run build` |
-| Docs/HTTP reference | `static/`: `npm run generate:llms`, `npm run validate:docs`, `npm run validate:llms`; site changes also warrant `npm test` and `npm run build` |
+| Dashboard | `dashboard/`: `npm test`, `npm run lint`, `npm run build`, `npx react-doctor@latest` |
+| Docs/HTTP reference | `static/`: `npm run generate:llms`, `npm run validate:docs`, `npm run validate:llms`; site changes also warrant `npm test`, `npm run build`, and `npx react-doctor@latest` |
 | Deployment | Root: `make compose/validate`, both `make k8s/render/local` and `make k8s/render/production`; follow the development guide for cluster-dependent dry runs |
 
 Kustomize rendering is offline; kubectl/setup dry runs can inspect the selected
 cluster. Check its context first. Run checks appropriate to the change and report
 which were skipped; do not describe unavailable infrastructure as a passing gate.
+Any change touching `dashboard/`, `static/`, or other UI must run
+`npx react-doctor@latest` over the affected workspace and fix all findings
+until it reports completely clean; do not suppress findings without a
+documented false-positive justification.
 When changing dashboard hooks or state used by React Compiler, also run
 `npm run test:compiler` in `dashboard/`. Use a real multi-tab browser test for
 cross-tab cookie, session, or browser-lock ordering changes. State which backend
-and deployment topology the test exercised.
+and deployment topology the test exercised. Where feasible, also run the
+changed flow the way a user would, including one case that should fail, and
+show the output. For a visual bug, save the view (screenshot and interaction
+steps) before the fix and repeat the same interaction after it, at desktop
+and mobile sizes where layout is involved. Verify dialog and other layout
+changes in a rendered view at small and short viewports, measuring the
+visible content region and whether actions stay reachable; structure and
+class assertions in a DOM test cannot detect a region collapsing to zero
+visible height, so a passing DOM test alone does not prove the layout works.
+
+For dependency or security updates, sweep every surface that pins the same
+runtime or tool (code, lockfiles, Dockerfiles, CI, deployment manifests, docs
+and generated files), distinguish executable runtime versions from type or
+declaration packages, and verify fixed/latest versions, renamed or removed
+configuration, and image tags for every required architecture against primary
+upstream sources. Exercise any exact-version guard with a fresh build of the
+actual artifact, since a guard that only runs at image build time can reject
+what upstream publishes today while every other check stays green. Document
+skipped major bumps and fixes not yet published, with the mitigation in place
+and the trigger for the follow-up bump, instead of claiming the update is
+complete. Keep PR description claims exact about what CI actually covers
+versus what was only rendered or checked locally.
 
 ## Worktree & Environment Safety
+
+Do side tasks and stacked work in a separate Git worktree branched from the
+relevant base (for stacked PRs, the parent PR branch), leaving the original
+branch/worktree untouched until the owner authorizes merging or pushing.
 
 A Git worktree does not isolate running infrastructure. Compose currently uses a
 fixed project name and explicit container names; changing only the project name
 does not isolate those resources. Prefer disposable Testcontainers for tests.
 Do not stop shared services, remove volumes, reset databases or apply cluster
-changes without authorization. Track and stop only processes you started.
+changes without authorization. Track and stop only processes you started;
+never kill processes you did not start. Bind development servers to
+`127.0.0.1`, not `0.0.0.0`, unless the task requires otherwise. Do not amend
+commits, `git reset --hard`, or `git checkout --` away work without
+authorization.
 
 Use `.env.example` for configuration names; never commit credentials, private keys,
 real session tokens or secret-bearing logs. Preserve authorization and tenant
-boundaries. Update configuration references when defaults or validation change.
-Recreate only explicitly disposable development databases; deployment data needs
-an appropriate migration/rollback plan, not an assumed reset.
-When the user explicitly confirms fresh bootstrap is sufficient, prefer updating
-the existing bootstrap schema over adding upgrade-only migration or compatibility
-code. Record the assumption and test against a fresh database.
+boundaries. Treat code you did not write (dependencies, cloned repositories,
+generated scripts) as untrusted: inspect agent/tool configuration in a fresh
+clone before running it, run tests with fake secrets, keep credentials at the
+smallest scope that works, and prefer a sandbox or disposable environment for
+long unattended runs so a wrong command cannot reach real secrets or data.
+Update configuration references when defaults or validation change.
+Recreate only explicitly disposable development databases. Until the first real
+deployment, update the existing bootstrap schema in place instead of adding
+upgrade-only migration or compatibility code, and test against a fresh database.
 
 ## Go Style & Naming Conventions
 
-Use configured gofumpt/goimports via repository-pinned golangci-lint. Go uses tabs;
-imports form three groups: standard library, external dependencies, then
-`github.com/hitesh22rana/chronoverse`, separated by blank lines.
+Formatting and import grouping are enforced by configured gofumpt/goimports
+via repository-pinned golangci-lint; run it rather than restating its rules.
 
 Wrap long signatures into multiline parameter/result groups with trailing commas;
 keep short signatures compact. Use named constants for meaningful states and
@@ -203,8 +238,11 @@ in `static/content/openapi.yaml`; it is not generated by the gRPC protobuf targe
 Update protobuf comments and the gRPC service guide when RPC authorization
 or request rules change. Record affected HTTP responses in OpenAPI.
 
-Keep repository references (`docs/`, `README.md`, `infra/k8s/README.md`), matching
-MDX and homepage copy in `static/src/app/page.tsx` aligned. Explicitly compare
+For contract or behaviour changes, audit all documentation surfaces together:
+`README.md`, `docs/`, static MDX, `static/content/openapi.yaml`, homepage/about
+copy, and generated llms content. Keep repository references (`docs/`,
+`README.md`, `infra/k8s/README.md`), matching MDX and homepage copy in
+`static/src/app/page.tsx` aligned. Explicitly compare
 mirrored SQL and prose because static validators cannot verify their equality.
 Validate executable SQL changes against disposable infrastructure. Regenerate
 LLM content from canonical MDX/OpenAPI with

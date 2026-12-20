@@ -169,7 +169,8 @@ func TestIntegrationScheduleJobReplayPreservesQuiescence(t *testing.T) {
 	}
 
 	// A fresh automatic job re-establishes scheduling and clears.
-	if _, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "fresh:automatic-job", 1); err != nil {
+	freshAt := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if _, err := repo.ScheduleJob(ctx, workflowID, userID, freshAt, "AUTOMATIC", "fresh:automatic-job", 1); err != nil {
 		t.Fatalf("fresh ScheduleJob: %v", err)
 	}
 	if quiesced() {

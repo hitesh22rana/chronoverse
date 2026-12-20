@@ -54,7 +54,6 @@ func (r *Repository) recordScheduleQuiesced(
 		Id:         workflow.GetId(),
 		UserId:     workflow.GetUserId(),
 		Generation: generation,
-		Quiesced:   true,
 		SchedulingIdempotencyKey: idempotency.AutomaticScheduleEventKey(
 			"job:" + idempotency.CanonicalUUIDText(jobID),
 		),
@@ -102,7 +101,7 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		return nil
 	}
 	dispatched := r.alertDispatcherFor().Dispatch(ctx, func(alertCtx context.Context) {
-		r.sendNoOccurrenceAlert(alertCtx, jobID, workflow)
+		r.sendNoOccurrenceAlert(alertCtx, jobID, workflow, generation)
 	})
 	if !dispatched {
 		loggerpkg.FromContext(ctx).Warn("no-occurrence alert dropped: alert dispatcher saturated; automatic scheduling remains quiesced",
@@ -122,12 +121,26 @@ func (r *Repository) sendNoOccurrenceAlert(
 	ctx context.Context,
 	jobID string,
 	workflow *workflowspb.GetWorkflowMetadataResponse,
+	generation int64,
 ) {
+	// Recheck inside the bounded callback: a save or fresh insert may
+	// have restored scheduling after the quiescence write committed.
+	if current, err := r.svc.Workflows.GetWorkflowMetadata(ctx, &workflowspb.GetWorkflowMetadataRequest{
+		Id: workflow.GetId(), UserId: workflow.GetUserId(),
+	}); err == nil && (current.GetGeneration() != generation || current.GetScheduleQuiescedAt() == "") {
+		loggerpkg.FromContext(ctx).Info("no-occurrence alert suppressed: scheduling already restored",
+			zap.String("site", "executor.schedule_next_automatic_job"),
+			zap.String("workflow_id", workflow.GetId()),
+			zap.String("job_id", jobID),
+		)
+		return
+	}
 	//nolint:errcheck // The helper marshals only a fixed map of string values.
 	payload, _ := notificationsmodel.CreateWorkflowsNotificationPayload(
 		noOccurrenceAlertTitle,
 		fmt.Sprintf(
-			"Workflow '%s' has a cron schedule (%s in %s) with no future occurrence, so no automatic run was scheduled. Update the schedule to resume automatic runs.",
+			"Workflow '%s' had a cron schedule (%s in %s) with no future occurrence, so automatic scheduling stopped at that time. "+
+				"Check the workflow's current status; if it is still stopped, update the schedule to resume automatic runs.",
 			workflow.GetName(),
 			workflow.GetCronExpression(),
 			workflow.GetTimezone(),

@@ -196,7 +196,9 @@ func TestCompleteSkippedBuildQuiescesNoOccurrenceWithoutScheduledNotice(t *testi
 		event := buildContractEvent()
 		updates, gets, schedules := 0, 0, 0
 		notifications := make(chan *notificationspb.CreateNotificationRequest, 2)
+		quiescedAt := ""
 		client := buildContractClient{
+			quiescedAt: &quiescedAt,
 			update: func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error {
 				updates++
 				return nil
@@ -225,8 +227,8 @@ func TestCompleteSkippedBuildQuiescesNoOccurrenceWithoutScheduledNotice(t *testi
 			t.Fatalf("completeSkippedWorkflowBuild() error = %v, want nil so the record commits", err)
 		}
 		synctest.Wait()
-		if updates != 1 || gets != 1 || schedules != 0 || len(notifications) != 1 {
-			t.Fatalf("updates/gets/schedules/notifications = %d/%d/%d/%d, want 1/1/0/1", updates, gets, schedules, len(notifications))
+		if updates != 1 || gets != 2 || schedules != 0 || len(notifications) != 1 {
+			t.Fatalf("updates/gets/schedules/notifications = %d/%d/%d/%d, want 1/2/0/1 (second get is the alert recheck)", updates, gets, schedules, len(notifications))
 		}
 		assertNoOccurrenceAlert(t, <-notifications, workflow.GetId(), workflow.GetUserId(), event.EventKey)
 		assertNoOccurrenceLog(t, entries, "workflow.build_complete_and_schedule", workflow.GetId(), noOccurrenceExpression, workflow.GetGeneration())
@@ -246,8 +248,10 @@ func TestContainerBuildQuiescesNoOccurrenceWithoutPrefetchOrCompletedNotice(t *t
 		event := buildContractEvent()
 		schedules, prefetches := 0, 0
 		notifications := make(chan *notificationspb.CreateNotificationRequest, 3)
+		quiescedAt := ""
 		client := buildContractClient{
-			update: func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error { return nil },
+			quiescedAt: &quiescedAt,
+			update:     func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error { return nil },
 			get: func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error) {
 				return workflow, nil
 			},
@@ -663,4 +667,30 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 			t.Fatal("saturation drop not logged")
 		}
 	})
+}
+
+// TestAlertSuppressedWhenSchedulingRecoveredBeforeDispatch covers a
+// save restoring scheduling between the applied quiescence write and
+// the async alert send: the callback recheck suppresses the obsolete
+// alert.
+func TestAlertSuppressedWhenSchedulingRecoveredBeforeDispatch(t *testing.T) {
+	t.Parallel()
+	workflow := buildContractWorkflow()
+	workflow.CronExpression = noOccurrenceExpression
+	alerts := 0
+	repo := &Repository{svc: &Services{
+		Workflows: &testWorkflowsClient{workflow: workflow, recoveredAfterQuiesce: true},
+		Notifications: testNotificationsClient{createNotification: func(context.Context, *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+			alerts++
+			return &notificationspb.CreateNotificationResponse{}, nil
+		}},
+	}}
+	ctx, _ := observedLoggerContext(t)
+	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+		t.Fatalf("alertNoOccurrenceSchedule: %v", err)
+	}
+	repo.alertDispatcherFor().Wait()
+	if alerts != 0 {
+		t.Fatal("obsolete alert sent after scheduling recovered")
+	}
 }

@@ -47,6 +47,9 @@ type buildContractClient struct {
 	get      func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error)
 	metadata func(context.Context, *workflowspb.GetWorkflowMetadataRequest) (*workflowspb.GetWorkflowMetadataResponse, error)
 	update   func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error
+	// quiescedAt, when set, is the marker recorded by
+	// SetWorkflowScheduleQuiesced and reflected in metadata reads.
+	quiescedAt *string
 }
 
 func (c buildContractClient) GetWorkflowByID(
@@ -87,8 +90,15 @@ func (c buildContractClient) GetWorkflowMetadata(
 		CronExpression:                   workflow.GetCronExpression(),
 		Timezone:                         workflow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: workflow.GetMaxConsecutiveJobFailuresAllowed(),
-		ScheduleQuiescedAt:               workflow.GetScheduleQuiescedAt(),
+		ScheduleQuiescedAt:               c.recordedQuiescedAt(workflow),
 	}, nil
+}
+
+func (c buildContractClient) recordedQuiescedAt(workflow *workflowspb.GetWorkflowByIDResponse) string {
+	if c.quiescedAt != nil {
+		return *c.quiescedAt
+	}
+	return workflow.GetScheduleQuiescedAt()
 }
 
 func (c buildContractClient) SetWorkflowScheduleQuiesced(
@@ -96,6 +106,9 @@ func (c buildContractClient) SetWorkflowScheduleQuiesced(
 	*workflowspb.SetWorkflowScheduleQuiescedRequest,
 	...grpc.CallOption,
 ) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
+	if c.quiescedAt != nil {
+		*c.quiescedAt = "2026-01-01T00:00:00Z"
+	}
 	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: true}, nil
 }
 

@@ -384,6 +384,9 @@ type workflowLookupLog struct {
 }
 
 func (l *workflowLookupLog) record(workflowID string) {
+	if l == nil {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -484,6 +487,12 @@ func (c *scriptedWorkflowsClient) SetWorkflowScheduleQuiesced(
 	_ ...grpc.CallOption,
 ) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
 	c.quiescedCalls = append(c.quiescedCalls, req)
+	if c.flow != nil {
+		c.flow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	}
+	if c.metadataFlow != nil {
+		c.metadataFlow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	}
 	if c.quiescedErr != nil {
 		return nil, c.quiescedErr
 	}
@@ -1995,8 +2004,9 @@ func assertNoOccurrenceAlert(
 		t.Fatalf("alert payload is not JSON: %v", err)
 	}
 	wantPayload := map[string]string{
-		"title":       noOccurrenceAlertTitle,
-		"message":     "Workflow 'nightly-report' has a cron schedule (0 0 30 2 * in UTC) with no future occurrence, so no automatic run was scheduled. Update the schedule to resume automatic runs.",
+		"title": noOccurrenceAlertTitle,
+		"message": "Workflow 'nightly-report' had a cron schedule (0 0 30 2 * in UTC) with no future occurrence, so automatic scheduling stopped at that time. " +
+			"Check the workflow's current status; if it is still stopped, update the schedule to resume automatic runs.",
 		"entity_id":   claimedWorkflowID,
 		"entity_type": notificationsmodel.EntityWorkflow.ToString(),
 		"action_url":  "/workflows/" + claimedWorkflowID,

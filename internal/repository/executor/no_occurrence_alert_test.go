@@ -175,7 +175,7 @@ func TestAlertHungNotificationDoesNotBlockCaller(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("alert blocked caller on hung notification")
 	}
-	if len(workflows.quiescedCalls) != 1 || !workflows.quiescedCalls[0].GetQuiesced() {
+	if len(workflows.quiescedCalls) != 1 || workflows.quiescedCalls[0].GetSchedulingIdempotencyKey() == "" {
 		t.Fatalf("quiesced calls = %v, want one record", workflows.quiescedCalls)
 	}
 	close(release)
@@ -318,5 +318,28 @@ func TestScheduleNextAlreadyExistsDoesNotClear(t *testing.T) {
 	}
 	if len(workflows.quiescedCalls) != 0 {
 		t.Fatalf("quiesced calls = %v, want no worker-side clear", workflows.quiescedCalls)
+	}
+}
+
+// TestSendNoOccurrenceAlertSuppressedAfterRecovery covers scheduling
+// restored between the quiescence write and the async dispatch.
+func TestSendNoOccurrenceAlertSuppressedAfterRecovery(t *testing.T) {
+	t.Parallel()
+	workflow := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly-report",
+		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+		ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+	}
+	notifications := &scriptedNotificationsClient{}
+	recovered := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", Generation: 8,
+	}
+	repo := &Repository{svc: &Services{
+		Workflows:     &scriptedWorkflowsClient{metadataFlow: recovered},
+		Notifications: notifications,
+	}}
+	repo.sendNoOccurrenceAlert(t.Context(), claimedJobID, workflow, 7)
+	if len(notifications.recorded()) != 0 {
+		t.Fatal("obsolete alert sent after scheduling recovered")
 	}
 }

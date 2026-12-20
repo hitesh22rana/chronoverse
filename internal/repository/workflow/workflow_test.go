@@ -1251,6 +1251,9 @@ type testWorkflowsClient struct {
 	quiescedCalls      []*workflowspb.SetWorkflowScheduleQuiescedRequest
 	quiescedErr        error
 	quiescedNotApplied bool
+	// recoveredAfterQuiesce simulates a save restoring scheduling
+	// between the quiescence write and the async alert dispatch.
+	recoveredAfterQuiesce bool
 }
 
 func (c *testWorkflowsClient) GetWorkflowByID(
@@ -1312,9 +1315,9 @@ func (c *testWorkflowsClient) SetWorkflowScheduleQuiesced(
 		return nil, c.quiescedErr
 	}
 	if c.workflow != nil {
-		if req.GetQuiesced() {
-			c.workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
-		} else {
+		c.workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+		if c.recoveredAfterQuiesce {
+			c.workflow.Generation++
 			c.workflow.ScheduleQuiescedAt = ""
 		}
 	}

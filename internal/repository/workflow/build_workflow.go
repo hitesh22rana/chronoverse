@@ -665,14 +665,6 @@ func (r *Repository) alertNoOccurrenceSchedule(
 	cause error,
 ) error {
 	logger := loggerpkg.FromContext(ctx)
-	logger.Warn("cron schedule has no occurrence; automatic scheduling quiesced",
-		zap.String("site", site),
-		zap.String("workflow_id", workflow.GetId()),
-		zap.Int64("workflow_generation", workflow.GetGeneration()),
-		zap.String("cron_expression", workflow.GetCronExpression()),
-		zap.String("timezone", workflow.GetTimezone()),
-		zap.Error(cause),
-	)
 	applied, err := r.recordScheduleQuiesced(ctx, workflow, idempotency.AutomaticScheduleEventKey(occurrenceKey))
 	if err != nil {
 		return err
@@ -687,6 +679,14 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		)
 		return nil
 	}
+	logger.Warn("cron schedule has no occurrence; automatic scheduling quiesced",
+		zap.String("site", site),
+		zap.String("workflow_id", workflow.GetId()),
+		zap.Int64("workflow_generation", workflow.GetGeneration()),
+		zap.String("cron_expression", workflow.GetCronExpression()),
+		zap.String("timezone", workflow.GetTimezone()),
+		zap.Error(cause),
+	)
 	if r.svc == nil || r.svc.Notifications == nil {
 		logger.Warn("no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced",
 			zap.String("site", site),
@@ -698,6 +698,16 @@ func (r *Repository) alertNoOccurrenceSchedule(
 		return nil
 	}
 	dispatched := r.alertDispatcherFor().Dispatch(ctx, func(alertCtx context.Context) {
+		if current, err := r.svc.Workflows.GetWorkflowMetadata(alertCtx, &workflowspb.GetWorkflowMetadataRequest{
+			Id: workflow.GetId(), UserId: workflow.GetUserId(),
+		}); err == nil && (current.GetGeneration() != workflow.GetGeneration() || current.GetScheduleQuiescedAt() == "") {
+			logger.Info("no-occurrence alert suppressed: scheduling already restored",
+				zap.String("site", site),
+				zap.String("workflow_id", workflow.GetId()),
+				zap.Int64("workflow_generation", workflow.GetGeneration()),
+			)
+			return
+		}
 		if err := r.sendNotification(
 			alertCtx,
 			workflow.GetUserId(),
@@ -705,7 +715,8 @@ func (r *Repository) alertNoOccurrenceSchedule(
 			"",
 			"Workflow Schedule Has No Occurrence",
 			fmt.Sprintf(
-				"Workflow '%s' has a cron schedule (%s in %s) with no future occurrence, so no automatic run was scheduled. Update the schedule to resume automatic runs.",
+				"Workflow '%s' had a cron schedule (%s in %s) with no future occurrence, so automatic scheduling stopped at that time. "+
+					"Check the workflow's current status; if it is still stopped, update the schedule to resume automatic runs.",
 				workflow.GetName(),
 				workflow.GetCronExpression(),
 				workflow.GetTimezone(),

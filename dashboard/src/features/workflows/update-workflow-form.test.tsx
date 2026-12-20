@@ -1143,6 +1143,11 @@ it("keeps Cancel usable and retries when the post-409 refresh pauses offline", a
     expect(overwrite).toHaveProperty("disabled", true)
     expect(overwrite.textContent).toContain("Loading latest")
 
+    // Retrying from inside the review re-attempts the paused refresh;
+    // it stays paused until connectivity returns.
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(screen.getByText(/loading the latest version is paused/)).toBeTruthy()
+
     await act(async () => {
         onlineManager.setOnline(true)
     })

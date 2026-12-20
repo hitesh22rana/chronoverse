@@ -40,24 +40,6 @@ func (r *Repository) notificationsClient() notificationspb.NotificationsServiceC
 	return r.svc.Notifications
 }
 
-// recordScheduleQuiesced records quiescence for the workflow's
-// current generation under this event's deterministic
-// automatic-scheduling identity. See nooccurrencealert.Record.
-func (r *Repository) recordScheduleQuiesced(
-	ctx context.Context,
-	workflow workflowLifecycleMetadata,
-	schedulingKey string,
-) (bool, error) {
-	return nooccurrencealert.Record(
-		ctx,
-		r.workflowsClient(),
-		workflow.GetId(),
-		workflow.GetUserId(),
-		workflow.GetGeneration(),
-		schedulingKey,
-	)
-}
-
 // alertNoOccurrenceSchedule records authoritative quiescence for the
 // current generation, then dispatches the best-effort user alert
 // asynchronously under the event's deterministic key, off the

@@ -16,6 +16,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/nooccurrencealert"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
@@ -196,7 +197,14 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	ctx := t.Context()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{Id: claimedWorkflowID, UserId: "user-1", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z"}
 	repo := &Repository{}
-	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.FailedPrecondition {
+	if _, err := nooccurrencealert.Record(
+		ctx,
+		repo.workflowsClient(),
+		workflow.GetId(),
+		workflow.GetUserId(),
+		7,
+		idempotency.AutomaticScheduleEventKey("job:"+idempotency.CanonicalUUIDText(claimedJobID)),
+	); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s", status.Code(err))
 	}
 	if err := repo.alertNoOccurrenceSchedule(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.FailedPrecondition {
@@ -204,12 +212,26 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	}
 	client := &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")}
 	repo = &Repository{svc: &Services{Workflows: client}}
-	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.Unavailable {
+	if _, err := nooccurrencealert.Record(
+		ctx,
+		repo.workflowsClient(),
+		workflow.GetId(),
+		workflow.GetUserId(),
+		7,
+		idempotency.AutomaticScheduleEventKey("job:"+idempotency.CanonicalUUIDText(claimedJobID)),
+	); status.Code(err) != codes.Unavailable {
 		t.Fatalf("record error code = %s", status.Code(err))
 	}
 	client.quiescedErr = nil
 	client.quiescedNotApplied = true
-	applied, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7)
+	applied, err := nooccurrencealert.Record(
+		ctx,
+		repo.workflowsClient(),
+		workflow.GetId(),
+		workflow.GetUserId(),
+		7,
+		idempotency.AutomaticScheduleEventKey("job:"+idempotency.CanonicalUUIDText(claimedJobID)),
+	)
 	if err != nil || applied {
 		t.Fatalf("fenced record applied=%v err=%v, want false/nil", applied, err)
 	}

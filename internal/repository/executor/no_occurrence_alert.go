@@ -43,25 +43,6 @@ func (r *Repository) notificationsClient() notificationspb.NotificationsServiceC
 	return r.svc.Notifications
 }
 
-// recordScheduleQuiesced records quiescence for the generation that
-// could not schedule a successor, under this job's deterministic
-// successor-scheduling identity. See nooccurrencealert.Record.
-func (r *Repository) recordScheduleQuiesced(
-	ctx context.Context,
-	jobID string,
-	workflow *workflowspb.GetWorkflowMetadataResponse,
-	generation int64,
-) (bool, error) {
-	return nooccurrencealert.Record(
-		ctx,
-		r.workflowsClient(),
-		workflow.GetId(),
-		workflow.GetUserId(),
-		generation,
-		idempotency.AutomaticScheduleEventKey("job:"+idempotency.CanonicalUUIDText(jobID)),
-	)
-}
-
 // alertNoOccurrenceSchedule records authoritative quiescence, then
 // dispatches the best-effort user alert asynchronously under this
 // job's deterministic identity, so a claim retry deduplicates instead

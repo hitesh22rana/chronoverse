@@ -21,6 +21,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/nooccurrencealert"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
@@ -601,7 +602,14 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	ctx := t.Context()
 	workflow := buildContractWorkflow()
 	repo := &Repository{}
-	if _, err := repo.recordScheduleQuiesced(ctx, workflow, "key:automatic-job"); status.Code(err) != codes.FailedPrecondition {
+	if _, err := nooccurrencealert.Record(
+		ctx,
+		repo.workflowsClient(),
+		workflow.GetId(),
+		workflow.GetUserId(),
+		workflow.GetGeneration(),
+		"key:automatic-job",
+	); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s, want FailedPrecondition", status.Code(err))
 	}
 	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.test", "event-key", cronschedule.ErrNoOccurrence); status.Code(err) != codes.FailedPrecondition {
@@ -609,7 +617,14 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	}
 	client := &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")}
 	repo = &Repository{svc: &Services{Workflows: client}}
-	if _, err := repo.recordScheduleQuiesced(ctx, workflow, "key:automatic-job"); status.Code(err) != codes.Unavailable {
+	if _, err := nooccurrencealert.Record(
+		ctx,
+		repo.workflowsClient(),
+		workflow.GetId(),
+		workflow.GetUserId(),
+		workflow.GetGeneration(),
+		"key:automatic-job",
+	); status.Code(err) != codes.Unavailable {
 		t.Fatalf("record error code = %s, want Unavailable propagated", status.Code(err))
 	}
 	if len(client.quiescedCalls) != 1 {
@@ -621,7 +636,14 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	// Fenced outcome propagates as applied=false with no error.
 	client.quiescedErr = nil
 	client.quiescedNotApplied = true
-	applied, err := repo.recordScheduleQuiesced(ctx, workflow, "key:automatic-job")
+	applied, err := nooccurrencealert.Record(
+		ctx,
+		repo.workflowsClient(),
+		workflow.GetId(),
+		workflow.GetUserId(),
+		workflow.GetGeneration(),
+		"key:automatic-job",
+	)
 	if err != nil || applied {
 		t.Fatalf("fenced record applied=%v err=%v, want false/nil", applied, err)
 	}

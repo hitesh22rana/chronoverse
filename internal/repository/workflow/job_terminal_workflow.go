@@ -140,5 +140,9 @@ func (r *Repository) loadWorkflowForTerminalJobEvent(
 		return nil, nil, err
 	}
 
+	if !eventOwnerMatches(workflow, workflowEvent) {
+		return authCtx, nil, nil
+	}
+
 	return authCtx, workflow, nil
 }

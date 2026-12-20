@@ -170,6 +170,15 @@ func isStaleWorkflowEvent(workflow workflowLifecycleMetadata, workflowEvent *wor
 	return workflow.GetGeneration() != workflowEvent.Generation
 }
 
+// eventOwnerMatches fences an event on the workflow's owner. Handlers
+// load metadata by workflow ID alone and several effects use the
+// stored owner, so an event naming another user (or none) must be
+// dropped like stale work before any effect, rather than acting on
+// the owner's workflow.
+func eventOwnerMatches(workflow workflowLifecycleMetadata, workflowEvent *workflowsmodel.WorkflowEvent) bool {
+	return workflowEvent.UserID != "" && workflowEvent.UserID == workflow.GetUserId()
+}
+
 // Run starts the workflow event execution loop.
 func (r *Repository) Run(ctx context.Context) error {
 	logger := loggerpkg.FromContext(ctx)

@@ -156,7 +156,7 @@ func (r *Repository) checkBuildLifecycle(
 		return nil, false, err
 	}
 
-	if isStaleWorkflowEvent(metadata, workflowEvent) {
+	if isStaleWorkflowEvent(metadata, workflowEvent) || !eventOwnerMatches(metadata, workflowEvent) {
 		return nil, false, nil
 	}
 

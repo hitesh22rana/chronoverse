@@ -917,6 +917,28 @@ func assertNoOwnershipStealing(t *testing.T, log *jobsCallLog) {
 	}
 }
 
+// TestRunClaimedWorkflowRejectsClaimUserMismatch proves a claim whose
+// job-row user differs from the workflow owner never executes or
+// schedules a successor for the owner; it is released as a system
+// fault instead.
+func TestRunClaimedWorkflowRejectsClaimUserMismatch(t *testing.T) {
+	t.Parallel()
+	for _, claimUser := range []string{"user-2", ""} {
+		jobs := &scriptedJobsClient{}
+		fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: heartbeatWorkflow()}, nil, nil)
+		claim := claimedJob(1)
+		claim.UserId = claimUser
+		if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, time.Now(), 1); err != nil {
+			t.Fatalf("runClaimedWorkflow() error = %v, want nil once released", err)
+		}
+		commands := fixture.log.snapshot()
+		assertSingleSettlement(t, fixture.log, commandReleaseRetry)
+		if got := countOp(commands, commandScheduleJob); got != 0 {
+			t.Fatalf("follow-up schedules = %d, want 0 for mismatched claim user %q", got, claimUser)
+		}
+	}
+}
+
 // TestRunClaimedWorkflowStopsBeforeWorkflowReadWhenLeaseRenewalFails proves the
 // executor proves lease authority before it reads the workflow or touches any
 // execution seam. The mandatory first renewal is what distinguishes a job this

@@ -33,11 +33,7 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 		return nil
 	}
 
-	// The event must name the workflow's owner: ScheduleJob fences on
-	// the event user, but quiescence recording uses the metadata
-	// owner, so a mismatched event could otherwise mark (and alert)
-	// a workflow it does not own. Drop it like stale work.
-	if userID == "" || userID != workflow.GetUserId() {
+	if !eventOwnerMatches(workflow, workflowEvent) {
 		return nil
 	}
 

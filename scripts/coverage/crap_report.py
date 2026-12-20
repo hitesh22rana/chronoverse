@@ -423,9 +423,12 @@ def measure(files: list[Path], root: Path, bundle) -> tuple[list, list[dict]]:
                     "namespace": function.namespace,
                     "name": function.name,
                     "complexity": function.complexity,
-                    "coverage": "" if recorded is None else f"{recorded:.4f}",
+                    # Full precision: the inventory feeds the absolute gate, so
+                    # a value just below 100 must not round up to it. Display
+                    # surfaces round; the gate input does not.
+                    "coverage": "" if recorded is None else repr(recorded),
                     "coverage_recorded": "yes" if recorded is not None else "no",
-                    "crap": "" if entry.crap is None else f"{entry.crap:.4f}",
+                    "crap": "" if entry.crap is None else repr(entry.crap),
                 }
             )
     rows.sort(key=lambda row: (row["path"], row["start_line"], row["name"]))

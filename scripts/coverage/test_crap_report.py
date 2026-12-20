@@ -724,8 +724,8 @@ class MainTest(unittest.TestCase):
         import csv
         with (self.root / ".metrics/inventory.csv").open() as handle:
             rows = {row["name"]: row for row in csv.DictReader(handle)}
-        self.assertEqual(rows["Audit"]["coverage"], "100.0000")
-        self.assertEqual(rows["Chosen"]["coverage"], "100.0000")
+        self.assertEqual(rows["Audit"]["coverage"], "100.0")
+        self.assertEqual(rows["Chosen"]["coverage"], "100.0")
 
     def test_missing_native_profile_does_not_clear_existing_reports(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -807,10 +807,10 @@ class MainTest(unittest.TestCase):
 
         # Instrumented and partly entered by the two suites: a real measurement.
         self.assertEqual(rows["Chosen"]["recorded"], "yes")
-        self.assertEqual(rows["Chosen"]["coverage"], "66.6667")
+        self.assertEqual(rows["Chosen"]["coverage"], "66.66666666666667")
         # Instrumented but never entered: measured zero, not missing.
         self.assertEqual(rows["Audit"]["recorded"], "yes")
-        self.assertEqual(rows["Audit"]["coverage"], "0.0000")
+        self.assertEqual(rows["Audit"]["coverage"], "0.0")
         # Absent from the report entirely: no record, and crapper scores it 0%.
         self.assertEqual(rows["Panel"]["recorded"], "no")
         self.assertEqual(rows["Panel"]["coverage"], "")
@@ -964,11 +964,29 @@ class MeasureTest(unittest.TestCase):
 
             by_name = {row["name"]: row for row in rows}
             self.assertEqual(by_name["Classified"]["coverage_recorded"], "yes")
-            self.assertEqual(by_name["Classified"]["coverage"], "66.6667")
+            self.assertEqual(by_name["Classified"]["coverage"], "66.66666666666667")
             self.assertEqual(by_name["Never"]["coverage_recorded"], "no")
             self.assertEqual(by_name["Never"]["coverage"], "")
             # crapper scores the unmeasured function as 0% coverage in both places.
-            self.assertEqual(by_name["Never"]["crap"], "2.0000")
+            self.assertEqual(by_name["Never"]["crap"], "2.0")
+
+    def test_inventory_coverage_is_not_rounded_up_to_100(self):
+        # The inventory feeds the absolute gate: 99.999999% must serialize
+        # unrounded, not as the 100.0000 a four-decimal format would produce.
+        import types
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            source = root / "src" / "a.go"
+            source.parent.mkdir(parents=True)
+            source.write_text("package src\n\nfunc A() {}\n", encoding="utf-8")
+            bundle = types.SimpleNamespace(
+                bind_sources=lambda relative: None,
+                percent_for=lambda function: 99.999999,
+            )
+            rows = crap_report.measure([source], root, bundle)[1]
+            self.assertEqual(rows[0]["coverage"], "99.999999")
+            self.assertLess(float(rows[0]["coverage"]), 100)
 
     def test_inventory_is_sorted_by_source_position(self):
         with tempfile.TemporaryDirectory() as name:

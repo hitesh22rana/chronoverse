@@ -592,11 +592,10 @@ func TestRescheduleClearsRecordedQuiescence(t *testing.T) {
 // saturated dispatcher drops it with a warning.
 func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 	t.Parallel()
-	workflow := buildContractWorkflow()
-	workflow.CronExpression = noOccurrenceExpression
-
 	t.Run("record failure propagates without alert", func(t *testing.T) {
 		t.Parallel()
+		workflow := buildContractWorkflow()
+		workflow.CronExpression = noOccurrenceExpression
 		alerts := 0
 		repo := &Repository{svc: &Services{
 			Workflows: &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")},
@@ -618,6 +617,8 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 
 	t.Run("not applied suppresses alert", func(t *testing.T) {
 		t.Parallel()
+		workflow := buildContractWorkflow()
+		workflow.CronExpression = noOccurrenceExpression
 		alerts := 0
 		repo := &Repository{svc: &Services{
 			Workflows: &testWorkflowsClient{workflow: workflow, quiescedNotApplied: true},
@@ -647,6 +648,8 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 
 	t.Run("saturated dispatcher drops alert", func(t *testing.T) {
 		t.Parallel()
+		workflow := buildContractWorkflow()
+		workflow.CronExpression = noOccurrenceExpression
 		alerts := 0
 		repo := &Repository{svc: &Services{
 			Workflows: &testWorkflowsClient{workflow: workflow},

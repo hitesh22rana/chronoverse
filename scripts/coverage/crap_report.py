@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 from crapper.coverage import load_bundle, normalize_path
-from crapper.crap import make_entry, sort_entries
+from crapper.crap import crap_score, make_entry, sort_entries
 from crapper.discover import SKIP_DIRS, is_test_file, language_of
 from crapper.languages import functions_in_file
 from crapper.metrics import render_edn
@@ -413,6 +413,12 @@ def measure(files: list[Path], root: Path, bundle) -> tuple[list, list[dict]]:
         for function in functions_in_file(language, source, name, str(root)):
             recorded = bundle.percent_for(function)
             entry = make_entry(function, 0.0 if recorded is None else recorded)
+            # make_entry rounds coverage and CRAP to four decimals for the
+            # snapshot; the inventory keeps the raw score from the raw
+            # percentage, so the gate never sees a rounded value.
+            raw_crap = crap_score(
+                function.complexity, 0.0 if recorded is None else recorded
+            )
             entries.append(entry)
             rows.append(
                 {
@@ -428,7 +434,7 @@ def measure(files: list[Path], root: Path, bundle) -> tuple[list, list[dict]]:
                     # surfaces round; the gate input does not.
                     "coverage": "" if recorded is None else repr(recorded),
                     "coverage_recorded": "yes" if recorded is not None else "no",
-                    "crap": "" if entry.crap is None else repr(entry.crap),
+                    "crap": "" if raw_crap is None else repr(raw_crap),
                 }
             )
     rows.sort(key=lambda row: (row["path"], row["start_line"], row["name"]))

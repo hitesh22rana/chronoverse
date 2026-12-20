@@ -988,6 +988,30 @@ class MeasureTest(unittest.TestCase):
             self.assertEqual(rows[0]["coverage"], "99.999999")
             self.assertLess(float(rows[0]["coverage"]), 100)
 
+    def test_inventory_crap_is_the_raw_score_not_the_rounded_entry(self):
+        # crapper's make_entry rounds CRAP to four decimals for the snapshot;
+        # the inventory feeding the gate must carry the unrounded score.
+        import types
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            source = root / "src" / "a.go"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "package src\n\nfunc A(n int) int {\n\tif n > 0 {\n\t\treturn n\n\t}\n\treturn 0\n}\n",
+                encoding="utf-8",
+            )
+            percent = 66.66666666666667
+            bundle = types.SimpleNamespace(
+                bind_sources=lambda relative: None,
+                percent_for=lambda function: percent,
+            )
+            entries, rows = crap_report.measure([source], root, bundle)
+            expected = 2**2 * (1 - percent / 100) ** 3 + 2
+            self.assertEqual(entries[0].crap, round(expected, 4))
+            self.assertEqual(rows[0]["crap"], repr(expected))
+            self.assertNotEqual(float(rows[0]["crap"]), entries[0].crap)
+
     def test_inventory_is_sorted_by_source_position(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name).resolve()

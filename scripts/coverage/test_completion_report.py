@@ -70,6 +70,9 @@ class CompletionReportTests(unittest.TestCase):
         self.assertTrue(report["function_policy_satisfied"])
         self.assertFalse(report["complete"])
         self.assertEqual(len(report["unavailable_metrics"]), 3)
+        self.assertTrue(
+            markdown(report).startswith("## Absolute coverage gate (completion report)\n")
+        )
         self.assertIn("Repository completion: **not established**", markdown(report))
 
     def test_missing_scope_empty_inventory_and_inputs_remain_blockers(self):

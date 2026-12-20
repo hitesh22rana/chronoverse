@@ -70,7 +70,7 @@ def evaluate(functions: list, scope: dict | None) -> dict:
 
 
 def markdown(report: dict) -> str:
-    lines = ["## Complete coverage readiness", "",
+    lines = ["## Absolute coverage gate (completion report)", "",
              "Mode: **absolute gate**. Repository completion: **not established**.", "",
              f"Functions inventoried: {report['functions']}; "
              f"functions below the absolute policy: {len(report['function_debt'])}.",

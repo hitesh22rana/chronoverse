@@ -52,13 +52,6 @@ notification is over-engineered when notifications are best effort everywhere
 else, so prefer the simpler existing mechanism and honest wording unless the
 stronger guarantee is genuinely required.
 
-Chronoverse has never been deployed and has no users. Breaking changes and
-in-place bootstrap schema changes are fine; do not preserve legacy behaviour,
-fallbacks, compatibility handling, reserved proto fields for removed contracts,
-or migration code for earlier shapes, and do not mention removed contracts in
-code, tests, or documentation. Implement the current contract as if it were
-always the contract. Revisit this paragraph before the first real deployment.
-
 ## Agent Working Agreement
 
 For multi-step work, state the intended result, how it will be verified
@@ -200,9 +193,7 @@ clone before running it, run tests with fake secrets, keep credentials at the
 smallest scope that works, and prefer a sandbox or disposable environment for
 long unattended runs so a wrong command cannot reach real secrets or data.
 Update configuration references when defaults or validation change.
-Recreate only explicitly disposable development databases. Until the first real
-deployment, update the existing bootstrap schema in place instead of adding
-upgrade-only migration or compatibility code, and test against a fresh database.
+Recreate only explicitly disposable development databases.
 
 ## Go Style & Naming Conventions
 
@@ -323,11 +314,10 @@ waiting for CI to finish. The exception is a known red CI: fix CI first and
 confirm it green before handing over a complete or final review prompt, and
 never send reviewers to a red head as if it were ready. A complete review
 prompt is a different artefact: it challenges the direction of the change and
-every decision taken, includes the original task, the compatibility stance,
-the quality bar, each decision with its rationale and rejected alternatives,
-and the library-versus-custom choice with its evidence, and asks what the
-reviewer would have decided and shipped if implementing the feature from
-scratch. A final or locked review prompt covers the entire PR, focuses on
+every decision taken, includes the original task, the quality bar, each decision
+with its rationale and rejected alternatives, and the library-versus-custom
+choice with its evidence, and asks what the reviewer would have decided and
+shipped if implementing the feature from scratch. A final or locked review prompt covers the entire PR, focuses on
 correctness of every important function and path, omits CI/CRAP material when
 CI is already clean and omits the direction challenge when the direction is
 locked, and frames decisions already taken softly as context for a fresh

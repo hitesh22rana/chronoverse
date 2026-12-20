@@ -267,11 +267,13 @@ candidate (as CI does, via `scripts/coverage/`) rather than assuming; never
 carry an earlier head's function count or gate claim forward. State its
 measured scope and name any functions whose coverage depends on inputs
 unavailable locally (for example Docker integration profiles) instead of
-claiming the gate passed. CI's coverage/CRAP reporting is regression-based,
-not an absolute gate, so a green CI run does not by itself prove 100% /
-CRAP < 30, and a regression comparison can be report-only when the base
-inventory is missing or mismatched; read the published report's whole-scope
-absolute section for the exact head before claiming the gate passes.
+claiming the gate passed. CI enforces this as an absolute whole-scope gate:
+the CRAP report check fails on any unmeasured function, coverage below 100%,
+or CRAP >= 30, with no baseline needed, and fails closed when a prerequisite
+job does not succeed; the regression comparison runs in addition and can be
+report-only when the base inventory is missing or mismatched, which never
+bypasses the absolute gate. Read the published report's whole-scope absolute
+section for the exact head before claiming the gate passes.
 For a reproduced regression, verify that the test fails on the predecessor for
 the reported reason and passes on the fix when practical.
 

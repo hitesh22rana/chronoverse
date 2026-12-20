@@ -17,8 +17,9 @@ trouble reasoning about regardless of coverage. Then look at `coverage_recorded`
 
 The summary the script prints ends with two counts. `CRAP >= 30` is how many scored
 functions landed at or above 30, which mostly means high complexity combined with little or
-no measured coverage. This global count does not itself fail CI; the changed-function
-comparison gates regressions and fails ambiguous comparisons as described in
+no measured coverage. Any function in this count fails CI under the absolute
+whole-scope gate, and the changed-function comparison separately gates
+regressions and fails ambiguous comparisons as described in
 [coverage.md](coverage.md). `CC > 10` is how many
 functions carry more than ten decision points, independent of coverage. The second is the more
 useful of the two, because adding tests moves the first number and leaves the second alone.
@@ -70,7 +71,7 @@ decisions and risk before treating a score reduction there as progress.
 Rank candidates by behaviour risk, not by score:
 
 1. **Domain operations with partial coverage.** A repository or service method with real
-   coverage and uncovered outcomes — conflict, rollback, stale lease or generation,
+   coverage and uncovered outcomes, conflict, rollback, stale lease or generation,
    cancellation, commit failure, partial write. These are the findings worth acting on.
    Read which outcomes are missing before proposing anything, and keep transaction ownership
    and mutation/outbox atomicity visible in the result. Do not introduce a generic transaction
@@ -89,7 +90,7 @@ the list is frequently the wrong place to start.
 ## Add behaviour tests, not coverage numbers
 
 A test earns its place by pinning a decision the code could otherwise make the other way.
-Prefer cases that assert an outcome — a rejection, a conflict, a preserved invariant — over
+Prefer cases that assert an outcome, a rejection, a conflict, a preserved invariant, over
 tests that assert a rendering happened. Adding assertions to cover an untested branch without
 knowing what that branch is for converts an open question into a false guarantee.
 

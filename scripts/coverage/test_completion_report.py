@@ -1,6 +1,8 @@
-"""Absolute policy outcomes and report-only CI integration contracts."""
+"""Absolute policy outcomes and CI gate integration contracts."""
 
+import contextlib
 import csv
+import io
 import json
 from pathlib import Path
 import runpy
@@ -68,6 +70,9 @@ class CompletionReportTests(unittest.TestCase):
         self.assertTrue(report["function_policy_satisfied"])
         self.assertFalse(report["complete"])
         self.assertEqual(len(report["unavailable_metrics"]), 3)
+        self.assertTrue(
+            markdown(report).startswith("## Absolute coverage gate (completion report)\n")
+        )
         self.assertIn("Repository completion: **not established**", markdown(report))
 
     def test_missing_scope_empty_inventory_and_inputs_remain_blockers(self):
@@ -93,7 +98,7 @@ class CompletionReportTests(unittest.TestCase):
         report = evaluate([], scope(sources=["a", "a"]))
         self.assertIn("Source scope contains duplicate paths.", report["scope_blockers"])
 
-    def test_cli_persists_debt_without_failing_for_existing_debt(self):
+    def test_cli_persists_debt_and_fails_the_absolute_gate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             inventory = root / "inventory.csv"
@@ -107,20 +112,38 @@ class CompletionReportTests(unittest.TestCase):
             scope_file = root / "scope.json"
             args = ["--inventory", str(inventory), "--scope", str(scope_file),
                     "--output", str(root / "reports")]
-            self.assertEqual(main(args), 0)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(main(args), 1)
+            self.assertIn("Absolute coverage gate failed: 1 of 1 functions",
+                          stderr.getvalue())
             report = json.loads((root / "reports/completion.json").read_text())
+            self.assertEqual(report["mode"], "absolute-gate")
             self.assertEqual(len(report["function_debt"]), 1)
             self.assertIn("scope metadata is unavailable", report["scope_blockers"][0])
             scope_file.write_text(json.dumps(scope()))
             with mock.patch("sys.argv", ["completion_report.py", *args]):
-                with self.assertRaises(SystemExit) as raised:
-                    runpy.run_module("completion_report", run_name="__main__")
-            self.assertEqual(raised.exception.code, 0)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as raised:
+                        runpy.run_module("completion_report", run_name="__main__")
+            self.assertEqual(raised.exception.code, 1)
             self.assertEqual(json.loads((root / "reports/completion.json").read_text())[
                 "scope_blockers"], [])
-            self.assertIn("report-only", (root / "reports/completion.md").read_text())
+            self.assertIn("absolute gate", (root / "reports/completion.md").read_text())
             scope_file.write_text("null")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(args), 1)
+            # A clean whole-scope inventory is the only passing outcome.
+            with inventory.open("w") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields)
+                writer.writeheader()
+                writer.writerow(dict(zip(fields, ["internal/service.go", "service", "run", 1,
+                                                  2, 4, 100, "yes", 4])))
+            scope_file.write_text(json.dumps(scope()))
             self.assertEqual(main(args), 0)
+            report = json.loads((root / "reports/completion.json").read_text())
+            self.assertTrue(report["function_policy_satisfied"])
+            self.assertEqual(report["function_debt"], [])
             scope_file.write_text("{")
             with self.assertRaises(json.JSONDecodeError):
                 main(args)

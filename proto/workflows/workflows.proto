@@ -200,22 +200,22 @@ message ResetWorkflowConsecutiveJobFailuresCountRequest {
 // ResetWorkflowConsecutiveJobFailuresCountResponse contains the result of a workflow consecutive job failures count reset attempt.
 message ResetWorkflowConsecutiveJobFailuresCountResponse {}
 
-// SetWorkflowScheduleQuiescedRequest records or clears server-owned
-// automatic-scheduling quiescence for one workflow generation. Internal:
-// workers set it when the current generation has no future occurrence and
-// clear it when automatic scheduling is re-established. Generation-fenced:
-// a stale generation never marks or clears a newer schedule.
+// SetWorkflowScheduleQuiescedRequest records server-owned
+// automatic-scheduling quiescence for one workflow generation. Internal
+// and record-only: workers record it when the current generation has no
+// future occurrence. Clearing happens only inside the automatic
+// ScheduleJob transaction on a fresh job insert, never through this RPC.
+// Generation-fenced: a stale generation never marks a newer schedule.
 message SetWorkflowScheduleQuiescedRequest {
-  string id                        = 1; // ID of the workflow
-  string user_id                   = 2; // ID of the user
-  int64  generation                = 3; // Workflow generation the state applies to
-  bool   quiesced                  = 4; // True records quiescence; false clears it
-  string scheduling_idempotency_key = 5; // Deterministic automatic-scheduling identity whose accepted job must not be quiesced on redelivery; required when quiesced is true
+  string id                         = 1; // ID of the workflow
+  string user_id                    = 2; // ID of the user
+  int64  generation                 = 3; // Workflow generation the state applies to
+  string scheduling_idempotency_key = 4; // Required deterministic automatic-scheduling identity whose accepted job must not be quiesced on redelivery
 }
 
 // SetWorkflowScheduleQuiescedResponse contains the result.
 message SetWorkflowScheduleQuiescedResponse {
-  bool applied = 1; // True when the requested state is recorded for the generation; false when fenced (stale generation, terminated, non-completed build) or the scheduling identity was already accepted
+  bool applied = 1; // True when quiescence is recorded for the generation; false when fenced (stale generation, terminated, non-completed build) or the scheduling identity was already accepted
 }
 
 // TerminateWorkflowRequest contains the details needed to terminate a workflow.

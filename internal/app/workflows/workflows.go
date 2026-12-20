@@ -471,7 +471,7 @@ func (w *Workflows) ResetWorkflowConsecutiveJobFailuresCount(
 	return &workflowspb.ResetWorkflowConsecutiveJobFailuresCountResponse{}, nil
 }
 
-// SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+// SetWorkflowScheduleQuiesced records quiescence (record-only). Internal only.
 func (w *Workflows) SetWorkflowScheduleQuiesced(
 	ctx context.Context,
 	req *workflowspb.SetWorkflowScheduleQuiescedRequest,

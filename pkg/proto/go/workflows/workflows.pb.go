@@ -1377,18 +1377,18 @@ func (*ResetWorkflowConsecutiveJobFailuresCountResponse) Descriptor() ([]byte, [
 	return file_workflows_workflows_proto_rawDescGZIP(), []int{15}
 }
 
-// SetWorkflowScheduleQuiescedRequest records or clears server-owned
-// automatic-scheduling quiescence for one workflow generation. Internal:
-// workers set it when the current generation has no future occurrence and
-// clear it when automatic scheduling is re-established. Generation-fenced:
-// a stale generation never marks or clears a newer schedule.
+// SetWorkflowScheduleQuiescedRequest records server-owned
+// automatic-scheduling quiescence for one workflow generation. Internal
+// and record-only: workers record it when the current generation has no
+// future occurrence. Clearing happens only inside the automatic
+// ScheduleJob transaction on a fresh job insert, never through this RPC.
+// Generation-fenced: a stale generation never marks a newer schedule.
 type SetWorkflowScheduleQuiescedRequest struct {
 	state                    protoimpl.MessageState `protogen:"open.v1"`
 	Id                       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                                               // ID of the workflow
 	UserId                   string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                                         // ID of the user
 	Generation               int64                  `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`                                                              // Workflow generation the state applies to
-	Quiesced                 bool                   `protobuf:"varint,4,opt,name=quiesced,proto3" json:"quiesced,omitempty"`                                                                  // True records quiescence; false clears it
-	SchedulingIdempotencyKey string                 `protobuf:"bytes,5,opt,name=scheduling_idempotency_key,json=schedulingIdempotencyKey,proto3" json:"scheduling_idempotency_key,omitempty"` // Deterministic automatic-scheduling identity whose accepted job must not be quiesced on redelivery; required when quiesced is true
+	SchedulingIdempotencyKey string                 `protobuf:"bytes,4,opt,name=scheduling_idempotency_key,json=schedulingIdempotencyKey,proto3" json:"scheduling_idempotency_key,omitempty"` // Required deterministic automatic-scheduling identity whose accepted job must not be quiesced on redelivery
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -1444,13 +1444,6 @@ func (x *SetWorkflowScheduleQuiescedRequest) GetGeneration() int64 {
 	return 0
 }
 
-func (x *SetWorkflowScheduleQuiescedRequest) GetQuiesced() bool {
-	if x != nil {
-		return x.Quiesced
-	}
-	return false
-}
-
 func (x *SetWorkflowScheduleQuiescedRequest) GetSchedulingIdempotencyKey() string {
 	if x != nil {
 		return x.SchedulingIdempotencyKey
@@ -1461,7 +1454,7 @@ func (x *SetWorkflowScheduleQuiescedRequest) GetSchedulingIdempotencyKey() strin
 // SetWorkflowScheduleQuiescedResponse contains the result.
 type SetWorkflowScheduleQuiescedResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Applied       bool                   `protobuf:"varint,1,opt,name=applied,proto3" json:"applied,omitempty"` // True when the requested state is recorded for the generation; false when fenced (stale generation, terminated, non-completed build) or the scheduling identity was already accepted
+	Applied       bool                   `protobuf:"varint,1,opt,name=applied,proto3" json:"applied,omitempty"` // True when quiescence is recorded for the generation; false when fenced (stale generation, terminated, non-completed build) or the scheduling identity was already accepted
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2166,15 +2159,14 @@ const file_workflows_workflows_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x15\n" +
 	"\x06job_id\x18\x03 \x01(\tR\x05jobId\"2\n" +
-	"0ResetWorkflowConsecutiveJobFailuresCountResponse\"\xc7\x01\n" +
+	"0ResetWorkflowConsecutiveJobFailuresCountResponse\"\xab\x01\n" +
 	"\"SetWorkflowScheduleQuiescedRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x03 \x01(\x03R\n" +
-	"generation\x12\x1a\n" +
-	"\bquiesced\x18\x04 \x01(\bR\bquiesced\x12<\n" +
-	"\x1ascheduling_idempotency_key\x18\x05 \x01(\tR\x18schedulingIdempotencyKey\"?\n" +
+	"generation\x12<\n" +
+	"\x1ascheduling_idempotency_key\x18\x04 \x01(\tR\x18schedulingIdempotencyKey\"?\n" +
 	"#SetWorkflowScheduleQuiescedResponse\x12\x18\n" +
 	"\aapplied\x18\x01 \x01(\bR\aapplied\"C\n" +
 	"\x18TerminateWorkflowRequest\x12\x0e\n" +

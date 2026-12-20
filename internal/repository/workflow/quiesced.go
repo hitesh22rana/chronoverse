@@ -44,7 +44,6 @@ func (r *Repository) recordScheduleQuiesced(
 		Id:                       workflow.GetId(),
 		UserId:                   workflow.GetUserId(),
 		Generation:               workflow.GetGeneration(),
-		Quiesced:                 true,
 		SchedulingIdempotencyKey: schedulingKey,
 	})
 	if err != nil {

@@ -39,17 +39,17 @@ func TestIntegrationScheduleQuiescedState(t *testing.T) {
 	}
 
 	schedulingKey := "quiesce-test:" + created.ID + ":automatic-job"
-	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, 0, true, schedulingKey); applied || status.Code(setErr) != codes.InvalidArgument {
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, 0, schedulingKey); applied || status.Code(setErr) != codes.InvalidArgument {
 		t.Fatalf("generation 0 applied=%v code=%s, want applied=false InvalidArgument", applied, status.Code(setErr))
 	}
-	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation+9, true, schedulingKey); applied || setErr != nil {
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation+9, schedulingKey); applied || setErr != nil {
 		t.Fatalf("stale generation mark applied=%v err=%v, want applied=false fenced no-op", applied, setErr)
 	}
 	got, err := repo.GetWorkflow(ctx, created.ID, userID)
 	if err != nil || got.ScheduleQuiescedAt.Valid {
 		t.Fatalf("after stale mark quiesced=%v err=%v, want unset", got.ScheduleQuiescedAt, err)
 	}
-	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation, true, schedulingKey); !applied || setErr != nil {
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation, schedulingKey); !applied || setErr != nil {
 		t.Fatalf("mark quiesced applied=%v err=%v, want applied=true", applied, setErr)
 	}
 	got, err = repo.GetWorkflow(ctx, created.ID, userID)
@@ -115,18 +115,17 @@ func TestIntegrationScheduleQuiescedState(t *testing.T) {
 			created.ID, got.Generation, reschedules)
 	}
 
-	// Mark at the new generation, then clear.
-	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, got.Generation, true, schedulingKey); !applied || setErr != nil {
+	// Mark at the new generation. The RPC is record-only: clearing
+	// happens only on a fresh automatic job insert (covered by the
+	// jobs replay integration test), so the marker stands here.
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, got.Generation, schedulingKey); !applied || setErr != nil {
 		t.Fatalf("re-mark applied=%v err=%v, want applied=true", applied, setErr)
 	}
-	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, got.Generation, false, ""); !applied || setErr != nil {
-		t.Fatalf("clear applied=%v err=%v, want applied=true", applied, setErr)
-	}
 	got, err = repo.GetWorkflow(ctx, created.ID, userID)
-	if err != nil || got.ScheduleQuiescedAt.Valid {
-		t.Fatalf("after clear quiesced=%v err=%v, want unset", got.ScheduleQuiescedAt, err)
+	if err != nil || !got.ScheduleQuiescedAt.Valid {
+		t.Fatalf("after re-mark quiesced=%v err=%v, want set", got.ScheduleQuiescedAt, err)
 	}
-	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, "00000000-0000-7000-8000-000000000001", userID, 1, true, schedulingKey); applied || status.Code(setErr) != codes.NotFound {
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, "00000000-0000-7000-8000-000000000001", userID, 1, schedulingKey); applied || status.Code(setErr) != codes.NotFound {
 		t.Fatalf("missing workflow applied=%v code=%s, want applied=false NotFound", applied, status.Code(setErr))
 	}
 }

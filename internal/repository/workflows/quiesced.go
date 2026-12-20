@@ -15,13 +15,13 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 )
 
-// SetWorkflowScheduleQuiesced records or clears server-owned automatic
+// SetWorkflowScheduleQuiesced records server-owned automatic
 // scheduling quiescence for one generation and reports whether the
 // requested state is recorded for that generation (applied).
 //
 // Generation-fenced: a stale generation, a terminated workflow or a
 // non-completed build is a no-op (applied=false), so a late worker can
-// never mark or clear a newer schedule — and must not alert for a
+// never mark a newer schedule — and must not alert for a
 // transition that was rejected. Recording is idempotent for the same
 // generation (the first timestamp stands).
 //
@@ -36,7 +36,6 @@ func (r *Repository) SetWorkflowScheduleQuiesced(
 	ctx context.Context,
 	workflowID, userID string,
 	generation int64,
-	quiesced bool,
 	schedulingKey string,
 ) (applied bool, err error) {
 	ctx, span := r.tp.Start(ctx, "Repository.SetWorkflowScheduleQuiesced")
@@ -54,11 +53,9 @@ func (r *Repository) SetWorkflowScheduleQuiesced(
 	if err != nil {
 		return false, err
 	}
-	if quiesced {
-		schedulingKey, err = commandidempotency.NormalizeKey(schedulingKey)
-		if err != nil {
-			return false, err
-		}
+	schedulingKey, err = commandidempotency.NormalizeKey(schedulingKey)
+	if err != nil {
+		return false, err
 	}
 
 	tx, err := r.pg.BeginTx(ctx)
@@ -76,32 +73,27 @@ func (r *Repository) SetWorkflowScheduleQuiesced(
 		return false, nil
 	}
 
-	if quiesced {
-		accepted, acceptedErr := automaticScheduleAccepted(ctx, tx, workflowID, schedulingKey)
-		if acceptedErr != nil {
-			return false, acceptedErr
-		}
-		if accepted {
-			return false, nil
-		}
+	accepted, acceptedErr := automaticScheduleAccepted(ctx, tx, workflowID, schedulingKey)
+	if acceptedErr != nil {
+		return false, acceptedErr
+	}
+	if accepted {
+		return false, nil
 	}
 
 	updateQuery := fmt.Sprintf(`
 		UPDATE %s
 		SET
-			schedule_quiesced_at = CASE
-				WHEN $4 THEN COALESCE(
-					CASE WHEN schedule_quiesced_generation = $3 THEN schedule_quiesced_at END,
-					now() AT TIME ZONE 'utc'
-				)
-				ELSE NULL
-			END,
-			schedule_quiesced_generation = CASE WHEN $4 THEN $3 ELSE NULL END
+			schedule_quiesced_at = COALESCE(
+				CASE WHEN schedule_quiesced_generation = $3 THEN schedule_quiesced_at END,
+				now() AT TIME ZONE 'utc'
+			),
+			schedule_quiesced_generation = $3
 		WHERE
 			id = $1
 			AND user_id = $2;
 	`, postgres.TableWorkflows)
-	if _, err := tx.Exec(ctx, updateQuery, workflowID, userID, generation, quiesced); err != nil {
+	if _, err := tx.Exec(ctx, updateQuery, workflowID, userID, generation); err != nil {
 		return false, mapWorkflowWriteError(err, "failed to update workflow schedule quiescence")
 	}
 	if err := tx.Commit(ctx); err != nil {

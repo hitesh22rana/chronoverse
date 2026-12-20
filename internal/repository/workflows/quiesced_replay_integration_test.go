@@ -86,7 +86,7 @@ func TestIntegrationQuiescenceReplaySafeAcrossPaths(t *testing.T) {
 			}
 			// Redelivery under rules with no occurrence: quiescence must
 			// not be recorded over the accepted job.
-			applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, key)
+			applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key)
 			if err != nil || applied {
 				t.Fatalf("quiesce accepted identity applied=%v err=%v, want false/nil", applied, err)
 			}
@@ -102,7 +102,7 @@ func TestIntegrationQuiescenceReplaySafeAcrossPaths(t *testing.T) {
 	t.Run("schedule after quiescence clears atomically", func(t *testing.T) {
 		repo, jobs, userID, workflowID := quiesceFixture(ctx, t, pg, "recover")
 		key := idempotency.AutomaticScheduleEventKey("workflow:" + workflowID + ":RESCHEDULE:1")
-		applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, key)
+		applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key)
 		if err != nil || !applied {
 			t.Fatalf("genuine quiesce applied=%v err=%v, want true/nil", applied, err)
 		}
@@ -146,7 +146,7 @@ func TestIntegrationQuiescenceConcurrentWithSchedule(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			_, errs[1] = repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, key)
+			_, errs[1] = repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key)
 		}()
 		wg.Wait()
 		if errs[0] != nil || errs[1] != nil {
@@ -170,10 +170,10 @@ func TestIntegrationQuiescenceValidationAndFencing(t *testing.T) {
 	repo, _, userID, workflowID := quiesceFixture(ctx, t, pg, "fencing")
 	key := "fencing:automatic-job"
 
-	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, "not-a-uuid", userID, 1, true, key); applied || status.Code(err) != codes.InvalidArgument {
+	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, "not-a-uuid", userID, 1, key); applied || status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("malformed workflow applied=%v code=%s, want false/InvalidArgument", applied, status.Code(err))
 	}
-	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, "  "); applied || status.Code(err) != codes.InvalidArgument {
+	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, "  "); applied || status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("empty key applied=%v code=%s, want false/InvalidArgument", applied, status.Code(err))
 	}
 
@@ -183,7 +183,7 @@ func TestIntegrationQuiescenceValidationAndFencing(t *testing.T) {
 	), workflowID); err != nil {
 		t.Fatalf("terminate: %v", err)
 	}
-	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, key); applied || err != nil {
+	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key); applied || err != nil {
 		t.Fatalf("terminated applied=%v err=%v, want false/nil", applied, err)
 	}
 	if _, err := pg.Exec(ctx, fmt.Sprintf(
@@ -191,7 +191,7 @@ func TestIntegrationQuiescenceValidationAndFencing(t *testing.T) {
 	), workflowID); err != nil {
 		t.Fatalf("uncomplete build: %v", err)
 	}
-	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, key); applied || err != nil {
+	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key); applied || err != nil {
 		t.Fatalf("non-completed applied=%v err=%v, want false/nil", applied, err)
 	}
 	if quiescedState(ctx, t, pg, workflowID) {
@@ -224,7 +224,7 @@ func TestIntegrationQuiescenceFaults(t *testing.T) {
 	// Canceled context fails transaction start.
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if applied, err := repo.SetWorkflowScheduleQuiesced(canceled, workflowID, userID, 1, true, key); applied || err == nil {
+	if applied, err := repo.SetWorkflowScheduleQuiesced(canceled, workflowID, userID, 1, key); applied || err == nil {
 		t.Fatalf("canceled applied=%v err=%v, want false/error", applied, err)
 	}
 
@@ -239,7 +239,7 @@ func TestIntegrationQuiescenceFaults(t *testing.T) {
 		t.Fatalf("lock workflow row: %v", execErr)
 	}
 	timeoutCtx, timeoutCancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	applied, err := repo.SetWorkflowScheduleQuiesced(timeoutCtx, workflowID, userID, 1, true, key)
+	applied, err := repo.SetWorkflowScheduleQuiesced(timeoutCtx, workflowID, userID, 1, key)
 	timeoutCancel()
 	if applied || err == nil {
 		t.Fatalf("lock timeout applied=%v err=%v, want false/error", applied, err)
@@ -260,7 +260,7 @@ func TestIntegrationQuiescenceFaults(t *testing.T) {
 		t.Fatalf("lock ledger: %v", execErr)
 	}
 	timeoutCtx, timeoutCancel = context.WithTimeout(ctx, 200*time.Millisecond)
-	applied, err = repo.SetWorkflowScheduleQuiesced(timeoutCtx, workflowID, userID, 1, true, key)
+	applied, err = repo.SetWorkflowScheduleQuiesced(timeoutCtx, workflowID, userID, 1, key)
 	timeoutCancel()
 	if applied || err == nil {
 		t.Fatalf("accepted-check timeout applied=%v err=%v, want false/error", applied, err)
@@ -271,7 +271,7 @@ func TestIntegrationQuiescenceFaults(t *testing.T) {
 
 	// Immediate UPDATE fault: the write itself fails.
 	faultTrigger(ctx, t, pg, "UPDATE", false)
-	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, key); applied || err == nil {
+	if applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key); applied || err == nil {
 		t.Fatalf("update fault applied=%v err=%v, want false/error", applied, err)
 	}
 }
@@ -283,7 +283,7 @@ func TestIntegrationQuiescenceCommitFault(t *testing.T) {
 	pg := testkit.Postgres(t)
 	repo, _, userID, workflowID := quiesceFixture(ctx, t, pg, "commit-fault")
 	faultTrigger(ctx, t, pg, "UPDATE", true)
-	applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, true, "commit-fault:automatic-job")
+	applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, "commit-fault:automatic-job")
 	if applied || err == nil {
 		t.Fatalf("commit fault applied=%v err=%v, want false/error", applied, err)
 	}

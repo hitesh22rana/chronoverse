@@ -2042,7 +2042,7 @@ func TestSetWorkflowScheduleQuiesced(t *testing.T) {
 			svc.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), gomock.Any()).Return(!tc.isErr, tc.svcErr)
 			ctx := auth.WithAuthorizationTokenInMetadata(t.Context(), "token")
 			res, err := client.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
-				Id: "workflow_id", UserId: "user1", Generation: 3, Quiesced: true,
+				Id: "workflow_id", UserId: "user1", Generation: 3,
 			})
 			if err == nil && res.GetApplied() != !tc.isErr {
 				t.Fatalf("applied = %v, want %v", res.GetApplied(), !tc.isErr)

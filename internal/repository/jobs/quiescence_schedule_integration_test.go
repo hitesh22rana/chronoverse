@@ -52,42 +52,42 @@ func TestIntegrationScheduleJobAutomaticQuiescenceLockFaults(t *testing.T) {
 	}
 
 	// Record quiescence so the clear update touches the row.
-	if _, err := pg.Exec(ctx, fmt.Sprintf(`
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s
 		SET schedule_quiesced_at = now(), schedule_quiesced_generation = 1
 		WHERE id = $1
-	`, postgres.TableWorkflows), workflowID); err != nil {
-		t.Fatalf("seed quiescence: %v", err)
+	`, postgres.TableWorkflows), workflowID); execErr != nil {
+		t.Fatalf("seed quiescence: %v", execErr)
 	}
 
 	// Clear failure: an UPDATE fault on workflows refuses the
 	// quiescence clear inside the scheduling transaction, rolling the
 	// whole schedule back.
-	if _, err := pg.Exec(ctx, `
+	if _, execErr := pg.Exec(ctx, `
 		CREATE OR REPLACE FUNCTION cv_test_fail_statement() RETURNS trigger
 		LANGUAGE plpgsql AS $body$
 		BEGIN
 			RAISE EXCEPTION 'injected statement failure on %', TG_TABLE_NAME;
 		END;
 		$body$
-	`); err != nil {
-		t.Fatalf("create fault function: %v", err)
+	`); execErr != nil {
+		t.Fatalf("create fault function: %v", execErr)
 	}
 	triggerName := "cv_test_" + fixtureTag()
-	if _, err := pg.Exec(ctx, fmt.Sprintf(`
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
 		CREATE TRIGGER %s
 		BEFORE UPDATE ON %s
 		FOR EACH ROW EXECUTE FUNCTION cv_test_fail_statement()
-	`, triggerName, postgres.TableWorkflows)); err != nil {
-		t.Fatalf("install fault trigger: %v", err)
+	`, triggerName, postgres.TableWorkflows)); execErr != nil {
+		t.Fatalf("install fault trigger: %v", execErr)
 	}
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cleanupCancel()
-		if _, err := pg.Exec(cleanupCtx, fmt.Sprintf(
+		if _, execErr := pg.Exec(cleanupCtx, fmt.Sprintf(
 			`DROP TRIGGER IF EXISTS %s ON %s`, triggerName, postgres.TableWorkflows,
-		)); err != nil {
-			t.Errorf("drop fault trigger: %v", err)
+		)); execErr != nil {
+			t.Errorf("drop fault trigger: %v", execErr)
 		}
 	})
 	if _, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "clear-fault:automatic-job", 1); err == nil {
@@ -96,11 +96,38 @@ func TestIntegrationScheduleJobAutomaticQuiescenceLockFaults(t *testing.T) {
 	if count := countWorkflowJobs(ctx, t, pg, workflowID); count != 0 {
 		t.Fatalf("jobs after clear fault = %d, want rollback to none", count)
 	}
-	if _, err := pg.Exec(ctx, fmt.Sprintf(
-		`DROP TRIGGER IF EXISTS %s ON %s`, triggerName, postgres.TableWorkflows,
-	)); err != nil {
-		t.Fatalf("drop fault trigger: %v", err)
+}
+
+// TestIntegrationScheduleJobReplayQuiescenceClearFault covers the
+// replay path: an accepted automatic schedule replayed while the
+// quiescence clear faults must surface the error, not replay.
+func TestIntegrationScheduleJobReplayQuiescenceClearFault(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+	scheduledAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	userID, workflowID := seedIsolatedWorkflow(ctx, t, pg)
+
+	if _, execErr := pg.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION cv_test_fail_statement() RETURNS trigger
+		LANGUAGE plpgsql AS $body$
+		BEGIN
+			RAISE EXCEPTION 'injected statement failure on %', TG_TABLE_NAME;
+		END;
+		$body$
+	`); execErr != nil {
+		t.Fatalf("create fault function: %v", execErr)
 	}
+	triggerName := "cv_test_" + fixtureTag()
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cleanupCancel()
+		if _, execErr := pg.Exec(cleanupCtx, fmt.Sprintf(
+			`DROP TRIGGER IF EXISTS %s ON %s`, triggerName, postgres.TableWorkflows,
+		)); execErr != nil {
+			t.Errorf("drop fault trigger: %v", execErr)
+		}
+	})
 
 	// Replay clear failure: an accepted automatic schedule replayed
 	// under the same fault must surface the clear error, not replay.
@@ -108,19 +135,19 @@ func TestIntegrationScheduleJobAutomaticQuiescenceLockFaults(t *testing.T) {
 	if err != nil || jobID == "" {
 		t.Fatalf("ScheduleJob = %q, %v; want accepted job", jobID, err)
 	}
-	if _, err := pg.Exec(ctx, fmt.Sprintf(`
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s
 		SET schedule_quiesced_at = now(), schedule_quiesced_generation = 1
 		WHERE id = $1
-	`, postgres.TableWorkflows), workflowID); err != nil {
-		t.Fatalf("reseed quiescence: %v", err)
+	`, postgres.TableWorkflows), workflowID); execErr != nil {
+		t.Fatalf("reseed quiescence: %v", execErr)
 	}
-	if _, err := pg.Exec(ctx, fmt.Sprintf(`
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf(`
 		CREATE TRIGGER %s
 		BEFORE UPDATE ON %s
 		FOR EACH ROW EXECUTE FUNCTION cv_test_fail_statement()
-	`, triggerName, postgres.TableWorkflows)); err != nil {
-		t.Fatalf("reinstall fault trigger: %v", err)
+	`, triggerName, postgres.TableWorkflows)); execErr != nil {
+		t.Fatalf("reinstall fault trigger: %v", execErr)
 	}
 	if _, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "replay-clear-fault:automatic-job", 1); err == nil {
 		t.Fatal("ScheduleJob replay succeeded despite quiescence-clear fault")

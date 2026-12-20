@@ -1,12 +1,14 @@
 # Coverage and CRAP reporting
 
 This describes how coverage reports become CRAP scores and pull-request feedback.
-CI reports existing debt and checks changed functions for regressions. The scope is
+CI enforces an absolute whole-scope gate over every inventoried function and
+checks changed functions for regressions. The scope is
 handwritten application and repository tooling code; unsupported formats remain explicitly unscored.
 
 The sources of truth for this pipeline are [`.github/workflows/ci.yaml`](../.github/workflows/ci.yaml),
 [`scripts/coverage/crap_report.py`](../scripts/coverage/crap_report.py),
 [`scripts/coverage/pr_report.py`](../scripts/coverage/pr_report.py),
+[`scripts/coverage/completion_report.py`](../scripts/coverage/completion_report.py),
 [`scripts/coverage/ci_report.py`](../scripts/coverage/ci_report.py), and the `Makefile`
 coverage targets. Where this page and those files disagree, those files are correct. For how to
 read the output and decide what to do about it, see

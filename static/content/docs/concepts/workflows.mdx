@@ -1,6 +1,6 @@
 # Workflows
 
-A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a minute interval, a failure threshold, and log-retention policy. The canonical payload is limited to 256 KiB; larger payloads are rejected with a 400 response.
+A workflow is the persistent definition of work that Chronoverse schedules. It contains a kind, a kind-specific payload, a cron expression and timezone, a failure threshold, and log-retention policy. See [Scheduling](/docs/concepts/scheduling) for the cron syntax, timezone, and missed-run rules. The canonical payload is limited to 256 KiB; larger payloads are rejected with a 400 response.
 
 ## Workflow kinds
 
@@ -15,7 +15,7 @@ For `CONTAINER` workflows, build validates the user-authored payload and resolve
 
 ## Generations and build hashes
 
-Each relevant update advances the workflow generation. Events carry the generation they belong to, allowing workers and services to reject stale build, reschedule, termination, and deletion work.
+Each relevant update advances the workflow generation. Events carry the generation they belong to, allowing workers and services to reject stale build, reschedule, termination, and deletion work. An equivalent respelling of the same schedule (including a timezone alias or a full-cover day-field spelling that denotes the same schedule in context) is not a schedule change. A pure respelling, with nothing else changed, is a no-op for build, generation, reschedule, the consecutive failure count, and `config_revision` in every build state (`QUEUED`, `STARTED`, `COMPLETED`, `FAILED`, and `CANCELED`) and stores the new spelling; updating a terminated workflow still reactivates, rebuilds, and resets that count, as does repairing an undecryptable stored payload, and a genuine change also resets it. The dashboard details card shows the configured schedule, timezone and authoritative stopped state, with no next-occurrence preview; the create/update form preview describes the typed expression and timezone prospectively, using the browser's timezone data, with the server authoritative on save (see [Scheduling](/docs/concepts/scheduling)).
 
 Build hashes prevent repeated image and execution preparation when the effective user-authored execution inputs have not changed. Resolved image references and digests are outputs of build, not inputs to the build hash.
 
@@ -36,6 +36,12 @@ be confirmed. A later authenticated read can restore the view if access returns.
 If the check finds the workflow, the dashboard reloads its details and actions.
 
 ## Mutation safety
+
+Update replaces the whole workflow definition, including its schedule: `cron_expression` and `timezone` are required on every update; an empty or omitted `timezone` is rejected rather than resetting the workflow to `UTC`.
+
+Every workflow carries `config_revision`, the optimistic-concurrency revision of its editable configuration, in the create, list, detail, and update responses. It starts at 1 at creation and increments by one when that configuration canonically changes — name, payload, schedule (canonical cron expression and timezone), or failure threshold — when an update repairs an undecryptable stored payload, and on termination and on reactivation. Termination moves the revision precisely so an editor loaded before the workflow stopped cannot silently restart it: its save is refused with 409, and only a save made against the current revision — by someone who has seen the terminated state — reactivates the workflow. A pure respelling of an active workflow, build-status changes (including build completion), and consecutive-failure-count changes below the termination threshold do not move it. An update must send the loaded revision as the required `expected_config_revision` (at least 1; omitting it is a 400, not a wildcard). If the stored revision has moved, the update is refused with 409 and nothing is applied — no configuration, build, generation, schedule, failure-count, or outbox change — and the `Idempotency-Key` is not consumed, so reload and retry the corrected request, reusing the same key if you wish. A successful update returns 200 with the `config_revision` after the update; pass it as `expected_config_revision` on the next edit. The expected revision is part of the idempotency request hash: retrying the exact recorded command within the key's retention window replays and returns the revision its original execution produced, even though that expectation is stale by then, while the same key with a different expected revision conflicts with 409 as key reuse.
+
+If the workflow changes elsewhere while the dashboard update dialog holds unsaved edits, the dialog keeps the edits and shows a notice: **Reload latest** discards them and loads the newer version, while **Keep editing** dismisses the notice. Saving never overwrites the newer version automatically: the server refuses the stale save with 409 and the dialog then shows the latest version against the refused edits, field by field, for an explicit **Overwrite latest** (resubmit the same edits against the fresh revision), **Reload latest**, or **Keep editing** choice. A build finishing or a failure count changing elsewhere does not raise this notice, because neither moves `config_revision`; a termination does move it, so a stale editor gets the conflict review instead of reactivating the workflow by accident.
 
 Create and update requests require `Idempotency-Key`. Workflow state and its publication intent are committed together through the transactional outbox.
 

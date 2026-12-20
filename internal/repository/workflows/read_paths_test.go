@@ -309,3 +309,65 @@ func TestReplayCreatedWorkflowReportsCommitAndDecodeFailures(t *testing.T) {
 		})
 	}
 }
+
+// TestReplayUpdatedWorkflowConfigRevisionReportsEveryOutcome proves the
+// update replay returns the recorded revision and fails closed on commit
+// failure, malformed ledger JSON, and a missing or non-positive revision.
+func TestReplayUpdatedWorkflowConfigRevisionReportsEveryOutcome(t *testing.T) {
+	t.Parallel()
+
+	fault := errors.New("connection lost")
+	for _, tc := range []struct {
+		name        string
+		tx          *replayCommitTx
+		reservation *commandidempotency.Reservation
+		want        int64
+		message     string
+	}{
+		{
+			name:        "Recorded",
+			tx:          &replayCommitTx{},
+			reservation: &commandidempotency.Reservation{Response: json.RawMessage(`{"id":"w1","config_revision":7}`)},
+			want:        7,
+		},
+		{
+			name:        "CommitRefused",
+			tx:          &replayCommitTx{commitErr: fault},
+			reservation: &commandidempotency.Reservation{Response: json.RawMessage(`{"config_revision":7}`)},
+			message:     "failed to commit idempotency replay",
+		},
+		{
+			name:        "MalformedJSON",
+			tx:          &replayCommitTx{},
+			reservation: &commandidempotency.Reservation{Response: json.RawMessage("{")},
+			message:     "failed to decode workflow update replay",
+		},
+		{
+			name:        "MissingRevision",
+			tx:          &replayCommitTx{},
+			reservation: &commandidempotency.Reservation{Response: json.RawMessage(`{"id":"w1"}`)},
+			message:     "missing its config revision",
+		},
+		{
+			name:        "ZeroRevision",
+			tx:          &replayCommitTx{},
+			reservation: &commandidempotency.Reservation{Response: json.RawMessage(`{"config_revision":0}`)},
+			message:     "missing its config revision",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := replayUpdatedWorkflowConfigRevision(context.Background(), tc.tx, tc.reservation)
+			if tc.message == "" {
+				if err != nil || got != tc.want {
+					t.Fatalf("replay = (%d, %v), want (%d, nil)", got, err, tc.want)
+				}
+				return
+			}
+			if got != 0 || status.Code(err) != codes.Internal || !strings.Contains(status.Convert(err).Message(), tc.message) {
+				t.Fatalf("replay = (%d, %v), want 0 and Internal containing %q", got, err, tc.message)
+			}
+		})
+	}
+}

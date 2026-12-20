@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/meilisearch/meilisearch-go"
@@ -18,6 +19,7 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/clickhouse"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
@@ -88,6 +90,9 @@ type Repository struct {
 	kfk    kafkaProducer
 	runner *kafkapkg.PartitionRunner
 	svc    *Services
+
+	alertDispatcher     *alertdispatch.Dispatcher
+	alertDispatcherOnce sync.Once
 }
 
 // New creates a new workflow repository.
@@ -155,11 +160,28 @@ type workflowLifecycleMetadata interface {
 	GetTerminatedAt() string
 	GetLogRetention() bool
 	GetBuildStatus() string
-	GetInterval() int32
+	GetCronExpression() string
+	GetTimezone() string
+	GetMaxConsecutiveJobFailuresAllowed() int32
+	GetScheduleQuiescedAt() string
 }
 
 func isStaleWorkflowEvent(workflow workflowLifecycleMetadata, workflowEvent *workflowsmodel.WorkflowEvent) bool {
 	return workflow.GetGeneration() != workflowEvent.Generation
+}
+
+// eventOwnerMatches fences an event on the workflow's owner. Handlers
+// load metadata by workflow ID alone and several effects use the
+// stored owner, so an event naming another user (or none) must be
+// dropped like stale work before any effect, rather than acting on
+// the owner's workflow.
+func eventOwnerMatches(workflow workflowLifecycleMetadata, workflowEvent *workflowsmodel.WorkflowEvent) bool {
+	// Compare parsed UUID identities, as authorization does: an
+	// equivalent spelling (e.g. uppercase) of the owner's UUID is the
+	// owner, not a mismatch. Non-UUID identities fall back to exact
+	// comparison via CanonicalUUIDText.
+	return workflowEvent.UserID != "" &&
+		idempotency.CanonicalUUIDText(workflowEvent.UserID) == idempotency.CanonicalUUIDText(workflow.GetUserId())
 }
 
 // Run starts the workflow event execution loop.

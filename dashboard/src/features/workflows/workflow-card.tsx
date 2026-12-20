@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { formatDistanceToNow } from "date-fns"
-import { Clock, AlertTriangle, Database } from "lucide-react"
+import { Clock, AlertTriangle, Database, Globe } from "lucide-react"
 
 import {
     Card,
@@ -13,11 +13,11 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 
-import type { Workflow } from "@/features/workflows/types"
+import { isWorkflowRunnable, type Workflow } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
 import { getStatusMeta, getStatusLabel } from "@/features/jobs/job-status"
-import { formatWorkflowInterval } from "@/features/workflows/workflow-schedule"
+import { cronCadenceLabel } from "@/features/workflows/cron-schedule"
 
 interface WorkflowCardProps {
     workflow: Workflow
@@ -34,7 +34,10 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
 
     const StatusIcon = statusMeta.icon
 
-    const interval = formatWorkflowInterval(workflow.interval)
+    const schedule = cronCadenceLabel(workflow.cron_expression) ?? `cron "${workflow.cron_expression}"`
+    // Other cards show the configured schedule without claiming it runs.
+    const runnable = isWorkflowRunnable(workflow)
+    const quiesced = runnable && Boolean(workflow.schedule_quiesced_at)
 
     return (
         <Link href={`/workflows/${workflow.id}`} prefetch={false} className="block h-full">
@@ -76,7 +79,12 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
                 <CardContent className="px-4">
                     <div className="flex items-center text-xs text-muted-foreground mt-1.5">
                         <Clock className="h-3.5 w-3.5 mr-1.5" />
-                        <span>Runs {interval}</span>
+                        <span>{quiesced ? `Automatic scheduling stopped · ${schedule}` : runnable ? `Runs ${schedule}` : schedule}</span>
+                    </div>
+
+                    <div className="flex items-center text-xs text-muted-foreground mt-1.5">
+                        <Globe className="h-3.5 w-3.5 mr-1.5" />
+                        <span>{workflow.timezone}</span>
                     </div>
 
                     {workflow.log_retention ? (
@@ -141,7 +149,12 @@ export function WorkflowCardSkeleton() {
             <CardContent className="px-4">
                 <div className="flex items-center mt-1.5">
                     <Skeleton className="h-3.5 w-3.5 mr-1.5 rounded-full" />
-                    <Skeleton className="h-3.5 w-28" />
+                    <Skeleton className="h-3.5 w-32" />
+                </div>
+
+                <div className="flex items-center text-xs text-muted-foreground mt-1.5">
+                    <Skeleton className="h-3.5 w-3.5 mr-1.5 rounded-full" />
+                    <Skeleton className="h-3.5 w-24" />
                 </div>
 
                 <div className="flex items-center text-xs text-muted-foreground mt-1.5">

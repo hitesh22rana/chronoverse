@@ -1,5 +1,7 @@
 package main
 
+// Embedded tzdata is a fallback only (system zoneinfo takes
+// precedence), guaranteeing LoadLocation even if it is absent.
 import (
 	"fmt"
 	"math"
@@ -7,6 +9,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"time"
+	_ "time/tzdata"
 
 	_ "github.com/KimMachineGun/automemlimit"
 	"github.com/docker/go-units"
@@ -26,6 +29,7 @@ import (
 	executorrepo "github.com/hitesh22rana/chronoverse/internal/repository/executor"
 	executorsvc "github.com/hitesh22rana/chronoverse/internal/service/executor"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
+	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -107,6 +111,17 @@ func run() int {
 	}
 	defer jobsConn.Close()
 
+	notificationsConn, err := grpcclient.NewClient(
+		cfg.NotificationsService.ClientConfig(cfg.ClientTLS),
+		grpcclient.DefaultCircuitBreakerConfig(),
+		executionWorkerRetryConfig(),
+	)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return ExitError
+	}
+	defer notificationsConn.Close()
+
 	repo, err := executorrepo.New(&executorrepo.Config{
 		WorkerID:                    cfg.ExecutionWorkerConfig.WorkerID,
 		Concurrency:                 cfg.ExecutionWorkerConfig.Concurrency,
@@ -127,6 +142,7 @@ func run() int {
 	}, auth, kfk, rdb, kafkaLifecycle, &executorrepo.Services{
 		Workflows:       workflowspb.NewWorkflowsServiceClient(workflowsConn),
 		Jobs:            jobspb.NewJobsServiceClient(jobsConn),
+		Notifications:   notificationspb.NewNotificationsServiceClient(notificationsConn),
 		CsvcForEndpoint: containerProvider,
 		Hsvc:            heartbeatProvider,
 	})

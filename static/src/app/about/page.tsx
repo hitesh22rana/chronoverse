@@ -78,7 +78,7 @@ export default function AboutPage() {
 
         <article className="docs-prose utility-prose">
           <h2>What it runs</h2>
-          <p>Two workflow kinds. A HEARTBEAT workflow is a lightweight check that produces no logs. A CONTAINER workflow runs a Docker workload and can keep its stdout and stderr. Either can run on an interval or on demand, through the same replay-safe lifecycle.</p>
+          <p>Two workflow kinds. A HEARTBEAT workflow is a lightweight check that produces no logs. A CONTAINER workflow runs a Docker workload and can keep its stdout and stderr. Either can run on a cron schedule in a chosen IANA timezone or on demand, through the same replay-safe lifecycle. Schedules follow local wall-clock time across daylight-saving changes, and occurrences that pass during delayed dispatch or claim processing coalesce into the claimed run instead of bursting to catch up.</p>
 
           <h2>How is it documented?</h2>
           <p>The guides, the API reference and the OpenAPI contract are authored as MDX in the same repository. Navigation, link validation, search and this site all come out of one build.</p>

@@ -482,7 +482,13 @@ container job claims.
 - `SCHEDULING_WORKER_CONTEXT_TIMEOUT`
 - `SCHEDULING_WORKER_BATCH_SIZE`
 
-The batch size controls how many due workflows are scanned per polling pass.
+The batch size controls how many due jobs are scanned per polling pass.
+Workflow schedules themselves are not environment configuration: each
+workflow carries its own cron expression and IANA timezone (empty or omitted
+means `UTC`), and these settings only bound how promptly due occurrences are
+dispatched; a dispatch delay that pushes claim processing past a later
+occurrence makes that occurrence coalesce into the claimed run instead of
+running separately.
 
 ### Workflow Worker
 

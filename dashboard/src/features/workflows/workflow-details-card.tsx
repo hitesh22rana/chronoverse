@@ -1,7 +1,7 @@
 "use client"
 
 import { formatDistanceToNow } from "date-fns"
-import { AlertTriangle, Clock, Database, HeartPulse, Shield, Workflow } from "lucide-react"
+import { AlertTriangle, Clock, Database, Globe, HeartPulse, Shield, Workflow } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardFooter } from "@/components/ui/card"
@@ -11,15 +11,15 @@ import { WorkflowAnalyticsPanel } from "@/features/analytics/workflow-analytics-
 import type { WorkflowAnalytics } from "@/features/analytics/types"
 import type { StatusMeta } from "@/features/jobs/job-status"
 import { getStatusLabel } from "@/features/jobs/job-status"
-import type { Workflow as WorkflowRecord } from "@/features/workflows/types"
+import { isWorkflowRunnable, type Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
+import { cronCadenceLabel } from "@/features/workflows/cron-schedule"
 
 type WorkflowDetailsCardProps = {
     workflow: WorkflowRecord
     status?: string
     statusMeta: StatusMeta
-    interval: string
     analytics?: WorkflowAnalytics
     analyticsError?: Error | null
     isAnalyticsLoading: boolean
@@ -31,17 +31,27 @@ export function WorkflowDetailsCard({
     workflow,
     status,
     statusMeta,
-    interval,
     analytics,
     analyticsError,
     isAnalyticsLoading,
     isAnalyticsFetching,
     onRetryAnalytics,
 }: WorkflowDetailsCardProps) {
+    const runnable = isWorkflowRunnable(workflow)
+    // Authoritative quiescence comes from the server: it records
+    // schedule_quiesced_at when a worker finds no future occurrence for
+    // the current generation and clears it when scheduling resumes.
+    // There is deliberately no next-occurrence line: a browser-computed
+    // preview is not the queued job, and the jobs list shows the real
+    // next scheduled run.
+    const scheduleQuiesced = runnable && Boolean(workflow.schedule_quiesced_at)
+    // One line, never the same schedule twice: the named cadence when it
+    // has one, else the expression itself.
+    const cadence = cronCadenceLabel(workflow.cron_expression)
     return (
         <Card>
             <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+                <div className="grid grid-cols-1 lg:grid-cols-6 gap-4">
                     <div className="space-y-2">
                         <span className="text-sm font-medium">Workflow kind</span>
                         <div className="text-sm text-muted-foreground flex items-center gap-2">
@@ -55,9 +65,29 @@ export function WorkflowDetailsCard({
                     </div>
                     <div className="space-y-2">
                         <span className="text-sm font-medium">Execution schedule</span>
-                        <div className="text-sm text-muted-foreground flex items-center gap-2">
-                            <Clock className="h-4 w-4" />
-                            {interval}
+                        <div className="flex items-start gap-2 text-sm text-muted-foreground">
+                            <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+                            <span className="min-w-0">
+                                {cadence ?? (
+                                    <>
+                                        {'Cron "'}
+                                        <span className="font-mono text-xs tracking-tight">{workflow.cron_expression}</span>
+                                        {'"'}
+                                    </>
+                                )}
+                            </span>
+                        </div>
+                        {scheduleQuiesced && (
+                            <span className="block text-xs font-medium leading-4 text-amber-600 dark:text-amber-400">
+                                Scheduling stopped · no future occurrence
+                            </span>
+                        )}
+                    </div>
+                    <div className="space-y-2">
+                        <span className="text-sm font-medium">Timezone</span>
+                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                            <Globe className="h-4 w-4 shrink-0" />
+                            <span className="truncate">{workflow.timezone}</span>
                         </div>
                     </div>
                     <div className="space-y-2">

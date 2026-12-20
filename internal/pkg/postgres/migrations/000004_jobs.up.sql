@@ -67,7 +67,7 @@ EXECUTE FUNCTION update_jobs_updated_at();
 CREATE INDEX IF NOT EXISTS idx_jobs_trigger ON jobs ("trigger");
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_automatic_schedule_slot
-ON jobs (workflow_id, scheduled_at, trigger)
+ON jobs (workflow_id, workflow_generation, scheduled_at, trigger)
 WHERE trigger = 'AUTOMATIC';
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_automatic_idempotency_key

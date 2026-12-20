@@ -23,7 +23,7 @@ import (
 // listedWorkflowFixture selects independent list-filter dimensions.
 type listedWorkflowFixture struct {
 	name, kind, buildStatus string
-	interval                int32
+	cronExpression          string
 	terminated              bool
 }
 
@@ -34,7 +34,7 @@ func seedListedWorkflow(t *testing.T, repo *Repository, userID string, spec list
 	if spec.kind == "HEARTBEAT" {
 		payload = `{"endpoint":"https://example.com","headers":{}}`
 	}
-	created, err := repo.CreateWorkflow(t.Context(), userID, spec.name, payload, spec.kind, spec.interval, 3, true, "list-"+fixtureTag())
+	created, err := repo.CreateWorkflow(t.Context(), userID, spec.name, payload, spec.kind, spec.cronExpression, "UTC", 3, true, "list-"+fixtureTag())
 	if err != nil {
 		t.Fatalf("create list fixture: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestIntegrationListWorkflowsLiteralSearch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			userID := newListOwner(t)
-			spec := listedWorkflowFixture{kind: "CONTAINER", buildStatus: "QUEUED", interval: 60, name: tc.match}
+			spec := listedWorkflowFixture{kind: "CONTAINER", buildStatus: "QUEUED", cronExpression: "0 * * * *", name: tc.match}
 			wantID := seedListedWorkflow(t, repo, userID, spec)
 			spec.name = tc.decoy
 			seedListedWorkflow(t, repo, userID, spec)
@@ -105,11 +105,11 @@ func TestIntegrationListWorkflowsFilters(t *testing.T) {
 	repo := newTestRepository(t)
 	userID := newListOwner(t)
 	fixtures := []listedWorkflowFixture{
-		{name: "alpha-fast", kind: "CONTAINER", buildStatus: "QUEUED", interval: 30},
-		{name: "alpha-boundary", kind: "CONTAINER", buildStatus: testCompletedBuildStatus, interval: 60},
-		{name: "alpha-upper", kind: "CONTAINER", buildStatus: testCompletedBuildStatus, interval: 120},
-		{name: "alpha-terminated", kind: "CONTAINER", buildStatus: testCompletedBuildStatus, interval: 60, terminated: true},
-		{name: "beta-heartbeat", kind: "HEARTBEAT", buildStatus: testCompletedBuildStatus, interval: 60},
+		{name: "alpha-fast", kind: "CONTAINER", buildStatus: "QUEUED", cronExpression: "*/30 * * * *"},
+		{name: "alpha-boundary", kind: "CONTAINER", buildStatus: testCompletedBuildStatus, cronExpression: "0 * * * *"},
+		{name: "alpha-upper", kind: "CONTAINER", buildStatus: testCompletedBuildStatus, cronExpression: "0 */2 * * *"},
+		{name: "alpha-terminated", kind: "CONTAINER", buildStatus: testCompletedBuildStatus, cronExpression: "0 * * * *", terminated: true},
+		{name: "beta-heartbeat", kind: "HEARTBEAT", buildStatus: testCompletedBuildStatus, cronExpression: "0 * * * *"},
 	}
 	ids := make([]string, len(fixtures))
 	for index, spec := range fixtures {
@@ -127,12 +127,7 @@ func TestIntegrationListWorkflowsFilters(t *testing.T) {
 		{"build status excludes terminated", &workflowsmodel.ListWorkflowsFilters{BuildStatus: testCompletedBuildStatus}, []int{1, 2, 4}},
 		{"terminated only", &workflowsmodel.ListWorkflowsFilters{IsTerminated: true}, []int{3}},
 		{"build status takes precedence", &workflowsmodel.ListWorkflowsFilters{BuildStatus: testCompletedBuildStatus, IsTerminated: true}, []int{1, 2, 4}},
-		{"inclusive minimum", &workflowsmodel.ListWorkflowsFilters{IntervalMin: 60}, []int{1, 2, 3, 4}},
-		{"inclusive maximum", &workflowsmodel.ListWorkflowsFilters{IntervalMax: 60}, []int{0, 1, 3, 4}},
-		{"combined", &workflowsmodel.ListWorkflowsFilters{Query: "ALPHA", Kind: "CONTAINER", BuildStatus: testCompletedBuildStatus, IntervalMin: 60, IntervalMax: 120}, []int{1, 2}},
-		{"exact interval", &workflowsmodel.ListWorkflowsFilters{IntervalMin: 60, IntervalMax: 60}, []int{1, 3, 4}},
-		{"negative bounds ignored", &workflowsmodel.ListWorkflowsFilters{IntervalMin: -1, IntervalMax: -1}, []int{0, 1, 2, 3, 4}},
-		{"inverted bounds", &workflowsmodel.ListWorkflowsFilters{IntervalMin: 120, IntervalMax: 30}, nil},
+		{"combined", &workflowsmodel.ListWorkflowsFilters{Query: "ALPHA", Kind: "CONTAINER", BuildStatus: testCompletedBuildStatus}, []int{1, 2}},
 		{"no name match", &workflowsmodel.ListWorkflowsFilters{Query: "missing"}, nil},
 		{"unknown kind", &workflowsmodel.ListWorkflowsFilters{Kind: "UNKNOWN"}, nil},
 	}
@@ -178,7 +173,7 @@ func TestIntegrationListWorkflowsPagination(t *testing.T) {
 	userID := newListOwner(t)
 	ids := make([]string, 5)
 	for index := range ids {
-		ids[index] = seedListedWorkflow(t, repo, userID, listedWorkflowFixture{name: fmt.Sprintf("page-%d", index), kind: "CONTAINER", buildStatus: "QUEUED", interval: 60})
+		ids[index] = seedListedWorkflow(t, repo, userID, listedWorkflowFixture{name: fmt.Sprintf("page-%d", index), kind: "CONTAINER", buildStatus: "QUEUED", cronExpression: "0 * * * *"})
 	}
 	timestamp := time.Date(2026, time.January, 2, 3, 4, 5, 123456000, time.UTC)
 	if _, err := pg.Exec(t.Context(), "UPDATE "+postgres.TableWorkflows+" SET created_at = $1 WHERE user_id = $2", timestamp, userID); err != nil {
@@ -240,7 +235,7 @@ func TestIntegrationListWorkflowsErrors(t *testing.T) {
 	// return that exact identity. Listing an owner that owns nothing would pass
 	// even if the command returned a wrongly scoped or partially applied page.
 	seededID := seedListedWorkflow(t, repo, userID, listedWorkflowFixture{
-		name: "retry-owner", kind: "CONTAINER", buildStatus: "QUEUED", interval: 60,
+		name: "retry-owner", kind: "CONTAINER", buildStatus: "QUEUED", cronExpression: "0 * * * *",
 	})
 	t.Run("invalid user", func(t *testing.T) {
 		response, err := repo.ListWorkflows(t.Context(), "not-a-uuid", "", nil)

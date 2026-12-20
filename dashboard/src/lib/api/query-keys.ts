@@ -9,9 +9,7 @@ export const queryKeys = {
             search: string,
             status: string,
             kind: string,
-            intervalMin: string,
-            intervalMax: string,
-        ) => ["workflows", cursor, search, status, kind, intervalMin, intervalMax] as const,
+        ) => ["workflows", cursor, search, status, kind] as const,
     },
     workflow: {
         detail: (workflowId: string) => ["workflow", workflowId] as const,

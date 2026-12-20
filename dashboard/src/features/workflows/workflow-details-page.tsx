@@ -44,7 +44,6 @@ import type { Job } from "@/features/jobs/types"
 
 import { cn } from "@/lib/utils"
 import { getStatusMeta, getStatusLabel } from "@/features/jobs/job-status"
-import { formatWorkflowInterval } from "@/features/workflows/workflow-schedule"
 
 export default function WorkflowDetailsAndJobsPage() {
     return renderWorkflowDetailsAndJobsView(useWorkflowDetailsAndJobsModel())
@@ -101,8 +100,6 @@ function useWorkflowDetailsAndJobsModel() {
     const status = workflow?.terminated_at ? "TERMINATED" : workflow?.build_status
 
     const statusMeta = getStatusMeta(status)
-
-    const interval = workflow?.interval ? formatWorkflowInterval(workflow.interval) : ""
 
     // Only the jobs toolbar mounts a refresh control, so this never runs on details.
     const handleRefresh = () => {
@@ -189,7 +186,6 @@ function useWorkflowDetailsAndJobsModel() {
         setShowDeleteWorkflowDialog,
         status,
         statusMeta,
-        interval,
         handleRefresh,
         handleTabsChange,
         handleApplyFilters,
@@ -247,8 +243,8 @@ function renderWorkflowDetailsAndJobsView(model: ReturnType<typeof useWorkflowDe
 function WorkflowDetailsSkeleton() {
     return (
         <Card>
-            <CardContent className="space-y-2">
-                <div className="grid grid-cols-1 md:grid-cols-5 md:gap-4 gap-5 pb-2 pt-1">
+            <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-6 gap-4">
                     <div className="space-y-2">
                         <Skeleton className="h-4 w-24" />
                         <div className="flex flex-row items-center gap-2">
@@ -258,15 +254,22 @@ function WorkflowDetailsSkeleton() {
                     </div>
                     <div className="space-y-2">
                         <Skeleton className="h-4 w-28" />
+                        <div className="flex items-start gap-2">
+                            <Skeleton className="mt-0.5 h-4 w-4 shrink-0 rounded-full" />
+                            <Skeleton className="h-5 w-24" />
+                        </div>
+                    </div>
+                    <div className="space-y-2">
+                        <Skeleton className="h-4 w-16" />
                         <div className="flex flex-row items-center gap-2">
                             <Skeleton className="h-4 w-4 rounded-full" />
-                            <Skeleton className="h-3.5 w-24" />
+                            <Skeleton className="h-3.5 w-20" />
                         </div>
                     </div>
                     <div className="space-y-2">
                         <Skeleton className="h-4 w-14" />
                         <div className="flex flex-row items-center gap-2">
-                            <Skeleton className="h-4 w-24 rounded-full" />
+                            <Skeleton className="h-5 w-16 rounded-full" />
                         </div>
                     </div>
                     <div className="space-y-2">
@@ -485,7 +488,6 @@ function renderWorkflowDetails(model: Parameters<typeof renderWorkflowDetailsAnd
         setShowDeleteWorkflowDialog,
         status,
         statusMeta,
-        interval,
     } = model
     return urlTabFilter === "details" && isWorkflowLoading ? (
         <WorkflowDetailsSkeleton />
@@ -514,7 +516,6 @@ function renderWorkflowDetails(model: Parameters<typeof renderWorkflowDetailsAnd
                     workflow={workflow}
                     status={status}
                     statusMeta={statusMeta}
-                    interval={interval}
                     analytics={workflowAnalytics}
                     analyticsError={analyticsError}
                     isAnalyticsLoading={isAnalyticsLoading}

@@ -62,9 +62,11 @@ type workflowFixture struct {
 	UserID                    string
 	WorkflowID                string
 	MaxConsecutiveJobFailures int32
-	Interval                  int32
+	CronExpression            string
+	Timezone                  string
 	BuildStatus               string
 	Generation                int64
+	ConfigRevision            int64
 	ResolvedImageRef          string
 	ResolvedImageDigest       string
 }
@@ -89,12 +91,15 @@ type workflowOutboxEvent struct {
 }
 
 // workflowFailureState is the durable failure surface of one workflow row. Every
-// counter and termination command must move all of it, or none of it.
+// counter and termination command must move all of it, or none of it. The
+// config revision rides along because termination moves it exactly once
+// and every replay, late or below-threshold command must leave it alone.
 type workflowFailureState struct {
 	ConsecutiveJobFailuresCount int32
 	MaxConsecutiveFailures      int32
 	BuildStatus                 string
 	Generation                  int64
+	ConfigRevision              int64
 	TerminatedAt                sql.NullTime
 }
 
@@ -178,9 +183,29 @@ func createFixtureWorkflow(
 ) *workflowFixture {
 	t.Helper()
 
-	const interval = int32(60)
+	return createFixtureWorkflowWithSchedule(ctx, t, repo, userID, kind, payload, maxFailures, "0 * * * *", "UTC")
+}
+
+// createFixtureWorkflowWithSchedule is createFixtureWorkflow with an
+// explicit starting schedule, for cases whose subject is the schedule
+// itself (for example a timezone-alias respelling, which needs the
+// workflow to start in the canonical zone rather than move there with a
+// genuine update that would cancel its pending job).
+func createFixtureWorkflowWithSchedule(
+	ctx context.Context,
+	t *testing.T,
+	repo *Repository,
+	userID,
+	kind,
+	payload string,
+	maxFailures int32,
+	cronExpression,
+	timezone string,
+) *workflowFixture {
+	t.Helper()
+
 	tag := fixtureTag()
-	created, err := repo.CreateWorkflow(ctx, userID, "cv-"+tag, payload, kind, interval, maxFailures, true, "cv-create-"+tag)
+	created, err := repo.CreateWorkflow(ctx, userID, "cv-"+tag, payload, kind, cronExpression, timezone, maxFailures, true, "cv-create-"+tag)
 	if err != nil {
 		t.Fatalf("CreateWorkflow (%s): %v", kind, err)
 	}
@@ -189,9 +214,11 @@ func createFixtureWorkflow(
 		UserID:                    userID,
 		WorkflowID:                created.ID,
 		MaxConsecutiveJobFailures: maxFailures,
-		Interval:                  interval,
+		CronExpression:            cronExpression,
+		Timezone:                  timezone,
 		BuildStatus:               created.WorkflowBuildStatus,
 		Generation:                created.Generation,
+		ConfigRevision:            created.ConfigRevision,
 	}
 }
 
@@ -466,6 +493,7 @@ func readWorkflowFailureState(ctx context.Context, t *testing.T, pg *postgres.Po
 			max_consecutive_job_failures_allowed,
 			build_status,
 			generation,
+			config_revision,
 			terminated_at
 		FROM
 			%s
@@ -476,6 +504,7 @@ func readWorkflowFailureState(ctx context.Context, t *testing.T, pg *postgres.Po
 		&state.MaxConsecutiveFailures,
 		&state.BuildStatus,
 		&state.Generation,
+		&state.ConfigRevision,
 		&state.TerminatedAt,
 	); err != nil {
 		t.Fatalf("read workflow failure state for %q: %v", workflowID, err)
@@ -719,6 +748,9 @@ func assertFailureState(t *testing.T, name string, got, want workflowFailureStat
 	if got.Generation != want.Generation {
 		t.Errorf("%s generation = %d, want %d", name, got.Generation, want.Generation)
 	}
+	if got.ConfigRevision != want.ConfigRevision {
+		t.Errorf("%s config_revision = %d, want %d", name, got.ConfigRevision, want.ConfigRevision)
+	}
 	if got.TerminatedAt.Valid != want.TerminatedAt.Valid {
 		t.Fatalf("%s terminated_at validity = %v, want %v (%v)", name, got.TerminatedAt.Valid, want.TerminatedAt.Valid, got.TerminatedAt)
 	}
@@ -809,6 +841,9 @@ func TestIntegrationWorkflowFailureReplayDoesNotRecountOrRepeatEffects(t *testin
 	if afterFirst.TerminatedAt.Valid {
 		t.Fatal("terminated_at is set after one failure, want the workflow still active")
 	}
+	if afterFirst.ConfigRevision != fixture.ConfigRevision {
+		t.Fatalf("config_revision = %d, want unchanged %d below the threshold", afterFirst.ConfigRevision, fixture.ConfigRevision)
+	}
 	if count := countWorkflowActionEvents(ctx, t, pg, fixture.WorkflowID, terminateAction); count != 0 {
 		t.Fatalf("TERMINATE outbox events = %d, want 0 below the threshold", count)
 	}
@@ -840,6 +875,13 @@ func TestIntegrationWorkflowFailureReplayDoesNotRecountOrRepeatEffects(t *testin
 	}
 	if !afterThreshold.TerminatedAt.Valid {
 		t.Fatal("terminated_at is NULL after reaching the threshold, want the workflow terminated")
+	}
+	// Termination moves the revision exactly once, so an editor holding
+	// the pre-termination revision conflicts instead of reactivating.
+	// The replay, late-failure and late-completion assertions below pin
+	// it staying there (assertFailureState compares the revision).
+	if afterThreshold.ConfigRevision != fixture.ConfigRevision+1 {
+		t.Fatalf("config_revision = %d, want %d after threshold termination", afterThreshold.ConfigRevision, fixture.ConfigRevision+1)
 	}
 	assertEventKeys(
 		t,
@@ -953,11 +995,13 @@ func TestIntegrationWorkflowTerminalEffectConflictsLeaveStateUntouched(t *testin
 		MaxConsecutiveFailures: sibling.MaxConsecutiveJobFailures,
 		BuildStatus:            sibling.BuildStatus,
 		Generation:             sibling.Generation,
+		ConfigRevision:         sibling.ConfigRevision,
 	}
 	strangerBaseline := workflowFailureState{
 		MaxConsecutiveFailures: stranger.MaxConsecutiveJobFailures,
 		BuildStatus:            stranger.BuildStatus,
 		Generation:             stranger.Generation,
+		ConfigRevision:         stranger.ConfigRevision,
 	}
 
 	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, owner.WorkflowID, owner.UserID, conflictedJobID, owner.Generation); err != nil || reached {
@@ -1055,8 +1099,13 @@ func TestIntegrationWorkflowTerminalEffectConflictsLeaveStateUntouched(t *testin
 
 // TestIntegrationTerminateWorkflowReplayPublishesOneTermination proves an
 // explicit termination is idempotent in both directions: the first termination
-// instant is kept and any number of replays republish nothing. Terminal job
-// traffic that follows can neither un-terminate nor resurrect the workflow.
+// instant is kept and any number of replays republish nothing. The transition
+// moves config_revision exactly once, so a save loaded before it conflicts
+// instead of reactivating, while a save carrying the current revision
+// reactivates deliberately even when it only respells the schedule. Terminal
+// job traffic that follows can neither un-terminate nor resurrect the workflow.
+//
+//nolint:gocyclo // One flow proves the revision move, stale refusal, replay and fresh reactivation together.
 func TestIntegrationTerminateWorkflowReplayPublishesOneTermination(t *testing.T) {
 	ctx := context.Background()
 	pg := testkit.Postgres(t)
@@ -1073,10 +1122,34 @@ func TestIntegrationTerminateWorkflowReplayPublishesOneTermination(t *testing.T)
 	if !terminated.TerminatedAt.Valid {
 		t.Fatal("terminated_at is NULL after TerminateWorkflow, want a durable instant")
 	}
+	if terminated.ConfigRevision != fixture.ConfigRevision+1 {
+		t.Fatalf("config_revision = %d, want %d after manual termination", terminated.ConfigRevision, fixture.ConfigRevision+1)
+	}
 	assertEventKeys(t, "termination", workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, terminateAction), terminateEventKey)
 
-	// A retried termination keeps the first instant and publishes nothing new,
-	// so the workflow worker's cleanup consumer sees the intent exactly once.
+	// An editor that loaded the workflow before the termination cannot
+	// rename it back to life: the save conflicts, queues no build and
+	// leaves the terminated row exactly as it was.
+	buildAction := workflowsmodel.ActionBuild.ToString()
+	buildEventsBefore := countWorkflowActionEvents(ctx, t, pg, fixture.WorkflowID, buildAction)
+	assertCode(
+		t,
+		"UpdateWorkflow (stale rename after manual termination)",
+		updateWorkflowError(repo.UpdateWorkflow(
+			ctx, fixture.WorkflowID, fixture.UserID, "cv-stale-rename", fixturePayload,
+			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			fixture.ConfigRevision, "cv-update-stale-"+fixtureTag(),
+		)),
+		codes.Aborted,
+	)
+	assertFailureState(t, "stale rename after manual termination", readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID), terminated)
+	if count := countWorkflowActionEvents(ctx, t, pg, fixture.WorkflowID, buildAction); count != buildEventsBefore {
+		t.Fatalf("BUILD outbox events = %d, want unchanged %d after the refused stale save", count, buildEventsBefore)
+	}
+
+	// A retried termination keeps the first instant and the revision and
+	// publishes nothing new, so the workflow worker's cleanup consumer
+	// sees the intent exactly once.
 	if err := repo.TerminateWorkflow(ctx, fixture.WorkflowID, fixture.UserID); err != nil {
 		t.Fatalf("TerminateWorkflow (replay): %v", err)
 	}
@@ -1096,6 +1169,47 @@ func TestIntegrationTerminateWorkflowReplayPublishesOneTermination(t *testing.T)
 	assertEventKeys(t, "termination after terminal job traffic", workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, terminateAction), terminateEventKey)
 	if _, ok := readTerminalEffect(ctx, t, pg, failedJobID); !ok {
 		t.Fatal("failure after termination was not recorded for redrive diagnostics")
+	}
+
+	// The deliberate counterpart: a save that loaded the terminated
+	// workflow (current revision) reactivates it even when the save
+	// only respells the schedule, and the revival moves the revision
+	// once more. On an active workflow the same respelling is a no-op.
+	respelled := seedWorkflowForUser(ctx, t, repo, fixture.UserID, 3)
+	if err := repo.TerminateWorkflow(ctx, respelled.WorkflowID, respelled.UserID); err != nil {
+		t.Fatalf("TerminateWorkflow (respelling fixture): %v", err)
+	}
+	loaded, err := repo.GetWorkflow(ctx, respelled.WorkflowID, respelled.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after termination: %v", err)
+	}
+	if !loaded.TerminatedAt.Valid || loaded.ConfigRevision != respelled.ConfigRevision+1 {
+		t.Fatalf("terminated workflow = terminated %v at config_revision %d, want terminated at %d",
+			loaded.TerminatedAt.Valid, loaded.ConfigRevision, respelled.ConfigRevision+1)
+	}
+	reactivatedRevision, err := repo.UpdateWorkflow(
+		ctx, respelled.WorkflowID, respelled.UserID, loaded.Name, fixturePayload,
+		"@hourly", "Etc/UTC", respelled.MaxConsecutiveJobFailures,
+		loaded.ConfigRevision, "cv-update-"+fixtureTag(),
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (fresh respelling reactivation): %v", err)
+	}
+	if reactivatedRevision != loaded.ConfigRevision+1 {
+		t.Fatalf("config_revision after respelling reactivation = %d, want %d", reactivatedRevision, loaded.ConfigRevision+1)
+	}
+	reactivated, err := repo.GetWorkflow(ctx, respelled.WorkflowID, respelled.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after respelling reactivation: %v", err)
+	}
+	if reactivated.TerminatedAt.Valid {
+		t.Fatalf("terminated_at = %v, want NULL after the fresh save reactivates the workflow", reactivated.TerminatedAt.Time.UTC())
+	}
+	if reactivated.ConfigRevision != reactivatedRevision {
+		t.Fatalf("stored config_revision = %d, want the returned %d", reactivated.ConfigRevision, reactivatedRevision)
+	}
+	if reactivated.WorkflowBuildStatus != workflowsmodel.WorkflowBuildStatusQueued.ToString() {
+		t.Fatalf("build_status = %q, want %q after reactivation", reactivated.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusQueued)
 	}
 }
 
@@ -1260,7 +1374,10 @@ func TestIntegrationDeleteWorkflowRefusesWhileJobHoldsRuntimeSlot(t *testing.T) 
 // the terminal-effect ledger replays the recorded outcome instead of re-applying
 // it: after an update reactivates a threshold-terminated workflow, redriving the
 // old failure neither re-terminates it nor re-counts, while a genuinely new
-// failure still terminates it at the new generation.
+// failure still terminates it at the new generation. The reactivation itself
+// must carry the post-termination revision: threshold termination moved it, so
+// a stale save conflicts without reviving the workflow or queueing a build,
+// and the fresh save that does revive it moves it exactly once.
 //
 //nolint:gocyclo // One flow proves the reactivation, the inert replay and the new-generation termination together.
 func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *testing.T) {
@@ -1277,17 +1394,55 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 	if reached, err := repo.IncrementWorkflowConsecutiveJobFailuresCount(ctx, fixture.WorkflowID, fixture.UserID, oldFailureJobID, fixture.Generation); err != nil || !reached {
 		t.Fatalf("threshold failure = (reached %v, err %v), want (true, nil)", reached, err)
 	}
-	if state := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID); !state.TerminatedAt.Valid {
+	terminatedState := readWorkflowFailureState(ctx, t, pg, fixture.WorkflowID)
+	if !terminatedState.TerminatedAt.Valid {
 		t.Fatal("terminated_at is NULL after the threshold failure, want the workflow terminated")
+	}
+	if terminatedState.ConfigRevision != fixture.ConfigRevision+1 {
+		t.Fatalf("config_revision = %d, want %d after threshold termination", terminatedState.ConfigRevision, fixture.ConfigRevision+1)
 	}
 	firstGeneration := fixture.Generation
 
-	// An explicit update reactivates the workflow and starts a new generation.
-	if err := repo.UpdateWorkflow(
+	// A stale editor that loaded the workflow before it terminated
+	// cannot rename it back to life: the save conflicts before anything
+	// is written, so the workflow stays terminated under its old name,
+	// no build is queued and the idempotency key stays unconsumed for
+	// the reloaded retry below.
+	staleKey := "cv-update-" + fixtureTag()
+	terminatedRow := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	buildEventsBefore := countWorkflowActionEvents(ctx, t, pg, fixture.WorkflowID, buildAction)
+	assertCode(
+		t,
+		"UpdateWorkflow (stale rename after threshold termination)",
+		updateWorkflowError(repo.UpdateWorkflow(
+			ctx, fixture.WorkflowID, fixture.UserID, "cv-stale-rename", fixturePayload,
+			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			fixture.ConfigRevision, staleKey,
+		)),
+		codes.Aborted,
+	)
+	assertMutationState(t, "stale rename after threshold termination", readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID), terminatedRow)
+	if count := countWorkflowActionEvents(ctx, t, pg, fixture.WorkflowID, buildAction); count != buildEventsBefore {
+		t.Fatalf("BUILD outbox events = %d, want unchanged %d after the refused stale save", count, buildEventsBefore)
+	}
+	if count := countCommandKeys(ctx, t, pg, staleKey); count != 0 {
+		t.Fatalf("ledger rows for the refused stale key %q = %d, want 0", staleKey, count)
+	}
+
+	// The same editor reloads, sees the termination and reactivates
+	// deliberately under its unconsumed key. The rename, the schedule
+	// change and the reactivation together move the revision exactly
+	// once from the terminated revision.
+	reactivatedRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-reactivated", fixturePayload,
-		fixture.Interval*2, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
-	); err != nil {
+		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		terminatedState.ConfigRevision, staleKey,
+	)
+	if err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
+	}
+	if reactivatedRevision != terminatedState.ConfigRevision+1 {
+		t.Fatalf("config_revision after reactivation = %d, want %d", reactivatedRevision, terminatedState.ConfigRevision+1)
 	}
 	reactivated, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
 	if err != nil {
@@ -1315,11 +1470,15 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 		idempotency.WorkflowEventKey(fixture.WorkflowID, buildAction, firstGeneration),
 		idempotency.WorkflowEventKey(fixture.WorkflowID, buildAction, reactivated.Generation),
 	)
+	if reactivated.ConfigRevision != reactivatedRevision {
+		t.Fatalf("stored config_revision = %d, want the returned %d", reactivated.ConfigRevision, reactivatedRevision)
+	}
 	afterReactivation := workflowFailureState{
 		ConsecutiveJobFailuresCount: reactivated.ConsecutiveJobFailuresCount,
 		MaxConsecutiveFailures:      reactivated.MaxConsecutiveJobFailuresAllowed,
 		BuildStatus:                 reactivated.WorkflowBuildStatus,
 		Generation:                  reactivated.Generation,
+		ConfigRevision:              reactivated.ConfigRevision,
 	}
 
 	// Redriving the pre-termination failure replays its recorded threshold but
@@ -1347,6 +1506,9 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 	}
 	if !afterNewFailure.TerminatedAt.Valid {
 		t.Fatal("terminated_at is NULL after the new threshold failure, want the workflow terminated again")
+	}
+	if afterNewFailure.ConfigRevision != reactivatedRevision+1 {
+		t.Fatalf("config_revision = %d, want %d after the second threshold termination", afterNewFailure.ConfigRevision, reactivatedRevision+1)
 	}
 	assertEventKeys(
 		t,
@@ -1428,10 +1590,11 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	assertSeededTime(t, "automatic job lease_expires_at before the reschedule", queuedBefore.LeaseExpiresAt)
 	assertSeededTime(t, "automatic job last_heartbeat_at before the reschedule", queuedBefore.LastHeartbeatAt)
 
-	// A reschedule-only update: unchanged payload, new interval, completed build.
-	if err := repo.UpdateWorkflow(
+	// A reschedule-only update: unchanged payload, new schedule, completed build.
+	if _, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-rescheduled", fixturePayload,
-		fixture.Interval*2, fixture.MaxConsecutiveJobFailures, "cv-update-"+fixtureTag(),
+		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		fixture.ConfigRevision, "cv-update-"+fixtureTag(),
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}
@@ -1452,8 +1615,8 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 			afterUpdate.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted,
 		)
 	}
-	if afterUpdate.Interval != fixture.Interval*2 {
-		t.Fatalf("interval = %d, want %d", afterUpdate.Interval, fixture.Interval*2)
+	if afterUpdate.CronExpression != "0 */2 * * *" {
+		t.Fatalf("cron_expression = %q, want %q", afterUpdate.CronExpression, "0 */2 * * *")
 	}
 	if afterUpdate.ResolvedImageRef.String != fixtureImage || afterUpdate.ResolvedImageDigest.String != fixtureImageDigest {
 		t.Fatalf("resolved image identity = %q/%q, want the completed build preserved", afterUpdate.ResolvedImageRef.String, afterUpdate.ResolvedImageDigest.String)

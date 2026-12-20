@@ -1,5 +1,7 @@
 package main
 
+// Embedded tzdata is a fallback only (system zoneinfo takes
+// precedence), guaranteeing LoadLocation even if it is absent.
 import (
 	"fmt"
 	"net"
@@ -7,6 +9,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"time"
+	_ "time/tzdata"
 
 	_ "github.com/KimMachineGun/automemlimit"
 	"github.com/go-playground/validator/v10"

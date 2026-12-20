@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
@@ -89,7 +91,7 @@ func (r *Repository) runBuildUnderLock(
 		return refreshErr
 	}
 
-	// This handles the condition where the worklow is updated, since the interval might be changed
+	// This handles the condition where the workflow is updated, since the schedule might be changed
 	if err := r.cancelJobsWithStatus(ctx, refreshed, refreshed.GetUserId(), jobsmodel.JobStatusQueued.ToString()); err != nil {
 		return err
 	}
@@ -125,7 +127,9 @@ func (r *Repository) runBuildUnderLock(
 		return status.Error(codes.FailedPrecondition, "workflow is already terminated")
 	}
 	if workflow.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		return r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey)
+		_, err := r.scheduleOrQuiesce(ctx, workflow, workflow.GetId(), workflow.GetUserId(), workflow.GetGeneration(),
+			"workflow.build_completed_schedule", occurrenceKey, scheduleIdempotencyKey)
+		return err
 	}
 	if !isResumableWorkflowBuildStatus(workflow.GetBuildStatus()) {
 		return nil
@@ -152,7 +156,7 @@ func (r *Repository) checkBuildLifecycle(
 		return nil, false, err
 	}
 
-	if isStaleWorkflowEvent(metadata, workflowEvent) {
+	if isStaleWorkflowEvent(metadata, workflowEvent) || !eventOwnerMatches(metadata, workflowEvent) {
 		return nil, false, nil
 	}
 
@@ -163,18 +167,7 @@ func (r *Repository) checkBuildLifecycle(
 	// If the build already completed, retry the automatic scheduling side effect
 	// idempotently in case the previous delivery crashed after updating status.
 	if metadata.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
-			WorkflowId:         workflowID,
-			UserId:             metadata.GetUserId(),
-			ScheduledAt:        time.Now().Add(time.Minute * time.Duration(metadata.GetInterval())).Format(time.RFC3339Nano),
-			Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
-			IdempotencyKey:     scheduleIdempotencyKey,
-			WorkflowGeneration: workflowEvent.Generation,
-		})
-		if status.Code(scheduleErr) == codes.FailedPrecondition {
-			return nil, false, nil
-		}
-		return nil, false, scheduleErr
+		return nil, false, r.retryCompletedBuildSchedule(ctx, workflowID, metadata, workflowEvent, scheduleIdempotencyKey)
 	}
 
 	if !isResumableWorkflowBuildStatus(metadata.GetBuildStatus()) {
@@ -258,7 +251,12 @@ func (r *Repository) completeWorkflowBuildAndSchedule(
 		return nil, false, err
 	}
 
-	if err := r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey); err != nil {
+	// scheduled=false (quiesced) suppresses the callers' scheduled
+	// notice and image prefetch; recorded quiescence is the durable
+	// signal.
+	scheduled, err := r.scheduleOrQuiesce(ctx, workflow, workflow.GetId(), workflow.GetUserId(), workflow.GetGeneration(),
+		"workflow.build_complete_and_schedule", workflowEvent.EventKey, scheduleIdempotencyKey)
+	if err != nil || !scheduled {
 		return nil, false, err
 	}
 
@@ -288,20 +286,46 @@ func (r *Repository) getSchedulableWorkflow(
 	return workflow, true, nil
 }
 
-func (r *Repository) scheduleAutomaticJob(ctx context.Context, workflow workflowLifecycleMetadata, idempotencyKey string) error {
-	_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
-		WorkflowId:         workflow.GetId(),
-		UserId:             workflow.GetUserId(),
-		ScheduledAt:        time.Now().Add(time.Minute * time.Duration(workflow.GetInterval())).Format(time.RFC3339Nano),
+// scheduleOrQuiesce schedules the automatic job at the next cron
+// occurrence strictly after now, or records quiescence and alerts
+// when the schedule can never occur again. It reports scheduled=false
+// for that quiesced outcome or a FailedPrecondition from ScheduleJob
+// (a generation race fenced the insert): neither accepted a job, so
+// callers skip prefetch and the scheduled notice, while the nil error
+// still acknowledges the stale event.
+//
+// workflowID, userID and generation are explicit rather than read
+// from workflow: the reschedule site fences on the event's user and
+// generation, which must not silently become the workflow owner's.
+func (r *Repository) scheduleOrQuiesce(
+	ctx context.Context,
+	workflow workflowLifecycleMetadata,
+	workflowID, userID string,
+	generation int64,
+	site, occurrenceKey, scheduleIdempotencyKey string,
+) (bool, error) {
+	scheduledAt, err := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
+	if err != nil {
+		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+			return false, r.alertNoOccurrenceSchedule(ctx, workflow, site, occurrenceKey, err)
+		}
+		return false, err
+	}
+	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
+		WorkflowId:         workflowID,
+		UserId:             userID,
+		ScheduledAt:        scheduledAt,
 		Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
-		IdempotencyKey:     idempotencyKey,
-		WorkflowGeneration: workflow.GetGeneration(),
+		IdempotencyKey:     scheduleIdempotencyKey,
+		WorkflowGeneration: generation,
 	})
 	if status.Code(err) == codes.FailedPrecondition {
-		return nil
+		return false, nil
 	}
-
-	return err
+	if err != nil {
+		return false, err
+	}
+	return true, nil // fresh-insert clear happens in ScheduleJob tx
 }
 
 // prefetchImageToNodes pulls image on up to MaxFanout READY nodes except the warmed one.
@@ -621,4 +645,35 @@ func (r *Repository) buildContainerWorkflow(
 	)
 
 	return nil
+}
+
+// nextCronOccurrence formats the first cron occurrence strictly after after
+// for a ScheduleJob request. A schedule with no occurrence propagates
+// cronschedule.ErrNoOccurrence so callers can quiesce instead of retrying a
+// record that can never schedule. Any other stored schedule that does not
+// parse is an internal error: schedules are validated before they are stored.
+func nextCronOccurrence(cronExpression, timezone string, after time.Time) (string, error) {
+	next, err := cronschedule.NextAfter(cronExpression, timezone, after)
+	if err != nil {
+		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+			return "", err
+		}
+		return "", status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+	}
+	return next.Format(time.RFC3339Nano), nil
+}
+
+// retryCompletedBuildSchedule retries the idempotent scheduling side
+// effect for an already-completed build, recording quiescence when
+// the schedule can no longer occur.
+func (r *Repository) retryCompletedBuildSchedule(
+	ctx context.Context,
+	workflowID string,
+	metadata workflowLifecycleMetadata,
+	workflowEvent *workflowsmodel.WorkflowEvent,
+	scheduleIdempotencyKey string,
+) error {
+	_, err := r.scheduleOrQuiesce(ctx, metadata, workflowID, metadata.GetUserId(), workflowEvent.Generation,
+		"workflow.build_check_lifecycle", workflowEvent.EventKey, scheduleIdempotencyKey)
+	return err
 }

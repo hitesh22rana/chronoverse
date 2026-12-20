@@ -8,16 +8,27 @@ import { apiEndpoints } from "@/lib/api/endpoints"
 import { queryRefetchIntervals, queryStaleTimes } from "@/lib/api/query-policy"
 import { queryKeys } from "@/lib/api/query-keys"
 import type { WorkflowAnalytics } from "@/features/analytics/types"
-import {
-    normalizeWorkflowAnalytics,
-    type WorkflowAnalyticsPayload,
-} from "@/features/analytics/analytics-data"
 import { refreshWorkflowEdit, useWorkflowScope, type WorkflowScope } from "./workflow-freshness"
 import { useDeleteWorkflow } from "./use-delete-workflow"
-import type { UpdateWorkflowDetails, Workflow } from "@/features/workflows/types"
+import type { UpdateWorkflowDetails, UpdateWorkflowResponse, Workflow } from "@/features/workflows/types"
 
 type UseWorkflowDetailsOptions = {
     analytics?: boolean
+}
+
+export type UpdateWorkflowCallbacks = {
+    /** Receives the config_revision the update produced; adopt it for the next edit. */
+    onSuccess?: (_configRevision: number) => void
+    /**
+     * Called instead of an error toast when the server refuses the save
+     * with 409 because the expected config_revision is stale. The caller
+     * owns the review-and-overwrite choice; nothing was applied.
+     */
+    onConflict?: (_error: Error) => void
+}
+
+function isConflict(error: Error) {
+    return "status" in error && Number(error.status) === 409
 }
 
 // Several components can consume this hook at once (for example the job page
@@ -36,7 +47,7 @@ export function useWorkflowDetails(
 
     const getWorkflowQuery = useQuery<Workflow, Error>({
         queryKey: scope.queryKey(detailKey),
-        queryFn: ({ signal }) => scope.read(detailKey, signal, () =>
+        queryFn: ({ signal }) => scope.read(detailKey, signal, async () =>
             fetchApiJson<Workflow>(apiEndpoints.workflows.detail(workflowId), "failed to fetch workflow details", { signal })),
         enabled: scope.readable,
         refetchInterval: (query) => {
@@ -60,10 +71,15 @@ export function useWorkflowDetails(
     }
 
     const updateWorkflowMutation = useMutation({
-        mutationFn: async (command: { payload: UpdateWorkflowDetails; idempotencyKey: string; scope: WorkflowScope }) => {
+        mutationFn: async (command: {
+            payload: UpdateWorkflowDetails
+            idempotencyKey: string
+            scope: WorkflowScope
+            onConflict?: (_error: Error) => void
+        }) => {
             const { scope } = command
             scope.requireCurrent()
-            await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to update workflow", {
+            const response = await fetchApi(apiEndpoints.workflows.detail(scope.id), "failed to update workflow", {
                 method: "PUT",
                 signal: scope.signal(),
                 headers: {
@@ -71,16 +87,40 @@ export function useWorkflowDetails(
                 },
                 body: JSON.stringify(command.payload),
             })
+            const result = await response.json() as UpdateWorkflowResponse
+            return result.config_revision
         },
         onSuccess: (_, submitted) => {
             const scope = submitted.scope
             if (!scope.isCurrent()) return
+            // The PUT returns only the revision it produced, not the
+            // stored configuration, so the cache is left untouched
+            // until the refresh GET replaces it whole. Writing the new
+            // revision onto the pre-save fields would pair them with a
+            // revision they do not belong to: an editor initialized
+            // from that mixed snapshot could submit the old
+            // configuration under a valid revision, which the server
+            // guard cannot tell from an intentional edit. Keeping the
+            // pre-save fields with their own revision is safe instead:
+            // once the refresh fetch starts, the editor's opening-fetch
+            // gate waits for it, and an editor opened from the still
+            // fresh cache before that holds the consistent stale
+            // snapshot, whose save is refused for explicit review. The
+            // caller still receives the produced revision for its own
+            // snapshot via the mutate callback.
             void refreshWorkflowEdit(queryClient, scope.id, true, scope.isCurrent)
             toast.success("Workflow updated")
         },
         onError: (error, submitted) => {
             const scope = submitted.scope
-            if (scope.isCurrent()) toast.error(error.message)
+            if (!scope.isCurrent()) return
+            // A stale-revision 409 applied nothing and is the caller's
+            // explicit overwrite/reload choice, not a generic failure.
+            if (isConflict(error) && submitted.onConflict) {
+                submitted.onConflict(error)
+                return
+            }
+            toast.error(error.message)
         }
     })
 
@@ -108,9 +148,9 @@ export function useWorkflowDetails(
         queryKey: scope.queryKey(queryKeys.workflow.analytics(workflowId)),
         queryFn: async ({ signal }) => {
             scope.requireCurrent()
-            return normalizeWorkflowAnalytics(await fetchApiJson<WorkflowAnalyticsPayload>(
+            return fetchApiJson<WorkflowAnalytics>(
                 apiEndpoints.analytics.workflow(workflowId), "failed to fetch workflow analytics", { signal },
-            ), workflowId)
+            )
         },
         enabled: analytics && scope.available,
         staleTime: queryStaleTimes.analytics,
@@ -124,11 +164,17 @@ export function useWorkflowDetails(
         fetchStatus: getWorkflowQuery.fetchStatus,
         error: getWorkflowQuery.error,
         refetch: () => scope.canRead() ? getWorkflowQuery.refetch() : undefined,
-        updateWorkflow: (payload: UpdateWorkflowDetails, onSuccess?: () => void) => updateWorkflowMutation.mutate({
+        // Every call is a new intent with a fresh idempotency key: an
+        // explicit overwrite after a 409 must not replay under the key
+        // of the refused attempt.
+        updateWorkflow: (payload: UpdateWorkflowDetails, callbacks?: UpdateWorkflowCallbacks) => updateWorkflowMutation.mutate({
             payload,
             scope,
             idempotencyKey: createIdempotencyKey(),
-        }, { onSuccess: () => { if (scope.isCurrent()) onSuccess?.() } }),
+            onConflict: callbacks?.onConflict,
+        }, {
+            onSuccess: (configRevision) => { if (scope.isCurrent()) callbacks?.onSuccess?.(configRevision) },
+        }),
         isUpdating: updateWorkflowMutation.isPending,
         updateError: updateWorkflowMutation.error,
         terminateWorkflow: () => terminateWorkflowMutation.mutate(scope),

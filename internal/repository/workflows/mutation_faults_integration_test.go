@@ -56,7 +56,7 @@ func lockWorkflowStateRead(fixture *workflowFixture) interruptionLock {
 // row lock on. The pattern names that read's own projection, not a general
 // workflows read, so a probe cannot mistake another command's read for it.
 func lockTerminateStateRead(*workflowFixture) interruptionLock {
-	return lockWholeTable(postgres.TableWorkflows, "%SELECT generation%FROM "+postgres.TableWorkflows+"%")
+	return lockWholeTable(postgres.TableWorkflows, "%SELECT id::text, user_id::text, generation%FROM "+postgres.TableWorkflows+"%")
 }
 
 // cancelBlockedStatement cancels, inside PostgreSQL, the statement the command is
@@ -297,10 +297,11 @@ func TestIntegrationUpdateWorkflowStateReadReportsEachOutcome(t *testing.T) {
 			err := runWhileBlocked(
 				callerCtx, t, pg, lock, step,
 				func(commandCtx context.Context) error {
-					return repo.UpdateWorkflow(
+					return updateWorkflowError(repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-interrupted-"+fixtureTag(), fixturePayload,
-						fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
-					)
+						"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+						fixture.ConfigRevision, updateKey,
+					))
 				},
 			)
 			assertCode(t, tc.name, err, tc.wantCode)
@@ -349,10 +350,11 @@ func TestIntegrationUpdateWorkflowWriteRefusedRollsBackTheUpdate(t *testing.T) {
 			err := runWhileBlocked(
 				callerCtx, t, pg, lock, step,
 				func(commandCtx context.Context) error {
-					return repo.UpdateWorkflow(
+					return updateWorkflowError(repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-blocked-"+fixtureTag(), fixturePayload,
-						fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
-					)
+						"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+						fixture.ConfigRevision, updateKey,
+					))
 				},
 			)
 			assertCode(t, tc.name, err, tc.wantCode)
@@ -382,10 +384,11 @@ func TestIntegrationUpdateWorkflowLedgerWriteRefusedRollsBackTheUpdate(t *testin
 
 		assertCode(
 			t, "UpdateWorkflow (completion refused)",
-			repo.UpdateWorkflow(
+			updateWorkflowError(repo.UpdateWorkflow(
 				ctx, fixture.WorkflowID, fixture.UserID, "cv-uncompletable", fixturePayload,
-				fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
-			),
+				"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+				fixture.ConfigRevision, updateKey,
+			)),
 			codes.Internal,
 		)
 		assertMutationUndone(ctx, t, pg, fixture, before, eventsBefore, queuedJobID, updateKey, "completion refused")
@@ -411,10 +414,11 @@ func TestIntegrationUpdateWorkflowCommitRefusedRollsBackTheUpdate(t *testing.T) 
 
 	assertCode(
 		t, "UpdateWorkflow (commit refused)",
-		repo.UpdateWorkflow(
+		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, "cv-uncommittable", fixturePayload,
-			fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
-		),
+			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			fixture.ConfigRevision, updateKey,
+		)),
 		codes.Internal,
 	)
 	assertMutationUndone(ctx, t, pg, fixture, before, eventsBefore, queuedJobID, updateKey, "commit refused")

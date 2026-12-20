@@ -53,8 +53,8 @@ without a JWT.
 
 ### Workers
 
-- `scheduling-worker` scans PostgreSQL for workflows that are due and creates
-  job dispatch work.
+- `scheduling-worker` scans PostgreSQL for due jobs and creates job dispatch
+  work.
 - `workflow-worker` consumes workflow events, builds Docker execution metadata,
   resolves container image digests, and updates workflow build state.
 - `execution-worker` consumes job events, claims durable leases, runs containers,
@@ -122,8 +122,57 @@ workers are deployed together on the user's Kubernetes infrastructure.
 - The workflow worker creates automatic jobs through `ScheduleJob` with an
   internal admin JWT and a workflow generation. The scheduling worker scans for
   due jobs in PostgreSQL and creates replay-safe dispatch events.
-- Manual scheduling is driven by `POST /workflows/{workflow_id}/jobs/schedule`
-  and also requires `Idempotency-Key`.
+- A workflow's automatic schedule is a five-field cron expression (minute,
+  hour, day of month, month, day of week `0`–`6`; or a lowercase descriptor
+  such as `@daily`) evaluated as local wall-clock time in the workflow's
+  chosen IANA `timezone` (empty or omitted means `UTC`, host-dependent names
+  such as `Local` are rejected, and the stored name is canonical, with
+  aliases resolved). Expressions with no occurrence within the 400-year
+  search horizon (one full Gregorian cycle; e.g. February 30) are rejected
+  at create/update; February 29 and sparse pinned dates such as
+  `0 0 29 2 */7` (February 29 on a Sunday, decades between occurrences)
+  are accepted. A day-of-month or day-of-week field starting with `*` is a star
+  field (`*/2` included): if either day field is a star field both must
+  match (AND, so `0 0 */2 * MON` is odd-date Mondays only), and only when
+  both are restricted does either matching suffice (OR). Equivalent
+  spellings of the same schedule, including full-cover day-field spellings
+  in context, are canonicalized, so a pure respelling (equivalent
+  expression and timezone, nothing else changed) is a no-op for build,
+  generation, reschedule, the consecutive failure count, and
+  `config_revision` in every
+  build state — it neither queues nor retries a build, bumps the
+  generation, triggers a reschedule, moves a queued run, nor resets that
+  count — and stores the new spelling. Updating a terminated workflow is
+  an explicit reactivation and rebuilds it and resets the count,
+  repairing an undecryptable stored payload rebuilds and resets it, and
+  a genuine change (name, payload, failure threshold, or schedule) also
+  resets it and otherwise behaves per build state. Timezone equivalence
+  compares canonical IANA names, not
+  offset rules (`Europe/Paris` versus `Europe/Berlin`, `EST` (stored as `America/Panama`) versus
+  `Etc/GMT+5`, count as a change, while an alias-only respelling such as
+  `Africa/Abidjan` to `Africa/Accra` is not). A local time in a
+  spring-forward gap does not occur that day; a fall-back ambiguous local
+  time fires at both instants when the minute or hour field starts with
+  `*` (cadence-like schedules) and at its first instant only for
+  fixed-time schedules, even when the processing-time anchor falls in the
+  second fold. Anchors are worker processing times: the first
+  run is the first occurrence strictly after the time the workflow worker
+  samples (`time.Now()`) after marking the build `COMPLETED`
+  and then scheduling (no separate build-completion event; if it crashes
+  after marking `COMPLETED` but before scheduling, redelivery of the build
+  event retries scheduling and re-samples) — or, for a schedule-only
+  change to an already-built workflow, strictly after it processes the reschedule event, not after the
+  update request; edits that neither change the schedule nor trigger a
+  rebuild do not move a queued run, while a rebuild re-anchors the first run
+  to the time sampled after the rebuild is marked `COMPLETED`. Each
+  follow-up is queued before execution, anchored at the later of the previous
+  `scheduled_at` and the current time when the execution worker processes
+  the claim and computes the successor, so coalescing covers delayed
+  dispatch or claim processing (intermediate occurrences fold into the
+  claimed run; crossing a minute boundary under backlog can coalesce that
+  minute's occurrence) while execution duration does not coalesce.
+- Manual scheduling is driven by `POST /workflows/{workflow_id}/jobs/schedule`,
+  also requires `Idempotency-Key`, and does not move the automatic schedule.
 - A scheduling instant arriving as text is normalized to UTC in one place, `parseTime`,
   which both paths that accept one from a caller or a peer service go through.
   `jobs.scheduled_at` and `jobs.next_attempt_at` are timestamps without time zone, so an
@@ -209,6 +258,16 @@ expected operating conditions.
 - **Idempotency keys** are required for workflow create/update and manual job
   scheduling. Retrying the same mutation with the same key should not duplicate
   the command.
+- **Workflow config revisions** (`config_revision`, starting at 1) guard
+  workflow updates optimistically: the required `expected_config_revision`
+  is compared with the stored revision under the workflow row lock, after
+  the idempotency replay check, and a mismatch is refused with no side
+  effects and the key unconsumed. The revision increments only on a
+  canonical editable-configuration change (name, payload, schedule, failure
+  threshold) or an undecryptable-payload repair — not on respellings,
+  termination, reactivation without a configuration change, build status,
+  or failure counts. The expected revision is part of the update request
+  hash, and a replay returns the revision the original execution recorded.
 - **Transactional outbox events** are written alongside state changes and later
   published by `outbox-relay`. This prevents state changes from being committed
   without their matching Kafka event.

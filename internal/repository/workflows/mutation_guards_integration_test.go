@@ -54,12 +54,14 @@ const (
 type workflowMutationState struct {
 	Name                   string
 	Payload                string
-	Interval               int32
+	CronExpression         string
+	Timezone               string
 	MaxConsecutiveFailures int32
 	ConsecutiveFailures    int32
 	BuildStatus            string
 	BuildHash              sql.NullString
 	Generation             int64
+	ConfigRevision         int64
 	terminatedAt           sql.NullTime
 	ResolvedImageRef       sql.NullString
 	ResolvedImageDigest    sql.NullString
@@ -77,12 +79,14 @@ func readWorkflowMutationState(ctx context.Context, t *testing.T, pg *postgres.P
 		SELECT
 			name,
 			payload::text,
-			interval,
+			cron_expression,
+			timezone,
 			max_consecutive_job_failures_allowed,
 			consecutive_job_failures_count,
 			build_status,
 			build_hash,
 			generation,
+			config_revision,
 			terminated_at,
 			resolved_image_ref,
 			resolved_image_digest
@@ -93,12 +97,14 @@ func readWorkflowMutationState(ctx context.Context, t *testing.T, pg *postgres.P
 	`, postgres.TableWorkflows), workflowID).Scan(
 		&state.Name,
 		&state.Payload,
-		&state.Interval,
+		&state.CronExpression,
+		&state.Timezone,
 		&state.MaxConsecutiveFailures,
 		&state.ConsecutiveFailures,
 		&state.BuildStatus,
 		&state.BuildHash,
 		&state.Generation,
+		&state.ConfigRevision,
 		&state.terminatedAt,
 		&state.ResolvedImageRef,
 		&state.ResolvedImageDigest,
@@ -125,6 +131,10 @@ func assertMutationState(t *testing.T, name string, got, want *workflowMutationS
 	}
 }
 
+// updateWorkflowError discards the config revision an update returns, for
+// assertions that pin only whether (and how) the command was refused.
+func updateWorkflowError(_ int64, err error) error { return err }
+
 // countCommandKeys counts durable ledger rows for one idempotency key in every
 // user scope. A refused or rolled-back command must leave the key unconsumed, so
 // the caller can still retry a request it is allowed to make.
@@ -137,6 +147,30 @@ func countCommandKeys(ctx context.Context, t *testing.T, pg *postgres.Postgres, 
 		t.Fatalf("count command ledger rows for key %q: %v", idempotencyKey, err)
 	}
 	return count
+}
+
+// readPendingFixtureJob returns the identity and scheduled instant of a
+// workflow's one pending job. A respelling or replay that rescheduled
+// would replace or move that job, so comparing both values proves the
+// pending automatic work survived untouched.
+func readPendingFixtureJob(ctx context.Context, t *testing.T, pg *postgres.Postgres, workflowID string) (string, time.Time) {
+	t.Helper()
+
+	var jobID string
+	var scheduledAt time.Time
+	if err := pg.QueryRow(ctx, fmt.Sprintf(`
+		SELECT
+			id::text,
+			scheduled_at
+		FROM
+			%s
+		WHERE
+			workflow_id = $1
+			AND status::text = 'PENDING'
+	`, postgres.TableJobs), workflowID).Scan(&jobID, &scheduledAt); err != nil {
+		t.Fatalf("read pending fixture job for workflow %q: %v", workflowID, err)
+	}
+	return jobID, scheduledAt
 }
 
 // repointCommandResource makes one completed ledger row resolve to another
@@ -513,7 +547,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	updateKey := "cv-update-replay-" + fixtureTag()
 	updateName := "cv-replayed-" + fixtureTag()
 	updatePayload := `{"image":"alpine:3.23.0"}`
-	updateInterval := fixture.Interval * 2
+	updateCronExpression := "0 */2 * * *"
 	buildAction := workflowsmodel.ActionBuild.ToString()
 	// Queued automatic work the update invalidates, so the replays also have to
 	// prove they cancel nothing a second time.
@@ -537,15 +571,20 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 		)
 	}
 
-	update := func() error {
+	update := func() (int64, error) {
 		return repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, updateName, updatePayload,
-			updateInterval, fixture.MaxConsecutiveJobFailures, updateKey,
+			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			fixture.ConfigRevision, updateKey,
 		)
 	}
 
-	if err := update(); err != nil {
+	updatedRevision, err := update()
+	if err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
+	}
+	if updatedRevision != fixture.ConfigRevision+1 {
+		t.Fatalf("config_revision after a genuine change = %d, want %d", updatedRevision, fixture.ConfigRevision+1)
 	}
 	afterFirst, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
 	if err != nil {
@@ -582,9 +621,16 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 
 	// Replaying the same command changes nothing at all: no second generation,
 	// no second publish intent and no second invalidation.
+	// The replays carry the now-stale expected revision of the original
+	// command: replay is decided before the revision check, so they
+	// return the recorded revision instead of conflicting.
 	for attempt := range 2 {
-		if replayErr := update(); replayErr != nil {
+		replayedRevision, replayErr := update()
+		if replayErr != nil {
 			t.Fatalf("UpdateWorkflow (replay %d): %v", attempt+1, replayErr)
+		}
+		if replayedRevision != updatedRevision {
+			t.Fatalf("config_revision after replay %d = %d, want the recorded %d", attempt+1, replayedRevision, updatedRevision)
 		}
 		assertMutationState(t, fmt.Sprintf("replay %d", attempt+1), readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID), settled)
 	}
@@ -616,10 +662,24 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	assertCode(
 		t,
 		"UpdateWorkflow (same key, different request)",
-		repo.UpdateWorkflow(
+		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, updateName, fixturePayload,
-			updateInterval, fixture.MaxConsecutiveJobFailures, updateKey,
-		),
+			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			fixture.ConfigRevision, updateKey,
+		)),
+		codes.AlreadyExists,
+	)
+	// The expected revision is part of the request hash, so the same key
+	// with the same configuration but a different expectation is also a
+	// different request intent, not a replay.
+	assertCode(
+		t,
+		"UpdateWorkflow (same key, different expected config revision)",
+		updateWorkflowError(repo.UpdateWorkflow(
+			ctx, fixture.WorkflowID, fixture.UserID, updateName, updatePayload,
+			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			updatedRevision, updateKey,
+		)),
 		codes.AlreadyExists,
 	)
 	assertMutationState(t, "refused key reuse", readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID), settled)
@@ -628,6 +688,618 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	}
 	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
 		t.Fatalf("ledger rows for the reused key %q = %d, want the original 1", updateKey, count)
+	}
+}
+
+// TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay proves a
+// completed workflow edited to a fold-equivalent schedule spelling
+// keeps its generation, pending automatic job, outbox and consecutive
+// failure count untouched, and that retrying under the same idempotency
+// key with yet another fold-equivalent spelling replays instead of
+// conflicting or rescheduling: the request hash canonicalizes the
+// schedule, so both spellings are the same command. The spellings keep
+// a star minute or hour field, so they fire at both instants of an
+// ambiguous wall time exactly like the fixture schedule; spelling the
+// same value set as a fixed range would change the fold mode and is a
+// genuine change, covered separately below.
+//
+//nolint:gocyclo // One flow proves both respelling shapes and their same-key replays.
+func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	fixture := seedWorkflowFixture(ctx, t, pg, repo, 3)
+	completeFixtureBuild(ctx, t, repo, fixture)
+	built, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after build: %v", err)
+	}
+	if built.WorkflowBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		t.Fatalf("build_status = %q, want %q before the respelling", built.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
+	}
+	// Two failures against the threshold of three: a respelling that
+	// cleared the count would move the workflow away from termination
+	// without anything about it actually changing.
+	for range 2 {
+		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
+			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), built.Generation,
+		)
+		if incrementErr != nil || reached {
+			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)
+		}
+	}
+	if seeded := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); seeded.ConsecutiveFailures != 2 {
+		t.Fatalf(
+			"consecutive_job_failures_count = %d before the respelling, want 2 so preservation has something to keep",
+			seeded.ConsecutiveFailures,
+		)
+	}
+	// The fixture schedule is "0 * * * *" in UTC; the pending automatic
+	// job is the work a reschedule would cancel and replace.
+	seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+	pendingJobID, pendingScheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+	eventsBefore := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
+	updateKey := "cv-update-respelling-" + fixtureTag()
+
+	before := respellingUnchangedState{
+		generation:          built.Generation,
+		configRevision:      built.ConfigRevision,
+		consecutiveFailures: 2,
+		pendingJobID:        pendingJobID,
+		pendingScheduledAt:  pendingScheduledAt,
+		jobs:                1,
+		events:              eventsBefore,
+	}
+	// Fold-equivalent respelling only: "@hourly" expands to the fixture
+	// "0 * * * *" with the same star hour, and Etc/UTC is UTC. Same name,
+	// payload and threshold. The returned revision must not move either:
+	// a respelling is not a configuration change another editor could
+	// lose work to.
+	respelledRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"@hourly", "Etc/UTC", fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, updateKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (equivalent respelling): %v", err)
+	}
+	if respelledRevision != built.ConfigRevision {
+		t.Fatalf("config_revision after respelling = %d, want unchanged %d", respelledRevision, built.ConfigRevision)
+	}
+	before.assertUnchanged(ctx, t, pg, repo, fixture, "equivalent respelling")
+	// The new spelling is stored, so the edit applied rather than being
+	// mistaken for a replay of the creation command.
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "@hourly" || state.Timezone != "Etc/UTC" {
+		t.Fatalf("stored schedule = %q/%q, want the respelled %q/%q", state.CronExpression, state.Timezone, "@hourly", "Etc/UTC")
+	}
+
+	// Retry under the same key with another fold-equivalent spelling
+	// ("0 */1 * * *" keeps the star hour): the canonical request hash
+	// matches, so this replays the recorded command and leaves even the
+	// stored spelling alone.
+	if _, retryErr := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"0 */1 * * *", "UTC", fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, updateKey,
+	); retryErr != nil {
+		t.Fatalf("UpdateWorkflow (same-key equivalent retry): %v", retryErr)
+	}
+	before.assertUnchanged(ctx, t, pg, repo, fixture, "same-key equivalent retry")
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.CronExpression != "@hourly" || state.Timezone != "Etc/UTC" {
+		t.Fatalf("stored schedule after retry = %q/%q, want the first respelling kept", state.CronExpression, state.Timezone)
+	}
+	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
+		t.Fatalf("ledger rows for the respelling key %q = %d, want the original 1", updateKey, count)
+	}
+
+	// Alias-only timezone respelling, on its own fixture that starts in
+	// the canonical Africa/Abidjan: reaching Abidjan from the fixture
+	// above would take a genuine update, which cancels the pending
+	// automatic job and leaves its replacement to a worker this test
+	// does not run, so there would be no pending job left to prove
+	// preserved. Accra is a link to Abidjan in the deployment tzdata
+	// profile, so respelling the timezone as Africa/Accra changes
+	// nothing durable, and retrying under the same key as
+	// Africa/Freetown, another link to Abidjan, must replay rather
+	// than conflict.
+	aliasUserID := testkit.SeedUser(ctx, t, pg, "cv-"+fixtureTag()+"@chronoverse.test")
+	registerFixtureCleanup(ctx, t, pg, aliasUserID)
+	aliasFixture := createFixtureWorkflowWithSchedule(
+		ctx, t, repo, aliasUserID, "CONTAINER", fixturePayload, 3, "0 0-23 * * *", "Africa/Abidjan",
+	)
+	completeFixtureBuild(ctx, t, repo, aliasFixture)
+	aliasBuilt, err := repo.GetWorkflow(ctx, aliasFixture.WorkflowID, aliasFixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after alias fixture build: %v", err)
+	}
+	if aliasBuilt.Timezone != "Africa/Abidjan" {
+		t.Fatalf("alias fixture timezone = %q, want the canonical %q it starts in", aliasBuilt.Timezone, "Africa/Abidjan")
+	}
+	for range 2 {
+		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
+			ctx, aliasFixture.WorkflowID, aliasFixture.UserID, uuid.NewString(), aliasBuilt.Generation,
+		)
+		if incrementErr != nil || reached {
+			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)
+		}
+	}
+	if seeded := readWorkflowMutationState(ctx, t, pg, aliasFixture.WorkflowID); seeded.ConsecutiveFailures != 2 {
+		t.Fatalf(
+			"consecutive_job_failures_count = %d before the alias respelling, want 2 so preservation has something to keep",
+			seeded.ConsecutiveFailures,
+		)
+	}
+	seedFixturePendingJob(ctx, t, pg, aliasFixture, "AUTOMATIC", 0)
+	aliasPendingJobID, aliasPendingScheduledAt := readPendingFixtureJob(ctx, t, pg, aliasFixture.WorkflowID)
+	aliasBefore := respellingUnchangedState{
+		generation:          aliasBuilt.Generation,
+		configRevision:      aliasBuilt.ConfigRevision,
+		consecutiveFailures: 2,
+		pendingJobID:        aliasPendingJobID,
+		pendingScheduledAt:  aliasPendingScheduledAt,
+		jobs:                countWorkflowJobs(ctx, t, pg, aliasFixture.WorkflowID),
+		events:              countWorkflowEvents(ctx, t, pg, aliasFixture.WorkflowID),
+	}
+	aliasKey := "cv-update-accra-" + fixtureTag()
+	aliasRevision, err := repo.UpdateWorkflow(
+		ctx, aliasFixture.WorkflowID, aliasFixture.UserID, aliasBuilt.Name, fixturePayload,
+		"0 0-23 * * *", "Africa/Accra", aliasFixture.MaxConsecutiveJobFailures,
+		aliasBuilt.ConfigRevision, aliasKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (alias-only respelling): %v", err)
+	}
+	if aliasRevision != aliasBuilt.ConfigRevision {
+		t.Fatalf("config_revision after alias respelling = %d, want unchanged %d", aliasRevision, aliasBuilt.ConfigRevision)
+	}
+	aliasBefore.assertUnchanged(ctx, t, pg, repo, aliasFixture, "alias-only respelling")
+	if state := readWorkflowMutationState(ctx, t, pg, aliasFixture.WorkflowID); state.Timezone != "Africa/Accra" {
+		t.Fatalf("stored timezone = %q, want the respelled %q", state.Timezone, "Africa/Accra")
+	}
+	if _, retryErr := repo.UpdateWorkflow(
+		ctx, aliasFixture.WorkflowID, aliasFixture.UserID, aliasBuilt.Name, fixturePayload,
+		"0 0-23 * * *", "Africa/Freetown", aliasFixture.MaxConsecutiveJobFailures,
+		aliasBuilt.ConfigRevision, aliasKey,
+	); retryErr != nil {
+		t.Fatalf("UpdateWorkflow (same-key alias retry): %v", retryErr)
+	}
+	aliasBefore.assertUnchanged(ctx, t, pg, repo, aliasFixture, "same-key alias retry")
+	if state := readWorkflowMutationState(ctx, t, pg, aliasFixture.WorkflowID); state.Timezone != "Africa/Accra" {
+		t.Fatalf("stored timezone after retry = %q, want the first respelling kept", state.Timezone)
+	}
+	if count := countCommandKeys(ctx, t, pg, aliasKey); count != 1 {
+		t.Fatalf("ledger rows for the alias key %q = %d, want the original 1", aliasKey, count)
+	}
+}
+
+// TestIntegrationUpdateWorkflowFoldModeChangeBumpsRevision proves the
+// fixed-range spelling of a star-hour schedule is not a respelling in
+// a timezone whose wall time repeats: in America/New_York,
+// "0 * * * *" fires at both instants of an ambiguous wall time, while
+// "0 0-23 * * *" fires only at the first, so the edit is a genuine
+// schedule change even though the wall-clock value sets match. It
+// moves the config revision and generation once, clears the
+// consecutive failure count, cancels the pending automatic job and
+// publishes one reschedule intent, without queueing a rebuild.
+//
+//nolint:gocyclo // One flow proves the revision, generation, failure-count, outbox and pending-job effects together.
+func TestIntegrationUpdateWorkflowFoldModeChangeBumpsRevision(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	userID := testkit.SeedUser(ctx, t, pg, "cv-"+fixtureTag()+"@chronoverse.test")
+	registerFixtureCleanup(ctx, t, pg, userID)
+	fixture := createFixtureWorkflowWithSchedule(
+		ctx, t, repo, userID, "CONTAINER", fixturePayload, 3, "0 * * * *", "America/New_York",
+	)
+	completeFixtureBuild(ctx, t, repo, fixture)
+	built, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after build: %v", err)
+	}
+	if built.CronExpression != "0 * * * *" || built.Timezone != "America/New_York" {
+		t.Fatalf(
+			"fixture schedule = %q/%q, want the star-hour %q in %q the fold-mode change starts from",
+			built.CronExpression, built.Timezone, "0 * * * *", "America/New_York",
+		)
+	}
+	// Two failures against the threshold of three: a genuine change
+	// clears the count, unlike the respelling above.
+	for range 2 {
+		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
+			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), built.Generation,
+		)
+		if incrementErr != nil || reached {
+			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)
+		}
+	}
+	pendingJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+	eventsBefore := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
+	updateKey := "cv-update-fold-mode-" + fixtureTag()
+
+	// Fold-mode change only: same name, payload, timezone and threshold.
+	revision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		"0 0-23 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, updateKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (fold-mode change): %v", err)
+	}
+	if revision != built.ConfigRevision+1 {
+		t.Fatalf("config_revision after fold-mode change = %d, want %d", revision, built.ConfigRevision+1)
+	}
+	state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if state.CronExpression != "0 0-23 * * *" || state.Timezone != fixture.Timezone {
+		t.Fatalf("stored schedule = %q/%q, want %q/%q", state.CronExpression, state.Timezone, "0 0-23 * * *", fixture.Timezone)
+	}
+	if state.ConfigRevision != revision || state.Generation != built.Generation+1 {
+		t.Fatalf(
+			"config_revision/generation after fold-mode change = %d/%d, want %d/%d",
+			state.ConfigRevision, state.Generation, revision, built.Generation+1,
+		)
+	}
+	if state.ConsecutiveFailures != 0 {
+		t.Fatalf("consecutive_job_failures_count after fold-mode change = %d, want cleared 0", state.ConsecutiveFailures)
+	}
+	if state.BuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		t.Fatalf("build_status after fold-mode change = %q, want %q: a schedule change reschedules, it does not rebuild", state.BuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
+	}
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != eventsBefore+1 {
+		t.Fatalf("outbox events after fold-mode change = %d, want %d (one reschedule intent)", count, eventsBefore+1)
+	}
+	rescheduleAction := workflowsmodel.ActionReschedule.ToString()
+	assertEventKeys(
+		t,
+		"reschedule intents after the fold-mode change",
+		workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, rescheduleAction),
+		idempotency.WorkflowEventKey(fixture.WorkflowID, rescheduleAction, state.Generation),
+	)
+	pendingJob, ok := readFixtureJobState(ctx, t, pg, pendingJobID)
+	if !ok {
+		t.Fatal("pending job under the star-hour schedule disappeared after the fold-mode change")
+	}
+	if pendingJob.Status != "CANCELED" {
+		t.Fatalf("pending job under the star-hour schedule status = %q, want CANCELED by the reschedule", pendingJob.Status)
+	}
+	if count := countCommandKeys(ctx, t, pg, updateKey); count != 1 {
+		t.Fatalf("ledger rows for the fold-mode key %q = %d, want 1", updateKey, count)
+	}
+}
+
+// respellingUnchangedState is the durable state a pure schedule
+// respelling (or its same-key replay) must leave alone: generation,
+// build status, the consecutive failure count, the pending automatic
+// job and the outbox.
+type respellingUnchangedState struct {
+	generation          int64
+	configRevision      int64
+	consecutiveFailures int32
+	pendingJobID        string
+	pendingScheduledAt  time.Time
+	jobs                int
+	events              int
+}
+
+func (s *respellingUnchangedState) assertUnchanged(
+	ctx context.Context,
+	t *testing.T,
+	pg *postgres.Postgres,
+	repo *Repository,
+	fixture *workflowFixture,
+	stage string,
+) {
+	t.Helper()
+
+	after, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after %s: %v", stage, err)
+	}
+	if after.Generation != s.generation {
+		t.Errorf("generation after %s = %d, want unchanged %d", stage, after.Generation, s.generation)
+	}
+	if after.ConfigRevision != s.configRevision {
+		t.Errorf("config_revision after %s = %d, want unchanged %d", stage, after.ConfigRevision, s.configRevision)
+	}
+	if after.WorkflowBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
+		t.Errorf("build_status after %s = %q, want %q", stage, after.WorkflowBuildStatus, workflowsmodel.WorkflowBuildStatusCompleted)
+	}
+	if after.ConsecutiveJobFailuresCount != s.consecutiveFailures {
+		t.Errorf("consecutive_job_failures_count after %s = %d, want unchanged %d", stage, after.ConsecutiveJobFailuresCount, s.consecutiveFailures)
+	}
+	jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+	if jobID != s.pendingJobID || !scheduledAt.Equal(s.pendingScheduledAt) {
+		t.Errorf(
+			"pending job after %s = (%q, %s), want unchanged (%q, %s)",
+			stage, jobID, scheduledAt.UTC(), s.pendingJobID, s.pendingScheduledAt.UTC(),
+		)
+	}
+	if count := countWorkflowJobs(ctx, t, pg, fixture.WorkflowID); count != s.jobs {
+		t.Errorf("jobs after %s = %d, want unchanged %d", stage, count, s.jobs)
+	}
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != s.events {
+		t.Errorf("outbox events after %s = %d, want unchanged %d", stage, count, s.events)
+	}
+}
+
+// TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts proves the
+// optimistic-concurrency guard: once one editor's genuine change moves
+// the config revision, a second editor saving against the revision it
+// loaded is refused with Aborted and leaves the workflow, its pending
+// job, the outbox and its own idempotency key untouched, while replaying
+// the first editor's recorded command under its key still succeeds with
+// its now-stale expectation.
+//
+//nolint:gocyclo // One flow proves the conflict, its lack of side effects, the replay and the reloaded retry.
+func TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	fixture := seedWorkflowFixture(ctx, t, pg, repo, 3)
+	completeFixtureBuild(ctx, t, repo, fixture)
+	built, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after build: %v", err)
+	}
+	seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+	pendingJobID, pendingScheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+
+	firstKey := "cv-update-first-editor-" + fixtureTag()
+	firstName := "cv-first-editor-" + fixtureTag()
+	firstRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, firstName, fixturePayload,
+		fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, firstKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (first editor): %v", err)
+	}
+	if firstRevision != built.ConfigRevision+1 {
+		t.Fatalf("config_revision after first editor = %d, want %d", firstRevision, built.ConfigRevision+1)
+	}
+
+	// Failures recorded after the first edit: the stale refusal must not
+	// clear them, as an applied update would.
+	for range 2 {
+		reached, incrementErr := repo.IncrementWorkflowConsecutiveJobFailuresCount(
+			ctx, fixture.WorkflowID, fixture.UserID, uuid.NewString(), built.Generation,
+		)
+		if incrementErr != nil || reached {
+			t.Fatalf("failure below threshold = (reached %v, err %v), want (false, nil)", reached, incrementErr)
+		}
+	}
+	settled := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if settled.ConsecutiveFailures != 2 || settled.ConfigRevision != firstRevision {
+		t.Fatalf("settled state = %+v, want 2 failures at config revision %d", settled, firstRevision)
+	}
+	settledEvents := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
+
+	staleKey := "cv-update-stale-editor-" + fixtureTag()
+	staleName := "cv-stale-editor-" + fixtureTag()
+	assertCode(
+		t,
+		"UpdateWorkflow (stale expected config revision)",
+		updateWorkflowError(repo.UpdateWorkflow(
+			ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
+			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			built.ConfigRevision, staleKey,
+		)),
+		codes.Aborted,
+	)
+	assertMutationState(t, "refused stale update", readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID), settled)
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != settledEvents {
+		t.Fatalf("outbox events after the refused stale update = %d, want unchanged %d", count, settledEvents)
+	}
+	if count := countCommandKeys(ctx, t, pg, staleKey); count != 0 {
+		t.Fatalf("ledger rows for the refused stale key %q = %d, want 0 so the editor can retry after reloading", staleKey, count)
+	}
+	if jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID); jobID != pendingJobID || !scheduledAt.Equal(pendingScheduledAt) {
+		t.Fatalf("pending job after the refused stale update = (%q, %s), want unchanged (%q, %s)",
+			jobID, scheduledAt.UTC(), pendingJobID, pendingScheduledAt.UTC())
+	}
+
+	// A missing expected revision is invalid, not a wildcard.
+	missingKey := "cv-update-missing-revision-" + fixtureTag()
+	assertCode(
+		t,
+		"UpdateWorkflow (missing expected config revision)",
+		updateWorkflowError(repo.UpdateWorkflow(
+			ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
+			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			0, missingKey,
+		)),
+		codes.InvalidArgument,
+	)
+	assertMutationState(t, "refused missing-revision update", readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID), settled)
+	if count := countCommandKeys(ctx, t, pg, missingKey); count != 0 {
+		t.Fatalf("ledger rows for the missing-revision key %q = %d, want 0", missingKey, count)
+	}
+
+	// Replaying the first editor's command succeeds even though its
+	// expected revision is stale now, and returns the recorded revision.
+	replayedRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, firstName, fixturePayload,
+		fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, firstKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (replay with stale expectation): %v", err)
+	}
+	if replayedRevision != firstRevision {
+		t.Fatalf("config_revision after replay = %d, want the recorded %d", replayedRevision, firstRevision)
+	}
+	assertMutationState(t, "replayed first editor", readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID), settled)
+
+	// The stale editor reloads, reapplies against the current revision
+	// under its unconsumed key, and moves the revision once more.
+	retriedRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
+		fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		firstRevision, staleKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (stale editor after reload): %v", err)
+	}
+	if retriedRevision != firstRevision+1 {
+		t.Fatalf("config_revision after reloaded retry = %d, want %d", retriedRevision, firstRevision+1)
+	}
+	if state := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID); state.Name != staleName {
+		t.Fatalf("stored name = %q, want the reloaded editor's %q", state.Name, staleName)
+	}
+}
+
+// TestIntegrationUpdateWorkflowStaleNameOnlySaveDoesNotRestoreOlderCron
+// proves the stale-save guard against the schedule-restoring shape: one
+// editor genuinely changes the cron expression, moving the config
+// revision and generation and publishing a reschedule, and a second
+// editor that loaded the workflow before that change then saves only a
+// new name while still carrying the cron expression it loaded. Without
+// the revision guard that save is itself a genuine schedule change back
+// to the older cron, so it would restore the old schedule, bump the
+// generation again, publish a second reschedule, cancel the pending
+// work the newer schedule produced and apply the stale name. The guard
+// must instead refuse it with Aborted and leave the newer schedule, its
+// generation, its reschedule intent, its pending job and the stale
+// editor's idempotency key untouched, so the editor can reload and
+// reapply the rename on the current schedule under the same key.
+//
+//nolint:gocyclo // One flow proves the schedule change, the refused stale save, its lack of side effects and the reloaded retry.
+func TestIntegrationUpdateWorkflowStaleNameOnlySaveDoesNotRestoreOlderCron(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+
+	fixture := seedWorkflowFixture(ctx, t, pg, repo, 3)
+	completeFixtureBuild(ctx, t, repo, fixture)
+	built, err := repo.GetWorkflow(ctx, fixture.WorkflowID, fixture.UserID)
+	if err != nil {
+		t.Fatalf("GetWorkflow after build: %v", err)
+	}
+	// Pending automatic work under the loaded schedule: the first
+	// editor's genuine schedule change invalidates it.
+	supersededJobID := seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 0)
+
+	// The first editor changes only the cron expression, from the hourly
+	// fixture schedule to every two hours.
+	firstKey := "cv-update-cron-editor-" + fixtureTag()
+	firstCronExpression := "0 */2 * * *"
+	firstRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
+		firstCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		built.ConfigRevision, firstKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (first editor changes cron): %v", err)
+	}
+	if firstRevision != built.ConfigRevision+1 {
+		t.Fatalf("config_revision after first editor = %d, want %d", firstRevision, built.ConfigRevision+1)
+	}
+	settled := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if settled.CronExpression != firstCronExpression || settled.Generation != built.Generation+1 {
+		t.Fatalf(
+			"settled cron/generation = %q/%d, want the first editor's %q at generation %d",
+			settled.CronExpression, settled.Generation, firstCronExpression, built.Generation+1,
+		)
+	}
+	rescheduleAction := workflowsmodel.ActionReschedule.ToString()
+	assertEventKeys(
+		t,
+		"reschedule intents after the first editor",
+		workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, rescheduleAction),
+		idempotency.WorkflowEventKey(fixture.WorkflowID, rescheduleAction, settled.Generation),
+	)
+	settledEvents := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID)
+	supersededJob, ok := readFixtureJobState(ctx, t, pg, supersededJobID)
+	if !ok {
+		t.Fatal("pending job under the loaded schedule disappeared after the first editor")
+	}
+	if supersededJob.Status != "CANCELED" {
+		t.Fatalf("pending job under the loaded schedule status = %q, want CANCELED by the reschedule", supersededJob.Status)
+	}
+	// Pending work the scheduler materializes from the newer schedule: a
+	// stale save that restored the older cron would cancel it as part of
+	// its own reschedule.
+	seedFixturePendingJob(ctx, t, pg, fixture, "AUTOMATIC", 1)
+	pendingJobID, pendingScheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID)
+
+	// The stale editor loaded the workflow at the same revision as the
+	// first editor and changes only the name, so its save still carries
+	// the older cron expression.
+	staleKey := "cv-update-stale-rename-" + fixtureTag()
+	staleName := "cv-stale-rename-" + fixtureTag()
+	assertCode(
+		t,
+		"UpdateWorkflow (stale name-only save carrying the older cron)",
+		updateWorkflowError(repo.UpdateWorkflow(
+			ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
+			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			built.ConfigRevision, staleKey,
+		)),
+		codes.Aborted,
+	)
+	refused := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if refused.CronExpression != firstCronExpression {
+		t.Fatalf("stored cron after the refused stale save = %q, want the first editor's %q, not the restored %q",
+			refused.CronExpression, firstCronExpression, fixture.CronExpression)
+	}
+	if refused.Name != built.Name {
+		t.Fatalf("stored name after the refused stale save = %q, want unchanged %q, not the stale editor's %q",
+			refused.Name, built.Name, staleName)
+	}
+	assertMutationState(t, "refused stale name-only save", refused, settled)
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != settledEvents {
+		t.Fatalf("outbox events after the refused stale save = %d, want unchanged %d", count, settledEvents)
+	}
+	assertEventKeys(
+		t,
+		"reschedule intents after the refused stale save",
+		workflowActionEventKeys(ctx, t, pg, fixture.WorkflowID, rescheduleAction),
+		idempotency.WorkflowEventKey(fixture.WorkflowID, rescheduleAction, settled.Generation),
+	)
+	if jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID); jobID != pendingJobID || !scheduledAt.Equal(pendingScheduledAt) {
+		t.Fatalf("pending job after the refused stale save = (%q, %s), want unchanged (%q, %s)",
+			jobID, scheduledAt.UTC(), pendingJobID, pendingScheduledAt.UTC())
+	}
+	if job, ok := readFixtureJobState(ctx, t, pg, supersededJobID); !ok || job != supersededJob {
+		t.Fatalf("superseded job after the refused stale save = (%+v, %v), want unchanged %+v", job, ok, supersededJob)
+	}
+	if count := countCommandKeys(ctx, t, pg, staleKey); count != 0 {
+		t.Fatalf("ledger rows for the refused stale key %q = %d, want 0 so the editor can retry after reloading", staleKey, count)
+	}
+
+	// The stale editor reloads, reapplies only its rename on the current
+	// schedule and revision under its unconsumed key, and moves the
+	// revision once more without rescheduling.
+	retriedRevision, err := repo.UpdateWorkflow(
+		ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
+		firstCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		firstRevision, staleKey,
+	)
+	if err != nil {
+		t.Fatalf("UpdateWorkflow (stale editor after reload): %v", err)
+	}
+	if retriedRevision != firstRevision+1 {
+		t.Fatalf("config_revision after reloaded retry = %d, want %d", retriedRevision, firstRevision+1)
+	}
+	retried := readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID)
+	if retried.Name != staleName || retried.CronExpression != firstCronExpression || retried.Generation != settled.Generation {
+		t.Fatalf(
+			"retried name/cron/generation = %q/%q/%d, want the rename %q on the first editor's cron %q at generation %d",
+			retried.Name, retried.CronExpression, retried.Generation, staleName, firstCronExpression, settled.Generation,
+		)
+	}
+	if count := countWorkflowEvents(ctx, t, pg, fixture.WorkflowID); count != settledEvents {
+		t.Fatalf("outbox events after the reloaded retry = %d, want unchanged %d", count, settledEvents)
+	}
+	if jobID, scheduledAt := readPendingFixtureJob(ctx, t, pg, fixture.WorkflowID); jobID != pendingJobID || !scheduledAt.Equal(pendingScheduledAt) {
+		t.Fatalf("pending job after the reloaded retry = (%q, %s), want unchanged (%q, %s)",
+			jobID, scheduledAt.UTC(), pendingJobID, pendingScheduledAt.UTC())
+	}
+	if count := countCommandKeys(ctx, t, pg, staleKey); count != 1 {
+		t.Fatalf("ledger rows for the retried stale key %q = %d, want the retry's 1", staleKey, count)
 	}
 }
 
@@ -645,9 +1317,10 @@ func TestIntegrationUpdateWorkflowReplayMustResolveToTheSameWorkflow(t *testing.
 	updateKey := "cv-update-resource-" + fixtureTag()
 	updateName := "cv-resource-" + fixtureTag()
 
-	if err := repo.UpdateWorkflow(
+	if _, err := repo.UpdateWorkflow(
 		ctx, owner.WorkflowID, owner.UserID, updateName, fixturePayload,
-		owner.Interval*2, owner.MaxConsecutiveJobFailures, updateKey,
+		"0 */2 * * *", owner.Timezone, owner.MaxConsecutiveJobFailures,
+		owner.ConfigRevision, updateKey,
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}
@@ -660,10 +1333,11 @@ func TestIntegrationUpdateWorkflowReplayMustResolveToTheSameWorkflow(t *testing.
 	assertCode(
 		t,
 		"UpdateWorkflow (replay naming another workflow)",
-		repo.UpdateWorkflow(
+		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, owner.WorkflowID, owner.UserID, updateName, fixturePayload,
-			owner.Interval*2, owner.MaxConsecutiveJobFailures, updateKey,
-		),
+			"0 */2 * * *", owner.Timezone, owner.MaxConsecutiveJobFailures,
+			owner.ConfigRevision, updateKey,
+		)),
 		codes.AlreadyExists,
 	)
 	assertMutationState(t, "refused cross-resource replay", readWorkflowMutationState(ctx, t, pg, owner.WorkflowID), ownerSettled)
@@ -705,8 +1379,9 @@ func TestIntegrationUpdateWorkflowRefusesForeignAndMalformedRequests(t *testing.
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			key := "cv-refused-" + fixtureTag()
-			updateErr := repo.UpdateWorkflow(
-				ctx, tc.workflowID, tc.userID, "cv-refused-"+fixtureTag(), tc.payload, 120, 3, key,
+			_, updateErr := repo.UpdateWorkflow(
+				ctx, tc.workflowID, tc.userID, "cv-refused-"+fixtureTag(), tc.payload, "0 */2 * * *", "UTC", 3,
+				owner.ConfigRevision, key,
 			)
 			assertCode(t, tc.name, updateErr, tc.wantCode)
 			if count := countCommandKeys(ctx, t, pg, key); count != 0 {
@@ -740,10 +1415,11 @@ func TestIntegrationUpdateWorkflowRefusesCallerThatWentAway(t *testing.T) {
 	assertCode(
 		t,
 		"UpdateWorkflow (caller already gone)",
-		repo.UpdateWorkflow(
+		updateWorkflowError(repo.UpdateWorkflow(
 			goneCtx, fixture.WorkflowID, fixture.UserID, "cv-gone", `{"image":"alpine:3.23.0"}`,
-			fixture.Interval*2, fixture.MaxConsecutiveJobFailures, key,
-		),
+			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			fixture.ConfigRevision, key,
+		)),
 		codes.Canceled,
 	)
 	assertMutationState(t, "canceled caller", readWorkflowMutationState(ctx, t, pg, fixture.WorkflowID), before)
@@ -776,10 +1452,11 @@ func TestIntegrationUpdateWorkflowRollsBackWhenStaleWorkInvalidationIsInterrupte
 		lockJobRow(queuedJobID, "%UPDATE "+postgres.TableJobs+"%SET status%"),
 		cancelCaller,
 		func(commandCtx context.Context) error {
-			return repo.UpdateWorkflow(
+			return updateWorkflowError(repo.UpdateWorkflow(
 				commandCtx, fixture.WorkflowID, fixture.UserID, "cv-contended", `{"image":"alpine:3.23.0"}`,
-				fixture.Interval*2, fixture.MaxConsecutiveJobFailures, updateKey,
-			)
+				"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+				fixture.ConfigRevision, updateKey,
+			))
 		},
 	)
 	// The interrupted invalidation is reported as an internal failure rather than
@@ -810,13 +1487,13 @@ func TestIntegrationUpdateWorkflowRollsBackWhenStaleWorkInvalidationIsInterrupte
 // alike.
 func TestIntegrationUpdateWorkflowDoesNotMutateWhenPublishIntentCannotBeRecorded(t *testing.T) {
 	cases := []struct {
-		name      string
-		completed bool
-		action    workflowsmodel.Action
-		interval  int32
+		name           string
+		completed      bool
+		action         workflowsmodel.Action
+		cronExpression string
 	}{
-		{name: "BuildPath", completed: false, action: workflowsmodel.ActionBuild, interval: 120},
-		{name: "ReschedulePath", completed: true, action: workflowsmodel.ActionReschedule, interval: 120},
+		{name: "BuildPath", completed: false, action: workflowsmodel.ActionBuild, cronExpression: "0 */2 * * *"},
+		{name: "ReschedulePath", completed: true, action: workflowsmodel.ActionReschedule, cronExpression: "0 */2 * * *"},
 	}
 
 	for _, tc := range cases {
@@ -845,10 +1522,11 @@ func TestIntegrationUpdateWorkflowDoesNotMutateWhenPublishIntentCannotBeRecorded
 				lockPublishIntent(fixture, conflictingIntent, "%INSERT INTO "+postgres.TableOutboxEvents+"%"),
 				cancelCaller,
 				func(commandCtx context.Context) error {
-					return repo.UpdateWorkflow(
+					return updateWorkflowError(repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-blocked-"+fixtureTag(), fixturePayload,
-						tc.interval, fixture.MaxConsecutiveJobFailures, updateKey,
-					)
+						tc.cronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+						fixture.ConfigRevision, updateKey,
+					))
 				},
 			)
 			assertCode(t, tc.name+" (unrecordable publish intent)", err, codes.Internal)

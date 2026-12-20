@@ -14,7 +14,8 @@ type createWorkflowRequest struct {
 	Name                             string `json:"name"`
 	Payload                          string `json:"payload"`
 	Kind                             string `json:"kind"`
-	Interval                         int32  `json:"interval"`
+	CronExpression                   string `json:"cron_expression"`
+	Timezone                         string `json:"timezone"`
 	MaxConsecutiveJobFailuresAllowed int32  `json:"max_consecutive_job_failures_allowed"`
 	LogRetention                     *bool  `json:"log_retention"`
 }
@@ -42,7 +43,8 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 		Name:                             req.Name,
 		Payload:                          req.Payload,
 		Kind:                             req.Kind,
-		Interval:                         req.Interval,
+		CronExpression:                   req.CronExpression,
+		Timezone:                         req.Timezone,
 		MaxConsecutiveJobFailuresAllowed: req.MaxConsecutiveJobFailuresAllowed,
 		IdempotencyKey:                   idempotencyKey,
 	}
@@ -67,8 +69,19 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 type updateWorkflowRequest struct {
 	Name                             string `json:"name"`
 	Payload                          string `json:"payload"`
-	Interval                         int32  `json:"interval"`
+	CronExpression                   string `json:"cron_expression"`
+	Timezone                         string `json:"timezone"`
 	MaxConsecutiveJobFailuresAllowed int32  `json:"max_consecutive_job_failures_allowed"`
+	// ExpectedConfigRevision is required: the config_revision the caller
+	// loaded before editing. A moved revision is refused with 409 so a
+	// stale editor cannot overwrite a newer configuration.
+	ExpectedConfigRevision int64 `json:"expected_config_revision"`
+}
+
+type updateWorkflowResponse struct {
+	// ConfigRevision is the revision after the update, to pass back as
+	// expected_config_revision on the next edit.
+	ConfigRevision int64 `json:"config_revision"`
 }
 
 func (s *Server) handleUpdateWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -95,13 +108,15 @@ func (s *Server) handleUpdateWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err := s.workflowsClient.UpdateWorkflow(r.Context(), &workflowspb.UpdateWorkflowRequest{
+	res, err := s.workflowsClient.UpdateWorkflow(r.Context(), &workflowspb.UpdateWorkflowRequest{
 		Id:                               workflowID,
 		UserId:                           userID,
 		Name:                             req.Name,
 		Payload:                          req.Payload,
-		Interval:                         req.Interval,
+		CronExpression:                   req.CronExpression,
+		Timezone:                         req.Timezone,
 		MaxConsecutiveJobFailuresAllowed: req.MaxConsecutiveJobFailuresAllowed,
+		ExpectedConfigRevision:           req.ExpectedConfigRevision,
 		IdempotencyKey:                   idempotencyKey,
 	})
 	if err != nil {
@@ -109,7 +124,10 @@ func (s *Server) handleUpdateWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	//nolint:errcheck // The error is always nil
+	json.NewEncoder(w).Encode(updateWorkflowResponse{ConfigRevision: res.GetConfigRevision()})
 }
 
 func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -216,19 +234,6 @@ func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(res)
 }
 
-func parseOptionalNonNegativeInt32(value string) (int32, error) {
-	if value == "" {
-		return 0, nil
-	}
-
-	parsed, err := strconv.ParseInt(value, 10, 32)
-	if err != nil || parsed < 0 {
-		return 0, errors.New("value must be a non-negative 32-bit integer")
-	}
-
-	return int32(parsed), nil
-}
-
 func parseWorkflowListFilters(values url.Values) (*workflowspb.ListWorkflowsFilters, error) {
 	query := values.Get("query")
 
@@ -260,22 +265,10 @@ func parseWorkflowListFilters(values url.Values) (*workflowspb.ListWorkflowsFilt
 		return nil, errors.New("terminated cannot be true when build status is provided")
 	}
 
-	intervalMin, err := parseOptionalNonNegativeInt32(values.Get("interval_min"))
-	if err != nil {
-		return nil, errors.New("invalid interval_min")
-	}
-
-	intervalMax, err := parseOptionalNonNegativeInt32(values.Get("interval_max"))
-	if err != nil || (intervalMax != 0 && intervalMax < intervalMin) {
-		return nil, errors.New("invalid interval_max")
-	}
-
 	return &workflowspb.ListWorkflowsFilters{
 		Query:        query,
 		Kind:         kind,
 		BuildStatus:  buildStatus,
 		IsTerminated: terminated,
-		IntervalMin:  intervalMin,
-		IntervalMax:  intervalMax,
 	}, nil
 }

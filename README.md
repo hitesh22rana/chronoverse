@@ -16,7 +16,7 @@ analytics into one self-hosted stack.
 ## Features
 
 - **Workflow management**: create, update, terminate, delete, search, and monitor workflows.
-- **Scheduled and manual runs**: run workflows automatically by minute interval or trigger a job on demand.
+- **Scheduled and manual runs**: run workflows automatically on a cron expression in a chosen IANA timezone, or trigger a job on demand.
 - **Workflow kinds**:
   - `HEARTBEAT`: lightweight health-check workflow without execution logs.
   - `CONTAINER`: runs containerized workloads and can retain stdout/stderr logs.
@@ -64,7 +64,7 @@ For the full event flow and replay-safety model, see the
 
 ### Workers and Jobs
 
-- `scheduling-worker`: scans due workflows and creates replay-safe job dispatch events.
+- `scheduling-worker`: scans due jobs and creates replay-safe job dispatch events.
 - `workflow-worker`: processes workflow build events, resolves container image digests, and performs owner-aware cleanup.
 - `execution-worker`: claims leased jobs, routes container execution to the assigned runtime endpoint, renews leases, publishes logs, and recovers expired leases.
 - `joblogs-processor`: stores retained logs in ClickHouse and indexes them in Meilisearch.
@@ -212,7 +212,30 @@ External clients can use the same public routes documented in the
 
 Important API notes:
 
-- Retry-prone mutations require an `Idempotency-Key` header.
+- Retry-prone mutations require an `Idempotency-Key` header. Workflow
+  updates also require `expected_config_revision`, the `config_revision`
+  loaded before editing (create/list/detail/update responses carry it;
+  it starts at 1 and moves on a canonical configuration change and on
+  termination/reactivation):
+  a stale value is refused with `409 Conflict` and nothing is applied,
+  while an exact idempotent retry replays the recorded revision.
+- Workflows are scheduled by a required `cron_expression` (five-field cron or a
+  descriptor such as `@daily`) evaluated in the workflow's IANA `timezone`;
+  on create an empty or omitted timezone means `UTC`, while on update
+  `timezone` is required and must be non-blank. A day-of-month or day-of-week
+  field starting with `*` is a star field (both day fields must match; the
+  OR rule applies only when both are restricted, so `0 0 */2 * MON` runs
+  only on odd-date Mondays), a pure equivalent respelling of the same
+  schedule (nothing else changed) is a no-op for build, generation,
+  reschedule, the consecutive failure count, and `config_revision` in
+  every build state and stores the new spelling — except that an
+  equivalent save of a workflow whose schedule is recorded quiesced
+  (no future occurrence) requeues scheduling when the schedule can
+  occur again (updating a terminated workflow still
+  reactivates, rebuilds, and resets that count), and run anchors
+  are worker processing times, so occurrences that pass during delayed dispatch or
+  claim processing coalesce into the claimed run. See the
+  [scheduling guide](https://hitesh22rana.github.io/chronoverse/docs/concepts/scheduling/).
 - `CONTAINER` workflows can retain and search logs.
 - `HEARTBEAT` workflows do not generate execution logs.
 - Job list and detail responses include normalized, user-safe reason metadata for failed and canceled jobs.

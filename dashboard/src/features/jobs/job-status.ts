@@ -140,24 +140,28 @@ const STATUS_META: Record<StatusKey, StatusMeta> = {
     },
 }
 
-const NORMALIZE: Record<string, StatusKey> = {
-    PENDING: "PENDING",
-    QUEUED: "QUEUED",
-    RUNNING: "RUNNING",
-    STARTED: "RUNNING",
-    BUILDING: "RUNNING",
-    COMPLETED: "COMPLETED",
-    FAILED: "FAILED",
-    CANCELED: "CANCELED",
-    CANCELLED: "CANCELED",
-    TERMINATED: "TERMINATED",
-    ACTIVE: "COMPLETED",
-}
+// A Map, defensively: the status is server-supplied. Upper-casing in
+// normalizeStatus already keeps the key from naming an Object.prototype
+// member ("constructor" becomes "CONSTRUCTOR"), but a Map makes the miss
+// explicit whatever normalization the key has been through.
+const NORMALIZE = new Map<string, StatusKey>([
+    ["PENDING", "PENDING"],
+    ["QUEUED", "QUEUED"],
+    ["RUNNING", "RUNNING"],
+    ["STARTED", "RUNNING"],
+    ["BUILDING", "RUNNING"],
+    ["COMPLETED", "COMPLETED"],
+    ["FAILED", "FAILED"],
+    ["CANCELED", "CANCELED"],
+    ["CANCELLED", "CANCELED"],
+    ["TERMINATED", "TERMINATED"],
+    ["ACTIVE", "COMPLETED"],
+])
 
 export function normalizeStatus(input?: string | null): StatusKey {
     if (!input) return "UNKNOWN"
     const key = input.toUpperCase().trim()
-    return NORMALIZE[key] ?? "UNKNOWN"
+    return NORMALIZE.get(key) ?? "UNKNOWN"
 }
 
 export function getStatusMeta(input?: string | null): StatusMeta {

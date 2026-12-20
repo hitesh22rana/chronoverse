@@ -1,6 +1,6 @@
 [run]
 branch = True
-source = scripts/coverage,scripts/test
+source = scripts/coverage,scripts/test,scripts/timezone
 omit = */test_*.py
 relative_files = True
 data_file = target/coverage-inputs/tooling/.coverage

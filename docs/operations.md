@@ -309,6 +309,9 @@ writes fail JSON validation and stored plaintext fails decrypt. Deploy this
 release only against a fresh database created from the current bootstrap, or
 recreate the database before rollout.
 
+The bootstrap `workflows` table stores each workflow's schedule as
+`cron_expression TEXT` with `timezone TEXT DEFAULT 'UTC'`.
+
 Deploy `jobs-service` and `execution-worker` from the same release. An older
 `jobs-service` can acknowledge a lease renewal while ignoring the workflow
 generation needed to attribute a manual run to the definition it executes.
@@ -479,11 +482,46 @@ must name the same database, and setup rejects a mismatch before apply.
 
 ### Scheduler
 
-- `SCHEDULING_WORKER_POLL_INTERVAL` controls how often due workflows are scanned.
+- `SCHEDULING_WORKER_POLL_INTERVAL` controls how often due jobs are scanned.
 - `SCHEDULING_WORKER_CONTEXT_TIMEOUT` bounds each scan.
-- `SCHEDULING_WORKER_BATCH_SIZE` controls how many workflows can be processed per pass.
+- `SCHEDULING_WORKER_BATCH_SIZE` controls how many due jobs can be processed per pass.
 
 Lower intervals increase scheduling responsiveness and database load.
+
+Workflow schedules are cron expressions evaluated in each workflow's chosen
+IANA timezone (empty or omitted means `UTC`; the stored name is canonical).
+Coalescing applies to delayed dispatch or claim processing: a follow-up run
+is queued before execution, anchored at the later of the previous run's
+scheduled time and the current time when the execution worker processes the
+claim and computes the successor, so after scheduler downtime or backlog,
+occurrences that pass before that processing fold into that single claimed
+run rather than bursting to catch up. Backlog that pushes successor
+computation across a minute boundary can coalesce that minute's occurrence
+into the claimed run. Execution duration does not coalesce — a long run
+processed promptly does not by itself skip later occurrences. Size the poll
+interval and batch for dispatch promptness, not for replaying missed
+occurrences.
+
+The schedule-computing services — `workflows-service`, `workflow-worker`,
+and `execution-worker` — compute occurrences with the deployment image's
+`tzdata` package (exactly `2026f`, verified at image-build time; embedded Go tzdata is only a fallback
+if system zoneinfo is absent). Roll those three together so they share the
+same tzdata. The dashboard validates and offers timezone names from a
+server-aligned catalog generated from the shared timezone manifest for
+tzdata `2026f` under the image's tzdata build profile (regenerate the
+manifest, the Go alias table, and the catalog together when the image
+tzdata version moves; see `scripts/timezone/README.md`); only its preview
+uses browser timezone data and may differ from the server around a
+timezone-rule change, and a zone the browser does not know yet still
+saves, with an advisory instead of a preview. Form validation
+hard-blocks only syntax errors, an invalid timezone, and
+timezone-independent impossible calendar dates; a calendar-possible
+schedule that the browser's timezone data shows never occurring in its
+zone (for example, every occurrence in a spring-forward gap) draws only
+an advisory, non-blocking warning and can still be saved, because the
+browser's data can lag the server's. Server validation on create and
+update is authoritative and rejects the schedule on save if it never
+runs in its zone.
 
 ### Workflow Workers
 

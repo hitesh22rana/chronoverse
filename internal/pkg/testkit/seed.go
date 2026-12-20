@@ -68,11 +68,13 @@ func SeedWorkflow(ctx context.Context, t *testing.T, pg *postgrespkg.Postgres, u
 				payload,
 				kind,
 				build_status,
-				interval,
-				log_retention
+				cron_expression,
+				timezone,
+				log_retention,
+				config_revision
 			)
 		VALUES
-			($1, $2, $3, $4, 'CONTAINER', 'COMPLETED', 1, TRUE)
+			($1, $2, $3, $4, 'CONTAINER', 'COMPLETED', '* * * * *', 'UTC', TRUE, 1)
 		RETURNING
 			id
 	`, workflowID, userID, name, payload).Scan(&workflowID); err != nil {

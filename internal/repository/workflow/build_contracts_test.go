@@ -47,6 +47,9 @@ type buildContractClient struct {
 	get      func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error)
 	metadata func(context.Context, *workflowspb.GetWorkflowMetadataRequest) (*workflowspb.GetWorkflowMetadataResponse, error)
 	update   func(context.Context, *workflowspb.UpdateWorkflowBuildStatusRequest) error
+	// quiescedAt, when set, is the marker recorded by
+	// SetWorkflowScheduleQuiesced and reflected in metadata reads.
+	quiescedAt *string
 }
 
 func (c buildContractClient) GetWorkflowByID(
@@ -84,9 +87,29 @@ func (c buildContractClient) GetWorkflowMetadata(
 		LogRetention:                     workflow.GetLogRetention(),
 		Generation:                       workflow.GetGeneration(),
 		BuildStatus:                      workflow.GetBuildStatus(),
-		Interval:                         workflow.GetInterval(),
+		CronExpression:                   workflow.GetCronExpression(),
+		Timezone:                         workflow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: workflow.GetMaxConsecutiveJobFailuresAllowed(),
+		ScheduleQuiescedAt:               c.recordedQuiescedAt(workflow),
 	}, nil
+}
+
+func (c buildContractClient) recordedQuiescedAt(workflow *workflowspb.GetWorkflowByIDResponse) string {
+	if c.quiescedAt != nil {
+		return *c.quiescedAt
+	}
+	return workflow.GetScheduleQuiescedAt()
+}
+
+func (c buildContractClient) SetWorkflowScheduleQuiesced(
+	context.Context,
+	*workflowspb.SetWorkflowScheduleQuiescedRequest,
+	...grpc.CallOption,
+) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
+	if c.quiescedAt != nil {
+		*c.quiescedAt = "2026-01-01T00:00:00Z"
+	}
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: true}, nil
 }
 
 func (c buildContractClient) UpdateWorkflowBuildStatus(
@@ -113,6 +136,7 @@ func TestSkippedBuildCompletesBeforeSchedulingAndNotifying(t *testing.T) {
 		{name: "new generation after completion", stale: true, wantGets: 1},
 		{name: "terminated after completion", terminated: true, wantGets: 1},
 		{name: "schedule failure", scheduleErr: failure, wantErr: failure, wantGets: 1, wantSchedules: 1},
+		{name: "schedule generation race", scheduleErr: status.Error(codes.FailedPrecondition, "generation changed"), wantGets: 1, wantSchedules: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -405,17 +429,24 @@ func assertPrefetchTargets(t *testing.T, builds <-chan string, count int, factor
 
 func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		dependencyErr error
-		want          codes.Code
+		name            string
+		dependencyErr   error
+		invalidSchedule bool
+		want            codes.Code
+		wantCalls       int
+		wantScheduled   bool
 	}{
-		{name: "scheduled"},
-		{name: "generation changed", dependencyErr: status.Error(codes.FailedPrecondition, "generation changed")},
-		{name: "dependency unavailable", dependencyErr: status.Error(codes.Unavailable, "jobs unavailable"), want: codes.Unavailable},
+		{name: "scheduled", wantCalls: 1, wantScheduled: true},
+		{name: "generation changed", dependencyErr: status.Error(codes.FailedPrecondition, "generation changed"), wantCalls: 1},
+		{name: "dependency unavailable", dependencyErr: status.Error(codes.Unavailable, "jobs unavailable"), want: codes.Unavailable, wantCalls: 1},
+		{name: "invalid stored schedule", invalidSchedule: true, want: codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				workflow := buildContractWorkflow()
+				if tc.invalidSchedule {
+					workflow.CronExpression = "not a cron expression"
+				}
 				event := buildContractEvent()
 				key := idempotency.AutomaticScheduleEventKey(event.EventKey)
 				calls := 0
@@ -427,11 +458,13 @@ func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *tes
 					}
 					return &jobspb.ScheduleJobResponse{Id: "00000000-0000-4000-8000-000000000103"}, nil
 				}}}}
-				err := repo.scheduleAutomaticJob(t.Context(), workflow, key)
-				if calls != 1 || status.Code(err) != tc.want {
-					t.Fatalf("schedule calls=%d error=%v want %v", calls, err, tc.want)
+				scheduled, err := repo.scheduleOrQuiesce(t.Context(), workflow, workflow.GetId(), workflow.GetUserId(), event.Generation,
+					"workflow.test", event.EventKey, key)
+				if calls != tc.wantCalls || status.Code(err) != tc.want || scheduled != tc.wantScheduled {
+					t.Fatalf("schedule calls=%d scheduled=%v error=%v want %d calls, scheduled=%v and %v",
+						calls, scheduled, err, tc.wantCalls, tc.wantScheduled, tc.want)
 				}
-				if tc.want != codes.OK && !errors.Is(err, tc.dependencyErr) {
+				if tc.dependencyErr != nil && tc.want != codes.OK && !errors.Is(err, tc.dependencyErr) {
 					t.Fatalf("original dependency failure lost: %v", err)
 				}
 			})

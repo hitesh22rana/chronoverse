@@ -54,9 +54,13 @@ func TestWorkflowDispatchPreservesActionFailures(t *testing.T) {
 	})
 	t.Run("unknown action", func(t *testing.T) {
 		t.Parallel()
-		err := (&Repository{}).runTargetWorkflow(t.Context(), lifecycleEvent(workflowsmodel.Action("UNKNOWN")))
-		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "UNKNOWN") {
-			t.Fatalf("unknown action error = %v", err)
+		// NO_OCCURRENCE_ALERT is included: the alert retry action was
+		// removed with its topic, so it must dispatch as unknown.
+		for _, action := range []workflowsmodel.Action{"UNKNOWN", "NO_OCCURRENCE_ALERT"} {
+			err := (&Repository{}).runTargetWorkflow(t.Context(), lifecycleEvent(action))
+			if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), action.ToString()) {
+				t.Fatalf("unknown action %s error = %v", action, err)
+			}
 		}
 	})
 }

@@ -55,11 +55,13 @@ const workflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    interval: 15,
+    cron_expression: "*/15 * * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    config_revision: 1,
     ...overrides,
 })
 
@@ -67,7 +69,8 @@ const payload: CreateWorkflowPayload = {
     name: "Nightly container",
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
-    interval: 15,
+    cron_expression: "*/15 * * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
 }
@@ -135,23 +138,11 @@ it.each([
     ["terminated", "status=TERMINATED", "/workflows?terminated=true"],
     ["a build status", "status=COMPLETED", "/workflows?build_status=COMPLETED"],
     ["a kind", "kind=HEARTBEAT", "/workflows?kind=HEARTBEAT"],
-    ["an interval range", "interval_min=5&interval_max=60", "/workflows?interval_min=5&interval_max=60"],
-    ["everything", "cursor=c1&query=night&status=TERMINATED&kind=CONTAINER&interval_min=5", "/workflows?cursor=c1&query=night&terminated=true&kind=CONTAINER&interval_min=5"],
+    ["everything", "cursor=c1&query=night&status=TERMINATED&kind=CONTAINER", "/workflows?cursor=c1&query=night&terminated=true&kind=CONTAINER"],
 ])("translates %s from the address into the list request", async (_label, search, expected) => {
     renderUseWorkflows(search)
 
     await waitFor(() => expect(lastListRequest()).toBe(expected))
-})
-
-it.each([
-    ["interval_min=0"],
-    ["interval_min=-5"],
-    ["interval_min=10081"],
-    ["interval_min=five"],
-])("drops an unusable interval bound (%s) instead of passing it on", async (search) => {
-    renderUseWorkflows(search)
-
-    await waitFor(() => expect(lastListRequest()).toBe("/workflows"))
 })
 
 it("ignores list filters while the address belongs to another page", async () => {
@@ -229,23 +220,22 @@ it("writes applied filters over the address and resets the cursor", async () => 
     await waitFor(() => expect(lastListRequest()).toBe("/workflows?cursor=c1&query=night&build_status=FAILED"))
 
     act(() => {
-        result.current.applyAllFilters({ status: "COMPLETED", kind: "HEARTBEAT", intervalMin: "5", intervalMax: "60" })
+        result.current.applyAllFilters({ status: "COMPLETED", kind: "HEARTBEAT" })
     })
-    expect(lastPush()).toBe("?query=night&status=COMPLETED&kind=HEARTBEAT&interval_min=5&interval_max=60")
+    expect(lastPush()).toBe("?query=night&status=COMPLETED&kind=HEARTBEAT")
     mocks.search = lastPush().slice(1)
     rerender()
 
-    // "ALL" is the unset choice for each select, and bad intervals are dropped.
+    // "ALL" is the unset choice for each select.
     act(() => {
-        result.current.applyAllFilters({ status: "ALL", kind: "ALL", intervalMin: "0", intervalMax: "" })
+        result.current.applyAllFilters({ status: "ALL", kind: "ALL" })
     })
     expect(lastPush()).toBe("?query=night")
 })
 
 it("clears every filter but keeps the search text", async () => {
-    const { result } = renderUseWorkflows("query=night&status=FAILED&kind=HEARTBEAT&interval_min=5")
+    const { result } = renderUseWorkflows("query=night&status=FAILED&kind=HEARTBEAT")
     await waitFor(() => expect(result.current.statusFilter).toBe("FAILED"))
-    expect(result.current.intervalMin).toBe("5")
 
     act(() => {
         result.current.clearAllFilters()
@@ -255,7 +245,7 @@ it("clears every filter but keeps the search text", async () => {
 })
 
 it("clears every filter down to a bare address when nothing is searched", async () => {
-    const { result } = renderUseWorkflows("status=FAILED&kind=HEARTBEAT&interval_min=5")
+    const { result } = renderUseWorkflows("status=FAILED&kind=HEARTBEAT")
     await waitFor(() => expect(result.current.statusFilter).toBe("FAILED"))
 
     act(() => {
@@ -391,7 +381,7 @@ it("keeps the caller informed when a create is rejected", async () => {
 it("hides a deleted workflow when opening a cached filter while its fresh read is pending", async () => {
     const survivor = workflow({ id: "w2", name: "Other workflow" })
     const fresh = Promise.withResolvers<{ workflows: Workflow[] }>()
-    const filtered = queryKeys.workflows.list("", "nightly", "", "", "", "")
+    const filtered = queryKeys.workflows.list("", "nightly", "", "")
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     })
@@ -424,9 +414,15 @@ it("refreshes owner analytics while masking the deleted name and keeping histori
     const ownerData = {
         total_workflows: 2,
         total_jobs: 12,
+        total_joblogs: 0,
+        total_job_execution_duration_ms: 0,
+        total_logged_jobs: 0,
+        total_terminal_duration_ms: 0,
+        total_terminal_logs: 0,
+        workflow_kinds: [],
         top_workflows: [
-            { workflow_id: "w1", workflow_name: "Nightly", total_jobs: 8 },
-            { workflow_id: "w2", workflow_name: "Other", total_jobs: 4 },
+            { workflow_id: "w1", workflow_name: "Nightly", kind: "CONTAINER", total_jobs: 8, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0, total_terminal_duration_ms: 0, total_terminal_logs: 0 },
+            { workflow_id: "w2", workflow_name: "Other", kind: "HEARTBEAT", total_jobs: 4, total_joblogs: 0, total_job_execution_duration_ms: 0, total_logged_jobs: 0, total_terminal_duration_ms: 0, total_terminal_logs: 0 },
         ],
     }
     let ownerReads = 0

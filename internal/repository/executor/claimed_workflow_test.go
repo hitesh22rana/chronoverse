@@ -3,7 +3,9 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,16 +13,24 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"go.opentelemetry.io/otel"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
+	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	containerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
+	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
+	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -375,6 +385,9 @@ type workflowLookupLog struct {
 }
 
 func (l *workflowLookupLog) record(workflowID string) {
+	if l == nil {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -397,7 +410,42 @@ type scriptedWorkflowsClient struct {
 	metadataFlow *workflowspb.GetWorkflowMetadataResponse
 	failure      error
 	// byIDFailure fails only the payload-bearing read.
-	byIDFailure error
+	byIDFailure        error
+	quiescedCalls      []*workflowspb.SetWorkflowScheduleQuiescedRequest
+	quiescedErr        error
+	quiescedNotApplied bool
+}
+
+// scriptedNotificationsClient records every CreateNotification request
+// and leaves the outcome to the test. A nil hook succeeds.
+type scriptedNotificationsClient struct {
+	notificationspb.NotificationsServiceClient
+
+	mu       sync.Mutex
+	requests []*notificationspb.CreateNotificationRequest
+	create   func(context.Context, *notificationspb.CreateNotificationRequest) error
+}
+
+func (c *scriptedNotificationsClient) CreateNotification(
+	ctx context.Context,
+	req *notificationspb.CreateNotificationRequest,
+	_ ...grpc.CallOption,
+) (*notificationspb.CreateNotificationResponse, error) {
+	c.mu.Lock()
+	c.requests = append(c.requests, req)
+	c.mu.Unlock()
+	if c.create != nil {
+		if err := c.create(ctx, req); err != nil {
+			return nil, err
+		}
+	}
+	return &notificationspb.CreateNotificationResponse{}, nil
+}
+
+func (c *scriptedNotificationsClient) recorded() []*notificationspb.CreateNotificationRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]*notificationspb.CreateNotificationRequest(nil), c.requests...)
 }
 
 func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
@@ -427,9 +475,29 @@ func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
 		LogRetention:                     c.flow.GetLogRetention(),
 		Generation:                       c.flow.GetGeneration(),
 		BuildStatus:                      c.flow.GetBuildStatus(),
-		Interval:                         c.flow.GetInterval(),
+		CronExpression:                   c.flow.GetCronExpression(),
+		Timezone:                         c.flow.GetTimezone(),
 		MaxConsecutiveJobFailuresAllowed: c.flow.GetMaxConsecutiveJobFailuresAllowed(),
+		ScheduleQuiescedAt:               c.flow.GetScheduleQuiescedAt(),
 	}, nil
+}
+
+func (c *scriptedWorkflowsClient) SetWorkflowScheduleQuiesced(
+	_ context.Context,
+	req *workflowspb.SetWorkflowScheduleQuiescedRequest,
+	_ ...grpc.CallOption,
+) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
+	c.quiescedCalls = append(c.quiescedCalls, req)
+	if c.flow != nil {
+		c.flow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	}
+	if c.metadataFlow != nil {
+		c.metadataFlow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
+	}
+	if c.quiescedErr != nil {
+		return nil, c.quiescedErr
+	}
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: !c.quiescedNotApplied}, nil
 }
 
 func (c *scriptedWorkflowsClient) GetWorkflowByID(
@@ -789,14 +857,15 @@ func claimedJob(attempts int32) *jobspb.ClaimJobResponse {
 // generation it was dispatched under.
 func heartbeatWorkflow() *workflowspb.GetWorkflowByIDResponse {
 	return &workflowspb.GetWorkflowByIDResponse{
-		Id:           claimedWorkflowID,
-		UserId:       "user-1",
-		Kind:         workflowsmodel.KindHeartbeat.ToString(),
-		BuildStatus:  workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		Interval:     5,
-		Generation:   1,
-		Payload:      claimedHeartbeatPayload,
-		LogRetention: false,
+		Id:             claimedWorkflowID,
+		UserId:         "user-1",
+		Kind:           workflowsmodel.KindHeartbeat.ToString(),
+		BuildStatus:    workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+		CronExpression: "*/5 * * * *",
+		Timezone:       "UTC",
+		Generation:     1,
+		Payload:        claimedHeartbeatPayload,
+		LogRetention:   false,
 	}
 }
 
@@ -807,7 +876,8 @@ func containerWorkflow() *workflowspb.GetWorkflowByIDResponse {
 		UserId:              "user-1",
 		Kind:                workflowsmodel.KindContainer.ToString(),
 		BuildStatus:         workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		Interval:            5,
+		CronExpression:      "*/5 * * * *",
+		Timezone:            "UTC",
 		Generation:          1,
 		Payload:             claimedContainerPayload,
 		LogRetention:        false,
@@ -844,6 +914,28 @@ func assertNoOwnershipStealing(t *testing.T, log *jobsCallLog) {
 		}
 		if command.JobID != claimedJobID {
 			t.Fatalf("%s used job id %q, want the claimed job %q", command.Op, command.JobID, claimedJobID)
+		}
+	}
+}
+
+// TestRunClaimedWorkflowRejectsClaimUserMismatch proves a claim whose
+// job-row user differs from the workflow owner never executes or
+// schedules a successor for the owner; it is released as a system
+// fault instead.
+func TestRunClaimedWorkflowRejectsClaimUserMismatch(t *testing.T) {
+	t.Parallel()
+	for _, claimUser := range []string{"user-2", ""} {
+		jobs := &scriptedJobsClient{}
+		fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: heartbeatWorkflow()}, nil, nil)
+		claim := claimedJob(1)
+		claim.UserId = claimUser
+		if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, time.Now(), 1); err != nil {
+			t.Fatalf("runClaimedWorkflow() error = %v, want nil once released", err)
+		}
+		commands := fixture.log.snapshot()
+		assertSingleSettlement(t, fixture.log, commandReleaseRetry)
+		if got := countOp(commands, commandScheduleJob); got != 0 {
+			t.Fatalf("follow-up schedules = %d, want 0 for mismatched claim user %q", got, claimUser)
 		}
 	}
 }
@@ -1124,7 +1216,8 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			Kind:                             workflowsmodel.KindContainer.ToString(),
 			BuildStatus:                      workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
 			Generation:                       4,
-			Interval:                         5,
+			CronExpression:                   "*/5 * * * *",
+			Timezone:                         "UTC",
 			MaxConsecutiveJobFailuresAllowed: 3,
 		}
 	}
@@ -1334,12 +1427,13 @@ func TestRunClaimedWorkflowSnapshotGateFailsAsSystemAtRetryLimit(t *testing.T) {
 	t.Parallel()
 
 	readyMetadata := &workflowspb.GetWorkflowMetadataResponse{
-		Id:          claimedWorkflowID,
-		UserId:      "user-1",
-		Kind:        workflowsmodel.KindContainer.ToString(),
-		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		Generation:  4,
-		Interval:    5,
+		Id:             claimedWorkflowID,
+		UserId:         "user-1",
+		Kind:           workflowsmodel.KindContainer.ToString(),
+		BuildStatus:    workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+		Generation:     4,
+		CronExpression: "*/5 * * * *",
+		Timezone:       "UTC",
 	}
 	flow := containerWorkflow()
 	flow.Generation = 4
@@ -1453,7 +1547,7 @@ func TestRunClaimedWorkflowReportsRebaseFailureAtRetryLimit(t *testing.T) {
 			flow.Generation = 5
 			metadata := &workflowspb.GetWorkflowMetadataResponse{
 				Id: claimedWorkflowID, UserId: "user-1", Kind: workflowsmodel.KindContainer.ToString(),
-				BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), Generation: tc.metadataGeneration, Interval: 5,
+				BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), Generation: tc.metadataGeneration, CronExpression: "*/5 * * * *", Timezone: "UTC",
 			}
 			fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: flow, metadataFlow: metadata}, nil, nil)
 			claim := claimedJob(3)
@@ -1595,15 +1689,20 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 	t.Parallel()
 
 	const claimGeneration = 7
-	lastScheduledAt := time.Now().UTC().Truncate(time.Second)
+	// Aligned to a five-minute boundary in the future so the follow-up is
+	// deterministically the next boundary, five minutes later.
+	lastScheduledAt := time.Now().UTC().Truncate(5 * time.Minute).Add(10 * time.Minute)
 
 	flow := containerWorkflow()
 	flow.Generation = claimGeneration
-	flow.Interval = 5
+	flow.CronExpression = "*/5 * * * *"
+	flow.Timezone = "UTC"
 	flow.UserId = "user-owner"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+	claim := claimedJob(1)
+	claim.UserId = flow.GetUserId()
 
-	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), lastScheduledAt, claimGeneration); err != nil {
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, lastScheduledAt, claimGeneration); err != nil {
 		t.Fatalf("runClaimedWorkflow() error = %v, want nil", err)
 	}
 
@@ -1632,14 +1731,103 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 	if err != nil {
 		t.Fatalf("follow-up scheduled_at %q is not RFC3339Nano: %v", schedule.ScheduledAt, err)
 	}
-	if want := lastScheduledAt.UTC().Add(time.Duration(flow.GetInterval()) * time.Minute); !scheduledAt.UTC().Equal(want) {
-		t.Fatalf("follow-up scheduled_at = %s, want %s (one interval after the dispatched run)", scheduledAt.UTC(), want)
+	if want := lastScheduledAt.UTC().Add(5 * time.Minute); !scheduledAt.UTC().Equal(want) {
+		t.Fatalf("follow-up scheduled_at = %s, want %s (next cron occurrence after the dispatched run)", scheduledAt.UTC(), want)
 	}
 
 	assertSingleSettlement(t, fixture.log, commandCompleteJob)
 	assertNoOwnershipStealing(t, fixture.log)
 	if got := fixture.container.executionCount(); got != 1 {
 		t.Fatalf("container executions = %d, want 1", got)
+	}
+}
+
+// TestRunClaimedWorkflowUppercaseClaimUUIDMatchesOwner proves the executor
+// owner fence compares parsed UUID identity, not spelling: a claim carrying
+// the owner's UUID in uppercase still executes and schedules its successor
+// under the stored owner. A raw string comparison would reject the claim as
+// a different owner and silently stop the chain.
+func TestRunClaimedWorkflowUppercaseClaimUUIDMatchesOwner(t *testing.T) {
+	t.Parallel()
+
+	const ownerID = "01a29376-3c36-7b37-a9f6-e45636e3b12d"
+	lastScheduledAt := time.Now().UTC().Truncate(5 * time.Minute).Add(10 * time.Minute)
+
+	flow := containerWorkflow()
+	flow.CronExpression = "*/5 * * * *"
+	flow.Timezone = "UTC"
+	flow.UserId = ownerID
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+	claim := claimedJob(1)
+	claim.UserId = strings.ToUpper(ownerID)
+
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, lastScheduledAt, flow.GetGeneration()); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil", err)
+	}
+
+	commands := fixture.log.snapshot()
+	if got := countOp(commands, commandScheduleJob); got != 1 {
+		t.Fatalf("follow-up schedules = %d, want exactly 1", got)
+	}
+	schedule, ok := firstOp(commands, commandScheduleJob)
+	if !ok {
+		t.Fatal("no follow-up ScheduleJob command was recorded")
+	}
+	if schedule.UserID != ownerID {
+		t.Fatalf("follow-up user id = %q, want the stored owner %q", schedule.UserID, ownerID)
+	}
+	assertSingleSettlement(t, fixture.log, commandCompleteJob)
+	if got := fixture.container.executionCount(); got != 1 {
+		t.Fatalf("container executions = %d, want 1", got)
+	}
+}
+
+// TestRunClaimedWorkflowAutomaticScheduleCoalescesMissedOccurrences proves a
+// claim dispatched long after its scheduled time schedules one follow-up at
+// the next future cron occurrence, not a burst of catch-up runs for every
+// occurrence missed during the delay.
+func TestRunClaimedWorkflowAutomaticScheduleCoalescesMissedOccurrences(t *testing.T) {
+	t.Parallel()
+
+	flow := containerWorkflow()
+	flow.CronExpression = "*/5 * * * *"
+	flow.Timezone = "UTC"
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+
+	// The claim is dispatched two hours after its scheduled time, so the
+	// successor anchors on the claim time (the later of the previous
+	// scheduled time and now), not on the stale scheduled time. Capture
+	// the window around the run: the anchor the production code reads
+	// lies inside it, so the successor is exactly the first */5 boundary
+	// strictly after some instant in [before, after] — one value, or two
+	// adjacent boundaries if the run straddles a boundary. Anything in
+	// the past relative to the claim, a missed-occurrence catch-up, or a
+	// boundary further out fails.
+	lastScheduledAt := time.Now().UTC().Add(-2 * time.Hour)
+	before := time.Now().UTC()
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), lastScheduledAt, flow.GetGeneration()); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil", err)
+	}
+	after := time.Now().UTC()
+
+	commands := fixture.log.snapshot()
+	if got := countOp(commands, commandScheduleJob); got != 1 {
+		t.Fatalf("follow-up schedules = %d, want exactly 1", got)
+	}
+	schedule, ok := firstOp(commands, commandScheduleJob)
+	if !ok {
+		t.Fatal("no follow-up ScheduleJob command was recorded")
+	}
+	scheduledAt, err := time.Parse(time.RFC3339Nano, schedule.ScheduledAt)
+	if err != nil {
+		t.Fatalf("follow-up scheduled_at %q is not RFC3339Nano: %v", schedule.ScheduledAt, err)
+	}
+	nextBoundary := func(from time.Time) time.Time {
+		return from.Truncate(5 * time.Minute).Add(5 * time.Minute)
+	}
+	if got := scheduledAt.UTC(); !got.After(before) ||
+		(!got.Equal(nextBoundary(before)) && !got.Equal(nextBoundary(after))) {
+		t.Fatalf("follow-up scheduled_at = %s, want exactly the next */5 boundary after the claim window [%s, %s] (missed occurrences coalesced, never in the past)", got, before, after)
 	}
 }
 
@@ -1732,6 +1920,209 @@ func TestRunClaimedWorkflowAutomaticScheduleSurvivesExistingFollowUp(t *testing.
 	assertNoOwnershipStealing(t, fixture.log)
 	if got := fixture.container.executionCount(); got != 1 {
 		t.Fatalf("container executions = %d, want 1: an existing follow-up must not skip the run", got)
+	}
+}
+
+// TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim proves a stored
+// schedule that does not parse is a system failure: the claim is released
+// for retry with an Internal cause, and neither a follow-up job nor the
+// workload runs, so the cadence cannot silently stop or execute unscheduled.
+func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
+	t.Parallel()
+
+	flow := containerWorkflow()
+	flow.CronExpression = "not a cron expression"
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+	}
+
+	assertSingleSettlement(t, fixture.log, commandReleaseRetry)
+	commands := fixture.log.snapshot()
+	released, ok := firstOp(commands, commandReleaseRetry)
+	if !ok {
+		t.Fatal("no ReleaseJobForRetry command was recorded")
+	}
+	if got := released.ErrorCode; got != codes.Internal.String() {
+		t.Fatalf("release error code = %q, want %q", got, codes.Internal.String())
+	}
+	if got := countOp(commands, commandScheduleJob); got != 0 {
+		t.Fatalf("follow-up schedules = %d, want 0 for an invalid stored schedule", got)
+	}
+	if got := fixture.container.executionCount(); got != 0 {
+		t.Fatalf("container executions = %d, want 0 when the follow-up cannot be scheduled", got)
+	}
+	assertNoOwnershipStealing(t, fixture.log)
+}
+
+// TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain proves a
+// stored schedule that can never fire again does not release the claim for a
+// system retry that could never schedule a successor: the current job still
+// executes and completes, no follow-up is scheduled, the quiesce is logged
+// once with the schedule identity, and the user gets the same
+// deduplicated alert the build/reschedule paths send. The alert attempt is
+// asynchronous and best-effort, and its outcome never gates the current
+// job: an unavailable notifications service or a missing notifications
+// client logs the dropped alert and the job still executes and
+// completes.
+func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		notifyErr  error
+		configured bool
+		wantLogs   int
+	}{
+		{name: "alert recorded", configured: true, wantLogs: 1},
+		{name: "alert already recorded deduplicates", notifyErr: status.Error(codes.AlreadyExists, "idempotency key was already used with a different request"), configured: true, wantLogs: 1},
+		{
+			name:       "alert failure is logged and does not block the job",
+			notifyErr:  status.Error(codes.Unavailable, "notifications unavailable"),
+			configured: true, wantLogs: 2,
+		},
+		{
+			name:     "notifications not configured is logged and does not block the job",
+			wantLogs: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			flow := containerWorkflow()
+			flow.Name = "nightly-report"
+			flow.CronExpression = "0 0 30 2 *"
+			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+			notifications := &scriptedNotificationsClient{}
+			if tc.notifyErr != nil {
+				notifications.create = func(context.Context, *notificationspb.CreateNotificationRequest) error {
+					return tc.notifyErr
+				}
+			}
+			if tc.configured {
+				fixture.repo.svc.Notifications = notifications
+			}
+			provider := sdklog.NewLoggerProvider()
+			t.Cleanup(func() {
+				if err := provider.Shutdown(context.WithoutCancel(t.Context())); err != nil {
+					t.Errorf("shutdown log provider: %v", err)
+				}
+			})
+			ctx, logger := loggerpkg.Init(t.Context(), "executor-no-occurrence-test", provider)
+			core, entries := observer.New(zap.InfoLevel)
+			*logger = *logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core }))
+
+			if err := fixture.repo.runClaimedWorkflow(ctx, claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
+				t.Fatalf("runClaimedWorkflow() error = %v, want nil once the claim settled", err)
+			}
+
+			fixture.repo.alertDispatcherFor().Wait()
+			assertSingleSettlement(t, fixture.log, commandCompleteJob)
+			commands := fixture.log.snapshot()
+			if got := countOp(commands, commandScheduleJob); got != 0 {
+				t.Fatalf("follow-up schedules = %d, want 0: the chain ends", got)
+			}
+			if got := countOp(commands, commandReleaseRetry); got != 0 {
+				t.Fatalf("system retries = %d, want 0 for a schedule that can never fire", got)
+			}
+			if got := fixture.container.executionCount(); got != 1 {
+				t.Fatalf("container executions = %d, want 1: the current job still runs", got)
+			}
+			assertNoOwnershipStealing(t, fixture.log)
+
+			if tc.configured {
+				assertNoOccurrenceAlert(t, notifications.recorded(), flow)
+			} else if alerts := notifications.recorded(); len(alerts) != 0 {
+				t.Fatalf("alerts = %d, want 0 without a notifications client", len(alerts))
+			}
+			assertNoOccurrenceLogs(t, entries.All(), tc.wantLogs, flow.GetGeneration())
+		})
+	}
+}
+
+// assertNoOccurrenceAlert proves exactly one alert was recorded
+// for the claimed job, addressed to the workflow owner with the same
+// title, message and entity link the build/reschedule paths send, under
+// a key deterministic on this job so a claim retry or redelivery
+// deduplicates instead of alerting twice.
+func assertNoOccurrenceAlert(
+	t *testing.T,
+	alerts []*notificationspb.CreateNotificationRequest,
+	flow *workflowspb.GetWorkflowByIDResponse,
+) {
+	t.Helper()
+
+	if len(alerts) != 1 {
+		t.Fatalf("alerts = %d, want exactly 1 user alert", len(alerts))
+	}
+	alert := alerts[0]
+	if alert.GetUserId() != flow.GetUserId() || alert.GetKind() != notificationsmodel.KindWebAlert.ToString() {
+		t.Fatalf("alert user/kind = %q/%q, want %q/%q", alert.GetUserId(), alert.GetKind(), flow.GetUserId(), notificationsmodel.KindWebAlert)
+	}
+	wantKey := idempotency.WorkflowNotificationEventKey(claimedWorkflowID, noOccurrenceAlertTitle, "job:"+claimedJobID)
+	if alert.GetIdempotencyKey() != wantKey {
+		t.Fatalf("alert idempotency key = %q, want deterministic %q", alert.GetIdempotencyKey(), wantKey)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(alert.GetPayload()), &payload); err != nil {
+		t.Fatalf("alert payload is not JSON: %v", err)
+	}
+	wantPayload := map[string]string{
+		"title": noOccurrenceAlertTitle,
+		"message": "Workflow 'nightly-report' had a cron schedule (0 0 30 2 * in UTC) with no future occurrence, so automatic scheduling stopped at that time. " +
+			"Check the workflow's current status; if it is still stopped, update the schedule to resume automatic runs.",
+		"entity_id":   claimedWorkflowID,
+		"entity_type": notificationsmodel.EntityWorkflow.ToString(),
+		"action_url":  "/workflows/" + claimedWorkflowID,
+	}
+	if len(payload) != len(wantPayload) {
+		t.Fatalf("alert payload = %v, want %v", payload, wantPayload)
+	}
+	for key, want := range wantPayload {
+		if payload[key] != want {
+			t.Errorf("alert payload %s = %q, want %q", key, payload[key], want)
+		}
+	}
+}
+
+// assertNoOccurrenceLogs proves the stable quiesce warning was logged
+// once with the schedule identity, plus the dropped-alert warning when
+// the direct alert could not be recorded.
+func assertNoOccurrenceLogs(t *testing.T, logged []observer.LoggedEntry, wantLogs int, generation int64) {
+	t.Helper()
+
+	if len(logged) != wantLogs {
+		t.Fatalf("log entries = %d, want %d: %v", len(logged), wantLogs, logged)
+	}
+	entry := logged[0]
+	if entry.Level != zap.WarnLevel || entry.Message != "cron schedule has no occurrence; automatic scheduling quiesced" {
+		t.Fatalf("log entry = %s %q, want the stable quiesce warning", entry.Level, entry.Message)
+	}
+	fields := entry.ContextMap()
+	for key, want := range map[string]any{
+		"site":                "executor.schedule_next_automatic_job",
+		"workflow_id":         claimedWorkflowID,
+		"job_id":              claimedJobID,
+		"workflow_generation": generation,
+		"cron_expression":     "0 0 30 2 *",
+		"timezone":            "UTC",
+	} {
+		if fields[key] != want {
+			t.Errorf("log field %s = %v, want %v (all fields %v)", key, fields[key], want, fields)
+		}
+	}
+	if wantLogs > 1 {
+		failure := logged[1]
+		if failure.Level != zap.WarnLevel {
+			t.Fatalf("alert failure log level = %s, want Warn: %v", failure.Level, failure)
+		}
+		if got := failure.ContextMap()["workflow_id"]; got != claimedWorkflowID {
+			t.Errorf("alert failure log workflow_id = %v, want %q", got, claimedWorkflowID)
+		}
+		if got := failure.ContextMap()["job_id"]; got != claimedJobID {
+			t.Errorf("alert failure log job_id = %v, want %q", got, claimedJobID)
+		}
 	}
 }
 

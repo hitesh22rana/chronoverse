@@ -85,7 +85,7 @@ func lifecycleWorkflow() *workflowspb.GetWorkflowByIDResponse {
 	return &workflowspb.GetWorkflowByIDResponse{
 		Id: "workflow-1", UserId: "user-1", Name: "workflow", Generation: 3,
 		Kind:        workflowsmodel.KindHeartbeat.ToString(),
-		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), Interval: 5,
+		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), CronExpression: "*/5 * * * *", Timezone: "UTC",
 	}
 }
 
@@ -107,6 +107,7 @@ func TestRescheduleWorkflowGuardsAndFailures(t *testing.T) {
 		want         codes.Code
 		wantLock     bool
 		wantSchedule bool
+		wantReleased bool
 	}{
 		{name: "authorization", configure: func(r *Repository, _ *lifecycleLock, _ *workflowspb.GetWorkflowByIDResponse, _ *workflowsmodel.WorkflowEvent) {
 			r.auth = testAuth{issueToken: func(context.Context, string) (string, error) { return "", status.Error(codes.Unavailable, "auth") }}
@@ -129,6 +130,9 @@ func TestRescheduleWorkflowGuardsAndFailures(t *testing.T) {
 		{name: "lock unavailable", configure: func(_ *Repository, l *lifecycleLock, _ *workflowspb.GetWorkflowByIDResponse, _ *workflowsmodel.WorkflowEvent) {
 			l.err = errors.New("redis unavailable")
 		}, want: codes.Aborted, wantLock: true},
+		{name: "invalid stored schedule", configure: func(_ *Repository, _ *lifecycleLock, w *workflowspb.GetWorkflowByIDResponse, _ *workflowsmodel.WorkflowEvent) {
+			w.CronExpression = "not a cron expression"
+		}, want: codes.Internal, wantLock: true, wantReleased: true},
 		{name: "schedule unavailable", scheduleErr: status.Error(codes.Unavailable, "jobs"), want: codes.Unavailable, wantLock: true, wantSchedule: true},
 		{name: "schedule precondition race", scheduleErr: status.Error(codes.FailedPrecondition, "generation changed"), want: codes.OK, wantLock: true, wantSchedule: true},
 	}
@@ -154,7 +158,7 @@ func TestRescheduleWorkflowGuardsAndFailures(t *testing.T) {
 				t.Fatalf("schedule=%v locks=%v", called, l.keys)
 			}
 			switch {
-			case tt.wantSchedule:
+			case tt.wantSchedule || tt.wantReleased:
 				assertLockReleased(t, l, 1)
 			default:
 				if len(l.released) != 0 {
@@ -175,7 +179,7 @@ func TestRescheduleWorkflowReplayPreservesCommandIdentity(t *testing.T) {
 		requests = append(requests, req)
 		return &jobspb.ScheduleJobResponse{Id: "job-1"}, nil
 	}}
-	start := time.Now().Add(5 * time.Minute)
+	start := time.Now()
 	for range 2 {
 		if err := r.rescheduleWorkflow(t.Context(), e); err != nil {
 			t.Fatal(err)
@@ -183,7 +187,7 @@ func TestRescheduleWorkflowReplayPreservesCommandIdentity(t *testing.T) {
 	}
 	for _, req := range requests {
 		at, err := time.Parse(time.RFC3339Nano, req.GetScheduledAt())
-		if err != nil || at.Before(start) || at.After(time.Now().Add(5*time.Minute)) {
+		if err != nil || !at.After(start) || at.After(time.Now().Add(5*time.Minute)) || at.Minute()%5 != 0 || at.Second() != 0 {
 			t.Fatalf("scheduled time=%s", req.GetScheduledAt())
 		}
 		if req.GetWorkflowId() != w.GetId() || req.GetUserId() != w.GetUserId() || req.GetWorkflowGeneration() != 3 ||

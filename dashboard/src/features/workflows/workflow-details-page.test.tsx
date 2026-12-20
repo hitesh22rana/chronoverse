@@ -95,12 +95,14 @@ const containerWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest", cmd: ["sh", "-c", "echo hi"] }),
     build_status: "COMPLETED",
-    interval: 15,
+    cron_expression: "*/15 * * * *",
+    timezone: "UTC",
     consecutive_job_failures_count: 2,
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    config_revision: 1,
     ...overrides,
 })
 
@@ -110,11 +112,13 @@ const heartbeatWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "HEARTBEAT",
     payload: JSON.stringify({ endpoint: "https://example.com/health" }),
     build_status: "COMPLETED",
-    interval: 1440,
+    cron_expression: "0 0 * * *",
+    timezone: "UTC",
     max_consecutive_job_failures_allowed: 4,
     log_retention: false,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    config_revision: 1,
     ...overrides,
 })
 
@@ -245,6 +249,7 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
     expect(await screen.findByRole("heading", { name: "Nightly container" })).toBeTruthy()
     expect(within(screen.getByText("Workflow kind").parentElement!).getByText("CONTAINER")).toBeTruthy()
     expect(screen.getByText("every 15 minutes")).toBeTruthy()
+    expect(screen.getByText("UTC")).toBeTruthy()
     expect(within(screen.getByText("Status").parentElement!).getByText("Active")).toBeTruthy()
     expect(screen.getByText("Enabled")).toBeTruthy()
     expect(screen.getByText(/"image": "alpine:latest"/)).toBeTruthy()
@@ -308,7 +313,8 @@ it("shows the heartbeat variant of the same summary", async () => {
 
     expect(await screen.findByRole("heading", { name: "API heartbeat" })).toBeTruthy()
     expect(document.querySelector(".lucide-heart-pulse")).toBeTruthy()
-    expect(screen.getByText("daily")).toBeTruthy()
+    expect(screen.getByText("daily at 00:00")).toBeTruthy()
+    expect(screen.getByText("UTC")).toBeTruthy()
     expect(screen.getByText("Disabled")).toBeTruthy()
     expect(screen.getByText(/https:\/\/example.com\/health/)).toBeTruthy()
     expect(screen.getByText("4 / 4")).toBeTruthy()
@@ -452,6 +458,8 @@ it("swaps terminate for delete once the workflow is terminated", async () => {
     expect(screen.queryByRole("button", { name: /Terminate workflow/ })).toBeNull()
     // The header badge reports the lifecycle, not the stale build status.
     expect(within(screen.getByText("Status").parentElement!).getByText("Terminated")).toBeTruthy()
+    // A terminated workflow shows no stopped-scheduling warning either.
+    expect(screen.queryByText(/Scheduling stopped/)).toBeNull()
 })
 
 it("opens the editor for the loaded workflow and closes it again", async () => {

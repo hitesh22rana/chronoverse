@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 
-import { useForm } from "react-hook-form"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { useForm, useFormState, useWatch } from "react-hook-form"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, expect, it, vi } from "vitest"
 import { Form } from "@/components/ui/form"
 import { WorkflowActionDialog } from "./workflow-action-dialog"
 import type { Workflow } from "./types"
-import { ContainerListField, WorkflowNumberField } from "./workflow-form-fields"
+import { ContainerListField, WorkflowNumberField, WorkflowScheduleFields } from "./workflow-form-fields"
 
-afterEach(cleanup)
+afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+})
 
 it.each([
     ["cmd", "Command argument", "Add argument", "two"],
@@ -21,9 +24,11 @@ it.each([
             cmd: ["one", "two"], cmdIds: ["cmd-first", "cmd-second"],
             env: ["ONE=1", "TWO=2"], envIds: ["env-first", "env-second"],
         } } })
+        const values = useWatch({ control: form.control, name: `containerPayload.${name}` })
+        const ids = useWatch({ control: form.control, name: `containerPayload.${name}Ids` })
         return <Form {...form}><ContainerListField name={name}
-            values={form.watch(`containerPayload.${name}`)}
-            ids={form.watch(`containerPayload.${name}Ids`)} /></Form>
+            values={values}
+            ids={ids} /></Form>
     }
     render(<Harness />)
     const first = screen.getByRole("textbox", { name: `${label} 1` })
@@ -42,7 +47,6 @@ it.each([
 
 it.each([
     ["heartbeatPayload.expectedStatusCode", 100, 599],
-    ["interval", 1, undefined],
     ["maxConsecutiveJobFailuresAllowed", 3, undefined],
 ] as const)("submits %s as a number or an empty value within its input bounds", async (name, min, max) => {
     const user = userEvent.setup()
@@ -92,4 +96,195 @@ it("requires the exact workflow name before confirming a destructive action", as
     await user.click(confirm)
     await waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
     expect(onOpenChange).toHaveBeenCalledWith(false)
+})
+
+/** DOM methods Radix Select needs in jsdom. */
+function installSelectStubs() {
+    if (!Element.prototype.hasPointerCapture) {
+        Element.prototype.hasPointerCapture = () => false
+        Element.prototype.setPointerCapture = () => {}
+        Element.prototype.releasePointerCapture = () => {}
+    }
+    if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
+    if (!window.matchMedia) {
+        vi.stubGlobal("matchMedia", (query: string) => ({
+            matches: false, media: query, onchange: null,
+            addEventListener: () => {}, removeEventListener: () => {},
+            addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+        }))
+    }
+}
+
+function ScheduleTouched() {
+    const { touchedFields } = useFormState()
+    return <output>{touchedFields.timezone ? "timezone touched" : "timezone untouched"}</output>
+}
+
+function ScheduleHarness({ cronExpression = "0 0 * * *", timezone = "UTC", runnable = true } = {}) {
+    const form = useForm({ defaultValues: { cronExpression, timezone } })
+    return (
+        <Form {...form}>
+            <form>
+                <WorkflowScheduleFields runnable={runnable} />
+                <ScheduleTouched />
+                <button type="button" onClick={() => form.setFocus("timezone")}>Focus timezone</button>
+                <button type="button" onClick={() => form.reset({ cronExpression: "0 * * * *", timezone: "UTC" })}>
+                    Reset schedule
+                </button>
+            </form>
+        </Form>
+    )
+}
+
+it("clears a chosen Custom preset when a preset expression is typed or the form resets", async () => {
+    installSelectStubs()
+    const user = userEvent.setup()
+    render(<ScheduleHarness />)
+    const preset = screen.getByRole("combobox", { name: "Schedule preset" })
+    expect(preset.textContent).toContain("Daily")
+    // The preset description is programmatically associated, not just nearby.
+    const describedBy = preset.getAttribute("aria-describedby")
+    expect(describedBy).toBeTruthy()
+    expect(document.getElementById(describedBy!)?.textContent).toMatch(/How often to run/)
+    const timezone = screen.getByRole("combobox", { name: "Timezone" })
+    const timezoneDescribedBy = timezone.getAttribute("aria-describedby")?.split(" ") ?? []
+    expect(timezoneDescribedBy.map((id) => document.getElementById(id)?.textContent).join(" "))
+        .toMatch(/wall-clock time in this timezone/)
+
+    await user.click(preset)
+    await user.click(await screen.findByRole("option", { name: "Custom" }))
+    expect(preset.textContent).toContain("Custom")
+
+    // Typing a preset expression replaces the sticky Custom label.
+    fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "0 * * * *" } })
+    expect(preset.textContent).toContain("Hourly")
+    const preview = screen.getByText(/Runs every hour/)
+    expect(preview.getAttribute("aria-live")).toBeNull()
+
+    // Choosing Custom again, then resetting the form, also clears it.
+    await user.click(preset)
+    await user.click(await screen.findByRole("option", { name: "Custom" }))
+    expect(preset.textContent).toContain("Custom")
+    await user.click(screen.getByRole("button", { name: "Reset schedule" }))
+    expect(preset.textContent).toContain("Hourly")
+})
+
+it("wires the timezone select ref and blur into the form field", async () => {
+    installSelectStubs()
+    const user = userEvent.setup()
+    render(<ScheduleHarness />)
+    const timezone = screen.getByRole("combobox", { name: "Timezone" })
+
+    await user.click(screen.getByRole("button", { name: "Focus timezone" }))
+    expect(document.activeElement).toBe(timezone)
+    expect(screen.getByText("timezone untouched")).toBeTruthy()
+
+    await user.click(screen.getByLabelText("Cron expression"))
+    expect(await screen.findByText("timezone touched")).toBeTruthy()
+})
+
+it("refreshes the next-run preview on the minute tick", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"))
+    render(<ScheduleHarness cronExpression="*/15 * * * *" />)
+    expect(screen.getByText(/Next cron occurrence:/).textContent).toContain("00:15")
+
+    act(() => {
+        vi.advanceTimersByTime(15 * 60_000)
+    })
+    expect(screen.getByText(/Next cron occurrence:/).textContent).toContain("00:30")
+})
+
+it("warns advisedly, without blocking, when browser data shows no occurrence in the timezone", () => {
+    installSelectStubs()
+    // October 1 is a Sunday only in years when it is the first Sunday of
+    // October, which is exactly when Australia/Sydney springs forward
+    // 02:00 -> 03:00, so 02:30 that day never occurs in that zone and
+    // the server rejects the combination. The preview must not claim it
+    // runs or name a next occurrence, but also must not claim
+    // definitively that it never runs: browser timezone data can lag
+    // the server's, so the warning is advisory and saving stays allowed
+    // for the server to decide.
+    render(<ScheduleHarness cronExpression="30 2 */100 10 */7" timezone="Australia/Sydney" />)
+    expect(screen.getByText(
+        "Your browser's timezone data shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
+    )).toBeTruthy()
+    expect(screen.queryByText(/This schedule never runs/)).toBeNull()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("previews a calendar-impossible schedule as definitively never running", () => {
+    installSelectStubs()
+    // February 30 occurs on no calendar, in any timezone and whatever
+    // the timezone data says, so this claim stays definitive (and the
+    // schema blocks it on submit).
+    render(<ScheduleHarness cronExpression="0 0 30 2 *" timezone="Australia/Sydney" />)
+    expect(screen.getByText(
+        "This schedule never runs in Australia/Sydney. Check the day-of-month, month and time fields",
+    )).toBeTruthy()
+    expect(screen.queryByText(/may never run/)).toBeNull()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("previews only the configured schedule for a workflow that does not run", () => {
+    installSelectStubs()
+    // A terminated or not-yet-completed build in the update dialog: like
+    // the card and details, the preview shows the configured schedule
+    // without claiming it runs or naming a next occurrence.
+    render(<ScheduleHarness runnable={false} />)
+    expect(screen.getByText("Configured schedule: daily at 00:00 (UTC).")).toBeTruthy()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("shows an empty timezone as UTC in the select and preview", () => {
+    installSelectStubs()
+    render(<ScheduleHarness timezone="" />)
+    expect(screen.getByRole("combobox", { name: "Timezone" }).textContent).toContain("UTC")
+    expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next cron occurrence:/).textContent)
+        .toContain("Preview uses your browser's timezone data; the server confirms the schedule on save.")
+})
+
+it("keeps a stored zone the browser Intl data cannot resolve editable, with an advisory preview", async () => {
+    installSelectStubs()
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        if (options?.timeZone === "America/Coyhaique") {
+            throw new RangeError("Invalid time zone specified: America/Coyhaique")
+        }
+        return new original(locales, options)
+    }
+    vi.resetModules()
+    try {
+        // Fresh modules, so the preview-capability cache starts empty
+        // and the Intl failure is what the field actually sees.
+        const { useForm: useFreshForm } = await import("react-hook-form")
+        const { Form: FreshForm } = await import("@/components/ui/form")
+        const { WorkflowScheduleFields: FreshScheduleFields } = await import("./workflow-form-fields")
+        function FreshHarness() {
+            const form = useFreshForm({ defaultValues: { cronExpression: "0 0 * * *", timezone: "America/Coyhaique" } })
+            return (
+                <FreshForm {...form}>
+                    <form><FreshScheduleFields /></form>
+                </FreshForm>
+            )
+        }
+        render(<FreshHarness />)
+        // The picker retains the stored zone as the selected value...
+        expect(screen.getByRole("combobox", { name: "Timezone" }).textContent)
+            .toContain("America/Coyhaique")
+        // ...and the preview is advisory, never a never-runs claim.
+        expect(screen.getByText(/cannot preview this schedule/)).toBeTruthy()
+        expect(screen.queryByText(/never runs/)).toBeNull()
+        expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+    } finally {
+        cleanup()
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+        vi.resetModules()
+    }
 })

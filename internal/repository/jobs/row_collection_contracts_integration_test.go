@@ -222,7 +222,7 @@ func TestIntegrationDatabaseOperationsPreserveRowCollectionDeadline(t *testing.T
 	for _, tc := range []struct {
 		name     string
 		skipRows int32
-		columns  uint16
+		columns  uint16 // expected result column count; create-workflow RETURNING has 19 incl. config_revision and schedule_quiesced_at
 		read     func(context.Context, *Repository, *workflowsrepo.Repository) error
 	}{
 		{"get job", 0, 0, func(ctx context.Context, jobs *Repository, _ *workflowsrepo.Repository) error {
@@ -265,8 +265,8 @@ func TestIntegrationDatabaseOperationsPreserveRowCollectionDeadline(t *testing.T
 			_, readErr := analyticsrepo.New(nil, jobs.pg).GetWorkflowAnalytics(ctx, userID, workflowID)
 			return readErr
 		}},
-		{"create workflow returning", 0, 16, func(ctx context.Context, _ *Repository, workflows *workflowsrepo.Repository) error {
-			_, readErr := workflows.CreateWorkflow(ctx, userID, "deadline-write", `{"image":"alpine:3.22.2"}`, "CONTAINER", 60, 3, true, "deadline-write")
+		{"create workflow returning", 0, 19, func(ctx context.Context, _ *Repository, workflows *workflowsrepo.Repository) error {
+			_, readErr := workflows.CreateWorkflow(ctx, userID, "deadline-write", `{"image":"alpine:3.22.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "deadline-write")
 			return readErr
 		}},
 	} {

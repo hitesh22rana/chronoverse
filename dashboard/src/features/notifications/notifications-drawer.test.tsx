@@ -197,6 +197,7 @@ it("colours every kind by severity and falls back to info", () => {
     item("info", { kind: "WEB_INFO" }),
     item("success", { kind: "WEB_SUCCESS" }),
     item("unmapped", { kind: "SOMETHING_ELSE" }),
+    item("prototype", { kind: "constructor" }),
   ];
   mount();
   // Assert each kind's accent to catch missing mappings.
@@ -206,6 +207,7 @@ it("colours every kind by severity and falls back to info", () => {
   expect(severityOf(/^info/)).toEqual(["border-blue-500"]);
   expect(severityOf(/^success/)).toEqual(["border-green-500"]);
   expect(severityOf(/^unmapped/)).toEqual(["border-blue-500"]);
+  expect(severityOf(/^prototype/)).toEqual(["border-blue-500"]);
 });
 it("toggles individual and all selections and reads only visible IDs", () => {
   state.notifications = [item("one"), item("two")];

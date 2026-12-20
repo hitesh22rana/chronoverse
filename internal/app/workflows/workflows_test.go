@@ -108,7 +108,8 @@ func TestCreateWorkflow(t *testing.T) {
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 					Kind:                             "HEARTBEAT",
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
 					LogRetention:                     boolPtr(true),
 				},
@@ -121,10 +122,11 @@ func TestCreateWorkflow(t *testing.T) {
 				svc.EXPECT().CreateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return("workflow_id", nil)
+				).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id", ConfigRevision: 1}, nil)
 			},
 			res: &workflowspb.CreateWorkflowResponse{
-				Id: "workflow_id",
+				Id:             "workflow_id",
+				ConfigRevision: 1,
 			},
 			isErr: false,
 		},
@@ -156,7 +158,8 @@ func TestCreateWorkflow(t *testing.T) {
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 					Kind:                             "HEARTBEAT",
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
 					LogRetention:                     boolPtr(true),
 				},
@@ -177,12 +180,13 @@ func TestCreateWorkflow(t *testing.T) {
 					)
 				},
 				req: &workflowspb.CreateWorkflowRequest{
-					UserId:       "",
-					Name:         "",
-					Payload:      "",
-					Kind:         "",
-					Interval:     0,
-					LogRetention: boolPtr(false),
+					UserId:         "",
+					Name:           "",
+					Payload:        "",
+					Kind:           "",
+					CronExpression: "",
+					Timezone:       "UTC",
+					LogRetention:   boolPtr(false),
 				},
 			},
 			mock: func(_ *workflowspb.CreateWorkflowRequest) {
@@ -204,7 +208,8 @@ func TestCreateWorkflow(t *testing.T) {
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 					Kind:                             "HEARTBEAT",
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
 					LogRetention:                     boolPtr(true),
 				},
@@ -227,7 +232,8 @@ func TestCreateWorkflow(t *testing.T) {
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 					Kind:                             "HEARTBEAT",
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
 					LogRetention:                     boolPtr(true),
 				},
@@ -237,7 +243,7 @@ func TestCreateWorkflow(t *testing.T) {
 				svc.EXPECT().CreateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return("", status.Error(codes.Internal, "internal server error"))
+				).Return(nil, status.Error(codes.Internal, "internal server error"))
 			},
 			res:   nil,
 			isErr: true,
@@ -309,8 +315,10 @@ func TestUpdateWorkflow(t *testing.T) {
 					UserId:                           "00000000-0000-4000-8000-000000000321",
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
+					ExpectedConfigRevision:           3,
 				},
 			},
 			mock: func(_ *workflowspb.UpdateWorkflowRequest) {
@@ -318,9 +326,9 @@ func TestUpdateWorkflow(t *testing.T) {
 				svc.EXPECT().UpdateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return(nil)
+				).Return(int64(4), nil)
 			},
-			res:   &workflowspb.UpdateWorkflowResponse{},
+			res:   &workflowspb.UpdateWorkflowResponse{ConfigRevision: 4},
 			isErr: false,
 		},
 		{
@@ -351,7 +359,8 @@ func TestUpdateWorkflow(t *testing.T) {
 					UserId:                           "00000000-0000-4000-8000-000000000321",
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
 				},
 			},
@@ -371,11 +380,12 @@ func TestUpdateWorkflow(t *testing.T) {
 					)
 				},
 				req: &workflowspb.UpdateWorkflowRequest{
-					Id:       "",
-					UserId:   "",
-					Name:     "",
-					Payload:  "",
-					Interval: 0,
+					Id:             "",
+					UserId:         "",
+					Name:           "",
+					Payload:        "",
+					CronExpression: "",
+					Timezone:       "UTC",
 				},
 			},
 			mock: func(_ *workflowspb.UpdateWorkflowRequest) {
@@ -397,7 +407,8 @@ func TestUpdateWorkflow(t *testing.T) {
 					UserId:                           "00000000-0000-4000-8000-000000000321",
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
 				},
 			},
@@ -419,7 +430,8 @@ func TestUpdateWorkflow(t *testing.T) {
 					UserId:                           "00000000-0000-4000-8000-000000000321",
 					Name:                             "job1",
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					MaxConsecutiveJobFailuresAllowed: 5,
 				},
 			},
@@ -428,7 +440,7 @@ func TestUpdateWorkflow(t *testing.T) {
 				svc.EXPECT().UpdateWorkflow(
 					gomock.Any(),
 					gomock.Any(),
-				).Return(status.Error(codes.Internal, "internal server error"))
+				).Return(int64(0), status.Error(codes.Internal, "internal server error"))
 			},
 			res:   nil,
 			isErr: true,
@@ -691,7 +703,8 @@ func TestGetWorkflow(t *testing.T) {
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 					Kind:                             "HEARTBEAT",
 					WorkflowBuildStatus:              "COMPLETED",
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					ConsecutiveJobFailuresCount:      0,
 					MaxConsecutiveJobFailuresAllowed: 5,
 					CreatedAt:                        time.Now(),
@@ -709,7 +722,8 @@ func TestGetWorkflow(t *testing.T) {
 				Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 				Kind:                             "HEARTBEAT",
 				BuildStatus:                      "COMPLETED",
-				Interval:                         1,
+				CronExpression:                   "* * * * *",
+				Timezone:                         "UTC",
 				ConsecutiveJobFailuresCount:      0,
 				MaxConsecutiveJobFailuresAllowed: 5,
 				CreatedAt:                        time.Now().Format(time.RFC3339Nano),
@@ -871,7 +885,8 @@ func TestGetWorkflowByID(t *testing.T) {
 					Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 					Kind:                             "HEARTBEAT",
 					WorkflowBuildStatus:              "COMPLETED",
-					Interval:                         1,
+					CronExpression:                   "* * * * *",
+					Timezone:                         "UTC",
 					ConsecutiveJobFailuresCount:      0,
 					MaxConsecutiveJobFailuresAllowed: 5,
 					CreatedAt:                        time.Now(),
@@ -890,7 +905,8 @@ func TestGetWorkflowByID(t *testing.T) {
 				Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 				Kind:                             "HEARTBEAT",
 				BuildStatus:                      "COMPLETED",
-				Interval:                         1,
+				CronExpression:                   "* * * * *",
+				Timezone:                         "UTC",
 				ConsecutiveJobFailuresCount:      0,
 				MaxConsecutiveJobFailuresAllowed: 5,
 				CreatedAt:                        time.Now().Format(time.RFC3339Nano),
@@ -1796,7 +1812,8 @@ func TestListWorkflows(t *testing.T) {
 							Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 							Kind:                             "HEARTBEAT",
 							WorkflowBuildStatus:              "COMPLETED",
-							Interval:                         1,
+							CronExpression:                   "* * * * *",
+							Timezone:                         "UTC",
 							ConsecutiveJobFailuresCount:      0,
 							MaxConsecutiveJobFailuresAllowed: 5,
 							CreatedAt:                        time.Now(),
@@ -1819,7 +1836,8 @@ func TestListWorkflows(t *testing.T) {
 						Payload:                          `{"headers": {"Content-Type": "application/json"}, "endpoint": "https://dummyjson.com/test"}`,
 						Kind:                             "HEARTBEAT",
 						BuildStatus:                      "COMPLETED",
-						Interval:                         1,
+						CronExpression:                   "* * * * *",
+						Timezone:                         "UTC",
 						ConsecutiveJobFailuresCount:      0,
 						MaxConsecutiveJobFailuresAllowed: 5,
 						CreatedAt:                        time.Now().Format(time.RFC3339Nano),
@@ -1996,5 +2014,42 @@ func TestGetWorkflowMetadata(t *testing.T) {
 		&workflowspb.GetWorkflowMetadataRequest{Id: "workflow_id"},
 	); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("GetWorkflowMetadata() non-admin code = %v, want PermissionDenied (err: %v)", status.Code(err), err)
+	}
+}
+
+func TestSetWorkflowScheduleQuiesced(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	svc := workflowsmock.NewMockService(ctrl)
+	_auth := authmock.NewMockIAuth(ctrl)
+	client, _close := initClient(workflows.New(t.Context(), &workflows.Config{
+		Deadline: 500 * time.Millisecond,
+	}, _auth, svc))
+	defer _close()
+
+	for _, tc := range []struct {
+		name   string
+		svcErr error
+		isErr  bool
+	}{
+		{name: "success"},
+		{name: "service error", svcErr: status.Error(codes.Unavailable, "down"), isErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_auth.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).Return(
+				auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleAdmin)), "users-service"),
+				&jwt.Token{}, nil,
+			)
+			svc.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), gomock.Any()).Return(!tc.isErr, tc.svcErr)
+			ctx := auth.WithAuthorizationTokenInMetadata(t.Context(), "token")
+			res, err := client.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
+				Id: "workflow_id", UserId: "user1", Generation: 3,
+			})
+			if err == nil && res.GetApplied() != !tc.isErr {
+				t.Fatalf("applied = %v, want %v", res.GetApplied(), !tc.isErr)
+			}
+			if (err != nil) != tc.isErr {
+				t.Fatalf("SetWorkflowScheduleQuiesced error = %v, want isErr=%v", err, tc.isErr)
+			}
+		})
 	}
 }

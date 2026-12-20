@@ -149,6 +149,14 @@ paths:
     get:
       operationId: listWorkflows
       summary: List workflows
+      description: >-
+        Each item carries cron_expression, a non-empty canonical timezone,
+        and config_revision, the optimistic-concurrency revision to pass
+        back as expected_config_revision when updating.
+        schedule_quiesced_at is present only when server-side scheduling
+        has quiesced the workflow (see WorkflowListItem).
+        Invalid filter values return 400; build_status cannot be combined
+        with terminated=true.
       tags: [Workflows]
       security: [{cookieSession: []}]
       parameters:
@@ -157,8 +165,6 @@ paths:
         - {name: kind, in: query, schema: {type: string, enum: [HEARTBEAT, CONTAINER]}}
         - {name: build_status, in: query, schema: {$ref: '#/components/schemas/BuildStatus'}}
         - {name: terminated, in: query, schema: {type: boolean, default: false}}
-        - {name: interval_min, in: query, description: Minimum interval in minutes; zero is treated as unset, schema: {type: integer, minimum: 0, maximum: 2147483647}}
-        - {name: interval_max, in: query, description: Maximum interval in minutes; zero is treated as unset, schema: {type: integer, minimum: 0, maximum: 2147483647}}
       responses:
         '200':
           description: Paginated workflow list
@@ -169,12 +175,27 @@ paths:
                 properties:
                   workflows: {type: array, items: {$ref: '#/components/schemas/WorkflowListItem'}}
                   cursor: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     post:
       operationId: createWorkflow
       summary: Create a workflow
+      description: >-
+        cron_expression is required; an empty or omitted timezone means UTC.
+        An expression with no occurrence within the 400-year search horizon
+        (one full Gregorian cycle; for example February 30) is rejected with
+        400, while sparse pinned dates such as 0 0 29 2 */7 (February 29 on
+        a Sunday) are accepted. The first automatic run is the first
+        occurrence strictly after the time the workflow worker samples
+        after marking the build COMPLETED and then scheduling,
+        not after creation; a crash after marking COMPLETED but before
+        scheduling is retried on build-event redelivery, which re-samples.
+        The 201 response carries the new id and config_revision 1, the
+        revision to pass as expected_config_revision on the first update;
+        replaying the create under the same Idempotency-Key returns that
+        recorded response.
       tags: [Workflows]
       security: [{cookieSession: [], csrfToken: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -189,7 +210,7 @@ paths:
           content:
             application/json:
               schema:
-                {$ref: '#/components/schemas/IdentifierResponse'}
+                {$ref: '#/components/schemas/WorkflowCreateResponse'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -201,6 +222,13 @@ paths:
     get:
       operationId: getWorkflow
       summary: Get a workflow
+      description: >-
+        The response always carries the normalized stored cron_expression,
+        the non-empty canonical timezone, and config_revision, the
+        optimistic-concurrency revision to pass back as
+        expected_config_revision when updating. schedule_quiesced_at is
+        present only when server-side scheduling has quiesced the
+        workflow (see WorkflowListItem).
       tags: [Workflows]
       security: [{cookieSession: []}]
       responses:
@@ -214,6 +242,58 @@ paths:
     put:
       operationId: updateWorkflow
       summary: Update a workflow
+      description: >-
+        Update replaces the whole workflow definition. The timezone is
+        required: an empty, whitespace-only, or omitted timezone is
+        rejected, so an update cannot silently reset the schedule to UTC. An expression with no occurrence within the
+        400-year search horizon (one full Gregorian cycle) is rejected with
+        400, while sparse pinned dates such as 0 0 29 2 */7 are accepted. A
+        schedule-only change to an already-built workflow re-anchors the
+        first run to the first occurrence strictly after the workflow
+        worker processes the reschedule event, not strictly after the
+        update request; edits that neither change the schedule (a pure
+        equivalent respelling, with nothing else changed, is a no-op for
+        build, generation, reschedule, and the consecutive failure count
+        in every build state and stores the new spelling; updating a
+        terminated workflow still reactivates, rebuilds, and resets that
+        count, as does repairing an undecryptable stored payload, and a
+        genuine change also resets it) nor trigger a rebuild do not move
+        a queued run, while a
+        rebuild re-anchors the first run to the first occurrence strictly
+        after the time the worker samples after marking the rebuild
+        COMPLETED. An equivalent save on a quiesced workflow
+        (schedule_quiesced_at present) is an exception to the
+        pure-respelling no-op: if the schedule now has an occurrence and
+        passes server validation, the server clears the quiesced state
+        and requeues automatic scheduling instead of leaving the workflow
+        stopped. expected_config_revision is required (at least 1;
+        omitting it is a 400, not a wildcard) and must be the
+        config_revision the caller loaded: config_revision starts at 1 at
+        creation and increments by one when the editable
+        configuration canonically changes (name, payload, schedule, or
+        failure threshold), an update repairs an undecryptable stored
+        payload, and on termination and reactivation (so a stale editor
+        cannot silently restart a terminated workflow); a pure respelling
+        of an active workflow, build-status changes including build
+        completion, and failure-count changes below the threshold do not
+        move it.
+        If the stored revision has moved, the update is refused with 409
+        and nothing is applied — no configuration, build, generation,
+        schedule, failure-count, or outbox change, and the Idempotency-Key
+        is not consumed, so the caller can reload and retry the corrected
+        request under the same key. The 200 response returns the
+        config_revision after the update (incremented on a canonical change or
+        reactivation, unchanged for a pure respelling of an active workflow);
+        pass it as expected_config_revision on the next edit. The
+        expected revision is part of the idempotency request hash:
+        retrying the exact recorded command within the key's retention
+        window (same key, same body including expected_config_revision)
+        replays and returns the
+        config_revision its original execution produced, even though that
+        expectation is stale by then and even if the workflow has since
+        moved on, while the same key with a different expected revision
+        is a different logical request and conflicts with 409 as key
+        reuse.
       tags: [Workflows]
       security: [{cookieSession: [], csrfToken: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
@@ -221,12 +301,16 @@ paths:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/WorkflowUpdateInput'}}}
       responses:
-        '204': {description: Workflow updated}
+        '200':
+          description: Workflow updated; body carries the config_revision after the update
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkflowUpdateResponse'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {description: 'Either expected_config_revision no longer matches the stored config_revision (stale editor; nothing was applied and the Idempotency-Key was not consumed — reload and retry), or the Idempotency-Key was already used with a different logical request, including a different expected_config_revision'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
     patch:
@@ -288,7 +372,7 @@ paths:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       responses:
         '201':
-          description: Manual job created for a workflow owned by the caller that is not terminated and has completed its build
+          description: Manual job created for a workflow owned by the caller that is not terminated and has completed its build. A manual run does not move the automatic cron schedule.
           content:
             application/json:
               schema:
@@ -544,24 +628,232 @@ components:
         notification_preference: {type: string, enum: [ALERTS, ALL, NONE]}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    CronExpressionRequest:
+      type: string
+      minLength: 1
+      pattern: '^\s*(@(yearly|annually|monthly|weekly|daily|midnight|hourly)|(\S+\s+){4}\S+)\s*$'
+      description: >-
+        Standard five-field cron expression (minute 0-59, hour 0-23,
+        day-of-month 1-31, month 1-12 or JAN-DEC, day-of-week 0-7 or SUN-SAT
+        with 0 and 7 as Sunday; 7 is canonicalized to 0) with lists, ranges, and steps
+        (including N/step, which runs from N through the field maximum, except in
+        day-of-week where a single starting value is canonicalized first (7
+        becomes 0) and steps over the canonical 0-6 week, so 5/2 is Friday
+        only, 7/2 equals 0/2, and the range 5-7/2 is Friday and Sunday; a
+        step value must be positive and at most 10000), or a
+        descriptor (@yearly, @annually, @monthly, @weekly, @daily, @midnight,
+        @hourly). Month and weekday names are case-insensitive; descriptors
+        are case-sensitive and must be lowercase. A day-of-month or
+        day-of-week field starting with * is a star field (*, */1, and */2
+        alike); if either day field is a star field both must match (AND),
+        and only when neither starts with * (both restricted) does a day
+        match when either field matches (OR). For example 0 0 */2 * MON runs
+        only on Mondays falling on odd-numbered dates, while 0 0 1-31 * MON
+        runs every day.
+        @every, TZ=/CRON_TZ= prefixes, the ? placeholder, signed values such
+        as +5, empty list elements, and a seconds field are rejected; the
+        finest cadence is one minute. An expression with no occurrence within
+        the 400-year search horizon (one full Gregorian cycle; for example
+        0 0 30 2 *) is rejected with 400 at create and update; February 29 is
+        accepted, including across a century boundary, as are sparse pinned
+        dates such as 0 0 29 2 */7 (February 29 on a Sunday, decades
+        between occurrences). The expression is trimmed with internal whitespace
+        collapsed to single spaces, and the 256-character limit applies to
+        that normalized form only: there is intentionally no raw maxLength,
+        so surrounding or repeated whitespace that normalization removes
+        does not count toward the limit. Equivalent spellings of the same
+        schedule (including full-cover day-field spellings that denote the
+        same schedule in context, such as 0 0 1-31 * * versus 0 0 * * *) are
+        canonicalized for change detection and idempotency hashing. A pure
+        respelling (equivalent expression and timezone, nothing else
+        changed) is a no-op for build, generation, reschedule, the
+        consecutive failure count, and config_revision in every build
+        state (QUEUED, STARTED, COMPLETED, FAILED, CANCELED): it does not queue or retry a build,
+        bump the generation, trigger a reschedule, move a queued run, or
+        reset the consecutive failure count, and the new spelling is
+        stored. The exception is an equivalent save on a quiesced
+        workflow (schedule_quiesced_at present): if the schedule now has
+        an occurrence and passes server validation, that save clears the
+        quiesced state and requeues automatic scheduling. Updating a
+        terminated workflow is an explicit
+        reactivation and rebuilds it and resets that count, repairing an
+        undecryptable stored payload rebuilds and resets it, and a
+        genuine change (name, payload, failure threshold, or schedule)
+        also resets it and otherwise behaves per build state.
+        Spellings that change the schedule (such as 0 0 1-31 * MON versus
+        0 0 * * MON) still count as a change.
+        The pattern is shape-only
+        (a descriptor or five whitespace-separated fields): it does not check
+        ranges, names, or occurrence, and the server is authoritative,
+        returning 400 for any expression it rejects. Anchors are worker
+        processing times: the first run is the first occurrence strictly
+        after the time the workflow worker samples after marking
+        the build COMPLETED and then scheduling, with a crash in between
+        retried and re-sampled on build-event redelivery (or, for a
+        schedule-only change to an already-built workflow, strictly after it
+        processes the reschedule event, not after the update request);
+        follow-ups are queued before execution and anchor at the later of
+        the previous scheduled time and the current time when the execution
+        worker processes the claim and computes the successor, so delayed
+        dispatch or claim processing coalesces intermediate occurrences into
+        the claimed run (crossing a minute boundary under backlog can
+        coalesce that minute's occurrence) while execution duration does
+        not. A fall-back ambiguous local time fires at both instants when the minute
+        or hour field starts with * (cadence-like schedules such as */15 or
+        0 *), and at its first instant only for fixed-time schedules, even
+        if the processing-time anchor is in the second fold.
+        A nonexistent local time in a spring-forward gap is skipped.
+      example: '0 9 * * MON-FRI'
+    TimezoneCreateRequest:
+      type: string
+      pattern: '^\s*$|^\s*[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*\s*$'
+      default: UTC
+      description: >-
+        IANA time zone name the cron expression is evaluated in as local
+        wall-clock time. Surrounding whitespace is trimmed and the
+        64-character limit applies after trimming only: there is
+        intentionally no raw maxLength, so a padded timezone is accepted.
+        On create, an empty, whitespace-only, or omitted timezone means
+        UTC. Host-dependent names such as "Local" (in any letter case) are rejected with 400. The
+        pattern is shape-only and matches some names the server rejects,
+        including Local; the server is authoritative. Names are accepted case-insensitively; aliases are
+        canonicalized (for example Etc/UTC is stored as UTC,
+        US/Eastern as America/New_York, and the merged name Africa/Accra
+        as Africa/Abidjan, the zone the deployment image's tzdata links
+        it to): the stored and returned timezone is the canonical name.
+        Equivalence compares canonical IANA names, not offset rules:
+        Europe/Paris versus Europe/Berlin, and EST (stored as
+        America/Panama) versus Etc/GMT+5, count as a schedule change,
+        while an alias-only respelling such as Africa/Abidjan to
+        Africa/Accra is not a change. The server computes schedules
+        with the deployment image's tzdata package (exactly 2026f, verified at
+        image-build time), with
+        embedded Go tzdata only as a fallback if system zoneinfo is absent.
+        The dashboard validates and offers timezone names from a
+        server-aligned catalog generated from the shared timezone
+        manifest for tzdata 2026f under the deployment image's tzdata
+        build profile, not from the browser's Intl data: a zone the server knows but an older browser
+        does not (such as America/Coyhaique, added in tzdata 2025b) remains
+        selectable and submittable, and only its preview is unavailable,
+        with an advisory saying so. A stored zone from a server on tzdata
+        newer than the catalog is likewise retained through editing (the
+        server revalidates on save); unknown names that were never stored
+        still reject in the form. The dashboard preview uses browser
+        timezone data and may differ around a timezone-rule change;
+        server validation on create and update is authoritative.
+      example: America/New_York
+    TimezoneUpdateRequest:
+      type: string
+      pattern: '^\s*[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*\s*$'
+      description: >-
+        IANA time zone name the cron expression is evaluated in as local
+        wall-clock time. Required on update, with no default: an empty,
+        whitespace-only, or omitted timezone is rejected rather than
+        resetting the schedule to UTC, so resend the current timezone to
+        keep it. Surrounding whitespace is trimmed and the
+        64-character limit applies after trimming only: there is
+        intentionally no raw maxLength, so a padded timezone is accepted.
+        Host-dependent names such as "Local" (in any letter case) are rejected with 400. The
+        pattern is shape-only and matches some names the server rejects,
+        including Local; the server is authoritative. Names are accepted case-insensitively; aliases are
+        canonicalized (for example Etc/UTC is stored as UTC,
+        US/Eastern as America/New_York, and the merged name Africa/Accra
+        as Africa/Abidjan, the zone the deployment image's tzdata links
+        it to): the stored and returned timezone is the canonical name.
+        Equivalence compares canonical IANA names, not offset rules:
+        Europe/Paris versus Europe/Berlin, and EST (stored as
+        America/Panama) versus Etc/GMT+5, count as a schedule change,
+        while an alias-only respelling such as Africa/Abidjan to
+        Africa/Accra is not a change. The server computes schedules
+        with the deployment image's tzdata package (exactly 2026f, verified at
+        image-build time), with
+        embedded Go tzdata only as a fallback if system zoneinfo is absent.
+        The dashboard validates and offers timezone names from a
+        server-aligned catalog generated from the shared timezone
+        manifest for tzdata 2026f under the deployment image's tzdata
+        build profile, not from the browser's Intl data: a zone the server knows but an older browser
+        does not (such as America/Coyhaique, added in tzdata 2025b) remains
+        selectable and submittable, and only its preview is unavailable,
+        with an advisory saying so. A stored zone from a server on tzdata
+        newer than the catalog is likewise retained through editing (the
+        server revalidates on save); unknown names that were never stored
+        still reject in the form. The dashboard preview uses browser
+        timezone data and may differ around a timezone-rule change;
+        server validation on create and update is authoritative.
+      example: America/New_York
+    CronExpressionResponse:
+      type: string
+      minLength: 1
+      maxLength: 256
+      pattern: '^(@(yearly|annually|monthly|weekly|daily|midnight|hourly)|(\S+ ){4}\S+)$'
+      description: >-
+        The normalized stored cron expression: a lowercase descriptor or five
+        fields separated by single spaces. Always present and non-empty.
+      example: '0 9 * * MON-FRI'
+    TimezoneResponse:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$'
+      description: >-
+        The canonical stored IANA time zone name. Always present and
+        non-empty: UTC when the timezone was empty or omitted on create, never
+        "Local", and aliases are returned under their canonical name.
+      example: America/New_York
     WorkflowInput:
       type: object
-      required: [name, payload, kind, interval, max_consecutive_job_failures_allowed]
+      description: >-
+        Create-workflow body. cron_expression is required; timezone is
+        optional and an empty or omitted timezone means UTC.
+      required: [name, payload, kind, cron_expression, max_consecutive_job_failures_allowed]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         kind: {type: string, enum: [HEARTBEAT, CONTAINER]}
-        interval: {type: integer, minimum: 1, maximum: 10080, description: Schedule interval in minutes}
+        cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
+        timezone: {$ref: '#/components/schemas/TimezoneCreateRequest'}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
         log_retention: {type: boolean, description: Supported for CONTAINER workflows; forced off for HEARTBEAT}
+      example:
+        name: nightly-report
+        payload: '{"image":"alpine:latest","cmd":["echo","hello"]}'
+        kind: CONTAINER
+        cron_expression: '0 2 * * *'
+        timezone: America/New_York
+        max_consecutive_job_failures_allowed: 3
+        log_retention: true
     WorkflowUpdateInput:
       type: object
-      required: [name, payload, interval, max_consecutive_job_failures_allowed]
+      description: >-
+        Full-replacement update body. cron_expression, timezone, and
+        expected_config_revision are required; an empty, whitespace-only,
+        or omitted timezone is rejected rather than resetting the
+        schedule to UTC.
+      required: [name, payload, cron_expression, timezone, max_consecutive_job_failures_allowed, expected_config_revision]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
-        interval: {type: integer, minimum: 1, maximum: 10080, description: Schedule interval in minutes}
+        cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
+        timezone: {$ref: '#/components/schemas/TimezoneUpdateRequest'}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
+        expected_config_revision:
+          type: integer
+          minimum: 1
+          description: >-
+            Required. The config_revision the caller loaded before
+            editing (from the create, list, detail, or previous update
+            response). If the stored revision has moved, the update is
+            refused with 409 and nothing is applied. It is part of the
+            idempotency request hash, so the same Idempotency-Key with a
+            different expected revision conflicts as key reuse, while an
+            exact retry replays the recorded result.
+      example:
+        name: nightly-report
+        payload: '{"image":"alpine:latest","cmd":["echo","updated"]}'
+        cron_expression: '0 */2 * * *'
+        timezone: America/New_York
+        max_consecutive_job_failures_allowed: 3
+        expected_config_revision: 1
     BuildStatus: {type: string, enum: [QUEUED, STARTED, COMPLETED, FAILED, CANCELED]}
     JobStatus: {type: string, enum: [PENDING, QUEUED, RUNNING, COMPLETED, FAILED, CANCELED]}
     TerminalReasonCode:
@@ -573,27 +865,66 @@ components:
       required: [id]
       properties:
         id: {type: string, format: uuid}
-    WorkflowListItem:
+    ConfigRevision:
+      type: integer
+      minimum: 1
+      description: >-
+        Optimistic-concurrency revision of the editable configuration.
+        Starts at 1 at creation and increments by one when that
+        configuration canonically changes (name, payload, schedule, or
+        failure threshold), an update repairs an undecryptable stored
+        payload, and on termination and reactivation (so a stale editor
+        cannot silently restart a terminated workflow). A pure respelling
+        of an active workflow, build-status changes including build
+        completion, and sub-threshold failure-count changes do not move it.
+        Pass it back as expected_config_revision on update.
+    WorkflowCreateResponse:
       type: object
+      required: [id, config_revision]
       properties:
         id: {type: string, format: uuid}
-        name: {type: string}
+        config_revision: {$ref: '#/components/schemas/ConfigRevision'}
+    WorkflowUpdateResponse:
+      type: object
+      required: [config_revision]
+      properties:
+        config_revision:
+          allOf:
+            - {$ref: '#/components/schemas/ConfigRevision'}
+          description: >-
+            The config_revision after the update: incremented when the
+            configuration canonically changed, unchanged for a pure
+            respelling or a reactivation with no configuration change. A
+            replayed command returns the revision its original execution
+            produced. Pass it as expected_config_revision on the next edit.
+    WorkflowListItem:
+      type: object
+      required: [id, name, payload, kind, build_status, cron_expression, timezone, max_consecutive_job_failures_allowed, config_revision, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string}
         kind: {type: string, enum: [HEARTBEAT, CONTAINER]}
         build_status: {$ref: '#/components/schemas/BuildStatus'}
-        interval: {type: integer, description: Schedule interval in minutes}
-        consecutive_job_failures_count: {type: integer, minimum: 0}
+        cron_expression: {$ref: '#/components/schemas/CronExpressionResponse'}
+        timezone: {$ref: '#/components/schemas/TimezoneResponse'}
+        consecutive_job_failures_count: {type: integer, minimum: 0, description: Omitted when zero}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
+        config_revision: {$ref: '#/components/schemas/ConfigRevision'}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
-        terminated_at: {type: string, format: date-time}
-        log_retention: {type: boolean}
+        terminated_at: {type: string, format: date-time, description: Present only for terminated workflows}
+        schedule_quiesced_at: {type: string, format: date-time, description: 'Present only when server-side scheduling has quiesced the workflow because its stored schedule has no future occurrence; recorded by the server generation-fenced, so stale scheduling work for an older generation cannot quiesce a newer definition. The dashboard No upcoming occurrence warning is authoritative from this field; the browser preview is advisory only. An equivalent save that now validates clears it and requeues automatic scheduling.'}
+        log_retention: {type: boolean, description: Omitted when false}
+        resolved_image_ref: {type: string, description: 'Resolved source image ref for container workflows; omitted when empty'}
+        resolved_image_digest: {type: string, description: 'Immutable resolved image digest for container workflows; omitted when empty'}
     WorkflowDetail:
       allOf:
         - {$ref: '#/components/schemas/WorkflowListItem'}
         - type: object
+          required: [generation]
           properties:
-            generation: {type: integer, minimum: 0}
+            generation: {type: integer, minimum: 1}
     JobListItem:
       type: object
       properties:

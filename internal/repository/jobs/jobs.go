@@ -205,6 +205,16 @@ func (r *Repository) ScheduleJob(
 		scope = commandidempotency.UserScope(userID)
 		operation = commandidempotency.ManualScheduleOperation(workflowID)
 	}
+	if automatic {
+		// Serialize against quiescence recording, which takes the same
+		// workflow row lock before checking whether this scheduling
+		// identity was already accepted. Holding the lock for the whole
+		// transaction makes "job accepted" and "schedule quiesced"
+		// mutually exclusive outcomes for one identity, in either order.
+		if lockErr := lockWorkflowForAutomaticSchedule(ctx, tx, workflowID, userID); lockErr != nil {
+			return "", lockErr
+		}
+	}
 	// These fields contain only strings and integers.
 	//nolint:errcheck // The concrete input cannot produce a recoverable encoding error.
 	requestHash, _ := idempotency.HashCanonical(hashFields)
@@ -213,6 +223,10 @@ func (r *Repository) ScheduleJob(
 		return "", err
 	}
 	if reservation.Replay {
+		// Replay creates no new job, so it must not clear recorded
+		// quiescence: the accepted job may since have failed to
+		// schedule a successor and quiesced the chain, and an old
+		// retry must not hide that stopped state.
 		if err = tx.Commit(ctx); err != nil {
 			return "", status.Errorf(codes.Internal, "failed to commit schedule replay: %v", err)
 		}
@@ -223,6 +237,7 @@ func (r *Repository) ScheduleJob(
 		storedUserID             string
 		storedTrigger            string
 		storedWorkflowGeneration sql.NullInt64
+		inserted                 bool
 	)
 	query, args, err := scheduleJobInsertStatement(
 		workflowID,
@@ -243,6 +258,7 @@ func (r *Repository) ScheduleJob(
 		&storedUserID,
 		&storedTrigger,
 		&storedWorkflowGeneration,
+		&inserted,
 	); err != nil {
 		return "", r.mapScheduleInsertError(err, trigger, workflowGeneration)
 	}
@@ -263,10 +279,73 @@ func (r *Repository) ScheduleJob(
 	if completeErr := commandidempotency.Complete(ctx, tx, scope, operation, idempotencyKey, requestHash, jobID, map[string]string{"id": jobID}, retention); completeErr != nil {
 		return "", completeErr
 	}
+	if automatic && inserted {
+		// A fresh automatic job (re-)establishes scheduling: clear
+		// recorded quiescence for this generation in the same
+		// transaction, so the dashboard state can never claim stopped
+		// while this job is pending. An existing-job upsert (the
+		// idempotency record expired and this is a replay of an old
+		// request) creates nothing and must not clear: that job may
+		// since have quiesced the chain.
+		if clearErr := clearScheduleQuiescedTx(ctx, tx, workflowID, userID, workflowGeneration); clearErr != nil {
+			return "", clearErr
+		}
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return "", status.Errorf(codes.Internal, "failed to commit schedule command: %v", err)
 	}
 	return jobID, nil
+}
+
+// lockWorkflowForAutomaticSchedule takes the workflow row lock that
+// quiescence recording also takes first, serializing the two decisions.
+// A missing workflow is not an error here: replay of an accepted command
+// must still resolve, and the insert guard reports fresh-command errors.
+func lockWorkflowForAutomaticSchedule(ctx context.Context, tx pgx.Tx, workflowID, userID string) error {
+	query := fmt.Sprintf(`
+		SELECT
+			id
+		FROM
+			%s
+		WHERE
+			id = $1
+			AND user_id = $2
+		FOR UPDATE;
+	`, postgres.TableWorkflows)
+	var lockedID string
+	err := tx.QueryRow(ctx, query, workflowID, userID).Scan(&lockedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return status.Errorf(codes.Internal, "failed to lock workflow for automatic schedule: %v", err)
+	}
+	return nil
+}
+
+// clearScheduleQuiescedTx clears recorded quiescence for the scheduled
+// generation inside the scheduling transaction. Caller holds the
+// workflow row lock.
+func clearScheduleQuiescedTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	workflowID, userID string,
+	workflowGeneration int64,
+) error {
+	query := fmt.Sprintf(`
+		UPDATE %s
+		SET
+			schedule_quiesced_at = NULL,
+			schedule_quiesced_generation = NULL
+		WHERE
+			id = $1
+			AND user_id = $2
+			AND schedule_quiesced_generation = $3;
+	`, postgres.TableWorkflows)
+	if _, err := tx.Exec(ctx, query, workflowID, userID, workflowGeneration); err != nil {
+		return status.Errorf(codes.Internal, "failed to clear schedule quiescence: %v", err)
+	}
+	return nil
 }
 
 func validateStoredScheduleCommand(
@@ -354,7 +433,8 @@ func scheduleJobInsertStatement(
 				workflow_id,
 				user_id,
 				trigger,
-				workflow_generation;
+				workflow_generation,
+			(OLD.id IS NULL) AS inserted;
 		`, postgres.TableJobs, postgres.TableWorkflows), args, nil
 	case trigger == jobsmodel.JobTriggerAutomatic.ToString():
 		guard := automaticScheduleGuardSQL()
@@ -386,7 +466,8 @@ func scheduleJobInsertStatement(
 				workflow_id,
 				user_id,
 				trigger,
-				workflow_generation;
+				workflow_generation,
+			(OLD.id IS NULL) AS inserted;
 		`, postgres.TableJobs, guard), args, nil
 	default:
 		return "", nil, status.Errorf(codes.InvalidArgument, "invalid job trigger: %s", trigger)

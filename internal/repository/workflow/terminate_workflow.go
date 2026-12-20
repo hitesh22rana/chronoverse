@@ -549,7 +549,7 @@ func (r *Repository) terminateWorkflow(parentCtx context.Context, workflowEvent 
 		return err
 	}
 
-	if isStaleWorkflowEvent(workflow, workflowEvent) {
+	if isStaleWorkflowEvent(workflow, workflowEvent) || !eventOwnerMatches(workflow, workflowEvent) {
 		return nil
 	}
 

@@ -460,7 +460,7 @@ func TestIntegrationNativeExecutorPartialStartup(t *testing.T) {
 	bin, cover := build(t, "execution-worker")
 	dir := keys(t, "execution-worker")
 	redis := redisEnv(t)
-	for _, service := range []string{"WORKFLOWS", "JOBS"} {
+	for _, service := range []string{"WORKFLOWS", "JOBS", "NOTIFICATIONS"} {
 		changes := append(append([]string{}, redis...), service+"_SERVICE_TLS_ENABLED=true", service+"_SERVICE_TLS_CA_FILE=missing-ca.pem")
 		reject(t, bin, dir, cover, "missing-ca.pem", changes...)
 	}

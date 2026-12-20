@@ -1,10 +1,10 @@
 # Jobs
 
-A job is scheduled work for a workflow and may have multiple execution attempts under the system retry policy. Jobs can be created by the scheduling worker or by an authenticated manual scheduling request.
+A job is scheduled work for a workflow and may have multiple execution attempts under the system retry policy. Automatic jobs are created for a workflow's cron occurrences and manual jobs through an authenticated manual scheduling request; the scheduling worker dispatches due jobs.
 
 ## Triggers
 
-- `AUTOMATIC` jobs are created when the scheduler finds a due workflow.
+- `AUTOMATIC` jobs are created for a workflow's cron occurrence, with `scheduled_at` set to that occurrence as a UTC instant, and dispatched when the scheduling worker finds them due. The dashboard details card shows the configured schedule, timezone and authoritative stopped state rather than a next-occurrence preview; the jobs list shows persisted jobs, and the create/update form preview describes the typed expression and timezone prospectively, without claiming a non-runnable workflow currently runs.
 - `MANUAL` jobs are created immediately through the public API.
 
 ## Statuses

@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { CreateWorkflowDialog } from "./create-workflow-dialog"
+import { browserTimezone } from "./cron-schedule"
 
 const mocks = vi.hoisted(() => ({
     fetchApi: vi.fn(),
@@ -65,7 +66,14 @@ const imageField = () => screen.getByLabelText("Image") as HTMLInputElement
 const commandField = () => screen.getAllByPlaceholderText("sh -c 'echo hello'") as HTMLInputElement[]
 const envField = () => screen.getAllByPlaceholderText("MY_ENV=VALUE") as HTMLInputElement[]
 const containerTimeoutField = () => screen.getByPlaceholderText("30s") as HTMLInputElement
-const intervalField = () => screen.getByLabelText("Interval (minutes)") as HTMLInputElement
+const cronField = () => screen.getByLabelText("Cron expression") as HTMLInputElement
+const presetSelect = () => screen.getByLabelText("Schedule preset")
+const timezoneSelect = () => screen.getByLabelText("Timezone")
+// Create defaults the timezone to the browser's IANA zone in
+// canonical catalog form. Expectations use the same canonicalization
+// rather than the raw Intl name: under TZ=Asia/Calcutta Intl reports
+// the alias Asia/Calcutta while the dialog (and the server) use
+// Asia/Kolkata, so a raw-Intl fixture fails on alias zones only.
 const failuresField = () => screen.getByLabelText("Max consecutive failures allowed") as HTMLInputElement
 const retainLogsSwitch = () => screen.getByRole("switch", { name: "Retain logs" })
 const settingsGroup = () => screen.getByRole("group", { name: "Workflow settings" })
@@ -115,7 +123,7 @@ async function fillHeartbeat(user: ReturnType<typeof userEvent.setup>) {
     type(headerValueField(), "secret")
     type(heartbeatTimeoutField(), "10s")
     await advanceToStep(user, 3)
-    type(intervalField(), "15")
+    type(cronField(), "*/15 * * * *")
     type(failuresField(), "4")
 }
 
@@ -130,7 +138,7 @@ async function fillContainer(user: ReturnType<typeof userEvent.setup>) {
     type(envField()[0], "MODE=prod")
     type(containerTimeoutField(), "30s")
     await advanceToStep(user, 3)
-    type(intervalField(), "15")
+    type(cronField(), "*/15 * * * *")
 }
 
 const recordedCreate = () => {
@@ -245,7 +253,7 @@ it("walks the three steps, marking the current one and the completed ones", asyn
     expect(previousButton()).toBeNull()
     // Later steps stay mounted but are not shown yet.
     shownLater(endpointField())
-    shownLater(intervalField())
+    shownLater(cronField())
     const progress = screen.getByRole("list", { name: "Workflow setup progress" })
     const stepStates = () =>
         within(progress).getAllByRole("listitem").map((item) => item.getAttribute("aria-current"))
@@ -387,7 +395,8 @@ it("keeps a rejected heartbeat configuration out of the request", async () => {
             expected_status_code: 200,
             headers: { "X-Token": "secret" },
         }),
-        interval: 5,
+        cron_expression: "*/5 * * * *",
+        timezone: browserTimezone(),
         max_consecutive_job_failures_allowed: 3,
         log_retention: false,
     })
@@ -517,30 +526,26 @@ it("refuses to create from the schedule step until the schedule is usable", asyn
     await advanceToStep(user, 2)
     type(endpointField(), "https://example.com/health")
     await advanceToStep(user, 3)
-    type(intervalField(), "0")
 
-    await user.click(nextButton())
+    for (const [expression, message] of [
+        ["60 * * * *", /Invalid minute field/],
+        ["@every 5m", /@every is not supported/],
+        ["0 0 0 * * *", /Seconds are not supported/],
+        ["TZ=UTC 0 0 * * *", /timezone field/],
+    ] as const) {
+        type(cronField(), expression)
+        await user.click(nextButton())
+        expect(await screen.findByText(message)).toBeTruthy()
+        expect(currentStep().textContent).toBe("Step 3 of 3")
+        expect(mocks.createCalls).toHaveLength(0)
+    }
 
-    expect(await screen.findByText("Must be a whole number between 1 and 10080 minutes (1 week)")).toBeTruthy()
-    expect(currentStep().textContent).toBe("Step 3 of 3")
-    expect(mocks.createCalls).toHaveLength(0)
-
-    type(intervalField(), "15")
-    await waitFor(() =>
-        expect(screen.queryByText("Must be a whole number between 1 and 10080 minutes (1 week)")).toBeNull(),
-    )
-
-    type(intervalField(), "1.5")
-    await user.click(nextButton())
-    expect(await screen.findByText("Must be a whole number between 1 and 10080 minutes (1 week)")).toBeTruthy()
-    expect(mocks.createCalls).toHaveLength(0)
-
-    type(intervalField(), "10081")
-    await user.click(nextButton())
-    expect(await screen.findByText("Must be a whole number between 1 and 10080 minutes (1 week)")).toBeTruthy()
+    type(cronField(), "*/15 * * * *")
+    await waitFor(() => expect(screen.queryByText(/timezone field/)).toBeNull())
+    expect(screen.getByText(/Runs every 15 minutes/)).toBeTruthy()
+    expect(screen.getByText(/Next cron occurrence:/)).toBeTruthy()
 
     // The API requires at least three allowed failures.
-    type(intervalField(), "15")
     type(failuresField(), "2")
     await user.click(nextButton())
 
@@ -553,7 +558,45 @@ it("refuses to create from the schedule step until the schedule is usable", asyn
     await user.click(nextButton())
 
     await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
-    expect(createBody()).toMatchObject({ interval: 15, max_consecutive_job_failures_allowed: 3 })
+    expect(createBody()).toMatchObject({
+        cron_expression: "*/15 * * * *",
+        timezone: browserTimezone(),
+        max_consecutive_job_failures_allowed: 3,
+    })
+})
+
+it("applies schedule presets and a chosen timezone, and allows a custom expression", async () => {
+    const { user } = renderDialog()
+    type(nameField(), "API heartbeat")
+    await goToHeartbeatSchedule(user)
+
+    // The five-minute default is the Every 5 minutes preset, in the
+    // browser timezone.
+    expect(presetSelect().textContent).toContain("Every 5 minutes")
+    expect(timezoneSelect().textContent).toContain(browserTimezone())
+
+    await user.click(presetSelect())
+    await user.click(await screen.findByRole("option", { name: "Daily" }))
+    expect(cronField()).toHaveProperty("value", "0 0 * * *")
+    expect(screen.getByText(/Runs daily at 00:00/)).toBeTruthy()
+
+    await user.click(timezoneSelect())
+    await user.click(await screen.findByRole("option", { name: "Europe/London" }))
+    expect(timezoneSelect().textContent).toContain("Europe/London")
+    expect(screen.getByText(/Europe\/London\)\. Next cron occurrence:/)).toBeTruthy()
+
+    await user.click(presetSelect())
+    await user.click(await screen.findByRole("option", { name: "Custom" }))
+    type(cronField(), "0 9 * * MON-FRI")
+    expect(presetSelect().textContent).toContain("Custom")
+    expect(screen.getByText(/Runs weekdays at 09:00/)).toBeTruthy()
+
+    await user.click(submitButton())
+    await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
+    expect(createBody()).toMatchObject({
+        cron_expression: "0 9 * * MON-FRI",
+        timezone: "Europe/London",
+    })
 })
 
 it("sends the heartbeat request the API expects and closes on success", async () => {
@@ -577,7 +620,8 @@ it("sends the heartbeat request the API expects and closes on success", async ()
             headers: { "X-Token": "secret" },
             timeout: "10s",
         }),
-        interval: 15,
+        cron_expression: "*/15 * * * *",
+        timezone: browserTimezone(),
         max_consecutive_job_failures_allowed: 4,
         // A heartbeat emits no job logs, so retention is not its choice.
         log_retention: false,
@@ -592,35 +636,35 @@ it("sends the heartbeat request the API expects and closes on success", async ()
     expect(mocks.toast.success).toHaveBeenCalledWith("Workflow created")
 })
 
-it("refuses to create with an emptied interval instead of sending none", async () => {
+it("refuses to create with an emptied cron expression instead of sending none", async () => {
     const { user } = renderDialog()
     type(nameField(), "API heartbeat")
 
     await goToHeartbeatSchedule(user)
-    // The form starts at the 5-minute default, which is what a create sends.
-    expect(intervalField()).toHaveProperty("value", "5")
+    // The form starts at the five-minute default, which is what a create sends.
+    expect(cronField()).toHaveProperty("value", "*/5 * * * *")
 
-    type(intervalField(), "")
+    type(cronField(), "")
 
-    expect(await screen.findByText("Interval is required")).toBeTruthy()
+    expect(await screen.findByText("Cron expression is required")).toBeTruthy()
     await user.click(submitButton())
 
     expect(currentStep().textContent).toBe("Step 3 of 3")
-    // The API validates the interval as required, so a body without the field
-    // would be rejected with nothing in the form to point at.
+    // The API validates the expression as required, so a body without the
+    // field would be rejected with nothing in the form to point at.
     expect(mocks.createCalls).toHaveLength(0)
 
     // Repairing the field clears the complaint and the create goes through.
-    type(intervalField(), "15")
-    await waitFor(() => expect(screen.queryByText("Interval is required")).toBeNull())
+    type(cronField(), "*/15 * * * *")
+    await waitFor(() => expect(screen.queryByText("Cron expression is required")).toBeNull())
 
     await user.click(submitButton())
 
     await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
-    expect(createBody()).toMatchObject({ interval: 15 })
+    expect(createBody()).toMatchObject({ cron_expression: "*/15 * * * *" })
 })
 
-it("sends the untouched five-minute default without the user setting it", async () => {
+it("sends the untouched five-minute default and browser timezone without the user setting them", async () => {
     const { user } = renderDialog()
     type(nameField(), "API heartbeat")
 
@@ -628,7 +672,10 @@ it("sends the untouched five-minute default without the user setting it", async 
     await user.click(submitButton())
 
     await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
-    expect(createBody()).toMatchObject({ interval: 5 })
+    expect(createBody()).toMatchObject({
+        cron_expression: "*/5 * * * *",
+        timezone: browserTimezone(),
+    })
 })
 
 it("sends the container request the API expects, honouring the log-retention switch", async () => {
@@ -651,7 +698,8 @@ it("sends the container request the API expects, honouring the log-retention swi
             env: { MODE: "prod" },
             timeout: "30s",
         }),
-        interval: 15,
+        cron_expression: "*/15 * * * *",
+        timezone: browserTimezone(),
         max_consecutive_job_failures_allowed: 3,
         log_retention: false,
     })
@@ -723,7 +771,7 @@ it("keeps the dialog and its values when the create is rejected, and retries on 
     expect(onOpenChange).not.toHaveBeenCalled()
     // Everything the user typed is still on screen for another attempt.
     expect(currentStep().textContent).toBe("Step 3 of 3")
-    expect(intervalField()).toHaveProperty("value", "15")
+    expect(cronField()).toHaveProperty("value", "*/15 * * * *")
     expect(failuresField()).toHaveProperty("value", "4")
     expect(settingsGroup()).toHaveProperty("disabled", false)
     expect(screen.getByRole("button", { name: "Create workflow" })).toHaveProperty("disabled", false)
@@ -738,7 +786,8 @@ it("keeps the dialog and its values when the create is rejected, and retries on 
     expect(JSON.parse(String(mocks.createCalls[0].init?.body))).toMatchObject({
         name: "API heartbeat",
         kind: "HEARTBEAT",
-        interval: 15,
+        cron_expression: "*/15 * * * *",
+        timezone: browserTimezone(),
         max_consecutive_job_failures_allowed: 4,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
@@ -790,4 +839,58 @@ it("groups optional headers without fabricating a field label or accessible ID",
     expect(headers.contains(name)).toBe(true)
     expect(headers.contains(value)).toBe(true)
     expect(document.querySelector('[for^="undefined-"], [id^="undefined-"]')).toBeNull()
+})
+
+it("canonicalizes a browser timezone alias to the stored catalog name", async () => {
+    // Intl may report an alias spelling (Asia/Calcutta) for the
+    // browser zone; the picker and the submitted schedule must use
+    // the canonical catalog name (Asia/Kolkata) the server stores.
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        const formatter = new original(locales, options)
+        if (!locales && !options) {
+            const resolvedOptions = formatter.resolvedOptions.bind(formatter)
+            formatter.resolvedOptions = () => ({ ...resolvedOptions(), timeZone: "Asia/Calcutta" })
+        }
+        return formatter
+    }
+    try {
+        const { user } = renderDialog()
+        type(nameField(), "API heartbeat")
+        await goToHeartbeatSchedule(user)
+
+        expect(timezoneSelect().textContent).toContain("Asia/Kolkata")
+        expect(timezoneSelect().textContent).not.toContain("Asia/Calcutta")
+
+        await user.click(submitButton())
+        await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
+        expect(createBody()).toMatchObject({ timezone: "Asia/Kolkata" })
+    } finally {
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+    }
+})
+
+it("explains the AND and OR day rules for typed cron expressions", async () => {
+    const { user } = renderDialog()
+    type(nameField(), "API heartbeat")
+    await goToHeartbeatSchedule(user)
+
+    // A starred day-of-month field makes both day fields have to match.
+    await user.clear(cronField())
+    await user.type(cronField(), "0 0 */2 * MON")
+    expect(screen.getByText(
+        /Day rule: both the day-of-month and day-of-week must match \(AND\), because one field starts with \*\./,
+    )).toBeTruthy()
+    expect(screen.queryByText(/Day rule: either/)).toBeNull()
+
+    // Both day fields restricted: either one matching is enough.
+    await user.clear(cronField())
+    await user.type(cronField(), "0 0 1 * MON")
+    expect(screen.getByText(
+        /Day rule: either the day-of-month or the day-of-week matching is enough \(OR\), because both fields are restricted\./,
+    )).toBeTruthy()
+    expect(screen.queryByText(/Day rule: both/)).toBeNull()
 })

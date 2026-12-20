@@ -199,6 +199,9 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s", status.Code(err))
 	}
+	if err := repo.alertNoOccurrenceSchedule(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("unconfigured alert code = %s", status.Code(err))
+	}
 	client := &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")}
 	repo = &Repository{svc: &Services{Workflows: client}}
 	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.Unavailable {
@@ -328,9 +331,9 @@ func TestScheduleNextAlreadyExistsDoesNotClear(t *testing.T) {
 	}
 }
 
-// TestSendNoOccurrenceAlertSuppressedAfterRecovery covers scheduling
+// TestAlertNoOccurrenceScheduleSuppressedAfterRecovery covers scheduling
 // restored between the quiescence write and the async dispatch.
-func TestSendNoOccurrenceAlertSuppressedAfterRecovery(t *testing.T) {
+func TestAlertNoOccurrenceScheduleSuppressedAfterRecovery(t *testing.T) {
 	t.Parallel()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly-report",
@@ -345,13 +348,16 @@ func TestSendNoOccurrenceAlertSuppressedAfterRecovery(t *testing.T) {
 		Workflows:     &scriptedWorkflowsClient{metadataFlow: recovered},
 		Notifications: notifications,
 	}}
-	repo.sendNoOccurrenceAlert(t.Context(), claimedJobID, workflow, 7)
+	if err := repo.alertNoOccurrenceSchedule(t.Context(), claimedJobID, workflow, 7); err != nil {
+		t.Fatalf("alertNoOccurrenceSchedule: %v", err)
+	}
+	repo.alertDispatcherFor().Wait()
 	if len(notifications.recorded()) != 0 {
 		t.Fatal("obsolete alert sent after scheduling recovered")
 	}
 }
 
-func TestSendNoOccurrenceAlertSuppressedWhenTerminatedOrDeleted(t *testing.T) {
+func TestAlertNoOccurrenceScheduleSuppressedWhenTerminatedOrDeleted(t *testing.T) {
 	t.Parallel()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly",
@@ -377,7 +383,10 @@ func TestSendNoOccurrenceAlertSuppressedWhenTerminatedOrDeleted(t *testing.T) {
 			t.Parallel()
 			notifications := &scriptedNotificationsClient{}
 			repo := &Repository{svc: &Services{Workflows: tc.client, Notifications: notifications}}
-			repo.sendNoOccurrenceAlert(t.Context(), claimedJobID, workflow, 7)
+			if err := repo.alertNoOccurrenceSchedule(t.Context(), claimedJobID, workflow, 7); err != nil {
+				t.Fatalf("alertNoOccurrenceSchedule: %v", err)
+			}
+			repo.alertDispatcherFor().Wait()
 			if got := len(notifications.recorded()); got != tc.want {
 				t.Fatalf("alerts = %d, want %d", got, tc.want)
 			}

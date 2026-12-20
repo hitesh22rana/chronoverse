@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/nooccurrencealert"
+	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -23,31 +23,62 @@ func (r *Repository) alertDispatcherFor() *alertdispatch.Dispatcher {
 	return r.alertDispatcher
 }
 
-// recordScheduleQuiesced persists authoritative quiescence for the
-// workflow's current generation under this event's deterministic
-// automatic-scheduling identity, and reports whether quiescence is
-// recorded for the generation (applied). Applied is false when the
-// write was fenced (stale generation, terminated, non-completed) or
-// the identity was already accepted as a job on an earlier delivery:
-// neither outcome may alert. A failure is returned so the Kafka record
-// retries: the dashboard state must not depend on the best-effort
-// notification landing.
+// workflowsClient and notificationsClient extract the configured
+// clients nil-safely: a literal-constructed repository may carry no
+// Services at all.
+func (r *Repository) workflowsClient() workflowspb.WorkflowsServiceClient {
+	if r.svc == nil {
+		return nil
+	}
+	return r.svc.Workflows
+}
+
+func (r *Repository) notificationsClient() notificationspb.NotificationsServiceClient {
+	if r.svc == nil {
+		return nil
+	}
+	return r.svc.Notifications
+}
+
+// recordScheduleQuiesced records quiescence for the workflow's
+// current generation under this event's deterministic
+// automatic-scheduling identity. See nooccurrencealert.Record.
 func (r *Repository) recordScheduleQuiesced(
 	ctx context.Context,
 	workflow workflowLifecycleMetadata,
 	schedulingKey string,
 ) (bool, error) {
-	if r.svc == nil || r.svc.Workflows == nil {
-		return false, status.Error(codes.FailedPrecondition, "workflows service is not configured")
-	}
-	res, err := r.svc.Workflows.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
-		Id:                       workflow.GetId(),
-		UserId:                   workflow.GetUserId(),
-		Generation:               workflow.GetGeneration(),
-		SchedulingIdempotencyKey: schedulingKey,
+	return nooccurrencealert.Record(
+		ctx,
+		r.workflowsClient(),
+		workflow.GetId(),
+		workflow.GetUserId(),
+		workflow.GetGeneration(),
+		schedulingKey,
+	)
+}
+
+// alertNoOccurrenceSchedule records authoritative quiescence for the
+// current generation, then dispatches the best-effort user alert
+// asynchronously under the event's deterministic key, off the
+// scheduling path, so a slow or hung notifications service cannot
+// delay this or later records on the partition. See
+// nooccurrencealert.Alert.
+func (r *Repository) alertNoOccurrenceSchedule(
+	ctx context.Context,
+	workflow workflowLifecycleMetadata,
+	site, occurrenceKey string,
+	cause error,
+) error {
+	return nooccurrencealert.Alert(ctx, &nooccurrencealert.Params{
+		Workflows:     r.workflowsClient(),
+		Notifications: r.notificationsClient(),
+		Dispatcher:    r.alertDispatcherFor,
+		Workflow:      workflow,
+		Generation:    workflow.GetGeneration(),
+		Site:          site,
+		SchedulingKey: idempotency.AutomaticScheduleEventKey(occurrenceKey),
+		OccurrenceKey: occurrenceKey,
+		Cause:         cause,
 	})
-	if err != nil {
-		return false, err
-	}
-	return res.GetApplied(), nil
 }

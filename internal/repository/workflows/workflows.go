@@ -58,6 +58,13 @@ const (
 					THEN 'CANCELED'::workflow_build_status
 				ELSE build_status
 			END`
+
+	// scheduleQuiescedAtProjection exposes the quiescence marker only
+	// while the recorded generation is current; a stale marker from an
+	// older generation reads as live scheduling.
+	scheduleQuiescedAtProjection = `CASE
+				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
+			END AS schedule_quiesced_at`
 )
 
 // Config represents the repository constants configuration.
@@ -787,9 +794,7 @@ func (r *Repository) GetWorkflow(ctx context.Context, workflowID, userID string)
 			resolved_image_ref,
 			resolved_image_digest,
 			config_revision,
-			CASE
-				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
-			END AS schedule_quiesced_at
+			%s
 		FROM
 			%s
 		WHERE
@@ -797,7 +802,7 @@ func (r *Repository) GetWorkflow(ctx context.Context, workflowID, userID string)
 			AND user_id = $2
 		LIMIT
 			1;
-	`, postgres.TableWorkflows)
+	`, scheduleQuiescedAtProjection, postgres.TableWorkflows)
 
 	rows, err := r.pg.Query(ctx, query, workflowID, userID)
 	if err == nil {
@@ -850,16 +855,14 @@ func (r *Repository) GetWorkflowByID(ctx context.Context, workflowID string) (re
 			resolved_image_ref,
 			resolved_image_digest,
 			config_revision,
-			CASE
-				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
-			END AS schedule_quiesced_at
+			%s
 		FROM
 			%s
 		WHERE
 			id = $1
 		LIMIT
 			1;
-	`, postgres.TableWorkflows)
+	`, scheduleQuiescedAtProjection, postgres.TableWorkflows)
 
 	rows, err := r.pg.Query(ctx, query, workflowID)
 	if err == nil {
@@ -907,14 +910,12 @@ func (r *Repository) GetWorkflowMetadata(ctx context.Context, workflowID, userID
 			timezone,
 			max_consecutive_job_failures_allowed,
 			config_revision,
-			CASE
-				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
-			END AS schedule_quiesced_at
+			%s
 		FROM
 			%s
 		WHERE
 			id = $1
-	`, postgres.TableWorkflows)
+	`, scheduleQuiescedAtProjection, postgres.TableWorkflows)
 	args := []any{workflowID}
 	if userID != "" {
 		query += fmt.Sprintf(`
@@ -1508,14 +1509,12 @@ func (r *Repository) ListWorkflows(
 			resolved_image_ref,
 			resolved_image_digest,
 			config_revision,
-			CASE
-				WHEN schedule_quiesced_generation = generation THEN schedule_quiesced_at
-			END AS schedule_quiesced_at
+			%s
 		FROM
 			%s
 		WHERE
 			user_id = $1
-	`, postgres.TableWorkflows)
+	`, scheduleQuiescedAtProjection, postgres.TableWorkflows)
 	args := []any{userID}
 	paramIndex := 2 // Start from $2 since $1 is already used for userID
 

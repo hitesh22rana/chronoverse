@@ -111,21 +111,37 @@ func TestNextCronOccurrencePropagatesNoOccurrenceSentinel(t *testing.T) {
 	}
 }
 
-func TestScheduleAutomaticJobPropagatesNoOccurrenceWithoutScheduling(t *testing.T) {
+func TestScheduleOrQuiesceQuiescesNoOccurrenceWithoutScheduling(t *testing.T) {
 	t.Parallel()
 	workflow := buildContractWorkflow()
 	workflow.CronExpression = noOccurrenceExpression
 	schedules := 0
-	repo := &Repository{svc: &Services{Jobs: &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
-		schedules++
-		return &jobspb.ScheduleJobResponse{}, nil
-	}}}}
-	err := repo.scheduleAutomaticJob(t.Context(), workflow, "schedule-key")
-	if !errors.Is(err, cronschedule.ErrNoOccurrence) {
-		t.Fatalf("scheduleAutomaticJob() error = %v, want propagated ErrNoOccurrence", err)
+	workflows := &testWorkflowsClient{workflow: workflow}
+	repo := &Repository{svc: &Services{
+		Workflows: workflows,
+		Jobs: &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+			schedules++
+			return &jobspb.ScheduleJobResponse{}, nil
+		}},
+		Notifications: testNotificationsClient{},
+	}}
+	schedulingKey := idempotency.AutomaticScheduleEventKey("event-key")
+	scheduled, err := repo.scheduleOrQuiesce(t.Context(), workflow, workflow.GetId(), workflow.GetUserId(), workflow.GetGeneration(),
+		"workflow.test", "event-key", schedulingKey)
+	repo.alertDispatcherFor().Wait()
+	if err != nil || scheduled {
+		t.Fatalf("scheduleOrQuiesce() = %v, %v; want false, nil (quiesced)", scheduled, err)
 	}
 	if schedules != 0 {
 		t.Fatalf("schedule calls = %d, want 0", schedules)
+	}
+	if len(workflows.quiescedCalls) != 1 {
+		t.Fatalf("quiesced calls = %d, want 1", len(workflows.quiescedCalls))
+	}
+	req := workflows.quiescedCalls[0]
+	if req.GetId() != workflow.GetId() || req.GetUserId() != workflow.GetUserId() ||
+		req.GetGeneration() != workflow.GetGeneration() || req.GetSchedulingIdempotencyKey() != schedulingKey {
+		t.Fatalf("quiesced request = %v, want workflow identity and scheduling key %q", req, schedulingKey)
 	}
 }
 
@@ -533,6 +549,9 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	if _, err := repo.recordScheduleQuiesced(ctx, workflow, "key:automatic-job"); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s, want FailedPrecondition", status.Code(err))
 	}
+	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.test", "event-key", cronschedule.ErrNoOccurrence); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("unconfigured alert code = %s, want FailedPrecondition", status.Code(err))
+	}
 	client := &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")}
 	repo = &Repository{svc: &Services{Workflows: client}}
 	if _, err := repo.recordScheduleQuiesced(ctx, workflow, "key:automatic-job"); status.Code(err) != codes.Unavailable {
@@ -627,12 +646,12 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 		}
 		found := false
 		for _, entry := range entries.All() {
-			if entry.Message == "no-occurrence quiescence not applied; alert suppressed" {
+			if entry.Message == "no-occurrence quiescence not applied; alert not sent" {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatal("suppression not logged")
+			t.Fatal("not-applied alert log not found")
 		}
 	})
 

@@ -456,9 +456,11 @@ func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *tes
 					}
 					return &jobspb.ScheduleJobResponse{Id: "00000000-0000-4000-8000-000000000103"}, nil
 				}}}}
-				err := repo.scheduleAutomaticJob(t.Context(), workflow, key)
-				if calls != tc.wantCalls || status.Code(err) != tc.want {
-					t.Fatalf("schedule calls=%d error=%v want %d calls and %v", calls, err, tc.wantCalls, tc.want)
+				scheduled, err := repo.scheduleOrQuiesce(t.Context(), workflow, workflow.GetId(), workflow.GetUserId(), event.Generation,
+					"workflow.test", event.EventKey, key)
+				if calls != tc.wantCalls || status.Code(err) != tc.want || scheduled != (tc.want == codes.OK) {
+					t.Fatalf("schedule calls=%d scheduled=%v error=%v want %d calls, scheduled=%v and %v",
+						calls, scheduled, err, tc.wantCalls, tc.want == codes.OK, tc.want)
 				}
 				if tc.dependencyErr != nil && tc.want != codes.OK && !errors.Is(err, tc.dependencyErr) {
 					t.Fatalf("original dependency failure lost: %v", err)

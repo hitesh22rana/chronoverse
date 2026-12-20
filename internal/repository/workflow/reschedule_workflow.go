@@ -2,18 +2,14 @@ package workflow
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
-	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
@@ -48,28 +44,11 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 	return r.withLifecycleLock(ctx, lockKey, rescheduleWorkflowExpirationTimeout, func(ctx context.Context) error {
 		// A schedule change takes effect from the next occurrence strictly
 		// after now; occurrences under the old schedule are not replayed.
-		scheduledAt, nextErr := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
-		if nextErr != nil {
-			if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
-				return r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", workflowEvent.EventKey, nextErr)
-			}
-			return nextErr
-		}
-		_, err := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
-			WorkflowId:         workflowID,
-			UserId:             userID,
-			ScheduledAt:        scheduledAt,
-			Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
-			IdempotencyKey:     idempotency.AutomaticScheduleEventKey(workflowEvent.EventKey),
-			WorkflowGeneration: workflowEvent.Generation,
-		})
-		if status.Code(err) == codes.FailedPrecondition {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		return nil // fresh-insert clear happens in ScheduleJob tx
+		// The job fences on the event's user and generation, not the
+		// workflow owner's: a mismatched event must fail the fence
+		// rather than schedule for the owner.
+		_, err := r.scheduleOrQuiesce(ctx, workflow, workflowID, userID, workflowEvent.Generation,
+			"workflow.reschedule", workflowEvent.EventKey, idempotency.AutomaticScheduleEventKey(workflowEvent.EventKey))
+		return err
 	})
 }

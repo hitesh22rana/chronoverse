@@ -127,13 +127,9 @@ func (r *Repository) runBuildUnderLock(
 		return status.Error(codes.FailedPrecondition, "workflow is already terminated")
 	}
 	if workflow.GetBuildStatus() == workflowsmodel.WorkflowBuildStatusCompleted.ToString() {
-		if err := r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey); err != nil {
-			if errors.Is(err, cronschedule.ErrNoOccurrence) {
-				return r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_completed_schedule", occurrenceKey, err)
-			}
-			return err
-		}
-		return nil
+		_, err := r.scheduleOrQuiesce(ctx, workflow, workflow.GetId(), workflow.GetUserId(), workflow.GetGeneration(),
+			"workflow.build_completed_schedule", occurrenceKey, scheduleIdempotencyKey)
+		return err
 	}
 	if !isResumableWorkflowBuildStatus(workflow.GetBuildStatus()) {
 		return nil
@@ -255,12 +251,12 @@ func (r *Repository) completeWorkflowBuildAndSchedule(
 		return nil, false, err
 	}
 
-	if err := r.scheduleAutomaticJob(ctx, workflow, scheduleIdempotencyKey); err != nil {
-		if errors.Is(err, cronschedule.ErrNoOccurrence) {
-			// scheduled=false suppresses the callers' scheduled notice and
-			// image prefetch; recorded quiescence is the durable signal.
-			return nil, false, r.alertNoOccurrenceSchedule(ctx, workflow, "workflow.build_complete_and_schedule", workflowEvent.EventKey, err)
-		}
+	// scheduled=false (quiesced) suppresses the callers' scheduled
+	// notice and image prefetch; recorded quiescence is the durable
+	// signal.
+	scheduled, err := r.scheduleOrQuiesce(ctx, workflow, workflow.GetId(), workflow.GetUserId(), workflow.GetGeneration(),
+		"workflow.build_complete_and_schedule", workflowEvent.EventKey, scheduleIdempotencyKey)
+	if err != nil || !scheduled {
 		return nil, false, err
 	}
 
@@ -290,28 +286,45 @@ func (r *Repository) getSchedulableWorkflow(
 	return workflow, true, nil
 }
 
-// scheduleAutomaticJob schedules the first automatic job after build
-// completion at the next cron occurrence strictly after now.
-func (r *Repository) scheduleAutomaticJob(ctx context.Context, workflow workflowLifecycleMetadata, idempotencyKey string) error {
+// scheduleOrQuiesce schedules the automatic job at the next cron
+// occurrence strictly after now, or records quiescence and alerts
+// when the schedule can never occur again. It reports scheduled=false
+// only for that quiesced outcome; a FailedPrecondition from
+// ScheduleJob (a generation race fenced the insert) still reports
+// scheduled, as the scheduling side effect is complete either way.
+//
+// workflowID, userID and generation are explicit rather than read
+// from workflow: the reschedule site fences on the event's user and
+// generation, which must not silently become the workflow owner's.
+func (r *Repository) scheduleOrQuiesce(
+	ctx context.Context,
+	workflow workflowLifecycleMetadata,
+	workflowID, userID string,
+	generation int64,
+	site, occurrenceKey, scheduleIdempotencyKey string,
+) (bool, error) {
 	scheduledAt, err := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
 	if err != nil {
-		return err
+		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+			return false, r.alertNoOccurrenceSchedule(ctx, workflow, site, occurrenceKey, err)
+		}
+		return false, err
 	}
 	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
-		WorkflowId:         workflow.GetId(),
-		UserId:             workflow.GetUserId(),
+		WorkflowId:         workflowID,
+		UserId:             userID,
 		ScheduledAt:        scheduledAt,
 		Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
-		IdempotencyKey:     idempotencyKey,
-		WorkflowGeneration: workflow.GetGeneration(),
+		IdempotencyKey:     scheduleIdempotencyKey,
+		WorkflowGeneration: generation,
 	})
 	if status.Code(err) == codes.FailedPrecondition {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return nil // fresh-insert clear happens in ScheduleJob tx
+	return true, nil // fresh-insert clear happens in ScheduleJob tx
 }
 
 // prefetchImageToNodes pulls image on up to MaxFanout READY nodes except the warmed one.
@@ -649,108 +662,9 @@ func nextCronOccurrence(cronExpression, timezone string, after time.Time) (strin
 	return next.Format(time.RFC3339Nano), nil
 }
 
-// alertNoOccurrenceSchedule records authoritative quiescence for the
-// current generation, then dispatches the best-effort user alert
-// asynchronously. Recording failure is returned so the record retries;
-// the notification itself is attempted once under the event's
-// deterministic key, off the scheduling path (bounded dispatcher, 5s
-// attempt timeout, dropped-and-logged when saturated or failed), so a
-// slow or hung notifications service cannot delay this or later records
-// on the partition. The server-recorded schedule_quiesced_at shown in
-// the dashboard is the durable signal when the alert is lost.
-func (r *Repository) alertNoOccurrenceSchedule(
-	ctx context.Context,
-	workflow workflowLifecycleMetadata,
-	site, occurrenceKey string,
-	cause error,
-) error {
-	logger := loggerpkg.FromContext(ctx)
-	applied, err := r.recordScheduleQuiesced(ctx, workflow, idempotency.AutomaticScheduleEventKey(occurrenceKey))
-	if err != nil {
-		return err
-	}
-	if !applied {
-		// Fenced or already accepted as a job on an earlier delivery:
-		// scheduling state did not stop, so no alert.
-		logger.Info("no-occurrence quiescence not applied; alert suppressed",
-			zap.String("site", site),
-			zap.String("workflow_id", workflow.GetId()),
-			zap.Int64("workflow_generation", workflow.GetGeneration()),
-		)
-		return nil
-	}
-	logger.Warn("cron schedule has no occurrence; automatic scheduling quiesced",
-		zap.String("site", site),
-		zap.String("workflow_id", workflow.GetId()),
-		zap.Int64("workflow_generation", workflow.GetGeneration()),
-		zap.String("cron_expression", workflow.GetCronExpression()),
-		zap.String("timezone", workflow.GetTimezone()),
-		zap.Error(cause),
-	)
-	if r.svc == nil || r.svc.Notifications == nil {
-		logger.Warn("no-occurrence alert not sent: notifications service is not configured; automatic scheduling remains quiesced",
-			zap.String("site", site),
-			zap.String("workflow_id", workflow.GetId()),
-			zap.Int64("workflow_generation", workflow.GetGeneration()),
-			zap.String("cron_expression", workflow.GetCronExpression()),
-			zap.String("timezone", workflow.GetTimezone()),
-		)
-		return nil
-	}
-	dispatched := r.alertDispatcherFor().Dispatch(ctx, func(alertCtx context.Context) {
-		current, err := r.svc.Workflows.GetWorkflowMetadata(alertCtx, &workflowspb.GetWorkflowMetadataRequest{
-			Id: workflow.GetId(), UserId: workflow.GetUserId(),
-		})
-		if status.Code(err) == codes.NotFound || (err == nil && (current.GetGeneration() != workflow.GetGeneration() || current.GetScheduleQuiescedAt() == "" || current.GetTerminatedAt() != "")) {
-			logger.Info("no-occurrence alert suppressed: scheduling already restored",
-				zap.String("site", site),
-				zap.String("workflow_id", workflow.GetId()),
-				zap.Int64("workflow_generation", workflow.GetGeneration()),
-			)
-			return
-		}
-		if err := r.sendNotification(
-			alertCtx,
-			workflow.GetUserId(),
-			workflow.GetId(),
-			"",
-			"Workflow Schedule Has No Occurrence",
-			fmt.Sprintf(
-				"Workflow '%s' had a cron schedule (%s in %s) with no future occurrence, so automatic scheduling stopped at that time. "+
-					"Check the workflow's current status; if it is still stopped, update the schedule to resume automatic runs.",
-				workflow.GetName(),
-				workflow.GetCronExpression(),
-				workflow.GetTimezone(),
-			),
-			notificationsmodel.KindWebAlert.ToString(),
-			notificationsmodel.EntityWorkflow.ToString(),
-			occurrenceKey,
-		); err != nil {
-			logger.Warn("no-occurrence alert failed; automatic scheduling remains quiesced",
-				zap.String("site", site),
-				zap.String("workflow_id", workflow.GetId()),
-				zap.Int64("workflow_generation", workflow.GetGeneration()),
-				zap.String("cron_expression", workflow.GetCronExpression()),
-				zap.String("timezone", workflow.GetTimezone()),
-				zap.String("error_code", status.Code(err).String()),
-				zap.Error(err),
-			)
-		}
-	})
-	if !dispatched {
-		logger.Warn("no-occurrence alert dropped: alert dispatcher saturated; automatic scheduling remains quiesced",
-			zap.String("site", site),
-			zap.String("workflow_id", workflow.GetId()),
-			zap.Int64("workflow_generation", workflow.GetGeneration()),
-		)
-	}
-	return nil
-}
-
 // retryCompletedBuildSchedule retries the idempotent scheduling side
-// effect for an already-completed build, recording quiescence when the
-// schedule can no longer occur. Clearing on a fresh job insert
-// happens inside the ScheduleJob transaction.
+// effect for an already-completed build, recording quiescence when
+// the schedule can no longer occur.
 func (r *Repository) retryCompletedBuildSchedule(
 	ctx context.Context,
 	workflowID string,
@@ -758,26 +672,7 @@ func (r *Repository) retryCompletedBuildSchedule(
 	workflowEvent *workflowsmodel.WorkflowEvent,
 	scheduleIdempotencyKey string,
 ) error {
-	scheduledAt, nextErr := nextCronOccurrence(metadata.GetCronExpression(), metadata.GetTimezone(), time.Now())
-	if nextErr != nil {
-		if errors.Is(nextErr, cronschedule.ErrNoOccurrence) {
-			return r.alertNoOccurrenceSchedule(ctx, metadata, "workflow.build_check_lifecycle", workflowEvent.EventKey, nextErr)
-		}
-		return nextErr
-	}
-	_, scheduleErr := r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
-		WorkflowId:         workflowID,
-		UserId:             metadata.GetUserId(),
-		ScheduledAt:        scheduledAt,
-		Trigger:            jobsmodel.JobTriggerAutomatic.ToString(),
-		IdempotencyKey:     scheduleIdempotencyKey,
-		WorkflowGeneration: workflowEvent.Generation,
-	})
-	if status.Code(scheduleErr) == codes.FailedPrecondition {
-		return nil
-	}
-	if scheduleErr != nil {
-		return scheduleErr
-	}
-	return nil // fresh-insert clear happens in ScheduleJob tx
+	_, err := r.scheduleOrQuiesce(ctx, metadata, workflowID, metadata.GetUserId(), workflowEvent.Generation,
+		"workflow.build_check_lifecycle", workflowEvent.EventKey, scheduleIdempotencyKey)
+	return err
 }

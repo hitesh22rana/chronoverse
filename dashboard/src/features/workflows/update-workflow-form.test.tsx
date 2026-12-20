@@ -919,14 +919,17 @@ it("refuses a stale name-only save instead of restoring the old schedule, until 
     expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
 })
 
-it("keeps conflict resolution actions reachable when the comparison is tall", async () => {
+it("keeps the conflict comparison readable and its actions reachable when it is tall", async () => {
     // The dialog clips at 90dvh and the form stays frozen until the
-    // review is resolved, so a multi-field comparison with long
-    // unbroken values must scroll inside the notice instead of
-    // pushing the resolution actions out of the visible area.
-    // jsdom has no layout, so this pins the structural contract the
-    // layout relies on: a shrinkable notice, a scrollable comparison
-    // region, wrapping values, and actions outside that region.
+    // review is resolved. On a short landscape viewport the fixed
+    // sections (header, tab bar, footer, notice chrome) alone exceed
+    // the dialog height, so merely shrinking the notice collapses
+    // the comparison to zero height while Overwrite stays clickable.
+    // The review therefore takes the dialog body over: the frozen
+    // form and the redundant footer leave the layout, the notice
+    // flexes into the remaining height, and the comparison scrolls
+    // inside it above pinned actions. jsdom has no layout, so this
+    // pins the structural contract that geometry relies on.
     const latest = containerWorkflow({
         name: "renamed-elsewhere-with-a-very-long-unbroken-workflow-name-that-cannot-wrap-naturally",
         cron_expression: "0,15,30,45 0,6,12,18 1,8,15,22,29 1,3,5,7,9,11 0,1,2,3,4,5,6",
@@ -947,13 +950,25 @@ it("keeps conflict resolution actions reachable when the comparison is tall", as
 
     const notice = screen.getByText(/Your save was not applied/).closest('[role="alert"]')
     expect(notice).toBeTruthy()
-    // The notice can shrink within the clipped dialog instead of
-    // forcing its full content height.
+    // The notice flexes into the height the header leaves instead of
+    // competing with the frozen form and footer for it: both are out
+    // of the layout while the review is up, so their fixed heights
+    // cannot squeeze the comparison to zero.
     expect(notice?.className).toContain("min-h-0")
+    expect(notice?.className).toContain("flex-1")
     expect(notice?.className).not.toContain("shrink-0")
+    expect(screen.getByLabelText("Name").closest('[data-slot="tabs"]')?.className).toContain("hidden")
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull()
     const scrollRegion = notice?.querySelector(".overflow-y-auto")
     expect(scrollRegion).toBeTruthy()
     expect(scrollRegion?.className).toContain("min-h-0")
+    expect(scrollRegion?.className).toContain("flex-1")
+    // Keyboard users can scroll the comparison before choosing, and
+    // the compact header leaves it more of a short dialog.
+    expect(scrollRegion?.getAttribute("tabindex")).toBe("0")
+    expect(scrollRegion?.getAttribute("aria-label")).toBe("Latest version compared with your edits")
+    expect(screen.getByText("Edit your configuration or schedule, then save your changes.").className).toContain("hidden")
     expect(scrollRegion?.textContent).toContain("Latest: renamed-elsewhere")
     // Long names and cron expressions wrap instead of overflowing.
     const values = scrollRegion?.querySelectorAll("dd") ?? []
@@ -962,12 +977,25 @@ it("keeps conflict resolution actions reachable when the comparison is tall", as
         expect(value.className).toContain("wrap-anywhere")
     }
     // The resolution actions sit outside the scrollable region in a
-    // non-shrinking row, so they remain visible at any dialog height.
+    // non-shrinking two-row grid (Overwrite spanning, Reload/Keep
+    // sharing), so narrow viewports cannot stack three fixed rows
+    // and squeeze the comparison back to zero height.
     for (const label of ["Overwrite latest", "Reload latest", "Keep editing"]) {
         const button = screen.getByRole("button", { name: label })
         expect(scrollRegion?.contains(button)).toBe(false)
         expect(button.parentElement?.className).toContain("shrink-0")
+        expect(button.parentElement?.className).toContain("grid-cols-2")
     }
+    expect(screen.getByRole("button", { name: "Overwrite latest" }).className).toContain("col-span-2")
+
+    // Keeping editing restores the form and footer: the takeover
+    // hid them, it did not unmount the edits.
+    await user.click(screen.getByRole("button", { name: "Keep editing" }))
+    expect(screen.queryByText(/Your save was not applied/)).toBeNull()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "my-own-long-unbroken-workflow-name-edit-here")
+    expect(screen.getByLabelText("Name").closest('[data-slot="tabs"]')?.className).not.toContain("hidden")
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy()
 })
 
 it("keeps editing after a refused save without rebasing, then reloads the latest from the review", async () => {
@@ -1100,6 +1128,26 @@ it("keeps Cancel usable and retries when the post-409 refresh pauses offline", a
     })
     expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
     expect(screen.getByText("Your edits: My rename")).toBeTruthy()
+
+    // Overwriting while connectivity drops again pauses the re-review
+    // with the conflict review already up: the paused notice renders
+    // inside the comparison scroll region instead of stacking a
+    // fixed-height banner that would squeeze the comparison, and the
+    // actions show the loading state the hidden footer used to carry.
+    await user.click(screen.getByRole("button", { name: "Overwrite latest" }))
+    const paused = await screen.findByText(/loading the latest version is paused/)
+    expect(paused.closest(".overflow-y-auto")).toBeTruthy()
+    expect(screen.getAllByText(/loading the latest version is paused/)).toHaveLength(1)
+    expect(screen.getByText("Your edits: My rename")).toBeTruthy()
+    const overwrite = screen.getByRole("button", { name: "Overwrite latest" })
+    expect(overwrite).toHaveProperty("disabled", true)
+    expect(overwrite.textContent).toContain("Loading latest")
+
+    await act(async () => {
+        onlineManager.setOnline(true)
+    })
+    await waitFor(() => expect(screen.queryByText(/loading the latest version is paused/)).toBeNull())
+    expect(screen.getByRole("button", { name: "Overwrite latest" })).toHaveProperty("disabled", false)
 })
 
 it("routes a termination revision bump through the generic conflict review", async () => {
@@ -1136,7 +1184,12 @@ it("routes a termination revision bump through the generic conflict review", asy
     // overwrite resubmits, against the termination revision.
     await user.click(saveButton())
     expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
-    expect(screen.getByText(/This workflow is terminated\. Saving your changes will reactivate it\./)).toBeTruthy()
+    // During the review the warning lives inside the comparison's
+    // scroll region, not in a separate fixed-height banner that
+    // would take height from the comparison on short viewports.
+    const warnings = screen.getAllByText(/This workflow is terminated\. Saving your changes will reactivate it\./)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0].closest(".overflow-y-auto")).toBeTruthy()
     expect(mocks.updateCalls).toHaveLength(1)
     expect(JSON.parse(String(mocks.updateCalls[0].init?.body)).expected_config_revision).toBe(1)
     expect(onOpenChange).not.toHaveBeenCalled()

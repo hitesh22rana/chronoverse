@@ -180,12 +180,7 @@ function UpdateWorkflowForm({
     return (
         <Dialog open={open} onOpenChange={(nextOpen) => { if (!isUpdating) onOpenChange(nextOpen) }}>
             <DialogContent className="flex max-h-[90dvh] flex-col overflow-clip p-0 sm:max-w-2xl">
-                <DialogHeader className="shrink-0 px-6 pt-6 pr-12">
-                    <DialogTitle>Update workflow</DialogTitle>
-                    <DialogDescription>
-                        Edit your configuration or schedule, then save your changes.
-                    </DialogDescription>
-                </DialogHeader>
+                <WorkflowDialogHeader reviewing={saveConflict !== null} />
 
                 {isLoading || !ready ? (
                     error && fetchStatus !== "fetching" ? (
@@ -219,7 +214,15 @@ function UpdateWorkflowForm({
                                 onReload={reloadAndClear}
                                 onKeepEditing={keepEditingAndClear}
                             />
-                            <Tabs value={section} onValueChange={setSection} className="min-h-0 shrink-[100] gap-0">
+                            {/* During save-conflict review the form is frozen and
+                                the footer only duplicates the review choices, so
+                                both leave the layout: on a short landscape
+                                viewport their fixed heights otherwise consume
+                                the whole dialog and collapse the comparison to
+                                zero height while Overwrite stays clickable.
+                                The form stays mounted, so Keep editing restores
+                                its values and selected section. */}
+                            <Tabs value={section} onValueChange={setSection} className={saveConflict ? "hidden" : "min-h-0 shrink-[100] gap-0"}>
                                 <div className="shrink-0 px-6 pb-4">
                                     <TabsList aria-label="Workflow settings" className="w-full">
                                         <TabsTrigger value="configuration" disabled={frozen}><Settings2 /> Configuration</TabsTrigger>
@@ -255,8 +258,8 @@ function UpdateWorkflowForm({
                                     </fieldset>
                                 </div>
                             </Tabs>
-                            <Separator />
                             <WorkflowDialogFooter
+                                reviewing={saveConflict !== null}
                                 busy={busy}
                                 frozen={frozen}
                                 isUpdating={isUpdating}
@@ -333,6 +336,23 @@ function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevisi
     return { saveConflict, setSaveConflict, loadingLatest, pendingReview, retryReview, submitUpdate }
 }
 
+/**
+ * Dialog header. During save-conflict review it compacts: the
+ * description is redundant next to the review, and on narrow+short
+ * viewports its wrapped lines are fixed height taken from the
+ * comparison.
+ */
+function WorkflowDialogHeader({ reviewing }: { reviewing: boolean }) {
+    return (
+        <DialogHeader className={`shrink-0 px-6 pr-12 ${reviewing ? "pt-4" : "pt-6"}`}>
+            <DialogTitle>Update workflow</DialogTitle>
+            <DialogDescription className={reviewing ? "hidden" : undefined}>
+                Edit your configuration or schedule, then save your changes.
+            </DialogDescription>
+        </DialogHeader>
+    )
+}
+
 // Shared amber notice styling for the dialog's alert banners; each
 // banner adds only its layout classes.
 const amberNoticeClassName =
@@ -357,6 +377,8 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                 <WorkflowSaveConflictNotice
                     conflict={saveConflict}
                     disabled={busy}
+                    busyLabel={loadingLatest ? "Loading latest…" : "Saving…"}
+                    reviewPaused={reviewPaused && pendingReview ? () => onRetryReview(pendingReview) : null}
                     onOverwrite={() => submitUpdate({
                         ...saveConflict.submitted,
                         expected_config_revision: saveConflict.latest.config_revision,
@@ -371,7 +393,10 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                     onKeepEditing={() => onKeepEditing(conflict)}
                 />
             )}
-            {reviewPaused && pendingReview && (
+            {/* A paused re-review during save-conflict review renders
+                inside the comparison scroll region instead of stacking
+                another fixed-height banner above it. */}
+            {reviewPaused && pendingReview && !saveConflict && (
                 <div role="alert" className={`${amberNoticeClassName} flex shrink-0 items-center justify-between gap-3`}>
                     <p>This workflow changed elsewhere, but loading the latest version is paused while you are offline. Your edits are kept.</p>
                     <Button type="button" variant="outline" size="sm" onClick={() => onRetryReview(pendingReview)}>
@@ -379,7 +404,10 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                     </Button>
                 </div>
             )}
-            {terminated && (
+            {/* During save-conflict review the termination warning moves
+                inside the comparison's scroll region (see below) instead
+                of taking fixed height from it. */}
+            {terminated && !saveConflict && (
                 <div role="alert" className={`${amberNoticeClassName} shrink-0`}>
                     <p>This workflow is terminated. Saving your changes will reactivate it.</p>
                 </div>
@@ -388,14 +416,21 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
     )
 }
 
-function WorkflowDialogFooter({ busy, frozen, isUpdating, loadingLatest, onCancel }: {
+function WorkflowDialogFooter({ reviewing, busy, frozen, isUpdating, loadingLatest, onCancel }: {
+    reviewing: boolean
     busy: boolean
     frozen: boolean
     isUpdating: boolean
     loadingLatest: boolean
     onCancel: () => void
 }) {
+    // Hidden during save-conflict review: Cancel/Save only duplicate
+    // the review choices, and their fixed height is taken from the
+    // comparison on short viewports.
+    if (reviewing) return null
     return (
+        <>
+        <Separator />
         <DialogFooter className="grid shrink-0 grid-cols-2 items-center gap-2 px-4 py-4 sm:gap-4 sm:px-6">
             <Button
                 type="button"
@@ -415,6 +450,7 @@ function WorkflowDialogFooter({ busy, frozen, isUpdating, loadingLatest, onCance
                 {isUpdating ? "Saving…" : loadingLatest ? "Loading latest…" : "Save changes"}
             </Button>
         </DialogFooter>
+        </>
     )
 }
 
@@ -564,9 +600,11 @@ function WorkflowConflictNotice({ disabled, onReload, onKeepEditing }: {
  * keeping editing unfreezes the form without applying anything, and
  * the next save is refused again until one of the other choices.
  */
-function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload, onKeepEditing }: {
+function WorkflowSaveConflictNotice({ conflict, disabled, busyLabel, reviewPaused, onOverwrite, onReload, onKeepEditing }: {
     conflict: SaveConflict
     disabled: boolean
+    busyLabel: string
+    reviewPaused: (() => void) | null
     onOverwrite: () => void
     onReload: () => void
     onKeepEditing: () => void
@@ -593,16 +631,39 @@ function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload,
     ].filter((row) => row.latest !== row.yours)
     return (
         // The dialog clips at 90dvh and the form is frozen until this
-        // review is resolved, so the notice must shrink on short
-        // viewports: the explanation and comparison scroll inside it
-        // while the resolution actions stay visible below.
-        <div role="alert" className={`${amberNoticeClassName} flex min-h-0 flex-col gap-3`}>
-            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+        // review is resolved, so the notice takes the dialog body over
+        // (the frozen form and footer are hidden): it flexes into the
+        // height the header leaves, the explanation and comparison
+        // scroll inside it, and the resolution actions stay visible
+        // below. Without the takeover, the fixed sections alone exceed
+        // a short landscape dialog and the comparison collapses to
+        // zero height while Overwrite remains clickable.
+        <div role="alert" aria-busy={disabled} className={`${amberNoticeClassName} flex min-h-0 flex-1 flex-col gap-3`}>
+            {/* Focusable so keyboard users can scroll the comparison
+                before choosing: it contains only text, and the pinned
+                actions below it are outside the scroll region. */}
+            <div
+                tabIndex={0}
+                aria-label="Latest version compared with your edits"
+                className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60"
+            >
                 <p>
                     <strong>Your save was not applied.</strong> This workflow changed elsewhere since you loaded it.
                     Review the latest version against your edits: overwriting replaces the latest version with your
                     edits, and reloading discards your edits.
                 </p>
+                {latest.terminated_at && (
+                    <p><strong>This workflow is terminated. Saving your changes will reactivate it.</strong></p>
+                )}
+                {reviewPaused && (
+                    <p>
+                        This workflow changed elsewhere, but loading the latest version is paused while you are
+                        offline. Your edits are kept.{" "}
+                        <Button type="button" variant="outline" size="sm" onClick={reviewPaused}>
+                            Retry
+                        </Button>
+                    </p>
+                )}
                 {rows.length > 0 ? (
                     <dl className="flex flex-col gap-2">
                         {rows.map((row) => (
@@ -617,9 +678,21 @@ function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload,
                     <p>The latest version matches your edits in every field shown here.</p>
                 )}
             </div>
-            <div className="flex shrink-0 flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={onOverwrite} disabled={disabled}>
-                    Overwrite latest
+            {/* Two action rows at most: Overwrite spans the width and
+                Reload/Keep editing share the second row, instead of
+                three stacked rows on narrow viewports squeezing the
+                comparison back to zero height. */}
+            <div className="grid shrink-0 grid-cols-2 gap-2">
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onOverwrite}
+                    disabled={disabled}
+                    aria-label="Overwrite latest"
+                    className="col-span-2"
+                >
+                    {disabled ? <><Loader2 className="h-4 w-4 animate-spin" />{busyLabel}</> : "Overwrite latest"}
                 </Button>
                 <Button type="button" variant="outline" size="sm" onClick={onReload} disabled={disabled}>
                     Reload latest

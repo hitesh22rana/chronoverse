@@ -34,7 +34,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
 
     const StatusIcon = statusMeta.icon
 
-    const schedule = cronCadenceLabel(workflow.cron_expression) ?? `cron "${workflow.cron_expression}"`
+    const schedule = cronCadenceLabel(workflow.schedule.cron_expression) ?? `cron "${workflow.schedule.cron_expression}"`
     // Other cards show the configured schedule without claiming it runs.
     const runnable = isWorkflowRunnable(workflow)
     const quiesced = runnable && Boolean(workflow.schedule_quiesced_at)
@@ -84,7 +84,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
 
                     <div className="flex items-center text-xs text-muted-foreground mt-1.5">
                         <Globe className="h-3.5 w-3.5 mr-1.5" />
-                        <span>{workflow.timezone}</span>
+                        <span>{workflow.schedule.timezone}</span>
                     </div>
 
                     {workflow.log_retention ? (

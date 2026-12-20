@@ -17,8 +17,7 @@ const workflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    cron_expression: "*/15 * * * *",
-    timezone: "UTC",
+    schedule: { cron_expression: "*/15 * * * *", timezone: "UTC" },
     consecutive_job_failures_count: 0,
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
@@ -56,7 +55,7 @@ it("shows the schedule cadence and timezone as separate fields in every state", 
 })
 
 it("falls back to the quoted expression when no cadence label applies", () => {
-    renderCard({ cron_expression: "0 0 13 * 5" })
+    renderCard({ schedule: { cron_expression: "0 0 13 * 5", timezone: "UTC" } })
     expect(screen.getByText(
         (_, element) => element?.tagName === "SPAN" && element.textContent === 'Cron "0 0 13 * 5"',
     )).toBeTruthy()

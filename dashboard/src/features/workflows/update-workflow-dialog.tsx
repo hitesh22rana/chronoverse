@@ -167,8 +167,10 @@ function UpdateWorkflowForm({
             payload: configurationChanged
                 ? serializeWorkflowPayload(workflow.kind, data)
                 : snapshot.payload,
-            cron_expression: data.cronExpression,
-            timezone: data.timezone,
+            schedule: {
+                cron_expression: data.cronExpression,
+                timezone: data.timezone,
+            },
             max_consecutive_job_failures_allowed: data.maxConsecutiveJobFailuresAllowed,
             // Bound to the form snapshot, not the latest fetched
             // workflow: a refresh must not silently rebase the edits
@@ -325,7 +327,7 @@ function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevisi
             onSuccess: (configRevision) => {
                 // Adopt the revision this save produced so a consecutive
                 // save expects it instead of conflicting with itself.
-                adoptSavedRevision(configRevision, payload.timezone, payload.payload)
+                adoptSavedRevision(configRevision, payload.schedule.timezone, payload.payload)
                 setSaveConflict(null)
                 onOpenChange(false)
             },
@@ -462,7 +464,7 @@ function snapshotOf(workflow: Workflow): FormSnapshot {
     return {
         configRevision: workflow.config_revision,
         updatedAt: workflow.updated_at,
-        timezone: workflow.timezone,
+        timezone: workflow.schedule.timezone,
         payload: workflow.payload,
     }
 }
@@ -612,8 +614,8 @@ function WorkflowSaveConflictNotice({ conflict, disabled, busyLabel, reviewPause
     const { latest, submitted } = conflict
     const rows = [
         { label: "Name", latest: latest.name, yours: submitted.name },
-        { label: "Schedule", latest: latest.cron_expression, yours: submitted.cron_expression },
-        { label: "Timezone", latest: latest.timezone, yours: submitted.timezone },
+        { label: "Schedule", latest: latest.schedule.cron_expression, yours: submitted.schedule.cron_expression },
+        { label: "Timezone", latest: latest.schedule.timezone, yours: submitted.schedule.timezone },
         {
             label: "Max consecutive failures allowed",
             latest: String(latest.max_consecutive_job_failures_allowed),
@@ -748,8 +750,8 @@ function initializeWorkflowForm(workflow: Workflow, form: UseFormReturn<UpdateWo
 
     form.reset({
         name: workflow.name,
-        cronExpression: workflow.cron_expression,
-        timezone: workflow.timezone,
+        cronExpression: workflow.schedule.cron_expression,
+        timezone: workflow.schedule.timezone,
         maxConsecutiveJobFailuresAllowed: workflow.max_consecutive_job_failures_allowed,
         ...(workflow.kind === "HEARTBEAT"
             ? {

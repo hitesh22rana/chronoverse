@@ -1,11 +1,16 @@
+/** A workflow's automatic schedule, nested on every workflow contract. */
+export type WorkflowSchedule = {
+    cron_expression: string
+    timezone: string
+}
+
 export type Workflow = {
     id: string
     name: string
     kind: string
     payload: string
     build_status: string
-    cron_expression: string
-    timezone: string
+    schedule: WorkflowSchedule
     consecutive_job_failures_count?: number
     max_consecutive_job_failures_allowed: number
     log_retention: boolean
@@ -50,8 +55,7 @@ export type CreateWorkflowPayload = {
     name: string
     kind: string
     payload: string
-    cron_expression: string
-    timezone: string
+    schedule: WorkflowSchedule
     max_consecutive_job_failures_allowed: number
     log_retention: boolean
 }
@@ -64,8 +68,7 @@ export type CreateWorkflowResponse = {
 export type UpdateWorkflowDetails = {
     name: string
     payload: string
-    cron_expression: string
-    timezone: string
+    schedule: WorkflowSchedule
     max_consecutive_job_failures_allowed: number
     /**
      * Required. The `config_revision` loaded before editing. The server

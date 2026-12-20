@@ -512,6 +512,55 @@ func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 	}
 }
 
+// TestRescheduleWorkflowRejectsMismatchedEventOwner proves the event
+// ownership fence runs before either scheduling outcome: a reschedule
+// event naming another user (or none) creates no job, records no
+// quiescence marker and sends no alert, whether or not the schedule
+// has a future occurrence.
+func TestRescheduleWorkflowRejectsMismatchedEventOwner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		expression string
+		eventUser  string
+	}{
+		{name: "wrong owner with occurrence", expression: "*/5 * * * *", eventUser: "user-2"},
+		{name: "wrong owner without occurrence", expression: noOccurrenceExpression, eventUser: "user-2"},
+		{name: "empty owner with occurrence", expression: "*/5 * * * *"},
+		{name: "empty owner without occurrence", expression: noOccurrenceExpression},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workflow := lifecycleWorkflow()
+			workflow.CronExpression = tc.expression
+			repo, lock := lifecycleRepository(workflow)
+			client, ok := repo.svc.Workflows.(*testWorkflowsClient)
+			if !ok {
+				t.Fatal("workflows client is not the test fake")
+			}
+			schedules, alerts := 0, 0
+			repo.svc.Jobs = &testJobsClient{scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) (*jobspb.ScheduleJobResponse, error) {
+				schedules++
+				return &jobspb.ScheduleJobResponse{}, nil
+			}}
+			repo.svc.Notifications = testNotificationsClient{createNotification: func(context.Context, *notificationspb.CreateNotificationRequest) (*notificationspb.CreateNotificationResponse, error) {
+				alerts++
+				return &notificationspb.CreateNotificationResponse{}, nil
+			}}
+			event := lifecycleEvent(workflowsmodel.ActionReschedule)
+			event.UserID = tc.eventUser
+			if err := repo.rescheduleWorkflow(t.Context(), event); err != nil {
+				t.Fatalf("rescheduleWorkflow() error = %v, want nil (dropped like stale work)", err)
+			}
+			repo.alertDispatcherFor().Wait()
+			if schedules != 0 || alerts != 0 || len(client.quiescedCalls) != 0 || len(lock.keys) != 0 {
+				t.Fatalf("schedules/alerts/quiesced/locks = %d/%d/%d/%d, want all zero",
+					schedules, alerts, len(client.quiescedCalls), len(lock.keys))
+			}
+		})
+	}
+}
+
 // TestAlertNoOccurrenceScheduleWithoutNotificationsClient proves the
 // best-effort alert logs and drops instead of panicking or failing the
 // caller when no notifications client is configured.

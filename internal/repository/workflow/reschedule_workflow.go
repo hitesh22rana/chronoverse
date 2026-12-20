@@ -33,6 +33,14 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 		return nil
 	}
 
+	// The event must name the workflow's owner: ScheduleJob fences on
+	// the event user, but quiescence recording uses the metadata
+	// owner, so a mismatched event could otherwise mark (and alert)
+	// a workflow it does not own. Drop it like stale work.
+	if userID == "" || userID != workflow.GetUserId() {
+		return nil
+	}
+
 	if workflow.GetTerminatedAt() != "" {
 		return status.Error(codes.FailedPrecondition, "workflow is already terminated")
 	}
@@ -44,9 +52,8 @@ func (r *Repository) rescheduleWorkflow(parentCtx context.Context, workflowEvent
 	return r.withLifecycleLock(ctx, lockKey, rescheduleWorkflowExpirationTimeout, func(ctx context.Context) error {
 		// A schedule change takes effect from the next occurrence strictly
 		// after now; occurrences under the old schedule are not replayed.
-		// The job fences on the event's user and generation, not the
-		// workflow owner's: a mismatched event must fail the fence
-		// rather than schedule for the owner.
+		// Ownership was validated above; the job still fences on the
+		// event's user and generation.
 		_, err := r.scheduleOrQuiesce(ctx, workflow, workflowID, userID, workflowEvent.Generation,
 			"workflow.reschedule", workflowEvent.EventKey, idempotency.AutomaticScheduleEventKey(workflowEvent.EventKey))
 		return err

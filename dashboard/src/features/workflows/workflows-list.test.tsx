@@ -314,6 +314,21 @@ it("does not claim a non-runnable workflow runs on its schedule", async () => {
     expect(activeCard.getByText("Runs every 15 minutes (UTC)")).toBeTruthy()
 })
 
+it("shows automatic scheduling stopped for a quiesced workflow", async () => {
+    mocks.list = {
+        workflows: [
+            workflow({ schedule_quiesced_at: "2026-01-03T00:00:00Z" }),
+            workflow({ id: "w2", name: "API heartbeat", kind: "HEARTBEAT" }),
+        ],
+    } as WorkflowsResponse
+    renderList()
+
+    expect(await screen.findByText("Nightly container")).toBeTruthy()
+    const quiescedCard = within(screen.getByRole("link", { name: /Nightly container/ }))
+    expect(quiescedCard.getByText("Automatic scheduling stopped · every 15 minutes (UTC)")).toBeTruthy()
+    expect(quiescedCard.queryByText(/^Runs /)).toBeNull()
+})
+
 it("badges a terminated workflow and marks whether each card retains logs", async () => {
     mocks.list = {
         workflows: [

@@ -37,6 +37,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
     const schedule = formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)
     // Other cards show the configured schedule without claiming it runs.
     const runnable = isWorkflowRunnable(workflow)
+    const quiesced = runnable && Boolean(workflow.schedule_quiesced_at)
 
     return (
         <Link href={`/workflows/${workflow.id}`} prefetch={false} className="block h-full">
@@ -78,7 +79,7 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
                 <CardContent className="px-4">
                     <div className="flex items-center text-xs text-muted-foreground mt-1.5">
                         <Clock className="h-3.5 w-3.5 mr-1.5" />
-                        <span>{runnable ? `Runs ${schedule}` : schedule}</span>
+                        <span>{quiesced ? `Automatic scheduling stopped · ${schedule}` : runnable ? `Runs ${schedule}` : schedule}</span>
                     </div>
 
                     {workflow.log_retention ? (

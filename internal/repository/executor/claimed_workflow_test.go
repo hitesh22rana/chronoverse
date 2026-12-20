@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1736,6 +1737,46 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 
 	assertSingleSettlement(t, fixture.log, commandCompleteJob)
 	assertNoOwnershipStealing(t, fixture.log)
+	if got := fixture.container.executionCount(); got != 1 {
+		t.Fatalf("container executions = %d, want 1", got)
+	}
+}
+
+// TestRunClaimedWorkflowUppercaseClaimUUIDMatchesOwner proves the executor
+// owner fence compares parsed UUID identity, not spelling: a claim carrying
+// the owner's UUID in uppercase still executes and schedules its successor
+// under the stored owner. A raw string comparison would reject the claim as
+// a different owner and silently stop the chain.
+func TestRunClaimedWorkflowUppercaseClaimUUIDMatchesOwner(t *testing.T) {
+	t.Parallel()
+
+	const ownerID = "01a29376-3c36-7b37-a9f6-e45636e3b12d"
+	lastScheduledAt := time.Now().UTC().Truncate(5 * time.Minute).Add(10 * time.Minute)
+
+	flow := containerWorkflow()
+	flow.CronExpression = "*/5 * * * *"
+	flow.Timezone = "UTC"
+	flow.UserId = ownerID
+	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+	claim := claimedJob(1)
+	claim.UserId = strings.ToUpper(ownerID)
+
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, lastScheduledAt, flow.GetGeneration()); err != nil {
+		t.Fatalf("runClaimedWorkflow() error = %v, want nil", err)
+	}
+
+	commands := fixture.log.snapshot()
+	if got := countOp(commands, commandScheduleJob); got != 1 {
+		t.Fatalf("follow-up schedules = %d, want exactly 1", got)
+	}
+	schedule, ok := firstOp(commands, commandScheduleJob)
+	if !ok {
+		t.Fatal("no follow-up ScheduleJob command was recorded")
+	}
+	if schedule.UserID != ownerID {
+		t.Fatalf("follow-up user id = %q, want the stored owner %q", schedule.UserID, ownerID)
+	}
+	assertSingleSettlement(t, fixture.log, commandCompleteJob)
 	if got := fixture.container.executionCount(); got != 1 {
 		t.Fatalf("container executions = %d, want 1", got)
 	}

@@ -37,8 +37,8 @@ Schedule semantics live in two engines that must agree: the Go engine in
 `internal/pkg/cronschedule/` and the dashboard preview in
 `dashboard/src/features/workflows/cron-schedule.ts`. Changing one means
 changing the other, keeping each engine's equivalence tests honest with
-same-case coverage on both sides, and auditing the timezone catalog and tzdata manifest pins that feed them; the
-server result is authoritative and the browser preview is advisory only.
+same-case coverage on both sides, and auditing the timezone catalog and
+tzdata manifest pins that feed them; the server result is authoritative and the browser preview is advisory only.
 
 Before implementing nontrivial domain logic, check dependencies already
 present and maintained libraries on each side of the stack against the exact
@@ -285,16 +285,18 @@ pushing, run lint, unit tests and all non-Docker checks locally first; only
 Docker-dependent integration tests are left to CI. If a specific local step
 such as the full coverage/CRAP run is blocking and taking a long time, skip or
 timebox that step, say plainly that it was skipped, and let CI decide rather
-than burning time locally. Before opening or pushing to a PR, run a native code-review loop over the full diff (review, fix valid
-findings, re-validate, re-review) until a full pass is clean, and re-run it
-after any later fixes. Use an existing PR branch/worktree; create new PRs only
+than burning time locally. Before opening or pushing to a PR, run a native
+code-review loop over the full diff (review, fix valid findings,
+re-validate, re-review) until a full pass is clean, and re-run it after any
+later fixes. Use an existing PR branch/worktree; create new PRs only
 when requested. For new work, use descriptive `feat/`, `fix/`, `refactor/`,
 `docs/` or `chore/` branches. Apply proper labels to every PR. Whenever
 pushing changes, update the PR title and description accordingly if the
-changes require it, editing the description in place so it reads as current; never append dated "Update (...)" changelog blocks. If folding
-fixes into logical commits rewrites an already-pushed branch, verify the
+changes require it, editing the description in place so it reads as current;
+never append dated "Update (...)" changelog blocks. If folding fixes into logical commits rewrites an already-pushed branch, verify the
 new head and commit list on GitHub after force-pushing and state
-explicitly that history was rewritten (old and new heads), so the absence of fixup commits is not mistaken for unpushed work.
+explicitly that history was rewritten (old and new heads), so the absence of
+fixup commits is not mistaken for unpushed work.
 Describe behavior changes, linked issues, validation and
 limitations. The pull-request trigger in CI (`.github/workflows/ci.yaml`) only
 covers PRs targeting `main`, so stacked PRs get no CI until retargeted; say so

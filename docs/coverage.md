@@ -359,7 +359,11 @@ inventories are explicit blockers. Any function below the policy, or any
 blocker, fails the `CRAP report` check directly, no baseline or regression
 required, in addition to the changed-function regression gate. Enforcement is
 deferred until after the summary, PR comment and report artifact publish, so a
-failing run still retains the full debt report.
+failing run still retains the full debt report. The job also runs when a
+prerequisite job fails or is skipped, and fails itself in that case: a skipped
+required check could otherwise satisfy branch protection, and profiles from a
+failed prerequisite are missing or partial, so no report is scored or
+published from them.
 
 Function percentages cannot establish repository statement/line or branch totals.
 The completion report therefore marks those totals and infrastructure/unsupported

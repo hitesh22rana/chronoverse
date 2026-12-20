@@ -269,6 +269,10 @@ jobs:
   coverage:
     name: CRAP report
     needs: [test, integration, dashboard, static-site]
+    # Run even when a prerequisite fails or is skipped: a skipped required
+    # check can satisfy branch protection, so this job must report failure
+    # itself instead of disappearing. Cancellation still stops it.
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
       actions: read
@@ -278,6 +282,33 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
+      # Fail closed before touching artifacts: profiles from a failed or
+      # skipped prerequisite are missing or partial, and scoring them would
+      # either crash downstream or publish a misleading report. Nothing here
+      # is worth publishing in that case, so the summary note is the report.
+      - name: Require successful prerequisite jobs
+        id: prerequisites
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          DASHBOARD_RESULT: ${{ needs.dashboard.result }}
+          STATIC_SITE_RESULT: ${{ needs.static-site.result }}
+        shell: bash
+        run: |
+          status=0
+          for pair in "test=$TEST_RESULT" "integration=$INTEGRATION_RESULT" \
+              "dashboard=$DASHBOARD_RESULT" "static-site=$STATIC_SITE_RESULT"; do
+            echo "Prerequisite ${pair%%=*}: ${pair#*=}"
+            if [ "${pair#*=}" != success ]; then
+              status=1
+            fi
+          done
+          if [ "$status" != 0 ]; then
+            echo 'Coverage gate not evaluated: a prerequisite job did not succeed, so its coverage profile is missing or partial. See the failed job above.' >> "$GITHUB_STEP_SUMMARY"
+            echo '::error title=Coverage gate blocked::A prerequisite job did not succeed; failing closed instead of skipping the required CRAP report check.'
+          fi
+          exit "$status"
+
       - name: Check out code
         uses: actions/checkout@v7.0.1
         with:
@@ -457,8 +488,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/coverage/ci_report.py publish
 
+      # Skipped only when prerequisites blocked the gate: there is no report
+      # to publish then, and an empty-upload error would just add noise on
+      # top of the prerequisite failure that already failed this job.
       - name: Upload CRAP report
-        if: ${{ always() }}
+        if: ${{ always() && steps.prerequisites.outcome == 'success' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: crap-report

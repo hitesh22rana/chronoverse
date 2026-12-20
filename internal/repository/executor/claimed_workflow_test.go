@@ -1698,8 +1698,10 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 	flow.Timezone = "UTC"
 	flow.UserId = "user-owner"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
+	claim := claimedJob(1)
+	claim.UserId = flow.GetUserId()
 
-	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), lastScheduledAt, claimGeneration); err != nil {
+	if err := fixture.repo.runClaimedWorkflow(t.Context(), claim, lastScheduledAt, claimGeneration); err != nil {
 		t.Fatalf("runClaimedWorkflow() error = %v, want nil", err)
 	}
 

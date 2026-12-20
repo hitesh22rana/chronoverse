@@ -1677,13 +1677,14 @@ func TestSetWorkflowScheduleQuiesced(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	repo := workflowsmock.NewMockRepository(ctrl)
 	s := workflows.New(validator.New(), repo)
-	repo.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), "w1", "u1", int64(3), true).Return(nil)
-	if err := s.SetWorkflowScheduleQuiesced(t.Context(), &workflowspb.SetWorkflowScheduleQuiescedRequest{
-		Id: "w1", UserId: "u1", Generation: 3, Quiesced: true,
-	}); err != nil {
-		t.Fatalf("SetWorkflowScheduleQuiesced: %v", err)
+	repo.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), "w1", "u1", int64(3), true, "key:automatic-job").Return(true, nil)
+	applied, err := s.SetWorkflowScheduleQuiesced(t.Context(), &workflowspb.SetWorkflowScheduleQuiescedRequest{
+		Id: "w1", UserId: "u1", Generation: 3, Quiesced: true, SchedulingIdempotencyKey: "key:automatic-job",
+	})
+	if err != nil || !applied {
+		t.Fatalf("SetWorkflowScheduleQuiesced applied=%v err=%v, want true/nil", applied, err)
 	}
-	if err := s.SetWorkflowScheduleQuiesced(t.Context(), &workflowspb.SetWorkflowScheduleQuiescedRequest{
+	if _, err := s.SetWorkflowScheduleQuiesced(t.Context(), &workflowspb.SetWorkflowScheduleQuiescedRequest{
 		Id: "w1", UserId: "u1", Generation: 0,
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("invalid generation code = %s, want InvalidArgument", status.Code(err))

@@ -96,7 +96,7 @@ func (c buildContractClient) SetWorkflowScheduleQuiesced(
 	*workflowspb.SetWorkflowScheduleQuiescedRequest,
 	...grpc.CallOption,
 ) (*workflowspb.SetWorkflowScheduleQuiescedResponse, error) {
-	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: true}, nil
 }
 
 func (c buildContractClient) UpdateWorkflowBuildStatus(

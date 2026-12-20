@@ -13,8 +13,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
+	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	notificationspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/notifications"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
@@ -180,16 +182,14 @@ func TestAlertHungNotificationDoesNotBlockCaller(t *testing.T) {
 	repo.alertDispatcherFor().Wait()
 }
 
-// TestRecordAndClearScheduleQuiescedGuards covers executor state RPC guards.
+// TestRecordAndClearScheduleQuiescedGuards covers executor state RPC
+// guards and the applied outcome that gates the alert.
 func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{Id: claimedWorkflowID, UserId: "user-1", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z"}
 	repo := &Repository{}
-	if err := repo.recordScheduleQuiesced(ctx, workflow, 7); err != nil {
-		t.Fatalf("already recorded same generation: %v", err)
-	}
-	if err := repo.recordScheduleQuiesced(ctx, workflow, 8); status.Code(err) != codes.FailedPrecondition {
+	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s", status.Code(err))
 	}
 	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.FailedPrecondition {
@@ -201,12 +201,22 @@ func TestRecordAndClearScheduleQuiescedGuards(t *testing.T) {
 	}
 	client := &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")}
 	repo = &Repository{svc: &Services{Workflows: client}}
-	if err := repo.recordScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.Unavailable {
+	if _, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7); status.Code(err) != codes.Unavailable {
 		t.Fatalf("record error code = %s", status.Code(err))
 	}
 	workflow.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
 	if err := repo.clearScheduleQuiesced(ctx, workflow, 7); status.Code(err) != codes.Unavailable {
 		t.Fatalf("clear error code = %s", status.Code(err))
+	}
+	client.quiescedErr = nil
+	client.quiescedNotApplied = true
+	applied, err := repo.recordScheduleQuiesced(ctx, claimedJobID, workflow, 7)
+	if err != nil || applied {
+		t.Fatalf("fenced record applied=%v err=%v, want false/nil", applied, err)
+	}
+	wantKey := idempotency.AutomaticScheduleEventKey("job:" + idempotency.CanonicalUUIDText(claimedJobID))
+	if got := client.quiescedCalls[len(client.quiescedCalls)-1].GetSchedulingIdempotencyKey(); got != wantKey {
+		t.Fatalf("scheduling key = %q, want %q", got, wantKey)
 	}
 }
 
@@ -228,5 +238,88 @@ func TestScheduleNextClearsRecordedQuiescence(t *testing.T) {
 	}
 	if len(workflows.quiescedCalls) != 1 || workflows.quiescedCalls[0].GetQuiesced() {
 		t.Fatalf("quiesced calls = %v, want one clear", workflows.quiescedCalls)
+	}
+}
+
+// TestAlertNoOccurrenceScheduleOutcomes covers the branches around the
+// authoritative record: a record failure propagates (claim retries, no
+// alert), a fenced/already-accepted outcome suppresses the alert, and a
+// saturated dispatcher drops it with a warning.
+func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
+	t.Parallel()
+	workflow := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly-report",
+		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+	}
+
+	t.Run("record failure propagates without alert", func(t *testing.T) {
+		t.Parallel()
+		notifications := &scriptedNotificationsClient{}
+		repo := &Repository{svc: &Services{
+			Workflows:     &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")},
+			Notifications: notifications,
+		}}
+		err := repo.alertNoOccurrenceSchedule(t.Context(), claimedJobID, workflow, 7)
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("code = %s, want Unavailable propagated", status.Code(err))
+		}
+		repo.alertDispatcherFor().Wait()
+		if len(notifications.recorded()) != 0 {
+			t.Fatal("alert dispatched despite record failure")
+		}
+	})
+
+	t.Run("not applied suppresses alert", func(t *testing.T) {
+		t.Parallel()
+		notifications := &scriptedNotificationsClient{}
+		repo := &Repository{svc: &Services{
+			Workflows:     &scriptedWorkflowsClient{quiescedNotApplied: true},
+			Notifications: notifications,
+		}}
+		if err := repo.alertNoOccurrenceSchedule(t.Context(), claimedJobID, workflow, 7); err != nil {
+			t.Fatalf("alertNoOccurrenceSchedule: %v", err)
+		}
+		repo.alertDispatcherFor().Wait()
+		if len(notifications.recorded()) != 0 {
+			t.Fatal("alert dispatched for a fenced/already-accepted outcome")
+		}
+	})
+
+	t.Run("saturated dispatcher drops alert", func(t *testing.T) {
+		t.Parallel()
+		notifications := &scriptedNotificationsClient{}
+		repo := &Repository{svc: &Services{
+			Workflows:     &scriptedWorkflowsClient{},
+			Notifications: notifications,
+		}}
+		repo.alertDispatcher = alertdispatch.New(0, time.Second)
+		repo.alertDispatcherOnce.Do(func() {})
+		if err := repo.alertNoOccurrenceSchedule(t.Context(), claimedJobID, workflow, 7); err != nil {
+			t.Fatalf("alertNoOccurrenceSchedule: %v", err)
+		}
+		if len(notifications.recorded()) != 0 {
+			t.Fatal("alert dispatched despite saturated dispatcher")
+		}
+	})
+}
+
+// TestScheduleNextAlreadyExistsClearFailure proves the already-accepted
+// successor path propagates a quiescence-clear failure so the claim
+// retries instead of leaving stale stopped state.
+func TestScheduleNextAlreadyExistsClearFailure(t *testing.T) {
+	t.Parallel()
+	workflow := &workflowspb.GetWorkflowMetadataResponse{
+		Id: claimedWorkflowID, UserId: "user-1", CronExpression: "*/5 * * * *",
+		Timezone: "UTC", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+	}
+	repo := &Repository{svc: &Services{
+		Workflows: &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")},
+		Jobs: &scriptedJobsClient{log: &jobsCallLog{}, scheduleJob: func(context.Context, *jobspb.ScheduleJobRequest) error {
+			return status.Error(codes.AlreadyExists, "successor already accepted")
+		}},
+	}}
+	err := repo.scheduleNextAutomaticJob(t.Context(), claimedJob(1), workflow, time.Now(), 7)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("code = %s, want clear failure propagated", status.Code(err))
 	}
 }

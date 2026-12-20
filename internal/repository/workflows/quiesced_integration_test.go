@@ -10,13 +10,15 @@ import (
 	"google.golang.org/grpc/status"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/testkit"
 )
 
 // TestIntegrationScheduleQuiescedState proves server-recorded quiescence:
-// generation-fenced marking, exposure on reads, stale-generation no-op,
-// equivalent-save recovery requeue, and clearing.
+// generation-fenced marking with its applied outcome, exposure on reads,
+// stale-generation no-op (applied=false), equivalent-save recovery
+// requeue, and clearing.
 //
 //nolint:gocyclo // One lifecycle scenario: mark, expose, recover, clear.
 func TestIntegrationScheduleQuiescedState(t *testing.T) {
@@ -36,18 +38,19 @@ func TestIntegrationScheduleQuiescedState(t *testing.T) {
 		t.Fatalf("complete build: %v", execErr)
 	}
 
-	if setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, 0, true); status.Code(setErr) != codes.InvalidArgument {
-		t.Fatalf("generation 0 code = %s, want InvalidArgument", status.Code(setErr))
+	schedulingKey := "quiesce-test:" + created.ID + ":automatic-job"
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, 0, true, schedulingKey); applied || status.Code(setErr) != codes.InvalidArgument {
+		t.Fatalf("generation 0 applied=%v code=%s, want applied=false InvalidArgument", applied, status.Code(setErr))
 	}
-	if setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation+9, true); setErr != nil {
-		t.Fatalf("stale generation mark: %v, want fenced no-op", setErr)
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation+9, true, schedulingKey); applied || setErr != nil {
+		t.Fatalf("stale generation mark applied=%v err=%v, want applied=false fenced no-op", applied, setErr)
 	}
 	got, err := repo.GetWorkflow(ctx, created.ID, userID)
 	if err != nil || got.ScheduleQuiescedAt.Valid {
 		t.Fatalf("after stale mark quiesced=%v err=%v, want unset", got.ScheduleQuiescedAt, err)
 	}
-	if setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation, true); setErr != nil {
-		t.Fatalf("mark quiesced: %v", setErr)
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, created.Generation, true, schedulingKey); !applied || setErr != nil {
+		t.Fatalf("mark quiesced applied=%v err=%v, want applied=true", applied, setErr)
 	}
 	got, err = repo.GetWorkflow(ctx, created.ID, userID)
 	if err != nil || !got.ScheduleQuiescedAt.Valid {
@@ -88,27 +91,42 @@ func TestIntegrationScheduleQuiescedState(t *testing.T) {
 		t.Fatal("stale quiescence still exposed after generation bump")
 	}
 	var reschedules int
-	if setErr := pg.QueryRow(ctx, fmt.Sprintf(
-		"SELECT count(*) FROM %s WHERE payload::text LIKE $1", postgres.TableOutboxEvents,
-	), "%RESCHEDULE%").Scan(&reschedules); setErr != nil {
+	if setErr := pg.QueryRow(ctx, fmt.Sprintf(`
+		SELECT
+			count(*)
+		FROM
+			%s
+		WHERE
+			kafka_key = $1
+			AND event_key = $2
+			AND payload ->> 'ID' = $1
+			AND payload ->> 'Action' = $3
+			AND (payload ->> 'Generation')::bigint = $4
+	`, postgres.TableOutboxEvents),
+		created.ID,
+		idempotency.WorkflowEventKey(created.ID, workflowsmodel.ActionReschedule.ToString(), got.Generation),
+		workflowsmodel.ActionReschedule.ToString(),
+		got.Generation,
+	).Scan(&reschedules); setErr != nil {
 		t.Fatalf("count reschedule events: %v", setErr)
 	}
-	if reschedules < 1 {
-		t.Fatal("no RESCHEDULE outbox event for quiesced recovery")
+	if reschedules != 1 {
+		t.Fatalf("RESCHEDULE outbox events for workflow %q generation %d = %d, want exactly 1",
+			created.ID, got.Generation, reschedules)
 	}
 
 	// Mark at the new generation, then clear.
-	if setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, got.Generation, true); setErr != nil {
-		t.Fatalf("re-mark: %v", setErr)
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, got.Generation, true, schedulingKey); !applied || setErr != nil {
+		t.Fatalf("re-mark applied=%v err=%v, want applied=true", applied, setErr)
 	}
-	if setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, got.Generation, false); setErr != nil {
-		t.Fatalf("clear: %v", setErr)
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, created.ID, userID, got.Generation, false, ""); !applied || setErr != nil {
+		t.Fatalf("clear applied=%v err=%v, want applied=true", applied, setErr)
 	}
 	got, err = repo.GetWorkflow(ctx, created.ID, userID)
 	if err != nil || got.ScheduleQuiescedAt.Valid {
 		t.Fatalf("after clear quiesced=%v err=%v, want unset", got.ScheduleQuiescedAt, err)
 	}
-	if setErr := repo.SetWorkflowScheduleQuiesced(ctx, "00000000-0000-7000-8000-000000000001", userID, 1, true); status.Code(setErr) != codes.NotFound {
-		t.Fatalf("missing workflow code = %s, want NotFound", status.Code(setErr))
+	if applied, setErr := repo.SetWorkflowScheduleQuiesced(ctx, "00000000-0000-7000-8000-000000000001", userID, 1, true, schedulingKey); applied || status.Code(setErr) != codes.NotFound {
+		t.Fatalf("missing workflow applied=%v code=%s, want applied=false NotFound", applied, status.Code(setErr))
 	}
 }

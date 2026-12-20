@@ -1243,13 +1243,14 @@ func (c *testJobsClient) ListReadyRuntimeNodes(
 
 type testWorkflowsClient struct {
 	workflowspb.WorkflowsServiceClient
-	workflow          *workflowspb.GetWorkflowByIDResponse
-	metadataQueue     []*workflowspb.GetWorkflowMetadataResponse
-	getByIDErr        error
-	statusUpdates     *orderedEvents
-	incrementFailures func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error)
-	quiescedCalls     []*workflowspb.SetWorkflowScheduleQuiescedRequest
-	quiescedErr       error
+	workflow           *workflowspb.GetWorkflowByIDResponse
+	metadataQueue      []*workflowspb.GetWorkflowMetadataResponse
+	getByIDErr         error
+	statusUpdates      *orderedEvents
+	incrementFailures  func(context.Context, *workflowspb.IncrementWorkflowConsecutiveJobFailuresCountRequest) (*workflowspb.IncrementWorkflowConsecutiveJobFailuresCountResponse, error)
+	quiescedCalls      []*workflowspb.SetWorkflowScheduleQuiescedRequest
+	quiescedErr        error
+	quiescedNotApplied bool
 }
 
 func (c *testWorkflowsClient) GetWorkflowByID(
@@ -1317,7 +1318,7 @@ func (c *testWorkflowsClient) SetWorkflowScheduleQuiesced(
 			c.workflow.ScheduleQuiescedAt = ""
 		}
 	}
-	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: !c.quiescedNotApplied}, nil
 }
 
 func (c *testWorkflowsClient) UpdateWorkflowBuildStatus(

@@ -2039,11 +2039,14 @@ func TestSetWorkflowScheduleQuiesced(t *testing.T) {
 				auth.WithAudience(auth.WithRole(context.Background(), string(auth.RoleAdmin)), "users-service"),
 				&jwt.Token{}, nil,
 			)
-			svc.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), gomock.Any()).Return(tc.svcErr)
+			svc.EXPECT().SetWorkflowScheduleQuiesced(gomock.Any(), gomock.Any()).Return(!tc.isErr, tc.svcErr)
 			ctx := auth.WithAuthorizationTokenInMetadata(t.Context(), "token")
-			_, err := client.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
+			res, err := client.SetWorkflowScheduleQuiesced(ctx, &workflowspb.SetWorkflowScheduleQuiescedRequest{
 				Id: "workflow_id", UserId: "user1", Generation: 3, Quiesced: true,
 			})
+			if err == nil && res.GetApplied() != !tc.isErr {
+				t.Fatalf("applied = %v, want %v", res.GetApplied(), !tc.isErr)
+			}
 			if (err != nil) != tc.isErr {
 				t.Fatalf("SetWorkflowScheduleQuiesced error = %v, want isErr=%v", err, tc.isErr)
 			}

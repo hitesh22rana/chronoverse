@@ -406,9 +406,10 @@ type scriptedWorkflowsClient struct {
 	metadataFlow *workflowspb.GetWorkflowMetadataResponse
 	failure      error
 	// byIDFailure fails only the payload-bearing read.
-	byIDFailure   error
-	quiescedCalls []*workflowspb.SetWorkflowScheduleQuiescedRequest
-	quiescedErr   error
+	byIDFailure        error
+	quiescedCalls      []*workflowspb.SetWorkflowScheduleQuiescedRequest
+	quiescedErr        error
+	quiescedNotApplied bool
 }
 
 // scriptedNotificationsClient records every CreateNotification request
@@ -486,7 +487,7 @@ func (c *scriptedWorkflowsClient) SetWorkflowScheduleQuiesced(
 	if c.quiescedErr != nil {
 		return nil, c.quiescedErr
 	}
-	return &workflowspb.SetWorkflowScheduleQuiescedResponse{}, nil
+	return &workflowspb.SetWorkflowScheduleQuiescedResponse{Applied: !c.quiescedNotApplied}, nil
 }
 
 func (c *scriptedWorkflowsClient) GetWorkflowByID(

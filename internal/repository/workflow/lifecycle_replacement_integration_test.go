@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 
+	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
@@ -48,6 +50,37 @@ func (c lifecycleReplacementJobsClient) ScheduleJob(
 		return nil, err
 	}
 	return &jobspb.ScheduleJobResponse{Id: jobID}, nil
+}
+
+func (c lifecycleReplacementJobsClient) ListJobs(
+	ctx context.Context,
+	req *jobspb.ListJobsRequest,
+	_ ...grpc.CallOption,
+) (*jobspb.ListJobsResponse, error) {
+	filters := &jobsmodel.ListJobsFilters{}
+	if req.GetFilters() != nil {
+		filters.Status = req.GetFilters().GetStatus()
+		filters.Trigger = req.GetFilters().GetTrigger()
+	}
+	res, err := c.repo.ListJobs(ctx, req.GetWorkflowId(), req.GetUserId(), req.GetCursor(), filters)
+	if err != nil {
+		return nil, err
+	}
+	return res.ToProto(true), nil
+}
+
+func (c lifecycleReplacementJobsClient) CancelJob(
+	ctx context.Context,
+	req *jobspb.CancelJobRequest,
+	_ ...grpc.CallOption,
+) (*jobspb.CancelJobResponse, error) {
+	snapshot, err := c.repo.CancelJob(
+		ctx, req.GetId(), req.GetCommandId(), req.GetTerminalReasonCode(), req.GetWorkflowGeneration(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.ToProto(), nil
 }
 
 // lifecycleReplacementJob is one automatic job row at the pinned instant.
@@ -304,4 +337,100 @@ func lifecycleReplacementEmittedEvent(
 		t.Fatalf("emitted RESCHEDULE events = %d, want exactly 1", emitted)
 	}
 	return topic, kafkaKey, eventKey, payload
+}
+
+// TestIntegrationTerminateUppercaseUUIDWorkerCancelsJobs proves a
+// termination requested with equivalent uppercase UUID spellings emits
+// canonical identities and the worker consuming that exact outbox
+// record reaches cleanup: the pending job is canceled instead of the
+// event being dropped by the owner fence.
+//
+//nolint:gocyclo // One lifecycle scenario: seed, uppercase terminate, consume emitted event.
+func TestIntegrationTerminateUppercaseUUIDWorkerCancelsJobs(t *testing.T) {
+	fixture := durableTerminalSeed(t, 3)
+	ctx := t.Context()
+	pg := fixture.pg
+
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), durableTerminalCleanupTimeout)
+		defer cancel()
+		if _, err := pg.Exec(cleanupCtx, fmt.Sprintf(
+			`DELETE FROM %s WHERE scope = $1`, postgres.TableCommandIdempotencyKeys,
+		), commandidempotency.WorkflowScope(fixture.workflowID)); err != nil {
+			t.Errorf("cleanup workflow-scope command ledger: %v", err)
+		}
+	})
+
+	jobs := jobsrepo.New(&jobsrepo.Config{}, nil, pg, nil, nil, nil, nil)
+	scheduledAt := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Hour)
+	priorKey := idempotency.AutomaticScheduleEventKey(
+		idempotency.WorkflowEventKey(fixture.workflowID, workflowsmodel.ActionBuild.ToString(), fixture.generation),
+	)
+	jobID, err := jobs.ScheduleJob(
+		ctx, fixture.workflowID, fixture.userID,
+		scheduledAt.Format(time.RFC3339Nano), "AUTOMATIC", priorKey, fixture.generation,
+	)
+	if err != nil || jobID == "" {
+		t.Fatalf("ScheduleJob = %q, %v; want accepted job", jobID, err)
+	}
+
+	if termErr := fixture.workflows.TerminateWorkflow(
+		ctx, strings.ToUpper(fixture.workflowID), strings.ToUpper(fixture.userID),
+	); termErr != nil {
+		t.Fatalf("TerminateWorkflow (uppercase UUIDs): %v", termErr)
+	}
+
+	rows, err := pg.Query(ctx, fmt.Sprintf(`
+		SELECT topic, kafka_key, payload FROM %s
+		WHERE kafka_key = $1 AND payload ->> 'Action' = $2
+	`, postgres.TableOutboxEvents), fixture.workflowID, workflowsmodel.ActionTerminate.ToString())
+	if err != nil {
+		t.Fatalf("query emitted terminate event: %v", err)
+	}
+	defer rows.Close()
+	var topic, kafkaKey string
+	var payload []byte
+	emitted := 0
+	for rows.Next() {
+		emitted++
+		if scanErr := rows.Scan(&topic, &kafkaKey, &payload); scanErr != nil {
+			t.Fatalf("scan emitted terminate event: %v", scanErr)
+		}
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		t.Fatalf("iterate emitted terminate events: %v", rowsErr)
+	}
+	if emitted != 1 {
+		t.Fatalf("emitted TERMINATE events = %d, want exactly 1", emitted)
+	}
+	var event workflowsmodel.WorkflowEvent
+	if err := json.Unmarshal(payload, &event); err != nil {
+		t.Fatalf("decode emitted terminate payload: %v", err)
+	}
+	if event.ID != fixture.workflowID || event.UserID != fixture.userID {
+		t.Fatalf("emitted terminate identities = %q/%q, want canonical %q/%q",
+			event.ID, event.UserID, fixture.workflowID, fixture.userID)
+	}
+
+	lock := &lifecycleLock{acquired: true}
+	worker := &Repository{
+		tp:   otel.Tracer("workflow-terminate-uppercase-test"),
+		auth: testAuth{},
+		rdb:  lock,
+		svc: &Services{
+			Workflows:     durableTerminalWorkflowsClient{repo: fixture.workflows},
+			Jobs:          lifecycleReplacementJobsClient{repo: jobs},
+			Notifications: fixture.notifications,
+		},
+	}
+	record := &kgo.Record{Topic: topic, Key: []byte(kafkaKey), Value: payload}
+	if err := worker.processRecord(ctx, record); err != nil {
+		t.Fatalf("worker processRecord(emitted terminate): %v", err)
+	}
+
+	atInstant := lifecycleReplacementJobsAt(ctx, t, pg, fixture.workflowID, scheduledAt)
+	if len(atInstant) != 1 || atInstant[0].id != jobID || atInstant[0].status != "CANCELED" {
+		t.Fatalf("jobs after terminate consumption = %+v, want job %q CANCELED", atInstant, jobID)
+	}
+	assertLockReleased(t, lock, 1)
 }

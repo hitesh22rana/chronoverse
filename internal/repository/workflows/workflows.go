@@ -1206,6 +1206,8 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 	var generation int64
 	query := fmt.Sprintf(`
 		SELECT
+			id::text,
+			user_id::text,
 			generation
 		FROM
 			%s
@@ -1219,7 +1221,11 @@ func (r *Repository) TerminateWorkflow(ctx context.Context, workflowID, userID s
 
 	// Lock the workflow first so a retry against an already-terminated workflow can
 	// still enqueue the terminate cleanup event for pending/running jobs.
-	err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&generation)
+	// Scanning the identities back canonicalizes equivalent UUID
+	// spellings (e.g. uppercase) the caller may have supplied, so the
+	// emitted event names the stored owner exactly and passes the
+	// worker's owner fence.
+	err = tx.QueryRow(ctx, query, workflowID, userID).Scan(&workflowID, &userID, &generation)
 	if err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):

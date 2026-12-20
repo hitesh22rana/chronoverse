@@ -434,7 +434,7 @@ func scheduleJobInsertStatement(
 				user_id,
 				trigger,
 				workflow_generation,
-			(xmax = 0) AS inserted;
+			(OLD.id IS NULL) AS inserted;
 		`, postgres.TableJobs, postgres.TableWorkflows), args, nil
 	case trigger == jobsmodel.JobTriggerAutomatic.ToString():
 		guard := automaticScheduleGuardSQL()
@@ -467,7 +467,7 @@ func scheduleJobInsertStatement(
 				user_id,
 				trigger,
 				workflow_generation,
-			(xmax = 0) AS inserted;
+			(OLD.id IS NULL) AS inserted;
 		`, postgres.TableJobs, guard), args, nil
 	default:
 		return "", nil, status.Errorf(codes.InvalidArgument, "invalid job trigger: %s", trigger)

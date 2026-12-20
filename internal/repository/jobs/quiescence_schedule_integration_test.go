@@ -177,3 +177,41 @@ func TestIntegrationScheduleJobReplayPreservesQuiescence(t *testing.T) {
 		t.Fatal("fresh automatic job did not clear recorded quiescence")
 	}
 }
+
+// TestIntegrationAutomaticSlotIsGenerationScoped is the regression test
+// for a canceled prior-generation job blocking its replacement: an
+// overlapping edit, rebuild or terminate/reactivate bumps the
+// generation, and the new generation must be able to schedule the same
+// instant the canceled job held.
+func TestIntegrationAutomaticSlotIsGenerationScoped(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	repo := newTestRepository(t)
+	scheduledAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	userID, workflowID := seedIsolatedWorkflow(ctx, t, pg)
+
+	firstID, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "gen1:automatic-job", 1)
+	if err != nil || firstID == "" {
+		t.Fatalf("generation 1 ScheduleJob = %q, %v", firstID, err)
+	}
+	// Cancel the prior-generation job and bump the generation, as an
+	// overlapping edit / rebuild / terminate+reactivate does.
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf(
+		`UPDATE %s SET status = 'CANCELED' WHERE id = $1`, postgres.TableJobs,
+	), firstID); execErr != nil {
+		t.Fatalf("cancel prior job: %v", execErr)
+	}
+	if _, execErr := pg.Exec(ctx, fmt.Sprintf(
+		`UPDATE %s SET generation = 2 WHERE id = $1`, postgres.TableWorkflows,
+	), workflowID); execErr != nil {
+		t.Fatalf("bump generation: %v", execErr)
+	}
+	secondID, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "gen2:automatic-job", 2)
+	if err != nil || secondID == "" || secondID == firstID {
+		t.Fatalf("generation 2 same-instant ScheduleJob = %q, %v; want fresh job", secondID, err)
+	}
+	// Same generation, same instant, different identity still conflicts.
+	if _, err := repo.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", "gen2-dupe:automatic-job", 2); err == nil {
+		t.Fatal("same-generation duplicate slot succeeded, want conflict")
+	}
+}

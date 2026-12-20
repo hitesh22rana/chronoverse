@@ -11,7 +11,7 @@ import { WorkflowAnalyticsPanel } from "@/features/analytics/workflow-analytics-
 import type { WorkflowAnalytics } from "@/features/analytics/types"
 import type { StatusMeta } from "@/features/jobs/job-status"
 import { getStatusLabel } from "@/features/jobs/job-status"
-import type { Workflow as WorkflowRecord } from "@/features/workflows/types"
+import { isWorkflowRunnable, type Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
 import { canBrowserPreviewTimezone } from "@/features/workflows/cron-schedule"
@@ -40,10 +40,9 @@ export function WorkflowDetailsCard({
     onRetryAnalytics,
 }: WorkflowDetailsCardProps) {
     const now = useMinuteTick()
-    // Only a completed, non-terminated workflow is runnable; anything else
-    // has no future occurrence to preview. Even then the preview is the
-    // schedule's next cron occurrence, not a queued job.
-    const runnable = workflow.build_status === "COMPLETED" && !workflow.terminated_at
+    // Even for a runnable workflow the preview is the schedule's next
+    // cron occurrence, not a queued job.
+    const runnable = isWorkflowRunnable(workflow)
     const nextOccurrence = runnable
         ? formatNextCronOccurrence(workflow.cron_expression, workflow.timezone, now)
         : null

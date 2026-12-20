@@ -13,7 +13,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 
-import type { Workflow } from "@/features/workflows/types"
+import { isWorkflowRunnable, type Workflow } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
 import { getStatusMeta, getStatusLabel } from "@/features/jobs/job-status"
@@ -35,10 +35,8 @@ export function WorkflowCard({ workflow }: WorkflowCardProps) {
     const StatusIcon = statusMeta.icon
 
     const schedule = formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)
-    // Only a completed, non-terminated workflow actually runs on the
-    // schedule; other cards show the configured schedule without claiming
-    // it runs.
-    const runnable = workflow.build_status === "COMPLETED" && !workflow.terminated_at
+    // Other cards show the configured schedule without claiming it runs.
+    const runnable = isWorkflowRunnable(workflow)
 
     return (
         <Link href={`/workflows/${workflow.id}`} prefetch={false} className="block h-full">

@@ -9,7 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 
-import type { Workflow } from "@/features/workflows/types"
+import { isWorkflowRunnable, type Workflow } from "@/features/workflows/types"
 import { cn } from "@/lib/utils"
 
 export type WorkflowJobFilters = {
@@ -61,7 +61,7 @@ export function WorkflowJobsToolbar({
     return (
         <div className="flex flex-wrap items-center justify-end gap-2 w-full mb-4">
             {/* A manual run needs a completed build on a workflow still running. */}
-            {workflow?.build_status === "COMPLETED" && !workflow?.terminated_at && (
+            {isWorkflowRunnable(workflow) && (
                 <Button
                     variant="default"
                     size="sm"

@@ -38,7 +38,7 @@ import { isWorkflowDetailsReady } from "./workflow-query-state"
 
 import { toast } from "sonner"
 
-import type { UpdateWorkflowDetails, Workflow } from "./types"
+import { isWorkflowRunnable, type UpdateWorkflowDetails, type Workflow } from "./types"
 
 import { useWorkflowDetails } from "@/features/workflows/use-workflow-details"
 
@@ -333,6 +333,11 @@ function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevisi
     return { saveConflict, setSaveConflict, loadingLatest, pendingReview, retryReview, submitUpdate }
 }
 
+// Shared amber notice styling for the dialog's alert banners; each
+// banner adds only its layout classes.
+const amberNoticeClassName =
+    "mx-6 mb-4 shrink-0 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400"
+
 function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadingLatest, reviewPaused, pendingReview, onRetryReview, submitUpdate, onReload, onKeepEditing }: {
     saveConflict: SaveConflict | null
     conflict: Workflow | null
@@ -367,7 +372,7 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                 />
             )}
             {reviewPaused && pendingReview && (
-                <div role="alert" className="mx-6 mb-4 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
+                <div role="alert" className={`${amberNoticeClassName} flex items-center justify-between gap-3`}>
                     <p>This workflow changed elsewhere, but loading the latest version is paused while you are offline. Your edits are kept.</p>
                     <Button type="button" variant="outline" size="sm" onClick={() => onRetryReview(pendingReview)}>
                         Retry
@@ -375,7 +380,7 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                 </div>
             )}
             {terminated && (
-                <div role="alert" className="mx-6 mb-4 shrink-0 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
+                <div role="alert" className={amberNoticeClassName}>
                     <p>This workflow is terminated. Saving your changes will reactivate it.</p>
                 </div>
             )}
@@ -515,9 +520,8 @@ function useFormSnapshotSync({ workflow, form, snapshot, setSnapshot, dismissedC
 }
 
 function WorkflowScheduleSection({ workflow }: { workflow: Workflow }) {
-    // Only a completed, non-terminated workflow runs on its schedule;
-    // the preview must not claim a run for any other build.
-    const runnable = workflow.build_status === "COMPLETED" && !workflow.terminated_at
+    // The preview must not claim a run for a non-runnable workflow.
+    const runnable = isWorkflowRunnable(workflow)
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col gap-1">
@@ -538,7 +542,7 @@ function WorkflowConflictNotice({ disabled, onReload, onKeepEditing }: {
     onKeepEditing: () => void
 }) {
     return (
-        <div role="alert" className="mx-6 mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
+        <div role="alert" className={`${amberNoticeClassName} flex flex-col gap-3`}>
             <p>This workflow changed elsewhere while you were editing. Your edits are kept, but saving won&apos;t overwrite the newer version automatically: you&apos;ll be asked to review it and explicitly overwrite, or reload to discard your edits and load the latest version.</p>
             <div className="flex gap-2">
                 <Button type="button" variant="outline" size="sm" onClick={onReload} disabled={disabled}>
@@ -588,7 +592,7 @@ function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload,
             : []),
     ].filter((row) => row.latest !== row.yours)
     return (
-        <div role="alert" className="mx-6 mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
+        <div role="alert" className={`${amberNoticeClassName} flex flex-col gap-3`}>
             <p>
                 <strong>Your save was not applied.</strong> This workflow changed elsewhere since you loaded it.
                 Review the latest version against your edits: overwriting replaces the latest version with your

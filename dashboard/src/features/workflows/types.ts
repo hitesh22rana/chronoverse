@@ -30,6 +30,17 @@ export type Workflow = {
     schedule_quiesced_at?: string
 }
 
+/**
+ * Only a completed, non-terminated workflow actually runs on its
+ * schedule; anything else has no future occurrence to preview or
+ * claim, and no manual run to offer.
+ */
+export function isWorkflowRunnable(
+    workflow: Pick<Workflow, "build_status" | "terminated_at"> | null | undefined,
+): boolean {
+    return workflow?.build_status === "COMPLETED" && !workflow?.terminated_at
+}
+
 export type WorkflowsResponse = {
     workflows: Workflow[]
     cursor?: string

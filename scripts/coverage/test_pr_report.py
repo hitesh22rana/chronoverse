@@ -13,7 +13,7 @@ import tempfile
 import unittest
 import zlib
 
-from pr_report import Function, compare, changed_files, debt_markdown, escape, inventory_annotations, inventory_debt, main, markdown, read_inventory
+from pr_report import Function, compare, changed_files, debt_markdown, escape, inventory_annotations, inventory_debt, main, markdown, metric, read_inventory
 
 
 def function(name="run", coverage="80", crap="10", complexity=4, start=10, end=20,
@@ -29,6 +29,10 @@ def patch(old="12,1", new="12,1", path="internal/service.go"):
 
 
 class ChangedFunctionReportTests(unittest.TestCase):
+    def test_missing_side_of_a_comparison_reads_as_not_applicable(self):
+        self.assertEqual(metric(None, "coverage", True), "N/A")
+        self.assertEqual(metric({"coverage": None}, "coverage", True), "unmeasured")
+
     def test_whole_inventory_debt_includes_unchanged_and_missing_functions(self):
         head = [function("complete", coverage="100", crap="4"),
                 function("high", coverage="90", crap="40", start=30, end=40),

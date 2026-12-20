@@ -71,7 +71,7 @@ decisions and risk before treating a score reduction there as progress.
 Rank candidates by behaviour risk, not by score:
 
 1. **Domain operations with partial coverage.** A repository or service method with real
-   coverage and uncovered outcomes — conflict, rollback, stale lease or generation,
+   coverage and uncovered outcomes, conflict, rollback, stale lease or generation,
    cancellation, commit failure, partial write. These are the findings worth acting on.
    Read which outcomes are missing before proposing anything, and keep transaction ownership
    and mutation/outbox atomicity visible in the result. Do not introduce a generic transaction
@@ -90,7 +90,7 @@ the list is frequently the wrong place to start.
 ## Add behaviour tests, not coverage numbers
 
 A test earns its place by pinning a decision the code could otherwise make the other way.
-Prefer cases that assert an outcome — a rejection, a conflict, a preserved invariant — over
+Prefer cases that assert an outcome, a rejection, a conflict, a preserved invariant, over
 tests that assert a rendering happened. Adding assertions to cover an untested branch without
 knowing what that branch is for converts an open question into a false guarantee.
 

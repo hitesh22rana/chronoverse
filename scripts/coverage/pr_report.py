@@ -275,7 +275,7 @@ def escape(value: object) -> str:
 
 def metric(value: dict | None, field: str, percent: bool = False) -> str:
     if value is None:
-        return "—"
+        return "N/A"
     if value[field] is None:
         return "unmeasured"
     return f"{value[field]:.2f}" + ("%" if percent else "") if field != "complexity" else str(value[field])

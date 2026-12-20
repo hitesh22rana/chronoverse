@@ -258,8 +258,17 @@ Use Go’s testing package, existing assertion helpers, and Vitest in the fronte
 workspaces. Database integration tests use `TestIntegration...` names and existing
 `internal/pkg/testkit` fixtures.
 Investigate coverage gaps; coverage alone does not prove concurrency safety.
-Target full coverage in the reported function inventory with behavior tests.
-Use the coverage report for the exact candidate, and state its measured scope.
+Every function in the reported whole-scope inventory must reach 100% coverage
+with CRAP < 30, verified by building the coverage/CRAP report for the exact
+candidate (as CI does, via `scripts/coverage/`) rather than assuming; never
+carry an earlier head's function count or gate claim forward. State its
+measured scope and name any functions whose coverage depends on inputs
+unavailable locally (for example Docker integration profiles) instead of
+claiming the gate passed. CI's coverage/CRAP reporting is regression-based,
+not an absolute gate, so a green CI run does not by itself prove 100% /
+CRAP < 30, and a regression comparison can be report-only when the base
+inventory is missing or mismatched; read the published report's whole-scope
+absolute section for the exact head before claiming the gate passes.
 For a reproduced regression, verify that the test fails on the predecessor for
 the reported reason and passes on the fix when practical.
 
@@ -267,12 +276,56 @@ the reported reason and passes on the fix when practical.
 
 Read the implementation and callers before editing; prefer `rg` for searches.
 Preserve unrelated local changes. Use descriptive prefixes (`fix:`, `style:`,
-`docs:`). Sign and verify every commit; never bypass signing. Use an existing PR
-branch/worktree; create new PRs only when requested. For new work, use descriptive
-`feat/`, `fix/`, `refactor/`, `docs/` or `chore/` branches. Describe
-behavior changes, linked issues, validation and limitations. Do not monitor CI
-continuously after pushing unless asked. Merge or delete branches only when
-authorized. Report checks actually run, failures and skipped validation.
+`docs:`). Make multiple logical commits rather than one squashed commit, and
+sign and verify every commit; never bypass signing. Before committing or
+pushing, run lint, unit tests and all non-Docker checks locally first; only
+Docker-dependent integration tests are left to CI. If a specific local step
+such as the full coverage/CRAP run is blocking and taking a long time, skip or
+timebox that step, say plainly that it was skipped, and let CI decide rather
+than burning time locally. Before opening or pushing to a PR, run a native code-review loop over the full diff (review, fix valid
+findings, re-validate, re-review) until a full pass is clean, and re-run it
+after any later fixes. Use an existing PR branch/worktree; create new PRs only
+when requested. For new work, use descriptive `feat/`, `fix/`, `refactor/`,
+`docs/` or `chore/` branches. Apply proper labels to every PR. Whenever
+pushing changes, update the PR title and description accordingly if the
+changes require it, editing the description in place so it reads as current; never append dated "Update (...)" changelog blocks. If folding
+fixes into logical commits rewrites an already-pushed branch, verify the
+new head and commit list on GitHub after force-pushing and state
+explicitly that history was rewritten (old and new heads), so the absence of fixup commits is not mistaken for unpushed work.
+Describe behavior changes, linked issues, validation and
+limitations. The pull-request trigger in CI (`.github/workflows/ci.yaml`) only
+covers PRs targeting `main`, so stacked PRs get no CI until retargeted; say so
+instead of implying checks are running, and treat the first CI run against
+`main` as new coverage. When external review findings are provided,
+independently verify each from first principles (reproduce before fixing),
+avoid duplicate fixes, change code only for findings that hold up, and back any
+disagreement with reasoning and evidence. Audit the same root cause across
+the whole boundary before patching the reported instance (sibling call sites,
+caches, manifests, docs, and tests or fixtures encoding the old semantics),
+and track convergence across review rounds: findings closed, still open and
+newly added, with the severity trend. Report a clean round as "no known
+findings", never as nothing left to be done; consecutive clean rounds do not
+prove absence. After pushing review fixes, provide a per-finding
+re-verification summary and a refreshed pasteable review prompt for the new
+head that includes decisions already taken, so reviewers do not re-flag
+intentional behaviour; give that summary and prompt immediately, without
+waiting for CI to finish. The exception is a known red CI: fix CI first and
+confirm it green before handing over a complete or final review prompt, and
+never send reviewers to a red head as if it were ready. A complete review
+prompt is a different artefact: it challenges the direction of the change and
+every decision taken, includes the original task, the compatibility stance,
+the quality bar, each decision with its rationale and rejected alternatives,
+and the library-versus-custom choice with its evidence, and asks what the
+reviewer would have decided and shipped if implementing the feature from
+scratch. A final or locked review prompt covers the entire PR, focuses on
+correctness of every important function and path, omits CI/CRAP material when
+CI is already clean and omits the direction challenge when the direction is
+locked, and frames decisions already taken softly as context for a fresh
+reviewer: flag a decision only on evidence of a concrete defect, not
+preference. Do not monitor CI continuously after pushing unless asked. Merge
+or delete branches only when authorized; offer merge and cleanup once when a
+PR looks done, then leave the pace to the owner. Report checks actually run,
+failures and skipped validation.
 Before merging, verify the live PR head matches the reviewed candidate and that
 its required checks and review rules are satisfied. Before deleting a branch
 after a squash merge, verify the merged tree contains the reviewed changes.

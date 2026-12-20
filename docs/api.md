@@ -324,27 +324,18 @@ get no separate jobs and coalesce into the claimed run instead of bursting
 to catch up — under backlog, crossing a minute boundary before the successor
 is computed can coalesce that minute's occurrence. Execution duration does
 not coalesce — the anchor is claim-processing time, not completion time, so
-a long run processed promptly does not by itself skip later occurrences. A
-dashboard details-card preview labelled next cron occurrence is the
-theoretical first occurrence after the current time, computed with the
-browser's timezone data (the card says so; that data can lag the
-server's tzdata), not a queued job; it
-is hidden for non-runnable workflows on both the details card and in the
-edit dialog, which shows the configured schedule instead. The create
-form preview and the runnable edit form preview are prospective: both
-describe the typed expression and timezone rather than the stored
-schedule, and neither changes the stored schedule or any queued job
-until the form is saved. Form validation
+a long run processed promptly does not by itself skip later occurrences. The dashboard details card shows the configured schedule, timezone and
+authoritative stopped state, with no next-occurrence preview; the jobs
+list shows persisted jobs. The create form preview and the runnable edit
+form preview are prospective: both describe the typed expression and
+timezone rather than the stored schedule, and neither changes the stored
+schedule or any queued job until the form is saved. Form validation
 hard-blocks only syntax errors, an invalid timezone, and
 timezone-independent impossible calendar dates; a calendar-possible
 schedule that the browser's timezone data shows never occurring in the
 chosen zone (for example, every occurrence in a spring-forward gap)
 draws only an advisory, non-blocking warning, saving stays allowed, and
 the server — authoritative on save — rejects it if it never runs there.
-The details-card preview and any queued job can differ in narrower windows: after a build
-is marked `COMPLETED` but before a crash/redelivery retry schedules the
-first job, while a reschedule event awaits processing, or while a due job
-awaits dispatch or claim processing and intermediate occurrences coalesce.
 See the [scheduling guide](../static/content/docs/concepts/scheduling.mdx) for the
 canonical syntax and semantics.
 

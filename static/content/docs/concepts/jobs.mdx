@@ -4,7 +4,7 @@ A job is scheduled work for a workflow and may have multiple execution attempts 
 
 ## Triggers
 
-- `AUTOMATIC` jobs are created for a workflow's cron occurrence, with `scheduled_at` set to that occurrence as a UTC instant, and dispatched when the scheduling worker finds them due. A queued automatic job is distinct from the dashboard details card's next cron occurrence preview, which is a theoretical occurrence computed from the stored expression and timezone with the browser's timezone data (the card says so; that data can lag the server's tzdata) rather than a persisted job and is hidden on the details card for non-runnable workflows; the create/update form preview instead describes the typed expression and timezone prospectively, without claiming a non-runnable workflow currently runs. The details-card preview and any queued job can differ after a build is marked `COMPLETED` but before a crash/redelivery retry schedules the first job, while a reschedule event awaits processing, or while a due job awaits dispatch or claim processing and intermediate occurrences coalesce.
+- `AUTOMATIC` jobs are created for a workflow's cron occurrence, with `scheduled_at` set to that occurrence as a UTC instant, and dispatched when the scheduling worker finds them due. The dashboard details card shows the configured schedule, timezone and authoritative stopped state rather than a next-occurrence preview; the jobs list shows persisted jobs, and the create/update form preview describes the typed expression and timezone prospectively, without claiming a non-runnable workflow currently runs.
 - `MANUAL` jobs are created immediately through the public API.
 
 ## Statuses

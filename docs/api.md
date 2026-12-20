@@ -203,6 +203,11 @@ consecutive failure count in every build state (`QUEUED`, `STARTED`,
 `COMPLETED`, `FAILED`, and `CANCELED`): it does not queue or retry a
 build, bump the generation, trigger a reschedule, move a queued run, or
 reset the consecutive failure count, and the new spelling is stored.
+The exception is a server-quiesced workflow (`schedule_quiesced_at`
+present): an equivalent save whose schedule now has an occurrence and
+passes server validation requeues automatic scheduling instead
+(generation bump and reschedule, with `config_revision` and the failure
+count unchanged), as described below.
 Updating a terminated workflow is an explicit reactivation and rebuilds
 it and resets that count, repairing an undecryptable stored payload
 rebuilds and resets it, and a genuine change (name, payload, failure
@@ -245,19 +250,24 @@ later tzdata change makes a stored schedule stop occurring, automatic
 scheduling stops instead of retrying forever: the server records
 `schedule_quiesced_at` on the workflow, generation-fenced so stale
 scheduling work for an older generation cannot quiesce a newer
-definition. That server field is the durable, authoritative signal —
-the dashboard's explicit **No upcoming occurrence** warning is driven
-by its presence, not by anything the browser computes. The worker also
-attempts one warning notification asynchronously; notifications are
+definition, and a redelivered scheduling attempt whose automatic job
+was already accepted cannot quiesce the workflow either. That server
+field is the durable, authoritative signal — the dashboard's explicit
+**No upcoming occurrence** warning is driven by its presence, not by
+anything the browser computes. When quiescence is actually recorded,
+the worker also attempts one warning notification asynchronously; a
+fenced or already-scheduled attempt sends no alert. Notifications are
 best-effort, so a failed attempt is logged and not retried and neither
 the alert nor its absence changes the quiesced state. The dashboard
 preview instead uses the browser's timezone data and is advisory
 only: around a timezone-rule change it may differ from the server's
 result, and it neither sets nor clears the warning. Editing the
 workflow revalidates the schedule: saving a schedule that now has an
-occurrence clears `schedule_quiesced_at` and resumes automatic runs,
-and that includes an equivalent save — resubmitting the same schedule
-unchanged — on a quiesced workflow, which requeues automatic
+occurrence resumes automatic runs, and the generation bump fences the
+stale quiescence record so `schedule_quiesced_at` no longer shows on
+reads or affects the new generation. That includes an equivalent
+save — resubmitting the same schedule unchanged — on a quiesced
+workflow, which requeues automatic
 scheduling if the schedule now validates instead of being treated as
 the usual pure-respelling no-op. Form validation hard-blocks only
 syntax errors,
@@ -418,8 +428,9 @@ Returns workflow fields including:
 - `updated_at`
 - `terminated_at`: present only for terminated workflows.
 - `schedule_quiesced_at`: present only when server-side scheduling has
-  quiesced the workflow because its stored schedule has no future
-  occurrence; recorded by the server, generation-fenced. The dashboard
+  quiesced the workflow's current generation because its stored schedule
+  has no future occurrence; recorded by the server, generation-fenced,
+  so a record for an older generation is not shown. The dashboard
   **No upcoming occurrence** warning is authoritative from this field,
   and the browser preview is advisory only.
 - `log_retention`
@@ -481,7 +492,9 @@ reschedule event (not strictly after the update request); an update that
 neither changes the schedule (a pure equivalent respelling or timezone
 alias, with nothing else changed, is a no-op for build, generation,
 reschedule, `config_revision`, and the consecutive failure count in every build state and
-stores the new spelling; updating a terminated workflow still
+stores the new spelling, except on a quiesced workflow, where an
+equivalent save that now validates requeues automatic scheduling as
+described below; updating a terminated workflow still
 reactivates, rebuilds, and resets that count, as does repairing an
 undecryptable stored payload, and a genuine change also resets it) nor
 triggers a rebuild does not move an already queued run.
@@ -490,12 +503,15 @@ occurrence strictly after the time the worker samples after marking the
 rebuild `COMPLETED`. An equivalent save on a quiesced workflow
 (`schedule_quiesced_at` present) is an exception to the pure-respelling
 no-op above: if the schedule now has an occurrence and passes server
-validation, the save clears the quiesced state and requeues automatic
-scheduling instead of leaving the workflow stopped.
+validation, the save requeues automatic scheduling (generation bump and
+reschedule event) instead of leaving the workflow stopped, and the
+generation bump fences the stale quiescence record so
+`schedule_quiesced_at` no longer shows on reads.
 
 Returns `200 OK` with `{"config_revision": <revision after the update>}` —
 incremented when the configuration canonically changed or the workflow was
-reactivated, unchanged for a pure respelling of an active workflow. Pass it as
+reactivated, unchanged for a pure respelling of an active workflow,
+including an equivalent save that requeues a quiesced workflow. Pass it as
 `expected_config_revision` on the next edit.
 
 ### Terminate Workflow

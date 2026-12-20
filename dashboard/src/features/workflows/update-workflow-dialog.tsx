@@ -219,7 +219,7 @@ function UpdateWorkflowForm({
                                 onReload={reloadAndClear}
                                 onKeepEditing={keepEditingAndClear}
                             />
-                            <Tabs value={section} onValueChange={setSection} className="min-h-0 gap-0">
+                            <Tabs value={section} onValueChange={setSection} className="min-h-0 shrink-[100] gap-0">
                                 <div className="shrink-0 px-6 pb-4">
                                     <TabsList aria-label="Workflow settings" className="w-full">
                                         <TabsTrigger value="configuration" disabled={frozen}><Settings2 /> Configuration</TabsTrigger>
@@ -336,7 +336,7 @@ function useWorkflowUpdateSubmission({ updateWorkflow, refetch, adoptSavedRevisi
 // Shared amber notice styling for the dialog's alert banners; each
 // banner adds only its layout classes.
 const amberNoticeClassName =
-    "mx-6 mb-4 shrink-0 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400"
+    "mx-6 mb-4 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400"
 
 function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadingLatest, reviewPaused, pendingReview, onRetryReview, submitUpdate, onReload, onKeepEditing }: {
     saveConflict: SaveConflict | null
@@ -372,7 +372,7 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                 />
             )}
             {reviewPaused && pendingReview && (
-                <div role="alert" className={`${amberNoticeClassName} flex items-center justify-between gap-3`}>
+                <div role="alert" className={`${amberNoticeClassName} flex shrink-0 items-center justify-between gap-3`}>
                     <p>This workflow changed elsewhere, but loading the latest version is paused while you are offline. Your edits are kept.</p>
                     <Button type="button" variant="outline" size="sm" onClick={() => onRetryReview(pendingReview)}>
                         Retry
@@ -380,7 +380,7 @@ function WorkflowDialogNotices({ saveConflict, conflict, terminated, busy, loadi
                 </div>
             )}
             {terminated && (
-                <div role="alert" className={amberNoticeClassName}>
+                <div role="alert" className={`${amberNoticeClassName} shrink-0`}>
                     <p>This workflow is terminated. Saving your changes will reactivate it.</p>
                 </div>
             )}
@@ -542,9 +542,9 @@ function WorkflowConflictNotice({ disabled, onReload, onKeepEditing }: {
     onKeepEditing: () => void
 }) {
     return (
-        <div role="alert" className={`${amberNoticeClassName} flex flex-col gap-3`}>
-            <p>This workflow changed elsewhere while you were editing. Your edits are kept, but saving won&apos;t overwrite the newer version automatically: you&apos;ll be asked to review it and explicitly overwrite, or reload to discard your edits and load the latest version.</p>
-            <div className="flex gap-2">
+        <div role="alert" className={`${amberNoticeClassName} flex min-h-0 flex-col gap-3`}>
+            <p className="min-h-0 overflow-y-auto">This workflow changed elsewhere while you were editing. Your edits are kept, but saving won&apos;t overwrite the newer version automatically: you&apos;ll be asked to review it and explicitly overwrite, or reload to discard your edits and load the latest version.</p>
+            <div className="flex shrink-0 flex-wrap gap-2">
                 <Button type="button" variant="outline" size="sm" onClick={onReload} disabled={disabled}>
                     Reload latest
                 </Button>
@@ -592,26 +592,32 @@ function WorkflowSaveConflictNotice({ conflict, disabled, onOverwrite, onReload,
             : []),
     ].filter((row) => row.latest !== row.yours)
     return (
-        <div role="alert" className={`${amberNoticeClassName} flex flex-col gap-3`}>
-            <p>
-                <strong>Your save was not applied.</strong> This workflow changed elsewhere since you loaded it.
-                Review the latest version against your edits: overwriting replaces the latest version with your
-                edits, and reloading discards your edits.
-            </p>
-            {rows.length > 0 ? (
-                <dl className="flex flex-col gap-2">
-                    {rows.map((row) => (
-                        <div key={row.label} className="flex flex-col gap-0.5">
-                            <dt className="font-medium">{row.label}</dt>
-                            <dd>Latest: {row.latest}</dd>
-                            <dd>Your edits: {row.yours}</dd>
-                        </div>
-                    ))}
-                </dl>
-            ) : (
-                <p>The latest version matches your edits in every field shown here.</p>
-            )}
-            <div className="flex flex-wrap gap-2">
+        // The dialog clips at 90dvh and the form is frozen until this
+        // review is resolved, so the notice must shrink on short
+        // viewports: the explanation and comparison scroll inside it
+        // while the resolution actions stay visible below.
+        <div role="alert" className={`${amberNoticeClassName} flex min-h-0 flex-col gap-3`}>
+            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+                <p>
+                    <strong>Your save was not applied.</strong> This workflow changed elsewhere since you loaded it.
+                    Review the latest version against your edits: overwriting replaces the latest version with your
+                    edits, and reloading discards your edits.
+                </p>
+                {rows.length > 0 ? (
+                    <dl className="flex flex-col gap-2">
+                        {rows.map((row) => (
+                            <div key={row.label} className="flex flex-col gap-0.5">
+                                <dt className="font-medium">{row.label}</dt>
+                                <dd className="wrap-anywhere">Latest: {row.latest}</dd>
+                                <dd className="wrap-anywhere">Your edits: {row.yours}</dd>
+                            </div>
+                        ))}
+                    </dl>
+                ) : (
+                    <p>The latest version matches your edits in every field shown here.</p>
+                )}
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
                 <Button type="button" variant="outline" size="sm" onClick={onOverwrite} disabled={disabled}>
                     Overwrite latest
                 </Button>

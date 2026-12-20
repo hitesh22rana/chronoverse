@@ -919,6 +919,57 @@ it("refuses a stale name-only save instead of restoring the old schedule, until 
     expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
 })
 
+it("keeps conflict resolution actions reachable when the comparison is tall", async () => {
+    // The dialog clips at 90dvh and the form stays frozen until the
+    // review is resolved, so a multi-field comparison with long
+    // unbroken values must scroll inside the notice instead of
+    // pushing the resolution actions out of the visible area.
+    // jsdom has no layout, so this pins the structural contract the
+    // layout relies on: a shrinkable notice, a scrollable comparison
+    // region, wrapping values, and actions outside that region.
+    const latest = containerWorkflow({
+        name: "renamed-elsewhere-with-a-very-long-unbroken-workflow-name-that-cannot-wrap-naturally",
+        cron_expression: "0,15,30,45 0,6,12,18 1,8,15,22,29 1,3,5,7,9,11 0,1,2,3,4,5,6",
+        timezone: "America/Argentina/Buenos_Aires",
+        max_consecutive_job_failures_allowed: 5,
+        updated_at: "2026-01-06T00:00:00Z",
+        config_revision: 2,
+    })
+    refuseStaleSaves(latest, 3)
+    const user = userEvent.setup()
+    renderDialog()
+    const name = await screen.findByLabelText("Name")
+    await act(async () => {
+        fireEvent.change(name, { target: { value: "my-own-long-unbroken-workflow-name-edit-here" } })
+    })
+    await user.click(saveButton())
+    expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
+
+    const notice = screen.getByText(/Your save was not applied/).closest('[role="alert"]')
+    expect(notice).toBeTruthy()
+    // The notice can shrink within the clipped dialog instead of
+    // forcing its full content height.
+    expect(notice?.className).toContain("min-h-0")
+    expect(notice?.className).not.toContain("shrink-0")
+    const scrollRegion = notice?.querySelector(".overflow-y-auto")
+    expect(scrollRegion).toBeTruthy()
+    expect(scrollRegion?.className).toContain("min-h-0")
+    expect(scrollRegion?.textContent).toContain("Latest: renamed-elsewhere")
+    // Long names and cron expressions wrap instead of overflowing.
+    const values = scrollRegion?.querySelectorAll("dd") ?? []
+    expect(values.length).toBeGreaterThan(0)
+    for (const value of values) {
+        expect(value.className).toContain("wrap-anywhere")
+    }
+    // The resolution actions sit outside the scrollable region in a
+    // non-shrinking row, so they remain visible at any dialog height.
+    for (const label of ["Overwrite latest", "Reload latest", "Keep editing"]) {
+        const button = screen.getByRole("button", { name: label })
+        expect(scrollRegion?.contains(button)).toBe(false)
+        expect(button.parentElement?.className).toContain("shrink-0")
+    }
+})
+
 it("keeps editing after a refused save without rebasing, then reloads the latest from the review", async () => {
     const latest = containerWorkflow({
         name: "Renamed elsewhere",

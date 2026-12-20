@@ -93,9 +93,11 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 			return tc.notifyErr
 		}
 	}
-	current := *workflow
-	current.ScheduleQuiescedAt = "2026-01-01T00:00:00Z"
-	repo := &Repository{svc: &Services{Workflows: &scriptedWorkflowsClient{metadataFlow: &current}}}
+	current := &workflowspb.GetWorkflowMetadataResponse{
+		Id: workflow.GetId(), UserId: workflow.GetUserId(), Generation: workflow.GetGeneration(),
+		ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+	}
+	repo := &Repository{svc: &Services{Workflows: &scriptedWorkflowsClient{metadataFlow: current}}}
 	if !tc.svcNil {
 		if tc.configured {
 			repo.svc.Notifications = notifications

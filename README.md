@@ -215,18 +215,23 @@ Important API notes:
 - Retry-prone mutations require an `Idempotency-Key` header. Workflow
   updates also require `expected_config_revision`, the `config_revision`
   loaded before editing (create/list/detail/update responses carry it;
-  it starts at 1 and moves only on a canonical configuration change):
+  it starts at 1 and moves on a canonical configuration change and on
+  termination/reactivation):
   a stale value is refused with `409 Conflict` and nothing is applied,
   while an exact idempotent retry replays the recorded revision.
 - Workflows are scheduled by a required `cron_expression` (five-field cron or a
   descriptor such as `@daily`) evaluated in the workflow's IANA `timezone`;
-  an empty or omitted timezone means `UTC`. A day-of-month or day-of-week
+  on create an empty or omitted timezone means `UTC`, while on update
+  `timezone` is required and must be non-blank. A day-of-month or day-of-week
   field starting with `*` is a star field (both day fields must match; the
   OR rule applies only when both are restricted, so `0 0 */2 * MON` runs
   only on odd-date Mondays), a pure equivalent respelling of the same
   schedule (nothing else changed) is a no-op for build, generation,
   reschedule, the consecutive failure count, and `config_revision` in
-  every build state and stores the new spelling (updating a terminated workflow still
+  every build state and stores the new spelling — except that an
+  equivalent save of a workflow whose schedule is recorded quiesced
+  (no future occurrence) requeues scheduling when the schedule can
+  occur again (updating a terminated workflow still
   reactivates, rebuilds, and resets that count), and run anchors
   are worker processing times, so occurrences that pass during delayed dispatch or
   claim processing coalesce into the claimed run. See the

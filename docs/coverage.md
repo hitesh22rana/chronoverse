@@ -356,8 +356,8 @@ gate. It evaluates all inventory functions, including unchanged functions,
 against measured 100% coverage and CRAP strictly below 30. Missing scope
 metadata, missing required measurement inputs, duplicate identities and empty
 inventories are explicit blockers. Any function below the policy, or any
-blocker, fails the `CRAP report` check directly — no baseline or regression is
-required — in addition to the changed-function regression gate. Enforcement is
+blocker, fails the `CRAP report` check directly, no baseline or regression
+required, in addition to the changed-function regression gate. Enforcement is
 deferred until after the summary, PR comment and report artifact publish, so a
 failing run still retains the full debt report.
 

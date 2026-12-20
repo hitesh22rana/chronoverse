@@ -160,8 +160,7 @@ type workflowLifecycleMetadata interface {
 	GetTerminatedAt() string
 	GetLogRetention() bool
 	GetBuildStatus() string
-	GetCronExpression() string
-	GetTimezone() string
+	GetSchedule() *workflowspb.Schedule
 	GetMaxConsecutiveJobFailuresAllowed() int32
 	GetScheduleQuiescedAt() string
 }

@@ -82,7 +82,7 @@ func (f *fakeNotifications) CreateNotification(
 func testWorkflow() *workflowspb.GetWorkflowMetadataResponse {
 	return &workflowspb.GetWorkflowMetadataResponse{
 		Id: "workflow-1", UserId: "user-1", Name: "nightly",
-		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+		Schedule: &workflowspb.Schedule{CronExpression: "0 0 30 2 *", Timezone: "UTC"}, Generation: 7,
 	}
 }
 

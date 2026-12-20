@@ -205,7 +205,7 @@ func createFixtureWorkflowWithSchedule(
 	t.Helper()
 
 	tag := fixtureTag()
-	created, err := repo.CreateWorkflow(ctx, userID, "cv-"+tag, payload, kind, cronExpression, timezone, maxFailures, true, "cv-create-"+tag)
+	created, err := repo.CreateWorkflow(ctx, userID, "cv-"+tag, payload, kind, workflowsmodel.Schedule{CronExpression: cronExpression, Timezone: timezone}, maxFailures, true, "cv-create-"+tag)
 	if err != nil {
 		t.Fatalf("CreateWorkflow (%s): %v", kind, err)
 	}
@@ -1137,7 +1137,7 @@ func TestIntegrationTerminateWorkflowReplayPublishesOneTermination(t *testing.T)
 		"UpdateWorkflow (stale rename after manual termination)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, "cv-stale-rename", fixturePayload,
-			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			fixture.ConfigRevision, "cv-update-stale-"+fixtureTag(),
 		)),
 		codes.Aborted,
@@ -1189,7 +1189,7 @@ func TestIntegrationTerminateWorkflowReplayPublishesOneTermination(t *testing.T)
 	}
 	reactivatedRevision, err := repo.UpdateWorkflow(
 		ctx, respelled.WorkflowID, respelled.UserID, loaded.Name, fixturePayload,
-		"@hourly", "Etc/UTC", respelled.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "@hourly", Timezone: "Etc/UTC"}, respelled.MaxConsecutiveJobFailures,
 		loaded.ConfigRevision, "cv-update-"+fixtureTag(),
 	)
 	if err != nil {
@@ -1416,7 +1416,7 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 		"UpdateWorkflow (stale rename after threshold termination)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, "cv-stale-rename", fixturePayload,
-			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			fixture.ConfigRevision, staleKey,
 		)),
 		codes.Aborted,
@@ -1435,7 +1435,7 @@ func TestIntegrationWorkflowFailureReplayAfterReactivationKeepsNewLifecycle(t *t
 	// once from the terminated revision.
 	reactivatedRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-reactivated", fixturePayload,
-		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		terminatedState.ConfigRevision, staleKey,
 	)
 	if err != nil {
@@ -1593,7 +1593,7 @@ func TestIntegrationUpdateWorkflowResetsFailuresAndCancelsOnlyAutomaticJobs(t *t
 	// A reschedule-only update: unchanged payload, new schedule, completed build.
 	if _, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, "cv-rescheduled", fixturePayload,
-		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		fixture.ConfigRevision, "cv-update-"+fixtureTag(),
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)

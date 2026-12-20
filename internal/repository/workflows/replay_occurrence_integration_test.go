@@ -78,14 +78,16 @@ func TestIntegrationCreateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 		t.Fatalf("seal recorded payload: %v", err)
 	}
 	requestHash, err := workflowRequestHash(map[string]any{
-		workflowRequestUserIDField:                    userID,
-		workflowRequestNameField:                      name,
-		workflowRequestPayloadField:                   payload,
-		"kind":                                        kind,
-		workflowRequestCronExpressionField:            impossible,
-		workflowRequestTimezoneField:                  timezone,
+		workflowRequestUserIDField:  userID,
+		workflowRequestNameField:    name,
+		workflowRequestPayloadField: payload,
+		"kind":                      kind,
+		workflowRequestScheduleField: map[string]any{
+			workflowRequestCronExpressionField: impossible,
+			workflowRequestTimezoneField:       timezone,
+		},
 		workflowRequestMaxConsecutiveJobFailuresField: int32(3),
-		"log_retention":                               false,
+		"log_retention": false,
 	})
 	if err != nil {
 		t.Fatalf("hash recorded create: %v", err)
@@ -102,15 +104,14 @@ func TestIntegrationCreateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 			Payload:                          sealedPayload,
 			Kind:                             kind,
 			WorkflowBuildStatus:              workflowsmodel.WorkflowBuildStatusQueued.ToString(),
-			CronExpression:                   impossible,
-			Timezone:                         timezone,
+			Schedule:                         workflowsmodel.Schedule{CronExpression: impossible, Timezone: timezone},
 			MaxConsecutiveJobFailuresAllowed: 3,
 			Generation:                       1,
 			ConfigRevision:                   1,
 		},
 	)
 
-	replay, err := repo.CreateWorkflow(ctx, userID, name, payload, kind, impossible, timezone, 3, false, key)
+	replay, err := repo.CreateWorkflow(ctx, userID, name, payload, kind, workflowsmodel.Schedule{CronExpression: impossible, Timezone: timezone}, 3, false, key)
 	if err != nil {
 		t.Fatalf("CreateWorkflow replay of a now-impossible schedule: %v, want the recorded workflow", err)
 	}
@@ -124,13 +125,13 @@ func TestIntegrationCreateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 	// The same schedule under a fresh key is a new command: rejected,
 	// with no effects and the key left unconsumed.
 	freshKey := uuid.NewString()
-	rejected, err := repo.CreateWorkflow(ctx, userID, name, payload, kind, impossible, timezone, 3, false, freshKey)
+	rejected, err := repo.CreateWorkflow(ctx, userID, name, payload, kind, workflowsmodel.Schedule{CronExpression: impossible, Timezone: timezone}, 3, false, freshKey)
 	if rejected != nil || status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("CreateWorkflow new impossible schedule = %+v err=%v, want InvalidArgument", rejected, err)
 	}
 	assertCreateEffects(ctx, t, repo, userID, 0, 0, 1)
 
-	created, err := repo.CreateWorkflow(ctx, userID, name, payload, kind, "0 0 * * *", timezone, 3, false, freshKey)
+	created, err := repo.CreateWorkflow(ctx, userID, name, payload, kind, workflowsmodel.Schedule{CronExpression: "0 0 * * *", Timezone: timezone}, 3, false, freshKey)
 	if err != nil {
 		t.Fatalf("CreateWorkflow corrected schedule reusing the rejected key: %v", err)
 	}
@@ -156,12 +157,14 @@ func TestIntegrationUpdateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 	name := "cv-occurrence-" + fixtureTag()
 	recordedRevision := fixture.ConfigRevision + 1
 	requestHash, err := workflowRequestHash(map[string]any{
-		workflowRequestWorkflowIDField:                fixture.WorkflowID,
-		workflowRequestUserIDField:                    fixture.UserID,
-		workflowRequestNameField:                      name,
-		workflowRequestPayloadField:                   fixturePayload,
-		workflowRequestCronExpressionField:            impossible,
-		workflowRequestTimezoneField:                  fixture.Timezone,
+		workflowRequestWorkflowIDField: fixture.WorkflowID,
+		workflowRequestUserIDField:     fixture.UserID,
+		workflowRequestNameField:       name,
+		workflowRequestPayloadField:    fixturePayload,
+		workflowRequestScheduleField: map[string]any{
+			workflowRequestCronExpressionField: impossible,
+			workflowRequestTimezoneField:       fixture.Timezone,
+		},
 		workflowRequestMaxConsecutiveJobFailuresField: fixture.MaxConsecutiveJobFailures,
 		workflowRequestExpectedConfigRevisionField:    fixture.ConfigRevision,
 	})
@@ -179,7 +182,7 @@ func TestIntegrationUpdateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 
 	replayedRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, name, fixturePayload,
-		impossible, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: impossible, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		fixture.ConfigRevision, key,
 	)
 	if err != nil {
@@ -203,7 +206,7 @@ func TestIntegrationUpdateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 	freshKey := "cv-update-occurrence-fresh-" + fixtureTag()
 	if _, updateErr := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, name, fixturePayload,
-		impossible, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: impossible, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		fixture.ConfigRevision, freshKey,
 	); status.Code(updateErr) != codes.InvalidArgument {
 		t.Fatalf("UpdateWorkflow new impossible schedule err = %v, want InvalidArgument", updateErr)
@@ -219,7 +222,7 @@ func TestIntegrationUpdateWorkflowReplayWhenScheduleNoLongerOccurs(t *testing.T)
 
 	updatedRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, name, fixturePayload,
-		"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		fixture.ConfigRevision, freshKey,
 	)
 	if err != nil {

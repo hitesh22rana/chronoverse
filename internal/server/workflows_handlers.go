@@ -10,14 +10,25 @@ import (
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
 
+type workflowScheduleRequest struct {
+	CronExpression string `json:"cron_expression"`
+	Timezone       string `json:"timezone"`
+}
+
+func (s workflowScheduleRequest) toProto() *workflowspb.Schedule {
+	return &workflowspb.Schedule{
+		CronExpression: s.CronExpression,
+		Timezone:       s.Timezone,
+	}
+}
+
 type createWorkflowRequest struct {
-	Name                             string `json:"name"`
-	Payload                          string `json:"payload"`
-	Kind                             string `json:"kind"`
-	CronExpression                   string `json:"cron_expression"`
-	Timezone                         string `json:"timezone"`
-	MaxConsecutiveJobFailuresAllowed int32  `json:"max_consecutive_job_failures_allowed"`
-	LogRetention                     *bool  `json:"log_retention"`
+	Name                             string                  `json:"name"`
+	Payload                          string                  `json:"payload"`
+	Kind                             string                  `json:"kind"`
+	Schedule                         workflowScheduleRequest `json:"schedule"`
+	MaxConsecutiveJobFailuresAllowed int32                   `json:"max_consecutive_job_failures_allowed"`
+	LogRetention                     *bool                   `json:"log_retention"`
 }
 
 func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -43,8 +54,7 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 		Name:                             req.Name,
 		Payload:                          req.Payload,
 		Kind:                             req.Kind,
-		CronExpression:                   req.CronExpression,
-		Timezone:                         req.Timezone,
+		Schedule:                         req.Schedule.toProto(),
 		MaxConsecutiveJobFailuresAllowed: req.MaxConsecutiveJobFailuresAllowed,
 		IdempotencyKey:                   idempotencyKey,
 	}
@@ -67,11 +77,10 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateWorkflowRequest struct {
-	Name                             string `json:"name"`
-	Payload                          string `json:"payload"`
-	CronExpression                   string `json:"cron_expression"`
-	Timezone                         string `json:"timezone"`
-	MaxConsecutiveJobFailuresAllowed int32  `json:"max_consecutive_job_failures_allowed"`
+	Name                             string                  `json:"name"`
+	Payload                          string                  `json:"payload"`
+	Schedule                         workflowScheduleRequest `json:"schedule"`
+	MaxConsecutiveJobFailuresAllowed int32                   `json:"max_consecutive_job_failures_allowed"`
 	// ExpectedConfigRevision is required: the config_revision the caller
 	// loaded before editing. A moved revision is refused with 409 so a
 	// stale editor cannot overwrite a newer configuration.
@@ -113,8 +122,7 @@ func (s *Server) handleUpdateWorkflow(w http.ResponseWriter, r *http.Request) {
 		UserId:                           userID,
 		Name:                             req.Name,
 		Payload:                          req.Payload,
-		CronExpression:                   req.CronExpression,
-		Timezone:                         req.Timezone,
+		Schedule:                         req.Schedule.toProto(),
 		MaxConsecutiveJobFailuresAllowed: req.MaxConsecutiveJobFailuresAllowed,
 		ExpectedConfigRevision:           req.ExpectedConfigRevision,
 		IdempotencyKey:                   idempotencyKey,

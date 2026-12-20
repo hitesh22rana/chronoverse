@@ -196,9 +196,8 @@ func (r *Repository) CreateWorkflow(
 	userID,
 	name,
 	payload,
-	kind,
-	cronExpression,
-	timezone string,
+	kind string,
+	schedule workflowsmodel.Schedule,
 	maxConsecutiveJobFailuresAllowed int32,
 	logRetention bool,
 	idempotencyKey string,
@@ -228,14 +227,16 @@ func (r *Repository) CreateWorkflow(
 	defer tx.Rollback(ctx)
 
 	requestHash, err := workflowRequestHash(map[string]any{
-		workflowRequestUserIDField:                    userID,
-		workflowRequestNameField:                      name,
-		workflowRequestPayloadField:                   payload,
-		"kind":                                        kind,
-		workflowRequestCronExpressionField:            cronExpression,
-		workflowRequestTimezoneField:                  timezone,
+		workflowRequestUserIDField:  userID,
+		workflowRequestNameField:    name,
+		workflowRequestPayloadField: payload,
+		"kind":                      kind,
+		workflowRequestScheduleField: map[string]any{
+			workflowRequestCronExpressionField: schedule.CronExpression,
+			workflowRequestTimezoneField:       schedule.Timezone,
+		},
 		workflowRequestMaxConsecutiveJobFailuresField: maxConsecutiveJobFailuresAllowed,
-		"log_retention":                               logRetention,
+		"log_retention": logRetention,
 	})
 	if err != nil {
 		return nil, err
@@ -250,7 +251,7 @@ func (r *Repository) CreateWorkflow(
 	if reservation.Replay {
 		return r.replayCreatedWorkflow(ctx, tx, reservation)
 	}
-	if occurrenceErr := validateScheduleOccurrence(cronExpression, timezone); occurrenceErr != nil {
+	if occurrenceErr := validateScheduleOccurrence(schedule); occurrenceErr != nil {
 		return nil, occurrenceErr
 	}
 
@@ -305,7 +306,7 @@ func (r *Repository) CreateWorkflow(
 			config_revision,
 			schedule_quiesced_at;
 	`, postgres.TableWorkflows)
-	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, cronExpression, timezone, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
+	args := []any{newWorkflowID.String(), userID, name, encryptedPayload, kind, schedule.CronExpression, schedule.Timezone, maxConsecutiveJobFailuresAllowed, logRetention, buildHashArg}
 
 	rows, err := tx.Query(ctx, query, args...)
 	if err == nil {
@@ -420,9 +421,8 @@ func (r *Repository) UpdateWorkflow(
 	workflowID,
 	userID,
 	name,
-	payload,
-	cronExpression,
-	timezone string,
+	payload string,
+	schedule workflowsmodel.Schedule,
 	maxConsecutiveJobFailuresAllowed int32,
 	expectedConfigRevision int64,
 	idempotencyKey string,
@@ -451,12 +451,14 @@ func (r *Repository) UpdateWorkflow(
 	defer tx.Rollback(ctx)
 
 	requestHash, err := workflowRequestHash(map[string]any{
-		workflowRequestWorkflowIDField:                workflowID,
-		workflowRequestUserIDField:                    userID,
-		workflowRequestNameField:                      name,
-		workflowRequestPayloadField:                   payload,
-		workflowRequestCronExpressionField:            cronExpression,
-		workflowRequestTimezoneField:                  timezone,
+		workflowRequestWorkflowIDField: workflowID,
+		workflowRequestUserIDField:     userID,
+		workflowRequestNameField:       name,
+		workflowRequestPayloadField:    payload,
+		workflowRequestScheduleField: map[string]any{
+			workflowRequestCronExpressionField: schedule.CronExpression,
+			workflowRequestTimezoneField:       schedule.Timezone,
+		},
 		workflowRequestMaxConsecutiveJobFailuresField: maxConsecutiveJobFailuresAllowed,
 		workflowRequestExpectedConfigRevisionField:    expectedConfigRevision,
 	})
@@ -476,7 +478,7 @@ func (r *Repository) UpdateWorkflow(
 		}
 		return replayUpdatedWorkflowConfigRevision(ctx, tx, reservation)
 	}
-	if occurrenceErr := validateScheduleOccurrence(cronExpression, timezone); occurrenceErr != nil {
+	if occurrenceErr := validateScheduleOccurrence(schedule); occurrenceErr != nil {
 		return 0, occurrenceErr
 	}
 
@@ -512,8 +514,7 @@ func (r *Repository) UpdateWorkflow(
 		current.buildHash,
 		current.generation,
 		current.configRevision,
-		current.cronExpression,
-		current.timezone,
+		current.schedule,
 		current.buildStatus,
 		current.terminatedAt.Valid,
 		decryptErr != nil,
@@ -528,8 +529,7 @@ func (r *Repository) UpdateWorkflow(
 		),
 		newBuildHash,
 		newBuildHashValid,
-		cronExpression,
-		timezone,
+		schedule,
 	)
 	decision = applyQuiescedScheduleRecovery(decision, current.scheduleQuiesced, current.buildStatus, current.terminatedAt.Valid)
 	buildStatus := "build_status"
@@ -571,7 +571,7 @@ func (r *Repository) UpdateWorkflow(
 			AND user_id = $9;
 	`, postgres.TableWorkflows, buildStatus, boolSQL(decision.buildRequired), boolSQL(decision.buildRequired), boolSQL(decision.resetConsecutiveFailures))
 	ct, err := tx.Exec(
-		ctx, query, name, encryptedPayload, cronExpression, timezone,
+		ctx, query, name, encryptedPayload, schedule.CronExpression, schedule.Timezone,
 		maxConsecutiveJobFailuresAllowed, buildHashArg, decision.nextGeneration,
 		workflowID, userID, decision.nextConfigRevision,
 	)
@@ -1765,8 +1765,7 @@ type workflowUpdateState struct {
 	buildHash                        sql.NullString
 	generation                       int64
 	configRevision                   int64
-	cronExpression                   string
-	timezone                         string
+	schedule                         workflowsmodel.Schedule
 	buildStatus                      string
 	terminatedAt                     sql.NullTime
 	payload                          string
@@ -1806,8 +1805,8 @@ func (r *Repository) loadWorkflowUpdateState(ctx context.Context, tx pgx.Tx, wor
 		&state.kind,
 		&state.buildHash,
 		&state.generation,
-		&state.cronExpression,
-		&state.timezone,
+		&state.schedule.CronExpression,
+		&state.schedule.Timezone,
 		&state.buildStatus,
 		&state.terminatedAt,
 		&state.payload,

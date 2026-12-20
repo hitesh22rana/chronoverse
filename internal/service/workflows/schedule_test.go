@@ -41,8 +41,7 @@ func TestCreateWorkflowScheduleValidation(t *testing.T) {
 				Name:                             "workflow1",
 				Payload:                          scheduleHeartbeatPayload,
 				Kind:                             "HEARTBEAT",
-				CronExpression:                   tc.cronExpression,
-				Timezone:                         tc.timezone,
+				Schedule:                         &workflowspb.Schedule{CronExpression: tc.cronExpression, Timezone: tc.timezone},
 				MaxConsecutiveJobFailuresAllowed: 5,
 				IdempotencyKey:                   "workflow-key",
 			})
@@ -59,7 +58,8 @@ func TestCreateWorkflowNormalizesSchedule(t *testing.T) {
 	repo := workflowsmock.NewMockRepository(gomock.NewController(t))
 	repo.EXPECT().CreateWorkflow(
 		gomock.Any(), "user1", "workflow1", scheduleHeartbeatPayload, "HEARTBEAT",
-		"*/15 9-17 * * MON-FRI", "UTC", int32(5), false, "workflow-key",
+		workflowsmodel.Schedule{CronExpression: "*/15 9-17 * * MON-FRI", Timezone: "UTC"},
+		int32(5), false, "workflow-key",
 	).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id", ConfigRevision: 1}, nil)
 
 	svc := workflows.New(validator.New(), repo)
@@ -68,8 +68,7 @@ func TestCreateWorkflowNormalizesSchedule(t *testing.T) {
 		Name:                             "workflow1",
 		Payload:                          scheduleHeartbeatPayload,
 		Kind:                             "HEARTBEAT",
-		CronExpression:                   "  */15   9-17  * *  MON-FRI ",
-		Timezone:                         "",
+		Schedule:                         &workflowspb.Schedule{CronExpression: "  */15   9-17  * *  MON-FRI ", Timezone: ""},
 		MaxConsecutiveJobFailuresAllowed: 5,
 		IdempotencyKey:                   "workflow-key",
 	})
@@ -91,8 +90,7 @@ func TestUpdateWorkflowScheduleValidation(t *testing.T) {
 		UserId:                           "user1",
 		Name:                             "workflow1",
 		Payload:                          scheduleHeartbeatPayload,
-		CronExpression:                   "@daily",
-		Timezone:                         "Not/AZone",
+		Schedule:                         &workflowspb.Schedule{CronExpression: "@daily", Timezone: "Not/AZone"},
 		MaxConsecutiveJobFailuresAllowed: 5,
 		ExpectedConfigRevision:           1,
 		IdempotencyKey:                   "workflow-key",
@@ -115,7 +113,7 @@ func TestCreateWorkflowAcceptsWhitespacePaddedSchedule(t *testing.T) {
 	repo := workflowsmock.NewMockRepository(gomock.NewController(t))
 	repo.EXPECT().CreateWorkflow(
 		gomock.Any(), "user1", "workflow1", scheduleHeartbeatPayload, "HEARTBEAT",
-		"0 0 * * *", "UTC", int32(5), false, "workflow-key",
+		workflowsmodel.Schedule{CronExpression: "0 0 * * *", Timezone: "UTC"}, int32(5), false, "workflow-key",
 	).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id"}, nil)
 
 	svc := workflows.New(validator.New(), repo)
@@ -124,8 +122,7 @@ func TestCreateWorkflowAcceptsWhitespacePaddedSchedule(t *testing.T) {
 		Name:                             "workflow1",
 		Payload:                          scheduleHeartbeatPayload,
 		Kind:                             "HEARTBEAT",
-		CronExpression:                   padding + "0   0 * * *" + padding,
-		Timezone:                         padding + "Etc/UTC" + padding,
+		Schedule:                         &workflowspb.Schedule{CronExpression: padding + "0   0 * * *" + padding, Timezone: padding + "Etc/UTC" + padding},
 		MaxConsecutiveJobFailuresAllowed: 5,
 		IdempotencyKey:                   "workflow-key",
 	})
@@ -144,7 +141,7 @@ func TestUpdateWorkflowAcceptsWhitespacePaddedSchedule(t *testing.T) {
 	repo := workflowsmock.NewMockRepository(gomock.NewController(t))
 	repo.EXPECT().UpdateWorkflow(
 		gomock.Any(), "workflow1", "user1", "workflow1", scheduleHeartbeatPayload,
-		"@daily", "UTC", int32(5), int64(1), "workflow-key",
+		workflowsmodel.Schedule{CronExpression: "@daily", Timezone: "UTC"}, int32(5), int64(1), "workflow-key",
 	).Return(int64(2), nil)
 
 	svc := workflows.New(validator.New(), repo)
@@ -153,8 +150,7 @@ func TestUpdateWorkflowAcceptsWhitespacePaddedSchedule(t *testing.T) {
 		UserId:                           "user1",
 		Name:                             "workflow1",
 		Payload:                          scheduleHeartbeatPayload,
-		CronExpression:                   padding + "@daily" + padding,
-		Timezone:                         padding + "GMT" + padding,
+		Schedule:                         &workflowspb.Schedule{CronExpression: padding + "@daily" + padding, Timezone: padding + "GMT" + padding},
 		MaxConsecutiveJobFailuresAllowed: 5,
 		ExpectedConfigRevision:           1,
 		IdempotencyKey:                   "workflow-key",
@@ -178,8 +174,7 @@ func TestUpdateWorkflowRequiresExpectedConfigRevision(t *testing.T) {
 			UserId:                           "user1",
 			Name:                             "workflow1",
 			Payload:                          scheduleHeartbeatPayload,
-			CronExpression:                   "@daily",
-			Timezone:                         "UTC",
+			Schedule:                         &workflowspb.Schedule{CronExpression: "@daily", Timezone: "UTC"},
 			MaxConsecutiveJobFailuresAllowed: 5,
 			ExpectedConfigRevision:           expected,
 			IdempotencyKey:                   "workflow-key",
@@ -208,8 +203,7 @@ func TestCreateWorkflowDefersOccurrenceCheckToRepository(t *testing.T) {
 			Name:                             "workflow1",
 			Payload:                          scheduleHeartbeatPayload,
 			Kind:                             "HEARTBEAT",
-			CronExpression:                   expression,
-			Timezone:                         "UTC",
+			Schedule:                         &workflowspb.Schedule{CronExpression: expression, Timezone: "UTC"},
 			MaxConsecutiveJobFailuresAllowed: 5,
 			IdempotencyKey:                   "workflow-key",
 		})
@@ -222,15 +216,14 @@ func TestCreateWorkflowDefersOccurrenceCheckToRepository(t *testing.T) {
 		replayRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
 		replayRepo.EXPECT().CreateWorkflow(
 			gomock.Any(), "user1", "workflow1", scheduleHeartbeatPayload, "HEARTBEAT",
-			expression, "UTC", int32(5), false, "workflow-key",
+			workflowsmodel.Schedule{CronExpression: expression, Timezone: "UTC"}, int32(5), false, "workflow-key",
 		).Return(&workflowsmodel.GetWorkflowResponse{ID: "workflow_id", ConfigRevision: 1}, nil)
 		created, err := workflows.New(validator.New(), replayRepo).CreateWorkflow(t.Context(), &workflowspb.CreateWorkflowRequest{
 			UserId:                           "user1",
 			Name:                             "workflow1",
 			Payload:                          scheduleHeartbeatPayload,
 			Kind:                             "HEARTBEAT",
-			CronExpression:                   expression,
-			Timezone:                         "UTC",
+			Schedule:                         &workflowspb.Schedule{CronExpression: expression, Timezone: "UTC"},
 			MaxConsecutiveJobFailuresAllowed: 5,
 			IdempotencyKey:                   "workflow-key",
 		})
@@ -243,15 +236,14 @@ func TestCreateWorkflowDefersOccurrenceCheckToRepository(t *testing.T) {
 		newRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
 		newRepo.EXPECT().CreateWorkflow(
 			gomock.Any(), "user1", "workflow1", scheduleHeartbeatPayload, "HEARTBEAT",
-			expression, "UTC", int32(5), false, "workflow-key",
+			workflowsmodel.Schedule{CronExpression: expression, Timezone: "UTC"}, int32(5), false, "workflow-key",
 		).Return(nil, status.Error(codes.InvalidArgument, "invalid schedule: no occurrence"))
 		_, err = workflows.New(validator.New(), newRepo).CreateWorkflow(t.Context(), &workflowspb.CreateWorkflowRequest{
 			UserId:                           "user1",
 			Name:                             "workflow1",
 			Payload:                          scheduleHeartbeatPayload,
 			Kind:                             "HEARTBEAT",
-			CronExpression:                   expression,
-			Timezone:                         "UTC",
+			Schedule:                         &workflowspb.Schedule{CronExpression: expression, Timezone: "UTC"},
 			MaxConsecutiveJobFailuresAllowed: 5,
 			IdempotencyKey:                   "workflow-key",
 		})
@@ -272,15 +264,14 @@ func TestUpdateWorkflowDefersOccurrenceCheckToRepository(t *testing.T) {
 	replayRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
 	replayRepo.EXPECT().UpdateWorkflow(
 		gomock.Any(), "workflow1", "user1", "workflow1", scheduleHeartbeatPayload,
-		expression, "UTC", int32(5), int64(1), "workflow-key",
+		workflowsmodel.Schedule{CronExpression: expression, Timezone: "UTC"}, int32(5), int64(1), "workflow-key",
 	).Return(int64(2), nil)
 	revision, err := workflows.New(validator.New(), replayRepo).UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
 		Id:                               "workflow1",
 		UserId:                           "user1",
 		Name:                             "workflow1",
 		Payload:                          scheduleHeartbeatPayload,
-		CronExpression:                   expression,
-		Timezone:                         "UTC",
+		Schedule:                         &workflowspb.Schedule{CronExpression: expression, Timezone: "UTC"},
 		MaxConsecutiveJobFailuresAllowed: 5,
 		ExpectedConfigRevision:           1,
 		IdempotencyKey:                   "workflow-key",
@@ -295,15 +286,14 @@ func TestUpdateWorkflowDefersOccurrenceCheckToRepository(t *testing.T) {
 	newRepo := workflowsmock.NewMockRepository(gomock.NewController(t))
 	newRepo.EXPECT().UpdateWorkflow(
 		gomock.Any(), "workflow1", "user1", "workflow1", scheduleHeartbeatPayload,
-		expression, "UTC", int32(5), int64(1), "workflow-key",
+		workflowsmodel.Schedule{CronExpression: expression, Timezone: "UTC"}, int32(5), int64(1), "workflow-key",
 	).Return(int64(0), status.Error(codes.InvalidArgument, "invalid schedule: no occurrence"))
 	_, err = workflows.New(validator.New(), newRepo).UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
 		Id:                               "workflow1",
 		UserId:                           "user1",
 		Name:                             "workflow1",
 		Payload:                          scheduleHeartbeatPayload,
-		CronExpression:                   expression,
-		Timezone:                         "UTC",
+		Schedule:                         &workflowspb.Schedule{CronExpression: expression, Timezone: "UTC"},
 		MaxConsecutiveJobFailuresAllowed: 5,
 		ExpectedConfigRevision:           1,
 		IdempotencyKey:                   "workflow-key",
@@ -320,8 +310,7 @@ func TestUpdateWorkflowRequiresTimezone(t *testing.T) {
 	for _, timezone := range []string{"", "   "} {
 		_, err := svc.UpdateWorkflow(t.Context(), &workflowspb.UpdateWorkflowRequest{
 			Id: "workflow1", UserId: "user1", Name: "workflow1",
-			Payload: scheduleHeartbeatPayload, CronExpression: "@daily",
-			Timezone: timezone, MaxConsecutiveJobFailuresAllowed: 5,
+			Payload: scheduleHeartbeatPayload, Schedule: &workflowspb.Schedule{CronExpression: "@daily", Timezone: timezone}, MaxConsecutiveJobFailuresAllowed: 5,
 			ExpectedConfigRevision: 1, IdempotencyKey: "workflow-key",
 		})
 		if status.Code(err) != codes.InvalidArgument {

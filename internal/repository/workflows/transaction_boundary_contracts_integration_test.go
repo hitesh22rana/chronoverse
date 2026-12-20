@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -196,7 +198,7 @@ func TestIntegrationWorkflowUpdateRequiresOneChangedRow(t *testing.T) {
 	remove := skipWorkflowWrite(t, fixture, "NEW.name='metadata update'")
 	_, err := repo.UpdateWorkflow(
 		t.Context(), fixture.WorkflowID, fixture.UserID, "metadata update", fixturePayload,
-		fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		fixture.ConfigRevision, command,
 	)
 	require.Equal(t, codes.Internal, status.Code(err))
@@ -213,7 +215,7 @@ func TestIntegrationWorkflowUpdateRequiresOneChangedRow(t *testing.T) {
 	for range 2 {
 		require.NoError(t, updateWorkflowError(repo.UpdateWorkflow(
 			t.Context(), fixture.WorkflowID, fixture.UserID, "metadata update", fixturePayload,
-			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			fixture.ConfigRevision, command,
 		)))
 		assertMutationState(t, "metadata retry/replay", readWorkflowMutationState(t.Context(), t, pg, fixture.WorkflowID), &expected)

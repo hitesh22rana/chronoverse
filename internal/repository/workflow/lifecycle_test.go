@@ -85,7 +85,7 @@ func lifecycleWorkflow() *workflowspb.GetWorkflowByIDResponse {
 	return &workflowspb.GetWorkflowByIDResponse{
 		Id: "workflow-1", UserId: "user-1", Name: "workflow", Generation: 3,
 		Kind:        workflowsmodel.KindHeartbeat.ToString(),
-		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), CronExpression: "*/5 * * * *", Timezone: "UTC",
+		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), Schedule: &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"},
 	}
 }
 
@@ -131,7 +131,7 @@ func TestRescheduleWorkflowGuardsAndFailures(t *testing.T) {
 			l.err = errors.New("redis unavailable")
 		}, want: codes.Aborted, wantLock: true},
 		{name: "invalid stored schedule", configure: func(_ *Repository, _ *lifecycleLock, w *workflowspb.GetWorkflowByIDResponse, _ *workflowsmodel.WorkflowEvent) {
-			w.CronExpression = "not a cron expression"
+			w.Schedule.CronExpression = "not a cron expression"
 		}, want: codes.Internal, wantLock: true, wantReleased: true},
 		{name: "schedule unavailable", scheduleErr: status.Error(codes.Unavailable, "jobs"), want: codes.Unavailable, wantLock: true, wantSchedule: true},
 		{name: "schedule precondition race", scheduleErr: status.Error(codes.FailedPrecondition, "generation changed"), want: codes.OK, wantLock: true, wantSchedule: true},

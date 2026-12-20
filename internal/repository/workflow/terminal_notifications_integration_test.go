@@ -301,9 +301,8 @@ func TestIntegrationTerminalFailureReplayAfterRevivalRestoresTerminationAlert(t 
 	}
 	_, updateErr := fixture.workflows.UpdateWorkflow(
 		ctx, fixture.workflowID, fixture.userID,
-		before.Name, before.Payload, before.CronExpression, before.Timezone, 10, before.ConfigRevision,
-		"revival-replay-"+fixture.tag,
-	)
+		before.Name, before.Payload, workflowsmodel.Schedule{CronExpression: before.CronExpression, Timezone: before.Timezone}, 10, before.ConfigRevision,
+		"revival-replay-"+fixture.tag)
 	if updateErr != nil {
 		t.Fatalf("UpdateWorkflow (revival): %v", updateErr)
 	}
@@ -537,9 +536,8 @@ func durableTerminalSeed(t *testing.T, maxConsecutiveFailures int32) *durableTer
 	name := "durable-terminal-" + tag
 	created, err := workflowsRepo.CreateWorkflow(
 		ctx, userID, name, `{"image":"alpine:3.24.4"}`,
-		workflowsmodel.KindContainer.ToString(), "0 * * * *", "UTC", maxConsecutiveFailures, true,
-		"durable-terminal-create-"+tag,
-	)
+		workflowsmodel.KindContainer.ToString(), workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"}, maxConsecutiveFailures, true,
+		"durable-terminal-create-"+tag)
 	if err != nil {
 		durableTerminalCleanup(t, pg, userID)
 		t.Fatalf("CreateWorkflow: %v", err)

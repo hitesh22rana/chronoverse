@@ -28,7 +28,7 @@ func TestIntegrationScheduleQuiescedState(t *testing.T) {
 	userID := seedUser(ctx, t, pg)
 	payload := `{"endpoint":"https://example.com"}`
 	created, err := repo.CreateWorkflow(ctx, userID, "quiesced", payload,
-		workflowsmodel.KindHeartbeat.ToString(), "0 0 * * *", "UTC", 3, false, "quiesced-"+t.Name())
+		workflowsmodel.KindHeartbeat.ToString(), workflowsmodel.Schedule{CronExpression: "0 0 * * *", Timezone: "UTC"}, 3, false, "quiesced-"+t.Name())
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestIntegrationScheduleQuiescedState(t *testing.T) {
 	// generation bumps, config_revision stands, reschedule event emitted,
 	// and the stale quiescence record no longer shows on reads.
 	revision, err := repo.UpdateWorkflow(ctx, created.ID, userID, "quiesced", payload,
-		"@daily", "UTC", 3, created.ConfigRevision, "quiesced-recover-"+t.Name())
+		workflowsmodel.Schedule{CronExpression: "@daily", Timezone: "UTC"}, 3, created.ConfigRevision, "quiesced-recover-"+t.Name())
 	if err != nil {
 		t.Fatalf("equivalent save: %v", err)
 	}

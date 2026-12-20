@@ -27,9 +27,10 @@ import (
 const (
 	boundaryUserID     = "00000000-0000-4000-8000-000000000031"
 	boundaryWorkflowID = "00000000-0000-4000-8000-000000000032"
-	boundaryCreateJSON = `{"name":"health check","payload":"{\"url\":\"https://example.com\"}","kind":"HEARTBEAT","cron_expression":"0 * * * *","timezone":"UTC","max_consecutive_job_failures_allowed":3}`
-	boundaryUpdateJSON = `{"name":"updated check","payload":"{\"url\":\"https://example.org\"}","cron_expression":"0 */2 * * *",` +
-		`"timezone":"UTC","max_consecutive_job_failures_allowed":5,"expected_config_revision":3}`
+	boundaryCreateJSON = `{"name":"health check","payload":"{\"url\":\"https://example.com\"}","kind":"HEARTBEAT",` +
+		`"schedule":{"cron_expression":"0 * * * *","timezone":"UTC"},"max_consecutive_job_failures_allowed":3}`
+	boundaryUpdateJSON = `{"name":"updated check","payload":"{\"url\":\"https://example.org\"}",` +
+		`"schedule":{"cron_expression":"0 */2 * * *","timezone":"UTC"},"max_consecutive_job_failures_allowed":5,"expected_config_revision":3}`
 )
 
 type boundaryWorkflowClient struct {
@@ -80,7 +81,10 @@ func (c *boundaryWorkflowClient) GetWorkflow(
 	if err := c.call(ctx, req); err != nil {
 		return nil, err
 	}
-	return &workflowspb.GetWorkflowResponse{Id: boundaryWorkflowID, Name: "health check", Kind: "HEARTBEAT", CronExpression: "0 * * * *", Timezone: "UTC", ConfigRevision: 4}, nil
+	return &workflowspb.GetWorkflowResponse{
+		Id: boundaryWorkflowID, Name: "health check", Kind: "HEARTBEAT", Schedule: &workflowspb.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+		ConfigRevision: 4,
+	}, nil
 }
 
 func (c *boundaryWorkflowClient) TerminateWorkflow(
@@ -152,20 +156,20 @@ func boundaryEndpoints(userID string) []boundaryEndpoint {
 			"create", http.MethodPost, "/workflows", boundaryCreateJSON, `{"id":"` + boundaryWorkflowID + `","config_revision":1}`, http.StatusCreated,
 			&workflowspb.CreateWorkflowRequest{
 				UserId: userID, Name: "health check", Payload: `{"url":"https://example.com"}`, Kind: "HEARTBEAT",
-				CronExpression: "0 * * * *", Timezone: "UTC", MaxConsecutiveJobFailuresAllowed: 3, IdempotencyKey: "boundary-command",
+				Schedule: &workflowspb.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"}, MaxConsecutiveJobFailuresAllowed: 3, IdempotencyKey: "boundary-command",
 			}, (*Server).handleCreateWorkflow,
 		},
 		{
 			"update", http.MethodPut, "/workflows/" + boundaryWorkflowID, boundaryUpdateJSON, `{"config_revision":4}`, http.StatusOK,
 			&workflowspb.UpdateWorkflowRequest{
 				Id: boundaryWorkflowID, UserId: userID, Name: "updated check", Payload: `{"url":"https://example.org"}`,
-				CronExpression: "0 */2 * * *", Timezone: "UTC", MaxConsecutiveJobFailuresAllowed: 5,
+				Schedule: &workflowspb.Schedule{CronExpression: "0 */2 * * *", Timezone: "UTC"}, MaxConsecutiveJobFailuresAllowed: 5,
 				ExpectedConfigRevision: 3, IdempotencyKey: "boundary-command",
 			}, (*Server).handleUpdateWorkflow,
 		},
 		{
 			"get", http.MethodGet, "/workflows/" + boundaryWorkflowID, "",
-			`{"id":"` + boundaryWorkflowID + `","name":"health check","kind":"HEARTBEAT","cron_expression":"0 * * * *","timezone":"UTC","config_revision":4}`,
+			`{"id":"` + boundaryWorkflowID + `","name":"health check","kind":"HEARTBEAT","schedule":{"cron_expression":"0 * * * *","timezone":"UTC"},"config_revision":4}`,
 			http.StatusOK,
 			&workflowspb.GetWorkflowRequest{Id: boundaryWorkflowID, UserId: userID}, (*Server).handleGetWorkflow,
 		},

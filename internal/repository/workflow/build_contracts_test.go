@@ -87,8 +87,7 @@ func (c buildContractClient) GetWorkflowMetadata(
 		LogRetention:                     workflow.GetLogRetention(),
 		Generation:                       workflow.GetGeneration(),
 		BuildStatus:                      workflow.GetBuildStatus(),
-		CronExpression:                   workflow.GetCronExpression(),
-		Timezone:                         workflow.GetTimezone(),
+		Schedule:                         &workflowspb.Schedule{CronExpression: workflow.GetSchedule().GetCronExpression(), Timezone: workflow.GetSchedule().GetTimezone()},
 		MaxConsecutiveJobFailuresAllowed: workflow.GetMaxConsecutiveJobFailuresAllowed(),
 		ScheduleQuiescedAt:               c.recordedQuiescedAt(workflow),
 	}, nil
@@ -445,7 +444,7 @@ func TestAutomaticScheduleSuppressesPreconditionRacesAndPreservesFailures(t *tes
 			synctest.Test(t, func(t *testing.T) {
 				workflow := buildContractWorkflow()
 				if tc.invalidSchedule {
-					workflow.CronExpression = "not a cron expression"
+					workflow.Schedule.CronExpression = "not a cron expression"
 				}
 				event := buildContractEvent()
 				key := idempotency.AutomaticScheduleEventKey(event.EventKey)

@@ -304,7 +304,7 @@ func (r *Repository) scheduleOrQuiesce(
 	generation int64,
 	site, occurrenceKey, scheduleIdempotencyKey string,
 ) (bool, error) {
-	scheduledAt, err := nextCronOccurrence(workflow.GetCronExpression(), workflow.GetTimezone(), time.Now())
+	scheduledAt, err := nextCronOccurrence(workflow.GetSchedule(), time.Now())
 	if err != nil {
 		if errors.Is(err, cronschedule.ErrNoOccurrence) {
 			return false, r.alertNoOccurrenceSchedule(ctx, workflow, site, occurrenceKey, err)
@@ -652,8 +652,8 @@ func (r *Repository) buildContainerWorkflow(
 // cronschedule.ErrNoOccurrence so callers can quiesce instead of retrying a
 // record that can never schedule. Any other stored schedule that does not
 // parse is an internal error: schedules are validated before they are stored.
-func nextCronOccurrence(cronExpression, timezone string, after time.Time) (string, error) {
-	next, err := cronschedule.NextAfter(cronExpression, timezone, after)
+func nextCronOccurrence(schedule *workflowspb.Schedule, after time.Time) (string, error) {
+	next, err := cronschedule.NextAfter(schedule.GetCronExpression(), schedule.GetTimezone(), after)
 	if err != nil {
 		if errors.Is(err, cronschedule.ErrNoOccurrence) {
 			return "", err

@@ -100,13 +100,14 @@ func TestNextCronOccurrencePropagatesNoOccurrenceSentinel(t *testing.T) {
 	t.Parallel()
 	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	if _, err := nextCronOccurrence(noOccurrenceExpression, "UTC", after); !errors.Is(err, cronschedule.ErrNoOccurrence) {
+	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: noOccurrenceExpression, Timezone: "UTC"}, after); !errors.Is(err, cronschedule.ErrNoOccurrence) {
 		t.Fatalf("nextCronOccurrence(never) error = %v, want errors.Is ErrNoOccurrence", err)
 	}
-	if _, err := nextCronOccurrence("not a cron expression", "UTC", after); status.Code(err) != codes.Internal || errors.Is(err, cronschedule.ErrNoOccurrence) {
+	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "not a cron expression", Timezone: "UTC"},
+		after); status.Code(err) != codes.Internal || errors.Is(err, cronschedule.ErrNoOccurrence) {
 		t.Fatalf("nextCronOccurrence(invalid) error = %v, want non-sentinel Internal", err)
 	}
-	got, err := nextCronOccurrence("0 9 * * *", "UTC", after)
+	got, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "0 9 * * *", Timezone: "UTC"}, after)
 	if err != nil || got != "2026-01-01T09:00:00Z" {
 		t.Fatalf("nextCronOccurrence(valid) = %q, %v", got, err)
 	}
@@ -115,7 +116,7 @@ func TestNextCronOccurrencePropagatesNoOccurrenceSentinel(t *testing.T) {
 func TestScheduleOrQuiesceQuiescesNoOccurrenceWithoutScheduling(t *testing.T) {
 	t.Parallel()
 	workflow := buildContractWorkflow()
-	workflow.CronExpression = noOccurrenceExpression
+	workflow.Schedule.CronExpression = noOccurrenceExpression
 	schedules := 0
 	workflows := &testWorkflowsClient{workflow: workflow}
 	repo := &Repository{svc: &Services{
@@ -166,7 +167,7 @@ func TestBuildCheckLifecycleQuiescesNoOccurrence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workflow := buildContractWorkflow()
-			workflow.CronExpression = tc.expression
+			workflow.Schedule.CronExpression = tc.expression
 			workflow.BuildStatus = workflowsmodel.WorkflowBuildStatusCompleted.ToString()
 			event := buildContractEvent()
 			schedules := 0
@@ -209,7 +210,7 @@ func TestCompleteSkippedBuildQuiescesNoOccurrenceWithoutScheduledNotice(t *testi
 	synctest.Test(t, func(t *testing.T) {
 		workflow := buildContractWorkflow()
 		workflow.BuildStatus = workflowsmodel.WorkflowBuildStatusQueued.ToString()
-		workflow.CronExpression = noOccurrenceExpression
+		workflow.Schedule.CronExpression = noOccurrenceExpression
 		event := buildContractEvent()
 		updates, gets, schedules := 0, 0, 0
 		notifications := make(chan *notificationspb.CreateNotificationRequest, 2)
@@ -223,7 +224,7 @@ func TestCompleteSkippedBuildQuiescesNoOccurrenceWithoutScheduledNotice(t *testi
 			get: func(context.Context, *workflowspb.GetWorkflowByIDRequest) (*workflowspb.GetWorkflowByIDResponse, error) {
 				gets++
 				refreshed := buildContractWorkflow()
-				refreshed.CronExpression = noOccurrenceExpression
+				refreshed.Schedule.CronExpression = noOccurrenceExpression
 				return refreshed, nil
 			},
 		}
@@ -261,7 +262,7 @@ func TestContainerBuildQuiescesNoOccurrenceWithoutPrefetchOrCompletedNotice(t *t
 		workflow.Kind = workflowsmodel.KindContainer.ToString()
 		workflow.BuildStatus = workflowsmodel.WorkflowBuildStatusStarted.ToString()
 		workflow.Payload = `{"image":"alpine:3.22","cmd":["echo","hello"]}`
-		workflow.CronExpression = noOccurrenceExpression
+		workflow.Schedule.CronExpression = noOccurrenceExpression
 		event := buildContractEvent()
 		schedules, prefetches := 0, 0
 		notifications := make(chan *notificationspb.CreateNotificationRequest, 3)
@@ -386,7 +387,7 @@ func TestBuildWorkflowNoOccurrenceAtCompletedGates(t *testing.T) {
 		return &workflowspb.GetWorkflowMetadataResponse{
 			Id: "workflow-1", UserId: "user-1", Name: "workflow",
 			Kind: workflowsmodel.KindContainer.ToString(), Generation: 1,
-			BuildStatus: buildStatus, CronExpression: expression, Timezone: "UTC",
+			BuildStatus: buildStatus, Schedule: &workflowspb.Schedule{CronExpression: expression, Timezone: "UTC"},
 			MaxConsecutiveJobFailuresAllowed: 3,
 		}
 	}
@@ -423,7 +424,7 @@ func TestBuildWorkflowNoOccurrenceAtCompletedGates(t *testing.T) {
 			workflow := &workflowspb.GetWorkflowByIDResponse{
 				Id: "workflow-1", UserId: "user-1", Name: "workflow",
 				Kind: workflowsmodel.KindContainer.ToString(), Generation: 1,
-				BuildStatus: completed, CronExpression: tc.expression, Timezone: "UTC",
+				BuildStatus: completed, Schedule: &workflowspb.Schedule{CronExpression: tc.expression, Timezone: "UTC"},
 				Payload: `{"image":"alpine:3.22","cmd":["echo","hello"]}`,
 			}
 			notifications := &orderedEvents{}
@@ -478,7 +479,7 @@ func TestRescheduleWorkflowQuiescesNoOccurrence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workflow := lifecycleWorkflow()
-			workflow.CronExpression = tc.expression
+			workflow.Schedule.CronExpression = tc.expression
 			repo, lock := lifecycleRepository(workflow)
 			event := lifecycleEvent(workflowsmodel.ActionReschedule)
 			schedules := 0
@@ -532,7 +533,7 @@ func TestRescheduleWorkflowRejectsMismatchedEventOwner(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			workflow := lifecycleWorkflow()
-			workflow.CronExpression = tc.expression
+			workflow.Schedule.CronExpression = tc.expression
 			repo, lock := lifecycleRepository(workflow)
 			client, ok := repo.svc.Workflows.(*testWorkflowsClient)
 			if !ok {
@@ -571,7 +572,7 @@ func TestAlertNoOccurrenceScheduleWithoutNotificationsClient(t *testing.T) {
 		{svc: &Services{Workflows: &testWorkflowsClient{workflow: buildContractWorkflow()}}},
 	} {
 		workflow := buildContractWorkflow()
-		workflow.CronExpression = noOccurrenceExpression
+		workflow.Schedule.CronExpression = noOccurrenceExpression
 		ctx, entries := observedLoggerContext(t)
 		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
 			t.Fatalf("alertNoOccurrenceSchedule() error = %v, want nil (best-effort alert, recorded state)", err)
@@ -600,7 +601,7 @@ func TestAlertNoOccurrenceScheduleWithoutNotificationsClient(t *testing.T) {
 // later workflow event completes before the alert is released.
 func TestRescheduleHungNotificationDoesNotBlockLaterWork(t *testing.T) {
 	workflow := lifecycleWorkflow()
-	workflow.CronExpression = noOccurrenceExpression
+	workflow.Schedule.CronExpression = noOccurrenceExpression
 	repo, lock := lifecycleRepository(workflow)
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
@@ -730,7 +731,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 	t.Run("record failure propagates without alert", func(t *testing.T) {
 		t.Parallel()
 		workflow := buildContractWorkflow()
-		workflow.CronExpression = noOccurrenceExpression
+		workflow.Schedule.CronExpression = noOccurrenceExpression
 		alerts := 0
 		repo := &Repository{svc: &Services{
 			Workflows: &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")},
@@ -753,7 +754,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 	t.Run("not applied suppresses alert", func(t *testing.T) {
 		t.Parallel()
 		workflow := buildContractWorkflow()
-		workflow.CronExpression = noOccurrenceExpression
+		workflow.Schedule.CronExpression = noOccurrenceExpression
 		alerts := 0
 		repo := &Repository{svc: &Services{
 			Workflows: &testWorkflowsClient{workflow: workflow, quiescedNotApplied: true},
@@ -784,7 +785,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 	t.Run("saturated dispatcher drops alert", func(t *testing.T) {
 		t.Parallel()
 		workflow := buildContractWorkflow()
-		workflow.CronExpression = noOccurrenceExpression
+		workflow.Schedule.CronExpression = noOccurrenceExpression
 		alerts := 0
 		repo := &Repository{svc: &Services{
 			Workflows: &testWorkflowsClient{workflow: workflow},
@@ -821,7 +822,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 func TestAlertSuppressedWhenSchedulingRecoveredBeforeDispatch(t *testing.T) {
 	t.Parallel()
 	workflow := buildContractWorkflow()
-	workflow.CronExpression = noOccurrenceExpression
+	workflow.Schedule.CronExpression = noOccurrenceExpression
 	alerts := 0
 	repo := &Repository{svc: &Services{
 		Workflows: &testWorkflowsClient{workflow: workflow, recoveredAfterQuiesce: true},
@@ -874,7 +875,7 @@ func TestAlertSuppressedWhenTerminatedOrDeletedBeforeDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			workflow := buildContractWorkflow()
-			workflow.CronExpression = noOccurrenceExpression
+			workflow.Schedule.CronExpression = noOccurrenceExpression
 			tc.client.workflow = workflow
 			alerts := 0
 			repo := alertCountingRepo(tc.client, &alerts)

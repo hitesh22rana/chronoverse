@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -14,7 +16,9 @@ import (
 func TestIntegrationWorkflowReadsRespectOwnership(t *testing.T) {
 	repo := newTestRepository(t)
 	owner := newListOwner(t)
-	created, err := repo.CreateWorkflow(t.Context(), owner, "read-contract", heartbeatFixturePayload, "HEARTBEAT", "0 * * * *", "UTC", 3, true, uuid.NewString())
+	created, err := repo.CreateWorkflow(t.Context(), owner, "read-contract", heartbeatFixturePayload, "HEARTBEAT",
+		workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+		3, true, uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +39,9 @@ func TestIntegrationWorkflowReadsRespectOwnership(t *testing.T) {
 func TestIntegrationWorkflowReadsReportCallerErrors(t *testing.T) {
 	repo := newTestRepository(t)
 	owner := newListOwner(t)
-	created, err := repo.CreateWorkflow(t.Context(), owner, "read-errors", heartbeatFixturePayload, "HEARTBEAT", "0 * * * *", "UTC", 3, true, uuid.NewString())
+	created, err := repo.CreateWorkflow(t.Context(), owner, "read-errors", heartbeatFixturePayload, "HEARTBEAT",
+		workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+		3, true, uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
 	}

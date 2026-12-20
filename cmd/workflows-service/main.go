@@ -1,9 +1,7 @@
 package main
 
-// Embedded tzdata is a fallback only: system zoneinfo (the image
-// tzdata package) takes precedence. It guarantees LoadLocation
-// works identically in every schedule-computing process even if
-// system zoneinfo is absent.
+// Embedded tzdata is a fallback only (system zoneinfo takes
+// precedence), guaranteeing LoadLocation even if it is absent.
 import (
 	"fmt"
 	"net"

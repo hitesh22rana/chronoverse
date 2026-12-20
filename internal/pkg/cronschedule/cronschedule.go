@@ -136,10 +136,9 @@ var fieldSpecs = []fieldSpec{
 // character is "*" carries it, including stepped forms such as "*/2"
 // (whose value set still restricts matching) and lists starting with a
 // star item such as "*/2,15"; a star item later in a list ("15,*/2")
-// does not. The bit decides the day-of-month/day-of-week AND/OR rule,
-// and for the minute and hour fields it also decides fall-back
-// behavior: a schedule whose minute or hour field carries it fires at
-// both instants of an ambiguous wall time (see Schedule.Next).
+// does not. The bit decides the day-of-month/day-of-week AND/OR rule
+// and, for the minute and hour fields, fall-back behavior (see
+// foldMode).
 type parsedField struct {
 	values []int
 	// mask has bit v set for each value v, for O(1) matching in Next.
@@ -157,16 +156,13 @@ type Schedule struct {
 }
 
 // Parse validates and normalizes a cron expression and timezone. The
-// expression is trimmed with internal whitespace collapsed to single spaces;
-// an empty timezone becomes UTC. The timezone must be a valid IANA name
-// and is canonicalized through the IANA alias links (for example Etc/UTC,
-// US/Eastern and Africa/Accra become UTC, America/New_York and
-// Africa/Abidjan); letter case is ignored for names in the timezone
-// manifest, so "america/new_york" and "etc/utc" resolve to
-// America/New_York and UTC. Host-dependent names such as "Local" are
-// rejected in any letter case. An expression with no occurrence within
-// the search horizon (for example February 30) is rejected with an error
-// wrapping ErrNoOccurrence.
+// expression is trimmed with internal whitespace collapsed to single
+// spaces; an empty timezone becomes UTC. The timezone must be a valid
+// IANA name and is canonicalized (see canonicalTimezone);
+// host-dependent names such as "Local" are rejected in any letter
+// case. An expression with no occurrence within the search horizon
+// (for example February 30) is rejected with an error wrapping
+// ErrNoOccurrence.
 func Parse(expression, timezone string) (*Schedule, error) {
 	return parse(expression, timezone, true)
 }
@@ -522,10 +518,8 @@ func coversMonths(days, months []int) bool {
 	return true
 }
 
-// renderCanonical renders the minute/hour value sets with the normalized
-// day predicate (day-of-month and day-of-week sets annotated with the
-// representative star flags) and the fold mode decided by the minute
-// and hour star bits in the canonical timezone.
+// renderCanonical renders the minute/hour value sets, the normalized
+// day predicate with representative star flags, and the fold mode.
 func renderCanonical(fields []parsedField, timezone string, days []int, daysStar bool, months, weekdays []int, weekdaysStar bool) string {
 	return strings.Join([]string{
 		joinValues(fields[minuteField].values),
@@ -694,13 +688,9 @@ func (s *Schedule) Timezone() string {
 // Canonical returns a form in which schedules with the same wall-clock
 // predicate and fall-back fold mode compare equal: descriptors expanded,
 // names and leading zeros resolved to sorted value sets, the day
-// predicate reduced to the calendar dates it matches (see
-// canonicalExpression), the fold mode recorded (a star minute or hour
-// field fires at both instants of an ambiguous wall time, fixed fields
-// only at the first, so "0 * * * *" and "0 0-23 * * *" compare
-// distinct outside UTC), and the timezone canonicalized. UTC never
-// folds, so the fold mode is normalized away there and those two
-// compare equal in UTC, as do "* * * * *" and "0-59 0-23 * * *". For a
+// predicate reduced to the calendar dates it matches and the fold mode
+// recorded (see canonicalExpression), and the timezone canonicalized.
+// For a
 // fixed canonical timezone, equal canonical forms denote the same
 // firing instants. The limits are the timezone itself, which compares
 // by canonical IANA name rather than by offset rules (Europe/Paris and
@@ -839,10 +829,9 @@ func (s *Schedule) Next(after time.Time) time.Time {
 }
 
 // matchesDay reports whether a day-of-month/weekday pair in a selected
-// month matches the day fields. When either day field carries the star
-// bit both must match, with a stepped star field's value set still
-// restricting ("*/2 * MON" is odd-date Mondays); when both are
-// restricted either may match, per standard cron semantics.
+// month matches the day fields under the star/AND versus
+// restricted/OR rule (see the package doc); a stepped star field's
+// value set still restricts ("*/2 * MON" is odd-date Mondays).
 func (s *Schedule) matchesDay(day, weekday int) bool {
 	dayOfMonth := s.fields[dayOfMonthField]
 	dayOfWeek := s.fields[dayOfWeekField]
@@ -881,11 +870,9 @@ func containsValue(values []int, value int) bool {
 // instant, which occurs exactly when it lies inside that segment: a
 // wall time in a spring-forward gap (or on a skipped day) yields no
 // candidate, and an ambiguous fall-back wall time yields one per
-// segment. A both-folds schedule (star minute or hour field) fires at
-// every occurring candidate; a fixed-time schedule fires only at the
-// first, so its later candidates are not considered even when the
-// reference time sits between the folds. On a date with an offset
-// transition every combination is examined and the earliest candidate
+// segment. Both-folds schedules consider every occurring candidate;
+// fixed-time schedules only the first (see foldMode). On a date with an
+// offset transition every combination is examined and the earliest candidate
 // strictly after after wins, because wall order is not instant order
 // across a fold: the second fold of 01:00 precedes the first fold of
 // 01:59, so returning the first candidate past after in wall order

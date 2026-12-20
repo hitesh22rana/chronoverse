@@ -738,25 +738,9 @@ components:
         with an advisory saying so. A stored zone from a server on tzdata
         newer than the catalog is likewise retained through editing (the
         server revalidates on save); unknown names that were never stored
-        still reject in the form. If the workflow changes elsewhere while
-        the update dialog holds unsaved edits, the dialog keeps the edits
-        and the zone they were loaded with and offers Reload latest
-        (discard the edits, load the newer version) or Keep editing;
-        saving never overwrites the newer version automatically — the
-        server refuses the stale save with 409 and the dialog then shows
-        the latest version against the refused edits for an explicit
-        Overwrite latest, Reload latest, or Keep editing choice. The dashboard preview otherwise uses
-        browser timezone data and may differ around a timezone-rule
-        change. Dashboard form validation
-        hard-blocks only syntax errors, an invalid timezone, and
-        timezone-independent impossible calendar dates (such as
-        February 30); a calendar-possible schedule that the browser's
-        timezone data shows never occurring in its zone (for example,
-        every occurrence in a spring-forward gap) draws only an advisory,
-        non-blocking warning and can still be saved, because the
-        browser's data can lag the server's. Server validation on create
-        and update is authoritative and rejects the schedule on save if
-        it never runs in its zone.
+        still reject in the form. The dashboard preview uses browser
+        timezone data and may differ around a timezone-rule change;
+        server validation on create and update is authoritative.
       example: America/New_York
     TimezoneUpdateRequest:
       type: string
@@ -793,25 +777,9 @@ components:
         with an advisory saying so. A stored zone from a server on tzdata
         newer than the catalog is likewise retained through editing (the
         server revalidates on save); unknown names that were never stored
-        still reject in the form. If the workflow changes elsewhere while
-        the update dialog holds unsaved edits, the dialog keeps the edits
-        and the zone they were loaded with and offers Reload latest
-        (discard the edits, load the newer version) or Keep editing;
-        saving never overwrites the newer version automatically — the
-        server refuses the stale save with 409 and the dialog then shows
-        the latest version against the refused edits for an explicit
-        Overwrite latest, Reload latest, or Keep editing choice. The dashboard preview otherwise uses
-        browser timezone data and may differ around a timezone-rule
-        change. Dashboard form validation
-        hard-blocks only syntax errors, an invalid timezone, and
-        timezone-independent impossible calendar dates (such as
-        February 30); a calendar-possible schedule that the browser's
-        timezone data shows never occurring in its zone (for example,
-        every occurrence in a spring-forward gap) draws only an advisory,
-        non-blocking warning and can still be saved, because the
-        browser's data can lag the server's. Server validation on create
-        and update is authoritative and rejects the schedule on save if
-        it never runs in its zone.
+        still reject in the form. The dashboard preview uses browser
+        timezone data and may differ around a timezone-rule change;
+        server validation on create and update is authoritative.
       example: America/New_York
     CronExpressionResponse:
       type: string

@@ -205,23 +205,11 @@ type UpdateWorkflowRequest struct {
 	UserId  string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // ID of the user
 	Name    string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`                   // Name of the workflow
 	Payload string                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`             // JSON string for payload (canonical size limit 256 KiB)
-	// Five-field cron expression (minute hour day-of-month month day-of-week,
-	// day-of-week 0-7 with 0 and 7 = Sunday; lists, ranges, steps up to 10000 and
-	// month/weekday names) or a descriptor (@yearly, @annually, @monthly,
-	// @weekly, @daily, @midnight, @hourly), at most 256 characters after
-	// whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
-	// and "?" are rejected, as are expressions that can never occur (for
-	// example February 30). Wall-clock times in a daylight-saving gap are
-	// skipped. Ambiguous fall-back times run at both instants when the minute
-	// or hour field starts with * (cadence-like schedules), and once at the
-	// first instant for fixed-time schedules.
+	// Cron expression as on CreateWorkflowRequest.
 	CronExpression string `protobuf:"bytes,5,opt,name=cron_expression,json=cronExpression,proto3" json:"cron_expression,omitempty"`
-	// IANA timezone the cron expression is evaluated in, at most 64 characters
-	// after trimming; required on update (empty is rejected, so an omitted
-	// timezone cannot silently reset the schedule to UTC). Aliases are canonicalized (for example
-	// Etc/UTC is stored as UTC; names are accepted case-insensitively and
-	// stored canonically); "Local" and other host-dependent names are
-	// rejected.
+	// IANA timezone as on CreateWorkflowRequest, except required on
+	// update: empty is rejected, so an omitted timezone cannot silently
+	// reset the schedule to UTC.
 	Timezone                         string `protobuf:"bytes,6,opt,name=timezone,proto3" json:"timezone,omitempty"`
 	MaxConsecutiveJobFailuresAllowed int32  `protobuf:"varint,7,opt,name=max_consecutive_job_failures_allowed,json=maxConsecutiveJobFailuresAllowed,proto3" json:"max_consecutive_job_failures_allowed,omitempty"` // Maximum number of consecutive job failures allowed
 	IdempotencyKey                   string `protobuf:"bytes,8,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`                                                              // Idempotency key for retry-safe update

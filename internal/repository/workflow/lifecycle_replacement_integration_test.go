@@ -108,7 +108,7 @@ func lifecycleReplacementJobsAt(
 // same record adds nothing.
 //
 // The instant is pinned against the wall clock rather than frozen:
-// the edited schedule is a daily cron for a minute roughly two hours
+// the edited schedule is a daily cron for the hour roughly two hours
 // ahead, so the worker's next-occurrence computation lands on that
 // same instant for any consumption time inside the window, with no
 // test-only clock seam in production code.
@@ -141,7 +141,7 @@ func TestIntegrationWorkerConsumesEmittedRescheduleReplacementSameInstant(t *tes
 			loaded.Generation, loaded.WorkflowBuildStatus, fixture.generation)
 	}
 
-	target := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Minute)
+	target := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Hour)
 	editedCron := fmt.Sprintf("%d %d * * *", target.Minute(), target.Hour())
 	if editedCron == loaded.CronExpression {
 		t.Fatalf("edited cron %q equals seeded cron; the edit must be a schedule change", editedCron)

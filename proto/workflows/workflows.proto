@@ -308,7 +308,7 @@ service WorkflowsService {
     // This is an internal API and should not be exposed to the public.
   rpc ResetWorkflowConsecutiveJobFailuresCount(ResetWorkflowConsecutiveJobFailuresCountRequest) returns (ResetWorkflowConsecutiveJobFailuresCountResponse) {}
 
-    // SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+    // SetWorkflowScheduleQuiesced records quiescence (record-only; clearing happens only on a fresh automatic job insert). Internal only.
   rpc SetWorkflowScheduleQuiesced(SetWorkflowScheduleQuiescedRequest) returns (SetWorkflowScheduleQuiescedResponse) {}
 
     // TerminateWorkflow terminates a workflow.

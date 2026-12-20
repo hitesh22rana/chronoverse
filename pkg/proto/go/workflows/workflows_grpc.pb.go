@@ -60,7 +60,7 @@ type WorkflowsServiceClient interface {
 	// ResetWorkflowConsecutiveJobFailuresCount resets the consecutive job failures count of a workflow.
 	// This is an internal API and should not be exposed to the public.
 	ResetWorkflowConsecutiveJobFailuresCount(ctx context.Context, in *ResetWorkflowConsecutiveJobFailuresCountRequest, opts ...grpc.CallOption) (*ResetWorkflowConsecutiveJobFailuresCountResponse, error)
-	// SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+	// SetWorkflowScheduleQuiesced records quiescence (record-only; clearing happens only on a fresh automatic job insert). Internal only.
 	SetWorkflowScheduleQuiesced(ctx context.Context, in *SetWorkflowScheduleQuiescedRequest, opts ...grpc.CallOption) (*SetWorkflowScheduleQuiescedResponse, error)
 	// TerminateWorkflow terminates a workflow.
 	TerminateWorkflow(ctx context.Context, in *TerminateWorkflowRequest, opts ...grpc.CallOption) (*TerminateWorkflowResponse, error)
@@ -225,7 +225,7 @@ type WorkflowsServiceServer interface {
 	// ResetWorkflowConsecutiveJobFailuresCount resets the consecutive job failures count of a workflow.
 	// This is an internal API and should not be exposed to the public.
 	ResetWorkflowConsecutiveJobFailuresCount(context.Context, *ResetWorkflowConsecutiveJobFailuresCountRequest) (*ResetWorkflowConsecutiveJobFailuresCountResponse, error)
-	// SetWorkflowScheduleQuiesced records/clears quiescence. Internal only.
+	// SetWorkflowScheduleQuiesced records quiescence (record-only; clearing happens only on a fresh automatic job insert). Internal only.
 	SetWorkflowScheduleQuiesced(context.Context, *SetWorkflowScheduleQuiescedRequest) (*SetWorkflowScheduleQuiescedResponse, error)
 	// TerminateWorkflow terminates a workflow.
 	TerminateWorkflow(context.Context, *TerminateWorkflowRequest) (*TerminateWorkflowResponse, error)

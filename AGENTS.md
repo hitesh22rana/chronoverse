@@ -181,9 +181,12 @@ does not isolate those resources. Prefer disposable Testcontainers for tests.
 Do not stop shared services, remove volumes, reset databases or apply cluster
 changes without authorization. Track and stop only processes you started;
 never kill processes you did not start. Bind development servers to
-`127.0.0.1`, not `0.0.0.0`, unless the task requires otherwise. Do not amend
-commits, `git reset --hard`, or `git checkout --` away work without
-authorization.
+`127.0.0.1`, not `0.0.0.0`, unless the task requires otherwise. Do not use
+amend, `git reset --hard`, or `git checkout --` to discard work, or to
+rewrite commits you did not author, without authorization; folding fixes
+into your own logical commits and force-pushing your own PR branch is the
+authorized exception, when reported as described under Commit & Pull
+Request Guidelines.
 
 Use `.env.example` for configuration names; never commit credentials, private keys,
 real session tokens or secret-bearing logs. Preserve authorization and tenant
@@ -288,11 +291,13 @@ when requested. For new work, use descriptive `feat/`, `fix/`, `refactor/`,
 `docs/` or `chore/` branches. Apply proper labels to every PR. Whenever
 pushing changes, update the PR title and description accordingly if the
 changes require it, editing the description in place so it reads as current;
-never append dated "Update (...)" changelog blocks. If folding fixes into
-logical commits rewrites an already-pushed branch, verify the
-new head and commit list on GitHub after force-pushing and state
-explicitly that history was rewritten (old and new heads), so the absence of
-fixup commits is not mistaken for unpushed work.
+never append dated "Update (...)" changelog blocks. Folding fixes into
+logical commits on your own PR branch and force-pushing that branch is
+authorized when reported: if it rewrites an already-pushed branch, verify
+the new head and commit list on GitHub after force-pushing and state
+explicitly that history was rewritten (old and new heads), so the absence
+of fixup commits is not mistaken for unpushed work. That authorization does
+not extend to discarding work or rewriting commits you did not author.
 Describe behavior changes, linked issues, validation and
 limitations. The pull-request trigger in CI (`.github/workflows/ci.yaml`) only
 covers PRs targeting `main`, so stacked PRs get no CI until retargeted; say so

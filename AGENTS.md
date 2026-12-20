@@ -38,7 +38,8 @@ Schedule semantics live in two engines that must agree: the Go engine in
 `dashboard/src/features/workflows/cron-schedule.ts`. Changing one means
 changing the other, keeping each engine's equivalence tests honest with
 same-case coverage on both sides, and auditing the timezone catalog and
-tzdata manifest pins that feed them; the server result is authoritative and the browser preview is advisory only.
+tzdata manifest pins that feed them; the server result is authoritative and
+the browser preview is advisory only.
 
 Before implementing nontrivial domain logic, check dependencies already
 present and maintained libraries on each side of the stack against the exact
@@ -293,7 +294,8 @@ when requested. For new work, use descriptive `feat/`, `fix/`, `refactor/`,
 `docs/` or `chore/` branches. Apply proper labels to every PR. Whenever
 pushing changes, update the PR title and description accordingly if the
 changes require it, editing the description in place so it reads as current;
-never append dated "Update (...)" changelog blocks. If folding fixes into logical commits rewrites an already-pushed branch, verify the
+never append dated "Update (...)" changelog blocks. If folding fixes into
+logical commits rewrites an already-pushed branch, verify the
 new head and commit list on GitHub after force-pushing and state
 explicitly that history was rewritten (old and new heads), so the absence of
 fixup commits is not mistaken for unpushed work.

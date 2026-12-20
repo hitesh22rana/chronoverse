@@ -309,9 +309,21 @@ it("does not claim a non-runnable workflow runs on its schedule", async () => {
     expect(await screen.findByText("Nightly container")).toBeTruthy()
     const failedCard = within(screen.getByRole("link", { name: /Nightly container/ }))
     const activeCard = within(screen.getByRole("link", { name: /API heartbeat/ }))
-    expect(failedCard.getByText("every 15 minutes (UTC)")).toBeTruthy()
+    expect(failedCard.getByText("every 15 minutes")).toBeTruthy()
+    expect(failedCard.getByText("UTC")).toBeTruthy()
     expect(failedCard.queryByText(/^Runs /)).toBeNull()
-    expect(activeCard.getByText("Runs every 15 minutes (UTC)")).toBeTruthy()
+    expect(activeCard.getByText("Runs every 15 minutes")).toBeTruthy()
+})
+
+it("falls back to the quoted expression when no cadence label applies", async () => {
+    mocks.list = {
+        workflows: [workflow({ cron_expression: "0 0 13 * 5" })],
+    } as WorkflowsResponse
+    renderList()
+
+    expect(await screen.findByText("Nightly container")).toBeTruthy()
+    const card = within(screen.getByRole("link", { name: /Nightly container/ }))
+    expect(card.getByText('Runs cron "0 0 13 * 5"')).toBeTruthy()
 })
 
 it("shows automatic scheduling stopped for a quiesced workflow", async () => {
@@ -325,7 +337,7 @@ it("shows automatic scheduling stopped for a quiesced workflow", async () => {
 
     expect(await screen.findByText("Nightly container")).toBeTruthy()
     const quiescedCard = within(screen.getByRole("link", { name: /Nightly container/ }))
-    expect(quiescedCard.getByText("Automatic scheduling stopped · every 15 minutes (UTC)")).toBeTruthy()
+    expect(quiescedCard.getByText("Automatic scheduling stopped · every 15 minutes")).toBeTruthy()
     expect(quiescedCard.queryByText(/^Runs /)).toBeNull()
 })
 

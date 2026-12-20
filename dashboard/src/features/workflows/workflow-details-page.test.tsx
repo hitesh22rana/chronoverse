@@ -248,9 +248,8 @@ it("summarizes a container workflow, its configuration and its lifetime signals"
 
     expect(await screen.findByRole("heading", { name: "Nightly container" })).toBeTruthy()
     expect(within(screen.getByText("Workflow kind").parentElement!).getByText("CONTAINER")).toBeTruthy()
-    expect(screen.getByText("every 15 minutes (UTC)")).toBeTruthy()
-    expect(screen.getByText("*/15 * * * *")).toBeTruthy()
-    expect(screen.getByText(/^Next cron occurrence:/)).toBeTruthy()
+    expect(screen.getByText("every 15 minutes")).toBeTruthy()
+    expect(screen.getByText("UTC")).toBeTruthy()
     expect(within(screen.getByText("Status").parentElement!).getByText("Active")).toBeTruthy()
     expect(screen.getByText("Enabled")).toBeTruthy()
     expect(screen.getByText(/"image": "alpine:latest"/)).toBeTruthy()
@@ -314,7 +313,8 @@ it("shows the heartbeat variant of the same summary", async () => {
 
     expect(await screen.findByRole("heading", { name: "API heartbeat" })).toBeTruthy()
     expect(document.querySelector(".lucide-heart-pulse")).toBeTruthy()
-    expect(screen.getByText("daily at 00:00 (UTC)")).toBeTruthy()
+    expect(screen.getByText("daily at 00:00")).toBeTruthy()
+    expect(screen.getByText("UTC")).toBeTruthy()
     expect(screen.getByText("Disabled")).toBeTruthy()
     expect(screen.getByText(/https:\/\/example.com\/health/)).toBeTruthy()
     expect(screen.getByText("4 / 4")).toBeTruthy()
@@ -458,8 +458,8 @@ it("swaps terminate for delete once the workflow is terminated", async () => {
     expect(screen.queryByRole("button", { name: /Terminate workflow/ })).toBeNull()
     // The header badge reports the lifecycle, not the stale build status.
     expect(within(screen.getByText("Status").parentElement!).getByText("Terminated")).toBeTruthy()
-    // A terminated workflow has no future run to preview.
-    expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
+    // A terminated workflow shows no stopped-scheduling warning either.
+    expect(screen.queryByText(/Scheduling stopped/)).toBeNull()
 })
 
 it("opens the editor for the loaded workflow and closes it again", async () => {

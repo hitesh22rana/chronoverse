@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react"
-import { afterEach, expect, it, vi } from "vitest"
+import { cleanup, render, screen } from "@testing-library/react"
+import { afterEach, expect, it } from "vitest"
 
 import { getStatusMeta } from "@/features/jobs/job-status"
 import type { Workflow } from "./types"
@@ -9,7 +9,6 @@ import { WorkflowDetailsCard } from "./workflow-details-card"
 
 afterEach(() => {
     cleanup()
-    vi.useRealTimers()
 })
 
 const workflow = (overrides: Partial<Workflow> = {}): Workflow => ({
@@ -42,74 +41,32 @@ function renderCard(overrides: Partial<Workflow> = {}) {
     )
 }
 
-it("refreshes the next cron occurrence on the minute tick instead of going stale", () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"))
-    renderCard()
-    expect(screen.getByText(/^Next cron occurrence:/).textContent).toContain("00:15")
-
-    act(() => {
-        vi.advanceTimersByTime(15 * 60_000)
-    })
-    expect(screen.getByText(/^Next cron occurrence:/).textContent).toContain("00:30")
-})
-
-it("hides the next cron occurrence for non-runnable workflows", () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"))
+it("shows the schedule cadence and timezone as separate fields in every state", () => {
     for (const overrides of [
+        {},
         { build_status: "QUEUED" },
-        { build_status: "STARTED" },
         { build_status: "FAILED" },
         { build_status: "COMPLETED", terminated_at: "2026-01-02T00:00:00Z" },
     ]) {
         const view = renderCard(overrides)
-        // The configured schedule still shows; only the preview is hidden.
-        expect(screen.getByText("every 15 minutes (UTC)")).toBeTruthy()
-        expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
+        expect(screen.getByText("every 15 minutes")).toBeTruthy()
+        expect(screen.getByText("UTC")).toBeTruthy()
         view.unmount()
     }
 })
 
-it("labels the preview as the next cron occurrence in the stored timezone", () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"))
-    renderCard({ timezone: "America/New_York" })
-    expect(screen.getByText("every 15 minutes (America/New_York)")).toBeTruthy()
-    expect(screen.getByText(/^Next cron occurrence:/).textContent)
-        .toContain("(America/New_York)")
-})
-
-it("caveats the preview as browser timezone data, like the schedule form", () => {
-    // The occurrence is computed from the browser's Intl data, which can
-    // lag the server's (e.g. America/Winnipeg around a tzdata change):
-    // the label must not present it as the server's authoritative next
-    // run.
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date("2026-01-01T00:00:30Z"))
-    renderCard({ timezone: "America/Winnipeg" })
-    const preview = screen.getByText(/^Next cron occurrence:/).textContent
-    expect(preview).toContain("(America/Winnipeg)")
-    expect(preview).toContain("Preview uses your browser's timezone data")
-})
-
-it("browser no-occurrence preview is advisory and never claims scheduling stopped (tz skew: browser older than server)", () => {
-    // Browser data shows no occurrence, but the server has not recorded
-    // quiescence (its newer tzdata may schedule fine): no stopped claim.
-    renderCard({ cron_expression: "30 2 */100 10 */7", timezone: "Australia/Sydney" })
+it("falls back to the quoted expression when no cadence label applies", () => {
+    renderCard({ cron_expression: "0 0 13 * 5" })
     expect(screen.getByText(
-        "Preview: your browser's timezone data shows no future occurrence in Australia/Sydney; the server's timezone data is authoritative for scheduling.",
+        (_, element) => element?.tagName === "SPAN" && element.textContent === 'Cron "0 0 13 * 5"',
     )).toBeTruthy()
-    expect(screen.queryByText(/^No upcoming occurrence:/)).toBeNull()
-    expect(screen.queryByText(/no automatic run is scheduled/)).toBeNull()
 })
 
-it("server-recorded quiescence is authoritative even when browser preview shows an occurrence (tz skew: server stopped, browser disagrees)", () => {
+it("shows the server-recorded stopped state for a runnable quiesced workflow", () => {
     renderCard({ schedule_quiesced_at: "2026-01-02T00:00:00Z" })
     expect(screen.getByText(
-        "No upcoming occurrence: the server found no future occurrence for this schedule in UTC and stopped automatic scheduling. Update the schedule to resume automatic runs.",
+        (_, element) => element?.tagName === "SPAN" && element.textContent === "Scheduling stopped · no future occurrence",
     )).toBeTruthy()
-    expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
 })
 
 it("hides the server quiesced state for non-runnable workflows", () => {
@@ -118,40 +75,7 @@ it("hides the server quiesced state for non-runnable workflows", () => {
         { build_status: "COMPLETED", terminated_at: "2026-01-02T00:00:00Z" },
     ]) {
         const view = renderCard({ schedule_quiesced_at: "2026-01-02T00:00:00Z", ...overrides })
-        expect(screen.queryByText(/^No upcoming occurrence:/)).toBeNull()
+        expect(screen.queryByText(/Scheduling stopped/)).toBeNull()
         view.unmount()
-    }
-})
-
-it("says the occurrence cannot be previewed when Intl does not know the stored zone", async () => {
-    const original = Intl.DateTimeFormat
-    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
-        locales?: string | string[],
-        options?: Intl.DateTimeFormatOptions,
-    ) {
-        if (options?.timeZone === "America/Coyhaique") {
-            throw new RangeError("Invalid time zone specified: America/Coyhaique")
-        }
-        return new original(locales, options)
-    }
-    vi.resetModules()
-    try {
-        // Fresh modules, so the preview-capability cache starts empty.
-        const { WorkflowDetailsCard: FreshCard } = await import("./workflow-details-card")
-        render(
-            <FreshCard
-                workflow={workflow({ cron_expression: "0 0 * * *", timezone: "America/Coyhaique" })}
-                status="COMPLETED"
-                statusMeta={getStatusMeta("COMPLETED")}
-                isAnalyticsLoading={false}
-                isAnalyticsFetching={false}
-                onRetryAnalytics={() => {}}
-            />,
-        )
-        expect(screen.getByText(/cannot be previewed in this browser/)).toBeTruthy()
-        expect(screen.queryByText(/^Next cron occurrence:/)).toBeNull()
-    } finally {
-        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
-        vi.resetModules()
     }
 })

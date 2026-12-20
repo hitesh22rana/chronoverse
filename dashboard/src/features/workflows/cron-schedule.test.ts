@@ -17,7 +17,7 @@ import {
     validateCronExpressionSyntax,
     validateTimezone,
 } from "./cron-schedule"
-import { formatNextCronOccurrence, formatWorkflowSchedule } from "./workflow-schedule"
+import { formatNextCronOccurrence } from "./workflow-schedule"
 
 it("accepts five-field expressions with lists, ranges, steps and names", () => {
     for (const expression of [
@@ -800,10 +800,7 @@ it("falls back to UTC when the browser reports no or an unknown timezone", async
     }
 })
 
-it("formats schedules and next cron occurrences from the stored fields", () => {
-    expect(formatWorkflowSchedule("0 9 * * *", "UTC")).toBe("daily at 09:00 (UTC)")
-    expect(formatWorkflowSchedule("0 9 * * *", "America/New_York"))
-        .toBe("daily at 09:00 (America/New_York)")
+it("formats next cron occurrences from the stored fields", () => {
     const from = new Date("2026-01-01T00:00:00Z")
     expect(formatNextCronOccurrence("0 9 * * *", "UTC", from)).toContain("09:00")
     expect(formatNextCronOccurrence("0 9 * * *", "America/New_York", from)).toContain("09:00")

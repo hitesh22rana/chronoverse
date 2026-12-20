@@ -153,7 +153,7 @@ function cronDayMatches(parsed: ParsedCron, dayOfMonthMatch: boolean, dayOfWeekM
 }
 
 /** Expands a descriptor and collapses whitespace; other input is returned trimmed. */
-export function normalizeCronExpression(expression: string): string {
+function normalizeCronExpression(expression: string): string {
     const trimmed = expression.trim()
     return cronDescriptors.get(trimmed) ?? trimmed.split(/\s+/).filter(Boolean).join(" ")
 }
@@ -600,8 +600,18 @@ export function cronDayRuleExplanation(expression: string): string | null {
 
 /** A short human-readable summary; falls back to quoting the expression. */
 export function describeCronExpression(expression: string): string {
+    return cronCadenceLabel(expression) ?? `on cron schedule "${expression.trim()}"`
+}
+
+/**
+ * The named cadence for an expression ("every 5 minutes", "daily at
+ * 09:00"), or null when no short label honestly describes it. Callers
+ * that already show the expression itself use null to avoid printing
+ * the same schedule twice.
+ */
+export function cronCadenceLabel(expression: string): string | null {
     const parsed = parseCronExpression(expression)
-    if (!parsed) return `on cron schedule "${expression.trim()}"`
+    if (!parsed) return null
     const { minutes, hours, months } = parsed
     const [minuteSpec, hourSpec, , monthSpec] = fieldSpecs
     const everyMinute = isFullRange(minutes, minuteSpec)
@@ -625,11 +635,9 @@ export function describeCronExpression(expression: string): string {
     if (repeats && minutes.length === 1 && everyHour && everyDay && everyMonth) {
         return minutes[0] === 0 ? "every hour" : `hourly at minute ${minutes[0]}`
     }
-    const fixedTimeDescription = repeats
+    return repeats
         ? null
         : describeFixedTimeSchedule(parsed, fixedTime, everyDay, everyMonth)
-    if (fixedTimeDescription) return fixedTimeDescription
-    return `on cron schedule "${expression.trim()}"`
 }
 
 /** The named cadences a single daily time can have, or null for the rest. */

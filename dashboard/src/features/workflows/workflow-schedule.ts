@@ -1,9 +1,4 @@
-import { describeCronExpression, nextCronRun } from "@/features/workflows/cron-schedule"
-
-/** "daily at 09:00 (America/New_York)" for cards and the details page. */
-export function formatWorkflowSchedule(cronExpression: string, timezone: string) {
-    return `${describeCronExpression(cronExpression)} (${timezone})`
-}
+import { nextCronRun } from "@/features/workflows/cron-schedule"
 
 const displayFormatters = new Map<string, Intl.DateTimeFormat>()
 

@@ -1,7 +1,7 @@
 "use client"
 
 import { formatDistanceToNow } from "date-fns"
-import { AlertTriangle, Clock, Database, HeartPulse, Shield, Workflow } from "lucide-react"
+import { AlertTriangle, Clock, Database, Globe, HeartPulse, Shield, Workflow } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardFooter } from "@/components/ui/card"
@@ -14,9 +14,7 @@ import { getStatusLabel } from "@/features/jobs/job-status"
 import { isWorkflowRunnable, type Workflow as WorkflowRecord } from "@/features/workflows/types"
 
 import { cn } from "@/lib/utils"
-import { canBrowserPreviewTimezone } from "@/features/workflows/cron-schedule"
-import { formatNextCronOccurrence, formatWorkflowSchedule } from "@/features/workflows/workflow-schedule"
-import { useMinuteTick } from "@/features/workflows/use-minute-tick"
+import { cronCadenceLabel } from "@/features/workflows/cron-schedule"
 
 type WorkflowDetailsCardProps = {
     workflow: WorkflowRecord
@@ -39,27 +37,21 @@ export function WorkflowDetailsCard({
     isAnalyticsFetching,
     onRetryAnalytics,
 }: WorkflowDetailsCardProps) {
-    const now = useMinuteTick()
-    // Even for a runnable workflow the preview is the schedule's next
-    // cron occurrence, not a queued job.
     const runnable = isWorkflowRunnable(workflow)
-    const nextOccurrence = runnable
-        ? formatNextCronOccurrence(workflow.cron_expression, workflow.timezone, now)
-        : null
     // Authoritative quiescence comes from the server: it records
     // schedule_quiesced_at when a worker finds no future occurrence for
     // the current generation and clears it when scheduling resumes.
-    // Browser previews below are advisory only — browser timezone data
-    // can lag the server's in either direction, so they never claim
-    // whether an automatic run is actually scheduled.
+    // There is deliberately no next-occurrence line: a browser-computed
+    // preview is not the queued job, and the jobs list shows the real
+    // next scheduled run.
     const scheduleQuiesced = runnable && Boolean(workflow.schedule_quiesced_at)
-    // A stored zone this browser's Intl data cannot resolve (added in a
-    // newer tzdata) has no previewable occurrence here; say so instead
-    // of silently omitting the line or claiming it never runs.
+    // One line, never the same schedule twice: the named cadence when it
+    // has one, else the expression itself.
+    const cadence = cronCadenceLabel(workflow.cron_expression)
     return (
         <Card>
             <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+                <div className="grid grid-cols-1 lg:grid-cols-6 gap-4">
                     <div className="space-y-2">
                         <span className="text-sm font-medium">Workflow kind</span>
                         <div className="text-sm text-muted-foreground flex items-center gap-2">
@@ -73,21 +65,29 @@ export function WorkflowDetailsCard({
                     </div>
                     <div className="space-y-2">
                         <span className="text-sm font-medium">Execution schedule</span>
-                        <div className="text-sm text-muted-foreground flex items-center gap-2">
-                            <Clock className="h-4 w-4 shrink-0" />
-                            <span>
-                                <span className="block">{formatWorkflowSchedule(workflow.cron_expression, workflow.timezone)}</span>
-                                <span className="block font-mono text-xs">{workflow.cron_expression}</span>
-                                {/* Computed from the browser's Intl data, which can lag
-                                    the server's tzdata: label it a browser preview, as
-                                    the schedule form does, not the authoritative run. */}
-                                <ScheduleOccurrenceLine
-                                    runnable={runnable}
-                                    scheduleQuiesced={scheduleQuiesced}
-                                    nextOccurrence={nextOccurrence}
-                                    timezone={workflow.timezone}
-                                />
+                        <div className="flex items-start gap-2 text-sm text-muted-foreground">
+                            <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+                            <span className="min-w-0">
+                                {cadence ?? (
+                                    <>
+                                        {'Cron "'}
+                                        <span className="font-mono text-xs tracking-tight">{workflow.cron_expression}</span>
+                                        {'"'}
+                                    </>
+                                )}
                             </span>
+                        </div>
+                        {scheduleQuiesced && (
+                            <span className="block text-xs font-medium leading-4 text-amber-600 dark:text-amber-400">
+                                Scheduling stopped · no future occurrence
+                            </span>
+                        )}
+                    </div>
+                    <div className="space-y-2">
+                        <span className="text-sm font-medium">Timezone</span>
+                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                            <Globe className="h-4 w-4 shrink-0" />
+                            <span className="truncate">{workflow.timezone}</span>
                         </div>
                     </div>
                     <div className="space-y-2">
@@ -172,30 +172,3 @@ export function WorkflowDetailsCard({
     )
 }
 
-// ScheduleOccurrenceLine renders the authoritative server quiescence
-// warning, or an advisory browser preview. Browser data showing no
-// occurrence never claims the chain stopped — only the server-recorded
-// schedule_quiesced_at does that.
-function ScheduleOccurrenceLine({
-    runnable,
-    scheduleQuiesced,
-    nextOccurrence,
-    timezone,
-}: {
-    runnable: boolean
-    scheduleQuiesced: boolean
-    nextOccurrence: string | null
-    timezone: string
-}) {
-    if (!runnable) return null
-    if (scheduleQuiesced) {
-        return <span className="block text-xs font-medium text-amber-600 dark:text-amber-400">No upcoming occurrence: the server found no future occurrence for this schedule in {timezone} and stopped automatic scheduling. Update the schedule to resume automatic runs.</span>
-    }
-    if (nextOccurrence) {
-        return <span className="block text-xs">Next cron occurrence: {nextOccurrence} ({timezone}). Preview uses your browser&apos;s timezone data.</span>
-    }
-    if (!canBrowserPreviewTimezone(timezone)) {
-        return <span className="block text-xs">Next cron occurrence cannot be previewed in this browser: its timezone data does not know {timezone}.</span>
-    }
-    return <span className="block text-xs">Preview: your browser&apos;s timezone data shows no future occurrence in {timezone}; the server&apos;s timezone data is authoritative for scheduling.</span>
-}

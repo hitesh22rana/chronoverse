@@ -255,7 +255,8 @@ Limits worth stating plainly:
 
 For what to do about a given score, see [crapper-assessment.md](crapper-assessment.md).
 
-There is no global CRAP threshold: unchanged existing debt does not fail a pull request.
+The absolute whole-scope gate applies to every inventoried function: unchanged
+debt fails a pull request just as newly introduced debt does.
 Judge improvements by behaviour tests and real simplification, not by removing useful
 guards to lower a score.
 
@@ -275,9 +276,10 @@ revision, report scope and inventory checksum. The report distinguishes the PR
 head from the merge commit actually tested by CI. A stale run cannot replace the
 comment for a newer PR head or base.
 
-Changed production line ranges identify affected functions. Tests-only changes do
-not gate coverage changes in untouched functions; the complete inventory remains
-available for review. Unique path, namespace and name
+Changed production line ranges identify affected functions for the regression
+comparison. The absolute gate separately evaluates the complete inventory, so a
+tests-only change that drops an untouched function below 100% coverage or to
+CRAP 30 or above still fails. Unique path, namespace and name
 identities pair before/after results; ambiguous identities and renames are reported
 as uncomparable rather than guessed from line order. An incomplete comparison
 fails the check and requires resolving the ambiguous identities or rename before
@@ -291,9 +293,10 @@ For comparable changed functions, CI fails when:
 - CRAP rises by more than 0.01 and the resulting score is at least 30.
 - A newly added function has no coverage record or has CRAP of at least 30.
 
-A CRAP increase below 30 remains visible without blocking a fully tested change.
-Existing high scores that stay unchanged or improve do not fail the gate. These
-checks do not replace logical review of tests, unsupported paths or production
+A CRAP increase below 30 remains visible without blocking a fully tested change
+under this regression gate. Existing high scores that stay unchanged or improve
+do not fail the regression gate either, but they do fail the absolute
+whole-scope gate described below. These checks do not replace logical review of tests, unsupported paths or production
 behaviour. No score should be improved by deleting required error handling.
 
 If an exact, compatible baseline is unavailable, including during initial rollout
@@ -302,7 +305,7 @@ It publishes current metrics but makes no claim that regressions were ruled out.
 Missing coverage records are distinct from measured zero, and function counts or
 averages are not presented as overall statement coverage.
 
-A regression makes the `CRAP report` check fail. Repository rules must require
+A regression, or any absolute-gate debt, makes the `CRAP report` check fail. Repository rules must require
 that check to enforce it before merging; release-job dependencies are unchanged.
 
 Comment publication is best-effort: GitHub API failures cannot turn a successful
@@ -314,15 +317,16 @@ Whole-scope debt tables list high-CRAP, partially covered and unmeasured functio
 including unchanged code. The PR comment and job summary show bounded tables with total
 counts; the JSON artifact retains all rows. CI emits the same bounded inventory as a
 revision-bound check annotation, readable through the GitHub API when artifact downloads
-are unavailable. These debt tables do not change the regression gate.
+are unavailable. Any row in these tables fails the absolute whole-scope gate;
+they do not change the regression comparison itself.
 
 ## Expanding measurement scope
 
 Report metadata versions the measured scope. A scope or scorer change invalidates older
 baselines rather than treating newly inventoried functions as previously tested or untested.
 The first compatible main report establishes the new baseline; an unavailable comparison
-is reported explicitly and does not prove absence of regressions. Full coverage and a global
-CRAP limit remain goals under remediation, not claims made by the changed-function gate.
+is reported explicitly and does not prove absence of regressions. The absolute
+whole-scope gate below needs no baseline and still applies to that revision.
 `.metrics/scope.json` keeps unsupported configuration, content, shell and generated/test
 files visible for separate contract validation; those files do not acquire a fabricated CRAP score.
 
@@ -344,15 +348,19 @@ and retains the complete report artifact instead of emitting partial JSON.
 This export leaves the human PR comment bounded and makes no comparison or
 repository completion claim.
 
-The job also publishes an absolute completion readiness report in
-`target/coverage/completion.json` and the job summary. It evaluates all inventory
-functions, including unchanged functions, against measured 100% coverage and CRAP
-strictly below 30. Missing scope metadata, missing required measurement inputs,
-and empty inventories remain explicit blockers. This stage is report-only:
-existing debt does not fail CI and the changed-function gate still applies.
+The job also publishes an absolute completion report in
+`target/coverage/completion.json` and the job summary, and enforces it as a
+gate. It evaluates all inventory functions, including unchanged functions,
+against measured 100% coverage and CRAP strictly below 30. Missing scope
+metadata, missing required measurement inputs, duplicate identities and empty
+inventories are explicit blockers. Any function below the policy, or any
+blocker, fails the `CRAP report` check directly — no baseline or regression is
+required — in addition to the changed-function regression gate. Enforcement is
+deferred until after the summary, PR comment and report artifact publish, so a
+failing run still retains the full debt report.
 
 Function percentages cannot establish repository statement/line or branch totals.
-The readiness report therefore marks those totals and infrastructure/unsupported
+The completion report therefore marks those totals and infrastructure/unsupported
 language contract evidence unavailable. Even a clean function inventory does not
-establish repository completion. A strict global gate must wait for complete
-measurement and eliminated debt; this stage does not enable it.
+establish repository completion; the gate covers the measured function inventory
+only.

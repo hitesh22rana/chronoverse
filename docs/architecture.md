@@ -264,10 +264,13 @@ expected operating conditions.
   the idempotency replay check, and a mismatch is refused with no side
   effects and the key unconsumed. The revision increments only on a
   canonical editable-configuration change (name, payload, schedule, failure
-  threshold) or an undecryptable-payload repair — not on respellings,
-  termination, reactivation without a configuration change, build status,
-  or failure counts. The expected revision is part of the update request
-  hash, and a replay returns the revision the original execution recorded.
+  threshold), an undecryptable-payload repair, termination, or reactivation
+  — not on respellings of an active workflow, build status, or failure
+  counts. Termination and reactivation each move the revision, so an editor
+  loaded before the workflow stopped conflicts instead of silently
+  restarting it, and only a save against the current revision reactivates.
+  The expected revision is part of the update request hash, and a replay
+  returns the revision the original execution recorded.
 - **Transactional outbox events** are written alongside state changes and later
   published by `outbox-relay`. This prevents state changes from being committed
   without their matching Kafka event.

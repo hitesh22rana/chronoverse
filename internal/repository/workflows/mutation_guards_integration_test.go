@@ -574,7 +574,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 	update := func() (int64, error) {
 		return repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, updateName, updatePayload,
-			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: updateCronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			fixture.ConfigRevision, updateKey,
 		)
 	}
@@ -664,7 +664,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 		"UpdateWorkflow (same key, different request)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, updateName, fixturePayload,
-			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: updateCronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			fixture.ConfigRevision, updateKey,
 		)),
 		codes.AlreadyExists,
@@ -677,7 +677,7 @@ func TestIntegrationUpdateWorkflowReplayIsDurableAndIdempotent(t *testing.T) {
 		"UpdateWorkflow (same key, different expected config revision)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, updateName, updatePayload,
-			updateCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: updateCronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			updatedRevision, updateKey,
 		)),
 		codes.AlreadyExists,
@@ -758,7 +758,7 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	// lose work to.
 	respelledRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
-		"@hourly", "Etc/UTC", fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "@hourly", Timezone: "Etc/UTC"}, fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, updateKey,
 	)
 	if err != nil {
@@ -780,7 +780,7 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	// stored spelling alone.
 	if _, retryErr := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
-		"0 */1 * * *", "UTC", fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 */1 * * *", Timezone: "UTC"}, fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, updateKey,
 	); retryErr != nil {
 		t.Fatalf("UpdateWorkflow (same-key equivalent retry): %v", retryErr)
@@ -844,7 +844,7 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	aliasKey := "cv-update-accra-" + fixtureTag()
 	aliasRevision, err := repo.UpdateWorkflow(
 		ctx, aliasFixture.WorkflowID, aliasFixture.UserID, aliasBuilt.Name, fixturePayload,
-		"0 0-23 * * *", "Africa/Accra", aliasFixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 0-23 * * *", Timezone: "Africa/Accra"}, aliasFixture.MaxConsecutiveJobFailures,
 		aliasBuilt.ConfigRevision, aliasKey,
 	)
 	if err != nil {
@@ -859,7 +859,7 @@ func TestIntegrationUpdateWorkflowEquivalentScheduleRespellingReplay(t *testing.
 	}
 	if _, retryErr := repo.UpdateWorkflow(
 		ctx, aliasFixture.WorkflowID, aliasFixture.UserID, aliasBuilt.Name, fixturePayload,
-		"0 0-23 * * *", "Africa/Freetown", aliasFixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 0-23 * * *", Timezone: "Africa/Freetown"}, aliasFixture.MaxConsecutiveJobFailures,
 		aliasBuilt.ConfigRevision, aliasKey,
 	); retryErr != nil {
 		t.Fatalf("UpdateWorkflow (same-key alias retry): %v", retryErr)
@@ -922,7 +922,7 @@ func TestIntegrationUpdateWorkflowFoldModeChangeBumpsRevision(t *testing.T) {
 	// Fold-mode change only: same name, payload, timezone and threshold.
 	revision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
-		"0 0-23 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 0-23 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, updateKey,
 	)
 	if err != nil {
@@ -1051,7 +1051,7 @@ func TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts(t *testing.T) {
 	firstName := "cv-first-editor-" + fixtureTag()
 	firstRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, firstName, fixturePayload,
-		fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, firstKey,
 	)
 	if err != nil {
@@ -1084,7 +1084,7 @@ func TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts(t *testing.T) {
 		"UpdateWorkflow (stale expected config revision)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
-			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			built.ConfigRevision, staleKey,
 		)),
 		codes.Aborted,
@@ -1108,7 +1108,7 @@ func TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts(t *testing.T) {
 		"UpdateWorkflow (missing expected config revision)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
-			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			0, missingKey,
 		)),
 		codes.InvalidArgument,
@@ -1122,7 +1122,7 @@ func TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts(t *testing.T) {
 	// expected revision is stale now, and returns the recorded revision.
 	replayedRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, firstName, fixturePayload,
-		fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, firstKey,
 	)
 	if err != nil {
@@ -1137,7 +1137,7 @@ func TestIntegrationUpdateWorkflowStaleConfigRevisionConflicts(t *testing.T) {
 	// under its unconsumed key, and moves the revision once more.
 	retriedRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
-		fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		firstRevision, staleKey,
 	)
 	if err != nil {
@@ -1188,7 +1188,7 @@ func TestIntegrationUpdateWorkflowStaleNameOnlySaveDoesNotRestoreOlderCron(t *te
 	firstCronExpression := "0 */2 * * *"
 	firstRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, built.Name, fixturePayload,
-		firstCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: firstCronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		built.ConfigRevision, firstKey,
 	)
 	if err != nil {
@@ -1235,7 +1235,7 @@ func TestIntegrationUpdateWorkflowStaleNameOnlySaveDoesNotRestoreOlderCron(t *te
 		"UpdateWorkflow (stale name-only save carrying the older cron)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
-			fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			built.ConfigRevision, staleKey,
 		)),
 		codes.Aborted,
@@ -1275,7 +1275,7 @@ func TestIntegrationUpdateWorkflowStaleNameOnlySaveDoesNotRestoreOlderCron(t *te
 	// revision once more without rescheduling.
 	retriedRevision, err := repo.UpdateWorkflow(
 		ctx, fixture.WorkflowID, fixture.UserID, staleName, fixturePayload,
-		firstCronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: firstCronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 		firstRevision, staleKey,
 	)
 	if err != nil {
@@ -1319,7 +1319,7 @@ func TestIntegrationUpdateWorkflowReplayMustResolveToTheSameWorkflow(t *testing.
 
 	if _, err := repo.UpdateWorkflow(
 		ctx, owner.WorkflowID, owner.UserID, updateName, fixturePayload,
-		"0 */2 * * *", owner.Timezone, owner.MaxConsecutiveJobFailures,
+		workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: owner.Timezone}, owner.MaxConsecutiveJobFailures,
 		owner.ConfigRevision, updateKey,
 	); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
@@ -1335,7 +1335,7 @@ func TestIntegrationUpdateWorkflowReplayMustResolveToTheSameWorkflow(t *testing.
 		"UpdateWorkflow (replay naming another workflow)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, owner.WorkflowID, owner.UserID, updateName, fixturePayload,
-			"0 */2 * * *", owner.Timezone, owner.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: owner.Timezone}, owner.MaxConsecutiveJobFailures,
 			owner.ConfigRevision, updateKey,
 		)),
 		codes.AlreadyExists,
@@ -1380,7 +1380,7 @@ func TestIntegrationUpdateWorkflowRefusesForeignAndMalformedRequests(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			key := "cv-refused-" + fixtureTag()
 			_, updateErr := repo.UpdateWorkflow(
-				ctx, tc.workflowID, tc.userID, "cv-refused-"+fixtureTag(), tc.payload, "0 */2 * * *", "UTC", 3,
+				ctx, tc.workflowID, tc.userID, "cv-refused-"+fixtureTag(), tc.payload, workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: "UTC"}, 3,
 				owner.ConfigRevision, key,
 			)
 			assertCode(t, tc.name, updateErr, tc.wantCode)
@@ -1417,7 +1417,7 @@ func TestIntegrationUpdateWorkflowRefusesCallerThatWentAway(t *testing.T) {
 		"UpdateWorkflow (caller already gone)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			goneCtx, fixture.WorkflowID, fixture.UserID, "cv-gone", `{"image":"alpine:3.23.0"}`,
-			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			fixture.ConfigRevision, key,
 		)),
 		codes.Canceled,
@@ -1454,7 +1454,7 @@ func TestIntegrationUpdateWorkflowRollsBackWhenStaleWorkInvalidationIsInterrupte
 		func(commandCtx context.Context) error {
 			return updateWorkflowError(repo.UpdateWorkflow(
 				commandCtx, fixture.WorkflowID, fixture.UserID, "cv-contended", `{"image":"alpine:3.23.0"}`,
-				"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+				workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 				fixture.ConfigRevision, updateKey,
 			))
 		},
@@ -1524,7 +1524,7 @@ func TestIntegrationUpdateWorkflowDoesNotMutateWhenPublishIntentCannotBeRecorded
 				func(commandCtx context.Context) error {
 					return updateWorkflowError(repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-blocked-"+fixtureTag(), fixturePayload,
-						tc.cronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+						workflowsmodel.Schedule{CronExpression: tc.cronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 						fixture.ConfigRevision, updateKey,
 					))
 				},

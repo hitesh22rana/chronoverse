@@ -47,7 +47,7 @@ export function WorkflowDetailsCard({
     const scheduleQuiesced = runnable && Boolean(workflow.schedule_quiesced_at)
     // One line, never the same schedule twice: the named cadence when it
     // has one, else the expression itself.
-    const cadence = cronCadenceLabel(workflow.cron_expression)
+    const cadence = cronCadenceLabel(workflow.schedule.cron_expression)
     return (
         <Card>
             <CardContent className="space-y-4">
@@ -71,7 +71,7 @@ export function WorkflowDetailsCard({
                                 {cadence ?? (
                                     <>
                                         {'Cron "'}
-                                        <span className="font-mono text-xs tracking-tight">{workflow.cron_expression}</span>
+                                        <span className="font-mono text-xs tracking-tight">{workflow.schedule.cron_expression}</span>
                                         {'"'}
                                     </>
                                 )}
@@ -87,7 +87,7 @@ export function WorkflowDetailsCard({
                         <span className="text-sm font-medium">Timezone</span>
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                             <Globe className="h-4 w-4 shrink-0" />
-                            <span className="truncate">{workflow.timezone}</span>
+                            <span className="truncate">{workflow.schedule.timezone}</span>
                         </div>
                     </div>
                     <div className="space-y-2">

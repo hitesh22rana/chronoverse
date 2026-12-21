@@ -93,7 +93,7 @@ func TestHandleJobFailedReplayReusesDurableIdentities(t *testing.T) {
 		svc: &Services{
 			Workflows: &testWorkflowsClient{
 				workflow: &workflowspb.GetWorkflowByIDResponse{
-					CronExpression: "* * * * *", Timezone: "UTC",
+					Schedule:                         &workflowspb.Schedule{CronExpression: "* * * * *", Timezone: "UTC"},
 					Id:                               workflowID,
 					UserId:                           userID,
 					Name:                             "nightly-backup",
@@ -209,10 +209,10 @@ func TestHandleJobCompletedReplayReusesDurableIdentities(t *testing.T) {
 			Workflows: resetRecordingWorkflowsClient{
 				testWorkflowsClient: &testWorkflowsClient{
 					workflow: &workflowspb.GetWorkflowByIDResponse{
-						CronExpression: "* * * * *", Timezone: "UTC",
-						Id:     workflowID,
-						UserId: userID,
-						Name:   "nightly-backup",
+						Schedule: &workflowspb.Schedule{CronExpression: "* * * * *", Timezone: "UTC"},
+						Id:       workflowID,
+						UserId:   userID,
+						Name:     "nightly-backup",
 					},
 				},
 				resetCounters: func(_ context.Context, req *workflowspb.ResetWorkflowConsecutiveJobFailuresCountRequest) error {

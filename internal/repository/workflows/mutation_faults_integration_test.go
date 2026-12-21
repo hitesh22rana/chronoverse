@@ -299,7 +299,7 @@ func TestIntegrationUpdateWorkflowStateReadReportsEachOutcome(t *testing.T) {
 				func(commandCtx context.Context) error {
 					return updateWorkflowError(repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-interrupted-"+fixtureTag(), fixturePayload,
-						"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+						workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 						fixture.ConfigRevision, updateKey,
 					))
 				},
@@ -352,7 +352,7 @@ func TestIntegrationUpdateWorkflowWriteRefusedRollsBackTheUpdate(t *testing.T) {
 				func(commandCtx context.Context) error {
 					return updateWorkflowError(repo.UpdateWorkflow(
 						commandCtx, fixture.WorkflowID, fixture.UserID, "cv-blocked-"+fixtureTag(), fixturePayload,
-						"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+						workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 						fixture.ConfigRevision, updateKey,
 					))
 				},
@@ -386,7 +386,7 @@ func TestIntegrationUpdateWorkflowLedgerWriteRefusedRollsBackTheUpdate(t *testin
 			t, "UpdateWorkflow (completion refused)",
 			updateWorkflowError(repo.UpdateWorkflow(
 				ctx, fixture.WorkflowID, fixture.UserID, "cv-uncompletable", fixturePayload,
-				"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+				workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 				fixture.ConfigRevision, updateKey,
 			)),
 			codes.Internal,
@@ -416,7 +416,7 @@ func TestIntegrationUpdateWorkflowCommitRefusedRollsBackTheUpdate(t *testing.T) 
 		t, "UpdateWorkflow (commit refused)",
 		updateWorkflowError(repo.UpdateWorkflow(
 			ctx, fixture.WorkflowID, fixture.UserID, "cv-uncommittable", fixturePayload,
-			"0 */2 * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+			workflowsmodel.Schedule{CronExpression: "0 */2 * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 			fixture.ConfigRevision, updateKey,
 		)),
 		codes.Internal,

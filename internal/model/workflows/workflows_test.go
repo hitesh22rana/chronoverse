@@ -25,3 +25,24 @@ func TestScheduleQuiescedAtToProto(t *testing.T) {
 		t.Fatal("list quiesced empty")
 	}
 }
+
+func TestScheduleProtoRoundTrip(t *testing.T) {
+	t.Parallel()
+	schedule := Schedule{CronExpression: "0 9 * * MON-FRI", Timezone: "America/New_York"}
+	proto := schedule.ToProto()
+	if proto.GetCronExpression() != schedule.CronExpression || proto.GetTimezone() != schedule.Timezone {
+		t.Fatalf("ToProto() = %v, want %v", proto, schedule)
+	}
+	if got := ScheduleFromProto(proto); got != schedule {
+		t.Fatalf("ScheduleFromProto() = %v, want %v", got, schedule)
+	}
+	if got := ScheduleFromProto(nil); got != (Schedule{}) {
+		t.Fatalf("ScheduleFromProto(nil) = %v, want zero Schedule", got)
+	}
+	// The nested schedule is carried on workflow responses, not flat.
+	response := (&GetWorkflowResponse{Schedule: schedule}).ToProto()
+	if response.GetSchedule().GetCronExpression() != schedule.CronExpression ||
+		response.GetSchedule().GetTimezone() != schedule.Timezone {
+		t.Fatalf("GetWorkflowResponse schedule = %v, want %v", response.GetSchedule(), schedule)
+	}
+}

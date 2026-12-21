@@ -90,7 +90,9 @@ func TestIntegrationCreateWorkflowFaultsRollBack(t *testing.T) {
 				condition = fmt.Sprintf("NEW.payload->>'UserID' = '%s'", userID)
 			}
 			installFailureEffectFault(ctx, t, repo.pg, tc.table, tc.event, condition, "", tc.deferred, false)
-			got, err := repo.CreateWorkflow(ctx, userID, "create-fault", `{"image":"alpine:3.22.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, uuid.NewString())
+			got, err := repo.CreateWorkflow(ctx, userID, "create-fault", `{"image":"alpine:3.22.2"}`, "CONTAINER",
+				workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+				3, true, uuid.NewString())
 			if got != nil || status.Code(err) != codes.Internal ||
 				!strings.Contains(status.Convert(err).Message(), "injected failure effect fault") ||
 				!strings.Contains(status.Convert(err).Message(), tc.message) {
@@ -112,14 +114,16 @@ func TestIntegrationCreateWorkflowRejectedRequestsLeaveNoEffects(t *testing.T) {
 		{"empty key", `{"image":"alpine:3.22.2"}`, "CONTAINER", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := repo.CreateWorkflow(ctx, userID, "create-invalid", tc.payload, tc.kind, "0 * * * *", "UTC", 3, true, tc.key)
+			got, err := repo.CreateWorkflow(ctx, userID, "create-invalid", tc.payload, tc.kind, workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"}, 3, true, tc.key)
 			if got != nil || status.Code(err) != codes.InvalidArgument {
 				t.Fatalf("CreateWorkflow=%+v err=%v, want InvalidArgument", got, err)
 			}
 			assertCreateEffects(ctx, t, repo, userID, 0, 0, 0)
 		})
 	}
-	got, err := repo.CreateWorkflow(ctx, "invalid", "bad-user", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT", "0 * * * *", "UTC", 3, true, uuid.NewString())
+	got, err := repo.CreateWorkflow(ctx, "invalid", "bad-user", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT",
+		workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+		3, true, uuid.NewString())
 	if got != nil || status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("invalid user result=%+v err=%v", got, err)
 	}
@@ -134,7 +138,9 @@ func TestIntegrationCreateWorkflowRejectedRequestsLeaveNoEffects(t *testing.T) {
 			caller, cancel = context.WithCancel(ctx)
 		}
 		cancel()
-		got, err = repo.CreateWorkflow(caller, userID, "canceled", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT", "0 * * * *", "UTC", 3, true, uuid.NewString())
+		got, err = repo.CreateWorkflow(caller, userID, "canceled", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT",
+			workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+			3, true, uuid.NewString())
 		if got != nil || status.Code(err) != code {
 			t.Fatalf("canceled create=%+v err=%v, want %v", got, err, code)
 		}
@@ -147,14 +153,18 @@ func TestIntegrationCreateWorkflowCanonicalReplayAndConflict(t *testing.T) {
 	repo := newTestRepository(t)
 	userID := seedUser(ctx, t, repo.pg)
 	key := uuid.NewString()
-	created, err := repo.CreateWorkflow(ctx, userID, "heartbeat", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT", "0 * * * *", "UTC", 3, true, key)
+	created, err := repo.CreateWorkflow(ctx, userID, "heartbeat", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT",
+		workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+		3, true, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if created.ID == "" || created.BuildHash.Valid {
 		t.Fatalf("created=%+v", created)
 	}
-	replay, err := repo.CreateWorkflow(ctx, strings.ToUpper(userID), "heartbeat", `{ "timeout": "10s", "endpoint": "https://example.com" }`, "HEARTBEAT", "0 * * * *", "UTC", 3, true, key)
+	replay, err := repo.CreateWorkflow(ctx, strings.ToUpper(userID), "heartbeat", `{ "timeout": "10s", "endpoint": "https://example.com" }`, "HEARTBEAT",
+		workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+		3, true, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +177,9 @@ func TestIntegrationCreateWorkflowCanonicalReplayAndConflict(t *testing.T) {
 	}
 	assertCreateEffects(ctx, t, repo, userID, 1, 1, 1)
 	assertBuildEvent(ctx, t, repo, created.ID, created.Generation)
-	conflict, err := repo.CreateWorkflow(ctx, userID, "changed", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT", "0 * * * *", "UTC", 3, true, key)
+	conflict, err := repo.CreateWorkflow(ctx, userID, "changed", `{"endpoint":"https://example.com","timeout":"10s"}`, "HEARTBEAT",
+		workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+		3, true, key)
 	if conflict != nil || status.Code(err) != codes.AlreadyExists {
 		t.Fatalf("conflict=%+v err=%v", conflict, err)
 	}
@@ -191,7 +203,9 @@ func TestIntegrationCreateWorkflowInterruptedInsertRollsBack(t *testing.T) {
 			lock := lockWorkflowWrite("%INSERT INTO " + postgres.TableWorkflows + "%")
 			caller, step := callerStopPlan(ctx, t, repo.pg, stop, lock)
 			err := runWhileBlocked(caller, t, repo.pg, lock, step, func(commandCtx context.Context) error {
-				got, createErr := repo.CreateWorkflow(commandCtx, userID, "interrupted-create", `{"image":"alpine:3.22.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, key)
+				got, createErr := repo.CreateWorkflow(commandCtx, userID, "interrupted-create", `{"image":"alpine:3.22.2"}`, "CONTAINER",
+					workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+					3, true, key)
 				if got != nil {
 					t.Errorf("interrupted create returned workflow: %+v", got)
 				}
@@ -208,7 +222,7 @@ func TestIntegrationCreateWorkflowInterruptedInsertRollsBack(t *testing.T) {
 				t.Fatalf("interrupted create=%v, want %v", err, want)
 			}
 			assertCreateEffects(ctx, t, repo, userID, 0, 0, 0)
-			created, err := repo.CreateWorkflow(ctx, userID, "interrupted-create", `{"image":"alpine:3.22.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, key)
+			created, err := repo.CreateWorkflow(ctx, userID, "interrupted-create", `{"image":"alpine:3.22.2"}`, "CONTAINER", workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"}, 3, true, key)
 			if err != nil || created == nil {
 				t.Fatalf("retry=%+v err=%v", created, err)
 			}

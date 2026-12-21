@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -266,7 +268,9 @@ func TestIntegrationDatabaseOperationsPreserveRowCollectionDeadline(t *testing.T
 			return readErr
 		}},
 		{"create workflow returning", 0, 19, func(ctx context.Context, _ *Repository, workflows *workflowsrepo.Repository) error {
-			_, readErr := workflows.CreateWorkflow(ctx, userID, "deadline-write", `{"image":"alpine:3.22.2"}`, "CONTAINER", "0 * * * *", "UTC", 3, true, "deadline-write")
+			_, readErr := workflows.CreateWorkflow(ctx, userID, "deadline-write", `{"image":"alpine:3.22.2"}`, "CONTAINER",
+				workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
+				3, true, "deadline-write")
 			return readErr
 		}},
 	} {

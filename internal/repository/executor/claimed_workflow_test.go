@@ -475,8 +475,7 @@ func (c *scriptedWorkflowsClient) GetWorkflowMetadata(
 		LogRetention:                     c.flow.GetLogRetention(),
 		Generation:                       c.flow.GetGeneration(),
 		BuildStatus:                      c.flow.GetBuildStatus(),
-		CronExpression:                   c.flow.GetCronExpression(),
-		Timezone:                         c.flow.GetTimezone(),
+		Schedule:                         &workflowspb.Schedule{CronExpression: c.flow.GetSchedule().GetCronExpression(), Timezone: c.flow.GetSchedule().GetTimezone()},
 		MaxConsecutiveJobFailuresAllowed: c.flow.GetMaxConsecutiveJobFailuresAllowed(),
 		ScheduleQuiescedAt:               c.flow.GetScheduleQuiescedAt(),
 	}, nil
@@ -857,15 +856,14 @@ func claimedJob(attempts int32) *jobspb.ClaimJobResponse {
 // generation it was dispatched under.
 func heartbeatWorkflow() *workflowspb.GetWorkflowByIDResponse {
 	return &workflowspb.GetWorkflowByIDResponse{
-		Id:             claimedWorkflowID,
-		UserId:         "user-1",
-		Kind:           workflowsmodel.KindHeartbeat.ToString(),
-		BuildStatus:    workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		CronExpression: "*/5 * * * *",
-		Timezone:       "UTC",
-		Generation:     1,
-		Payload:        claimedHeartbeatPayload,
-		LogRetention:   false,
+		Id:           claimedWorkflowID,
+		UserId:       "user-1",
+		Kind:         workflowsmodel.KindHeartbeat.ToString(),
+		BuildStatus:  workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+		Schedule:     &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"},
+		Generation:   1,
+		Payload:      claimedHeartbeatPayload,
+		LogRetention: false,
 	}
 }
 
@@ -876,8 +874,7 @@ func containerWorkflow() *workflowspb.GetWorkflowByIDResponse {
 		UserId:              "user-1",
 		Kind:                workflowsmodel.KindContainer.ToString(),
 		BuildStatus:         workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		CronExpression:      "*/5 * * * *",
-		Timezone:            "UTC",
+		Schedule:            &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"},
 		Generation:          1,
 		Payload:             claimedContainerPayload,
 		LogRetention:        false,
@@ -1216,8 +1213,7 @@ func TestRunClaimedWorkflowRechecksFullFetchSnapshot(t *testing.T) {
 			Kind:                             workflowsmodel.KindContainer.ToString(),
 			BuildStatus:                      workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
 			Generation:                       4,
-			CronExpression:                   "*/5 * * * *",
-			Timezone:                         "UTC",
+			Schedule:                         &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"},
 			MaxConsecutiveJobFailuresAllowed: 3,
 		}
 	}
@@ -1427,13 +1423,12 @@ func TestRunClaimedWorkflowSnapshotGateFailsAsSystemAtRetryLimit(t *testing.T) {
 	t.Parallel()
 
 	readyMetadata := &workflowspb.GetWorkflowMetadataResponse{
-		Id:             claimedWorkflowID,
-		UserId:         "user-1",
-		Kind:           workflowsmodel.KindContainer.ToString(),
-		BuildStatus:    workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
-		Generation:     4,
-		CronExpression: "*/5 * * * *",
-		Timezone:       "UTC",
+		Id:          claimedWorkflowID,
+		UserId:      "user-1",
+		Kind:        workflowsmodel.KindContainer.ToString(),
+		BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(),
+		Generation:  4,
+		Schedule:    &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"},
 	}
 	flow := containerWorkflow()
 	flow.Generation = 4
@@ -1547,7 +1542,7 @@ func TestRunClaimedWorkflowReportsRebaseFailureAtRetryLimit(t *testing.T) {
 			flow.Generation = 5
 			metadata := &workflowspb.GetWorkflowMetadataResponse{
 				Id: claimedWorkflowID, UserId: "user-1", Kind: workflowsmodel.KindContainer.ToString(),
-				BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), Generation: tc.metadataGeneration, CronExpression: "*/5 * * * *", Timezone: "UTC",
+				BuildStatus: workflowsmodel.WorkflowBuildStatusCompleted.ToString(), Generation: tc.metadataGeneration, Schedule: &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"},
 			}
 			fixture := newClaimedRunFixture(jobs, &scriptedWorkflowsClient{flow: flow, metadataFlow: metadata}, nil, nil)
 			claim := claimedJob(3)
@@ -1695,8 +1690,8 @@ func TestRunClaimedWorkflowAutomaticScheduleHonorsClaimGeneration(t *testing.T) 
 
 	flow := containerWorkflow()
 	flow.Generation = claimGeneration
-	flow.CronExpression = "*/5 * * * *"
-	flow.Timezone = "UTC"
+	flow.Schedule.CronExpression = "*/5 * * * *"
+	flow.Schedule.Timezone = "UTC"
 	flow.UserId = "user-owner"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 	claim := claimedJob(1)
@@ -1754,8 +1749,8 @@ func TestRunClaimedWorkflowUppercaseClaimUUIDMatchesOwner(t *testing.T) {
 	lastScheduledAt := time.Now().UTC().Truncate(5 * time.Minute).Add(10 * time.Minute)
 
 	flow := containerWorkflow()
-	flow.CronExpression = "*/5 * * * *"
-	flow.Timezone = "UTC"
+	flow.Schedule.CronExpression = "*/5 * * * *"
+	flow.Schedule.Timezone = "UTC"
 	flow.UserId = ownerID
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 	claim := claimedJob(1)
@@ -1790,8 +1785,8 @@ func TestRunClaimedWorkflowAutomaticScheduleCoalescesMissedOccurrences(t *testin
 	t.Parallel()
 
 	flow := containerWorkflow()
-	flow.CronExpression = "*/5 * * * *"
-	flow.Timezone = "UTC"
+	flow.Schedule.CronExpression = "*/5 * * * *"
+	flow.Schedule.Timezone = "UTC"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 
 	// The claim is dispatched two hours after its scheduled time, so the
@@ -1931,7 +1926,7 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 	t.Parallel()
 
 	flow := containerWorkflow()
-	flow.CronExpression = "not a cron expression"
+	flow.Schedule.CronExpression = "not a cron expression"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 
 	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
@@ -1992,7 +1987,7 @@ func TestRunClaimedWorkflowNoOccurrenceScheduleExecutesAndEndsChain(t *testing.T
 
 			flow := containerWorkflow()
 			flow.Name = "nightly-report"
-			flow.CronExpression = "0 0 30 2 *"
+			flow.Schedule.CronExpression = "0 0 30 2 *"
 			fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 			notifications := &scriptedNotificationsClient{}
 			if tc.notifyErr != nil {

@@ -252,16 +252,14 @@ func TestDecideWorkflowUpdateAction(t *testing.T) {
 				tt.currentBuildHash,
 				currentGeneration,
 				currentConfigRevision,
-				currentCron,
-				currentTimezone,
+				workflowsmodel.Schedule{CronExpression: currentCron, Timezone: currentTimezone},
 				tt.currentBuildStatus,
 				tt.reactivatingTerminatedWorkflow,
 				tt.currentPayloadUndecryptable,
 				tt.otherFieldsChanged,
 				tt.newBuildHash,
 				tt.newBuildHashValid,
-				tt.newCronExpression,
-				tt.newTimezone,
+				workflowsmodel.Schedule{CronExpression: tt.newCronExpression, Timezone: tt.newTimezone},
 			); got != tt.want {
 				t.Fatalf("decideWorkflowUpdateAction() = %+v, want %+v", got, tt.want)
 			}
@@ -371,9 +369,8 @@ func TestWorkflowRequestHashCanonicalizesSchedule(t *testing.T) {
 	hash := func(cronExpression, timezone string) string {
 		t.Helper()
 		got, err := workflowRequestHash(map[string]any{
-			"payload":         `{"image":"alpine"}`,
-			"cron_expression": cronExpression,
-			"timezone":        timezone,
+			"payload":  `{"image":"alpine"}`,
+			"schedule": map[string]any{"cron_expression": cronExpression, "timezone": timezone},
 		})
 		if err != nil {
 			t.Fatalf("workflowRequestHash(%q, %q): %v", cronExpression, timezone, err)
@@ -417,8 +414,8 @@ func TestWorkflowRequestHashCanonicalizesSchedule(t *testing.T) {
 	// A request without a timezone field hashes as the default timezone,
 	// matching an explicit empty or UTC spelling.
 	withoutTimezone, err := workflowRequestHash(map[string]any{
-		"payload":         `{"image":"alpine"}`,
-		"cron_expression": "@daily",
+		"payload":  `{"image":"alpine"}`,
+		"schedule": map[string]any{"cron_expression": "@daily"},
 	})
 	if err != nil {
 		t.Fatalf("workflowRequestHash without timezone: %v", err)
@@ -430,8 +427,7 @@ func TestWorkflowRequestHashCanonicalizesSchedule(t *testing.T) {
 	// An unparseable schedule is rejected rather than hashed verbatim, so
 	// it can never alias a stored schedule's idempotency hash.
 	if _, err := workflowRequestHash(map[string]any{
-		"cron_expression": "not a cron expression",
-		"timezone":        "UTC",
+		"schedule": map[string]any{"cron_expression": "not a cron expression", "timezone": "UTC"},
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("workflowRequestHash invalid schedule code = %s, want %s: %v", status.Code(err), codes.InvalidArgument, err)
 	}
@@ -457,7 +453,8 @@ func TestSchedulesEquivalentInvalidSchedule(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := schedulesEquivalent(tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone); got != tc.want {
+			if got := schedulesEquivalent(workflowsmodel.Schedule{CronExpression: tc.currentCron, Timezone: tc.currentTimezone},
+				workflowsmodel.Schedule{CronExpression: tc.newCron, Timezone: tc.newTimezone}); got != tc.want {
 				t.Fatalf("schedulesEquivalent(%q, %q, %q, %q) = %v, want %v",
 					tc.currentCron, tc.currentTimezone, tc.newCron, tc.newTimezone, got, tc.want)
 			}
@@ -487,16 +484,14 @@ func TestDecideWorkflowUpdateActionEquivalentSchedule(t *testing.T) {
 			sql.NullString{String: "build-hash", Valid: true},
 			3,
 			5,
-			currentCron,
-			currentTimezone,
+			workflowsmodel.Schedule{CronExpression: currentCron, Timezone: currentTimezone},
 			buildStatus,
 			reactivatingTerminatedWorkflow,
 			currentPayloadUndecryptable,
 			otherFieldsChanged,
 			"build-hash",
 			true,
-			newCron,
-			newTimezone,
+			workflowsmodel.Schedule{CronExpression: newCron, Timezone: newTimezone},
 		)
 	}
 	// noop also pins resetConsecutiveFailures false and the config
@@ -807,8 +802,7 @@ func TestUpdateWorkflowRejectsMissingExpectedConfigRevisionBeforeDatabase(t *tes
 			"11111111-1111-4111-8111-111111111111",
 			"workflow",
 			`{"image":"alpine"}`,
-			"0 * * * *",
-			"UTC",
+			workflowsmodel.Schedule{CronExpression: "0 * * * *", Timezone: "UTC"},
 			3,
 			expected,
 			"missing-revision-key",
@@ -826,8 +820,7 @@ func TestWorkflowRequestHashIncludesExpectedConfigRevision(t *testing.T) {
 		t.Helper()
 		got, err := workflowRequestHash(map[string]any{
 			"payload":                  `{"image":"alpine"}`,
-			"cron_expression":          cronExpression,
-			"timezone":                 timezone,
+			"schedule":                 map[string]any{"cron_expression": cronExpression, "timezone": timezone},
 			"expected_config_revision": expectedConfigRevision,
 		})
 		if err != nil {
@@ -884,7 +877,7 @@ func TestValidateScheduleOccurrence(t *testing.T) {
 		{"0 0 29 2 *", "UTC"},
 		{"@daily", "America/New_York"},
 	} {
-		if err := validateScheduleOccurrence(tc.expression, tc.timezone); err != nil {
+		if err := validateScheduleOccurrence(workflowsmodel.Schedule{CronExpression: tc.expression, Timezone: tc.timezone}); err != nil {
 			t.Errorf("validateScheduleOccurrence(%q, %q): %v, want success", tc.expression, tc.timezone, err)
 		}
 	}
@@ -893,7 +886,7 @@ func TestValidateScheduleOccurrence(t *testing.T) {
 		{"0 0 31 4 *", "UTC"},
 		{"* 2 1-7 10 */7", "Australia/Sydney"},
 	} {
-		err := validateScheduleOccurrence(tc.expression, tc.timezone)
+		err := validateScheduleOccurrence(workflowsmodel.Schedule{CronExpression: tc.expression, Timezone: tc.timezone})
 		if status.Code(err) != codes.InvalidArgument {
 			t.Errorf("validateScheduleOccurrence(%q, %q) code = %v, want InvalidArgument (err: %v)",
 				tc.expression, tc.timezone, status.Code(err), err)

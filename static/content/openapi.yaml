@@ -150,7 +150,8 @@ paths:
       operationId: listWorkflows
       summary: List workflows
       description: >-
-        Each item carries cron_expression, a non-empty canonical timezone,
+        Each item carries schedule (cron_expression and a non-empty
+        canonical timezone),
         and config_revision, the optimistic-concurrency revision to pass
         back as expected_config_revision when updating.
         schedule_quiesced_at is present only when server-side scheduling
@@ -183,7 +184,8 @@ paths:
       operationId: createWorkflow
       summary: Create a workflow
       description: >-
-        cron_expression is required; an empty or omitted timezone means UTC.
+        schedule.cron_expression is required; an empty or omitted
+        schedule.timezone means UTC.
         An expression with no occurrence within the 400-year search horizon
         (one full Gregorian cycle; for example February 30) is rejected with
         400, while sparse pinned dates such as 0 0 29 2 */7 (February 29 on
@@ -223,8 +225,9 @@ paths:
       operationId: getWorkflow
       summary: Get a workflow
       description: >-
-        The response always carries the normalized stored cron_expression,
-        the non-empty canonical timezone, and config_revision, the
+        The response always carries schedule with the normalized stored
+        cron_expression and the non-empty canonical timezone, and
+        config_revision, the
         optimistic-concurrency revision to pass back as
         expected_config_revision when updating. schedule_quiesced_at is
         present only when server-side scheduling has quiesced the
@@ -243,8 +246,9 @@ paths:
       operationId: updateWorkflow
       summary: Update a workflow
       description: >-
-        Update replaces the whole workflow definition. The timezone is
-        required: an empty, whitespace-only, or omitted timezone is
+        Update replaces the whole workflow definition. The schedule
+        timezone is required: an empty, whitespace-only, or omitted
+        schedule.timezone is
         rejected, so an update cannot silently reset the schedule to UTC. An expression with no occurrence within the
         400-year search horizon (one full Gregorian cycle) is rejected with
         400, while sparse pinned dates such as 0 0 29 2 */7 are accepted. A
@@ -800,41 +804,70 @@ components:
         non-empty: UTC when the timezone was empty or omitted on create, never
         "Local", and aliases are returned under their canonical name.
       example: America/New_York
+    ScheduleCreateRequest:
+      type: object
+      description: >-
+        A workflow's automatic schedule. cron_expression is required;
+        timezone is optional and an empty or omitted timezone means UTC.
+      required: [cron_expression]
+      properties:
+        cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
+        timezone: {$ref: '#/components/schemas/TimezoneCreateRequest'}
+    ScheduleUpdateRequest:
+      type: object
+      description: >-
+        A workflow's automatic schedule on update. cron_expression and
+        timezone are both required; an empty, whitespace-only, or
+        omitted timezone is rejected rather than resetting the
+        schedule to UTC.
+      required: [cron_expression, timezone]
+      properties:
+        cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
+        timezone: {$ref: '#/components/schemas/TimezoneUpdateRequest'}
+    ScheduleResponse:
+      type: object
+      description: >-
+        A workflow's stored automatic schedule: the normalized
+        cron_expression and the non-empty canonical timezone.
+      required: [cron_expression, timezone]
+      properties:
+        cron_expression: {$ref: '#/components/schemas/CronExpressionResponse'}
+        timezone: {$ref: '#/components/schemas/TimezoneResponse'}
     WorkflowInput:
       type: object
       description: >-
-        Create-workflow body. cron_expression is required; timezone is
-        optional and an empty or omitted timezone means UTC.
-      required: [name, payload, kind, cron_expression, max_consecutive_job_failures_allowed]
+        Create-workflow body. schedule.cron_expression is required;
+        schedule.timezone is optional and an empty or omitted timezone
+        means UTC.
+      required: [name, payload, kind, schedule, max_consecutive_job_failures_allowed]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
         kind: {type: string, enum: [HEARTBEAT, CONTAINER]}
-        cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
-        timezone: {$ref: '#/components/schemas/TimezoneCreateRequest'}
+        schedule: {$ref: '#/components/schemas/ScheduleCreateRequest'}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
         log_retention: {type: boolean, description: Supported for CONTAINER workflows; forced off for HEARTBEAT}
       example:
         name: nightly-report
         payload: '{"image":"alpine:latest","cmd":["echo","hello"]}'
         kind: CONTAINER
-        cron_expression: '0 2 * * *'
-        timezone: America/New_York
+        schedule:
+          cron_expression: '0 2 * * *'
+          timezone: America/New_York
         max_consecutive_job_failures_allowed: 3
         log_retention: true
     WorkflowUpdateInput:
       type: object
       description: >-
-        Full-replacement update body. cron_expression, timezone, and
-        expected_config_revision are required; an empty, whitespace-only,
-        or omitted timezone is rejected rather than resetting the
-        schedule to UTC.
-      required: [name, payload, cron_expression, timezone, max_consecutive_job_failures_allowed, expected_config_revision]
+        Full-replacement update body. schedule (with cron_expression
+        and timezone) and expected_config_revision are required; an
+        empty, whitespace-only, or omitted schedule.timezone is
+        rejected rather than resetting the schedule to UTC.
+      required: [name, payload, schedule, max_consecutive_job_failures_allowed, expected_config_revision]
       properties:
         name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string (canonical payload limited to 256 KiB)}
-        cron_expression: {$ref: '#/components/schemas/CronExpressionRequest'}
-        timezone: {$ref: '#/components/schemas/TimezoneUpdateRequest'}
+        schedule: {$ref: '#/components/schemas/ScheduleUpdateRequest'}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
         expected_config_revision:
           type: integer
@@ -850,8 +883,9 @@ components:
       example:
         name: nightly-report
         payload: '{"image":"alpine:latest","cmd":["echo","updated"]}'
-        cron_expression: '0 */2 * * *'
-        timezone: America/New_York
+        schedule:
+          cron_expression: '0 */2 * * *'
+          timezone: America/New_York
         max_consecutive_job_failures_allowed: 3
         expected_config_revision: 1
     BuildStatus: {type: string, enum: [QUEUED, STARTED, COMPLETED, FAILED, CANCELED]}
@@ -893,21 +927,21 @@ components:
             - {$ref: '#/components/schemas/ConfigRevision'}
           description: >-
             The config_revision after the update: incremented when the
-            configuration canonically changed, unchanged for a pure
-            respelling or a reactivation with no configuration change. A
-            replayed command returns the revision its original execution
-            produced. Pass it as expected_config_revision on the next edit.
+            configuration canonically changed or the workflow was
+            reactivated, unchanged for a pure respelling of an active
+            workflow. A replayed command returns the revision its original
+            execution produced. Pass it as expected_config_revision on the
+            next edit.
     WorkflowListItem:
       type: object
-      required: [id, name, payload, kind, build_status, cron_expression, timezone, max_consecutive_job_failures_allowed, config_revision, created_at, updated_at]
+      required: [id, name, payload, kind, build_status, schedule, max_consecutive_job_failures_allowed, config_revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {type: string, minLength: 1, maxLength: 255}
         payload: {type: string, description: Workflow-kind-specific JSON encoded as a string}
         kind: {type: string, enum: [HEARTBEAT, CONTAINER]}
         build_status: {$ref: '#/components/schemas/BuildStatus'}
-        cron_expression: {$ref: '#/components/schemas/CronExpressionResponse'}
-        timezone: {$ref: '#/components/schemas/TimezoneResponse'}
+        schedule: {$ref: '#/components/schemas/ScheduleResponse'}
         consecutive_job_failures_count: {type: integer, minimum: 0, description: Omitted when zero}
         max_consecutive_job_failures_allowed: {type: integer, minimum: 3, maximum: 100}
         config_revision: {$ref: '#/components/schemas/ConfigRevision'}

@@ -219,10 +219,11 @@ Important API notes:
   termination/reactivation):
   a stale value is refused with `409 Conflict` and nothing is applied,
   while an exact idempotent retry replays the recorded revision.
-- Workflows are scheduled by a required `cron_expression` (five-field cron or a
-  descriptor such as `@daily`) evaluated in the workflow's IANA `timezone`;
-  on create an empty or omitted timezone means `UTC`, while on update
-  `timezone` is required and must be non-blank. A day-of-month or day-of-week
+- Workflows are scheduled by a nested `schedule` object: a required
+  `schedule.cron_expression` (five-field cron or a descriptor such as
+  `@daily`) evaluated in the workflow's IANA `schedule.timezone`; on
+  create an empty or omitted timezone means `UTC`, while on update
+  `schedule.timezone` is required and must be non-blank. A day-of-month or day-of-week
   field starting with `*` is a star field (both day fields must match; the
   OR rule applies only when both are restricted, so `0 0 */2 * MON` runs
   only on odd-date Mondays), a pure equivalent respelling of the same

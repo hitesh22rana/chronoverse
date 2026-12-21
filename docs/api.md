@@ -154,8 +154,8 @@ Build statuses:
 
 ### Cron schedules
 
-Every workflow is scheduled by a required `cron_expression` evaluated in its
-`timezone`.
+Every workflow is scheduled by a nested `schedule` object: a required
+`schedule.cron_expression` evaluated in its `schedule.timezone`.
 
 The expression is standard five-field cron — minute (`0`–`59`), hour (`0`–`23`),
 day of month (`1`–`31`), month (`1`–`12` or `JAN`–`DEC`), day of week (`0`–`7`
@@ -355,7 +355,8 @@ Invalid filter values return `400 Bad Request`; `build_status` cannot be
 combined with `terminated=true`.
 
 Response includes `workflows` and `cursor`. Each workflow item always carries
-`cron_expression`, a non-empty canonical `timezone`, and `config_revision`
+`schedule` (the normalized `cron_expression` and a non-empty canonical
+`timezone`), and `config_revision`
 (see Update Workflow). `schedule_quiesced_at` is present only when
 server-side scheduling has quiesced the workflow because its stored
 schedule has no future occurrence (see [Cron schedules](#cron-schedules)).
@@ -373,8 +374,10 @@ Body:
   "name": "nightly-report",
   "payload": "{\"image\":\"alpine:latest\",\"cmd\":[\"echo\",\"hello\"]}",
   "kind": "CONTAINER",
-  "cron_expression": "0 2 * * *",
-  "timezone": "America/New_York",
+  "schedule": {
+    "cron_expression": "0 2 * * *",
+    "timezone": "America/New_York"
+  },
   "max_consecutive_job_failures_allowed": 3,
   "log_retention": true
 }
@@ -385,10 +388,10 @@ Fields:
 - `name`: display name, 1–255 characters.
 - `payload`: workflow-kind-specific JSON string.
 - `kind`: `HEARTBEAT` or `CONTAINER`.
-- `cron_expression`: required five-field cron expression or supported
+- `schedule.cron_expression`: required five-field cron expression or supported
   lowercase descriptor, at most 256 characters after whitespace normalization;
   see [Cron schedules](#cron-schedules) for ranges and rejected forms.
-- `timezone`: optional IANA time zone name, at most 64 characters after
+- `schedule.timezone`: optional IANA time zone name, at most 64 characters after
   trimming; empty or omitted means `UTC`, host-dependent names such as
   `Local` are rejected, and the stored value is the canonical name.
 - `max_consecutive_job_failures_allowed`: failure threshold before workflow behavior changes.
@@ -411,8 +414,8 @@ Returns workflow fields including:
 - `payload`
 - `kind`
 - `build_status`
-- `cron_expression`: the normalized stored expression.
-- `timezone`: the canonical stored IANA name, always non-empty.
+- `schedule.cron_expression`: the normalized stored expression.
+- `schedule.timezone`: the canonical stored IANA name, always non-empty.
 - `consecutive_job_failures_count`
 - `max_consecutive_job_failures_allowed`
 - `created_at`
@@ -443,15 +446,18 @@ Body:
 {
   "name": "nightly-report",
   "payload": "{\"image\":\"alpine:latest\",\"cmd\":[\"echo\",\"updated\"]}",
-  "cron_expression": "0 */2 * * *",
-  "timezone": "America/New_York",
+  "schedule": {
+    "cron_expression": "0 */2 * * *",
+    "timezone": "America/New_York"
+  },
   "max_consecutive_job_failures_allowed": 3,
   "expected_config_revision": 1
 }
 ```
 
 Update replaces the whole workflow definition. Fields follow the create rules
-and ranges in [Cron schedules](#cron-schedules): `cron_expression` is required
+and ranges in [Cron schedules](#cron-schedules): `schedule.cron_expression`
+is required
 (at most 256 characters after normalization).
 
 `expected_config_revision` is required and must be at least 1: it is the
@@ -471,7 +477,7 @@ and even if the workflow has since moved on, while the same key with a
 different expected revision is a different logical request and returns
 `409 Conflict` as key reuse.
 
-> `timezone` is required on update: an empty or omitted value is rejected
+> `schedule.timezone` is required on update: an empty or omitted value is rejected
 > rather than resetting the workflow to `UTC`. Always resend the current
 > timezone (at most 64 characters; host-dependent names such as `Local` are
 > rejected) to keep a non-UTC

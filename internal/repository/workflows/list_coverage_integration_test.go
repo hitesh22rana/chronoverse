@@ -34,7 +34,7 @@ func seedListedWorkflow(t *testing.T, repo *Repository, userID string, spec list
 	if spec.kind == "HEARTBEAT" {
 		payload = `{"endpoint":"https://example.com","headers":{}}`
 	}
-	created, err := repo.CreateWorkflow(t.Context(), userID, spec.name, payload, spec.kind, spec.cronExpression, "UTC", 3, true, "list-"+fixtureTag())
+	created, err := repo.CreateWorkflow(t.Context(), userID, spec.name, payload, spec.kind, workflowsmodel.Schedule{CronExpression: spec.cronExpression, Timezone: "UTC"}, 3, true, "list-"+fixtureTag())
 	if err != nil {
 		t.Fatalf("create list fixture: %v", err)
 	}

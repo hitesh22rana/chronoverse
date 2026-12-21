@@ -530,7 +530,7 @@ func (r *Repository) scheduleNextAutomaticJob(
 	if now := time.Now(); now.After(anchor) {
 		anchor = now
 	}
-	next, err := cronschedule.NextAfter(workflow.GetCronExpression(), workflow.GetTimezone(), anchor)
+	next, err := cronschedule.NextAfter(workflow.GetSchedule().GetCronExpression(), workflow.GetSchedule().GetTimezone(), anchor)
 	if err != nil {
 		if errors.Is(err, cronschedule.ErrNoOccurrence) {
 			// The stored schedule can never fire again, so retrying this

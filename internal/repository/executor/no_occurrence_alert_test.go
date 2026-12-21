@@ -81,12 +81,11 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 	t.Helper()
 
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
-		Id:             claimedWorkflowID,
-		UserId:         "user-1",
-		Name:           "nightly-report",
-		CronExpression: "0 0 30 2 *",
-		Timezone:       "UTC",
-		Generation:     7,
+		Id:         claimedWorkflowID,
+		UserId:     "user-1",
+		Name:       "nightly-report",
+		Schedule:   &workflowspb.Schedule{CronExpression: "0 0 30 2 *", Timezone: "UTC"},
+		Generation: 7,
 	}
 	notifications := &scriptedNotificationsClient{}
 	if tc.notifyErr != nil {
@@ -160,7 +159,7 @@ func runNoOccurrenceAlertCase(t *testing.T, tc *noOccurrenceAlertCase) {
 func TestAlertHungNotificationDoesNotBlockCaller(t *testing.T) {
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly-report",
-		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+		Schedule: &workflowspb.Schedule{CronExpression: "0 0 30 2 *", Timezone: "UTC"}, Generation: 7,
 	}
 	release := make(chan struct{})
 	notifications := &scriptedNotificationsClient{create: func(ctx context.Context, _ *notificationspb.CreateNotificationRequest) error {
@@ -246,8 +245,7 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 // insert clears, inside the ScheduleJob transaction.
 func TestScheduleNextDoesNotClearRecordedQuiescence(t *testing.T) {
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
-		Id: claimedWorkflowID, UserId: "user-1", CronExpression: "*/5 * * * *",
-		Timezone: "UTC", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+		Id: claimedWorkflowID, UserId: "user-1", Schedule: &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"}, Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
 	}
 	workflows := &scriptedWorkflowsClient{}
 	repo := &Repository{svc: &Services{
@@ -271,7 +269,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 	t.Parallel()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly-report",
-		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+		Schedule: &workflowspb.Schedule{CronExpression: "0 0 30 2 *", Timezone: "UTC"}, Generation: 7,
 	}
 
 	t.Run("record failure propagates without alert", func(t *testing.T) {
@@ -331,8 +329,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 func TestScheduleNextAlreadyExistsDoesNotClear(t *testing.T) {
 	t.Parallel()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
-		Id: claimedWorkflowID, UserId: "user-1", CronExpression: "*/5 * * * *",
-		Timezone: "UTC", Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
+		Id: claimedWorkflowID, UserId: "user-1", Schedule: &workflowspb.Schedule{CronExpression: "*/5 * * * *", Timezone: "UTC"}, Generation: 7, ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
 	}
 	repo := &Repository{svc: &Services{
 		Workflows: &scriptedWorkflowsClient{quiescedErr: status.Error(codes.Unavailable, "down")},
@@ -359,7 +356,7 @@ func TestAlertNoOccurrenceScheduleSuppressedAfterRecovery(t *testing.T) {
 	t.Parallel()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly-report",
-		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+		Schedule: &workflowspb.Schedule{CronExpression: "0 0 30 2 *", Timezone: "UTC"}, Generation: 7,
 		ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
 	}
 	notifications := &scriptedNotificationsClient{}
@@ -383,7 +380,7 @@ func TestAlertNoOccurrenceScheduleSuppressedWhenTerminatedOrDeleted(t *testing.T
 	t.Parallel()
 	workflow := &workflowspb.GetWorkflowMetadataResponse{
 		Id: claimedWorkflowID, UserId: "user-1", Name: "nightly",
-		CronExpression: "0 0 30 2 *", Timezone: "UTC", Generation: 7,
+		Schedule: &workflowspb.Schedule{CronExpression: "0 0 30 2 *", Timezone: "UTC"}, Generation: 7,
 		ScheduleQuiescedAt: "2026-01-01T00:00:00Z",
 	}
 	terminated := &workflowspb.GetWorkflowMetadataResponse{

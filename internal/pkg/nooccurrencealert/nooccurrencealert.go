@@ -41,8 +41,7 @@ type Workflow interface {
 	GetId() string
 	GetUserId() string
 	GetName() string
-	GetCronExpression() string
-	GetTimezone() string
+	GetSchedule() *workflowspb.Schedule
 }
 
 // Params carries one site's quiescence recording and alert attempt.
@@ -125,8 +124,8 @@ func Alert(ctx context.Context, params *Params) error {
 		identity = append(identity, zap.Int64("workflow_generation", params.Generation))
 	}
 	schedule := []zap.Field{
-		zap.String("cron_expression", workflow.GetCronExpression()),
-		zap.String("timezone", workflow.GetTimezone()),
+		zap.String("cron_expression", workflow.GetSchedule().GetCronExpression()),
+		zap.String("timezone", workflow.GetSchedule().GetTimezone()),
 	}
 
 	applied, err := Record(ctx, params.Workflows, workflow.GetId(), workflow.GetUserId(), params.Generation, params.SchedulingKey)
@@ -184,8 +183,8 @@ func send(ctx context.Context, params *Params, logger *zap.Logger, identity, sch
 			"Workflow '%s' had a cron schedule (%s in %s) with no future occurrence, so automatic scheduling stopped at that time. "+
 				"Check the workflow's current status; if it is still stopped, update the schedule to resume automatic runs.",
 			workflow.GetName(),
-			workflow.GetCronExpression(),
-			workflow.GetTimezone(),
+			workflow.GetSchedule().GetCronExpression(),
+			workflow.GetSchedule().GetTimezone(),
 		),
 		workflow.GetId(),
 	)

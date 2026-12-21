@@ -1,6 +1,6 @@
 # Scheduling
 
-Chronoverse supports automatic scheduling from a cron expression and authenticated manual scheduling. Every workflow carries a required `cron_expression` and a `timezone`.
+Chronoverse supports automatic scheduling from a cron expression and authenticated manual scheduling. Every workflow carries a nested `schedule` with a required `cron_expression` and a `timezone`.
 
 ## Automatic scheduling
 
@@ -38,7 +38,7 @@ These descriptors are accepted as shorthand for common schedules:
 
 Descriptors are case-sensitive and must be written exactly as shown, in lowercase: `@daily` is accepted, but `@Daily` and `@DAILY` are rejected. (This differs from month and weekday names inside a five-field expression, which are case-insensitive.)
 
-`@every` is not supported, and neither are `TZ=` or `CRON_TZ=` prefixes inside the expression; set the separate `timezone` field instead. The Quartz-style `?` placeholder is rejected, as are signed values such as `+5`, empty list elements (`1,,2` or a trailing comma), out-of-range values, and a seconds field. Invalid expressions are rejected with `400` when the workflow is created or updated.
+`@every` is not supported, and neither are `TZ=` or `CRON_TZ=` prefixes inside the expression; set the separate `schedule.timezone` field instead. The Quartz-style `?` placeholder is rejected, as are signed values such as `+5`, empty list elements (`1,,2` or a trailing comma), out-of-range values, and a seconds field. Invalid expressions are rejected with `400` when the workflow is created or updated.
 
 An expression with no occurrence is also rejected at create and update time: if it has no occurrence within the 400-year search horizon (one full Gregorian cycle) — for example `0 0 30 2 *` (February 30) or `0 0 31 4 *` (April 31, with a star day-of-week field, so both day fields must match) — the request fails instead of storing a schedule that would never run. Rare but real dates are accepted, including February 29 across a century boundary where the gap between leap years is eight years (2096 to 2104, since 2100 is not a leap year), and sparse pinned dates such as `0 0 29 2 */7` (February 29 falling on a Sunday), whose occurrences can be decades apart. What matters is whether the whole expression occurs: `0 0 31 4 MON` is accepted because the OR rule makes it run on Mondays in April.
 
@@ -46,7 +46,7 @@ The expression is normalized before storage: leading and trailing whitespace is 
 
 ## Timezones and daylight saving
 
-`timezone` is an IANA time zone name such as `America/New_York`, `Europe/London`, or `Asia/Kolkata`. On create, an empty or omitted timezone means `UTC`; on update the timezone is required (update replaces the whole workflow definition, so omitting it is rejected instead of resetting it to `UTC`), and responses always carry the canonical, non-empty stored name; an alias is stored and returned under its canonical name (for example `Etc/UTC` becomes `UTC`, `US/Eastern` becomes `America/New_York`, and the merged name `Africa/Accra` becomes `Africa/Abidjan`, the zone the deployment image's tzdata links it to). Host-dependent names such as `Local` (in any letter case) are rejected: a schedule must not silently depend on the server's local zone.
+`schedule.timezone` is an IANA time zone name such as `America/New_York`, `Europe/London`, or `Asia/Kolkata`. On create, an empty or omitted timezone means `UTC`; on update the timezone is required (update replaces the whole workflow definition, so omitting it is rejected instead of resetting it to `UTC`), and responses always carry the canonical, non-empty stored name; an alias is stored and returned under its canonical name (for example `Etc/UTC` becomes `UTC`, `US/Eastern` becomes `America/New_York`, and the merged name `Africa/Accra` becomes `Africa/Abidjan`, the zone the deployment image's tzdata links it to). Host-dependent names such as `Local` (in any letter case) are rejected: a schedule must not silently depend on the server's local zone.
 
 The expression is evaluated as local wall-clock time in that zone. A workflow set to `0 9 * * MON-FRI` in `America/New_York` runs at 09:00 New York time on weekdays all year; its UTC instant shifts by an hour when daylight saving starts and ends. Use `UTC` when you need a fixed offset from UTC or uniform spacing between runs. A local time that falls in the spring-forward gap does not occur that day — a daily `30 2 * * *` in `America/New_York` skips the day clocks jump from 02:00 to 03:00 and resumes the next day. A local time repeated at fall-back depends on the minute and hour fields. If either field starts with `*` (`* * * * *`, `*/5 * * * *`, `0 * * * *`, `@hourly`), the schedule is cadence-like and fires at both instants of the repeated wall time, preserving its spacing through the repeated hour. If both fields are fixed spellings (`30 1 * * *`, and equally `30 1` written with ranges such as `30 1-1`), it fires once, at its first (earlier) instant; even if the worker processing time that anchors the next run (see below) falls in the second fold, that day's ambiguous time does not fire again — the next run is the following occurrence. Spelling matters here: `0 * * * *` repeats in the fold hour, while the otherwise equivalent `0 0-23 * * *` does not, and the two are not equivalent respellings in a zone with fall-back transitions. In `UTC`, where no fold can occur, they are equivalent.
 
@@ -64,7 +64,7 @@ The dashboard details card shows the configured schedule, its timezone as its ow
 
 ## Examples
 
-| `cron_expression` | `timezone` | Runs |
+| `schedule.cron_expression` | `schedule.timezone` | Runs |
 | --- | --- | --- |
 | `*/15 * * * *` | `UTC` | Every 15 minutes, on the quarter hour |
 | `0 9 * * MON-FRI` | `America/New_York` | 09:00 New York time, Monday to Friday |

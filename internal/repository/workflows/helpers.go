@@ -27,6 +27,7 @@ const (
 	workflowRequestUserIDField                    = "user_id"
 	workflowRequestNameField                      = "name"
 	workflowRequestPayloadField                   = "payload"
+	workflowRequestScheduleField                  = "schedule"
 	workflowRequestCronExpressionField            = "cron_expression"
 	workflowRequestTimezoneField                  = "timezone"
 	workflowRequestMaxConsecutiveJobFailuresField = "max_consecutive_job_failures_allowed"
@@ -93,19 +94,17 @@ func decideWorkflowUpdateAction(
 	currentBuildHash sql.NullString,
 	currentGeneration int64,
 	currentConfigRevision int64,
-	currentCronExpression string,
-	currentTimezone string,
+	currentSchedule workflowsmodel.Schedule,
 	currentBuildStatus string,
 	reactivatingTerminatedWorkflow bool,
 	currentPayloadUndecryptable bool,
 	otherFieldsChanged bool,
 	newBuildHash string,
 	newBuildHashValid bool,
-	newCronExpression string,
-	newTimezone string,
+	newSchedule workflowsmodel.Schedule,
 ) updateWorkflowActionDecision {
 	buildHashChanged := currentBuildHash.Valid != newBuildHashValid || currentBuildHash.String != newBuildHash
-	scheduleChanged := !schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone)
+	scheduleChanged := !schedulesEquivalent(currentSchedule, newSchedule)
 	workflowNeedsBuild := currentBuildStatus != workflowsmodel.WorkflowBuildStatusCompleted.ToString() &&
 		currentBuildStatus != workflowsmodel.WorkflowBuildStatusStarted.ToString()
 	// Replacing an undecryptable stored payload is a repair: the in-flight
@@ -212,9 +211,9 @@ func workflowUpdateOtherFieldsChanged(
 // nothing else changed it also keeps the consecutive failure count.
 // An invalid schedule is never equivalent, not even to itself
 // verbatim, so it always takes the update path.
-func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpression, newTimezone string) bool {
-	current, currentErr := cronschedule.Canonical(currentCronExpression, currentTimezone)
-	next, nextErr := cronschedule.Canonical(newCronExpression, newTimezone)
+func schedulesEquivalent(currentSchedule, newSchedule workflowsmodel.Schedule) bool {
+	current, currentErr := cronschedule.Canonical(currentSchedule.CronExpression, currentSchedule.Timezone)
+	next, nextErr := cronschedule.Canonical(newSchedule.CronExpression, newSchedule.Timezone)
 	if currentErr != nil || nextErr != nil {
 		return false
 	}
@@ -234,8 +233,8 @@ func schedulesEquivalent(currentCronExpression, currentTimezone, newCronExpressi
 // only failure left here is the occurrence check itself. The refusal
 // rolls the reservation back with the transaction, so the idempotency
 // key is not consumed and a corrected request may reuse it.
-func validateScheduleOccurrence(cronExpression, timezone string) error {
-	if _, err := cronschedule.Parse(cronExpression, timezone); err != nil {
+func validateScheduleOccurrence(schedule workflowsmodel.Schedule) error {
+	if _, err := cronschedule.Parse(schedule.CronExpression, schedule.Timezone); err != nil {
 		return status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
 	}
 	return nil
@@ -258,23 +257,42 @@ func workflowRequestHash(fields map[string]any) (string, error) {
 	// (see cronschedule.Canonical), so an idempotent replay that
 	// respells the schedule (@daily vs "0 0 * * *", "0 0 1-31 * *" vs
 	// "0 0 * * *", Etc/UTC vs UTC) replays instead of conflicting.
-	if cronExpression, ok := canonicalFields[workflowRequestCronExpressionField].(string); ok {
-		timezone, timezoneOK := canonicalFields[workflowRequestTimezoneField].(string)
-		if !timezoneOK {
-			timezone = ""
-		}
-		canonicalSchedule, err := cronschedule.Canonical(cronExpression, timezone)
-		if err != nil {
-			return "", status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %v", err)
-		}
-		canonicalFields[workflowRequestCronExpressionField] = canonicalSchedule
-		delete(canonicalFields, workflowRequestTimezoneField)
+	canonicalSchedule, hasSchedule, err := canonicalWorkflowSchedule(canonicalFields)
+	if err != nil {
+		return "", err
+	}
+	if hasSchedule {
+		canonicalFields[workflowRequestScheduleField] = canonicalSchedule
 	}
 	hash, err := idempotency.HashCanonical(canonicalFields)
 	if err != nil {
 		return "", status.Errorf(codes.Internal, "failed to hash idempotency request: %v", err)
 	}
 	return hash, nil
+}
+
+// canonicalWorkflowSchedule returns the canonical form of the nested
+// schedule request field, reporting false when the field is absent or
+// its cron expression is not a string (the hash then covers it as-is).
+// A missing timezone hashes as the default timezone.
+func canonicalWorkflowSchedule(fields map[string]any) (canonicalSchedule string, hasSchedule bool, err error) {
+	scheduleFields, ok := fields[workflowRequestScheduleField].(map[string]any)
+	if !ok {
+		return "", false, nil
+	}
+	cronExpression, ok := scheduleFields[workflowRequestCronExpressionField].(string)
+	if !ok {
+		return "", false, nil
+	}
+	timezone, timezoneOK := scheduleFields[workflowRequestTimezoneField].(string)
+	if !timezoneOK {
+		timezone = ""
+	}
+	canonicalSchedule, err = cronschedule.Canonical(cronExpression, timezone)
+	if err != nil {
+		return "", false, status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %v", err)
+	}
+	return canonicalSchedule, true, nil
 }
 
 func workflowEventPayload(workflowID, userID string, action workflowsmodel.Action, generation int64) *workflowsmodel.WorkflowEvent {

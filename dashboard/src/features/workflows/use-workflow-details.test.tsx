@@ -40,8 +40,7 @@ const workflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    cron_expression: "*/15 * * * *",
-    timezone: "UTC",
+    schedule: { cron_expression: "*/15 * * * *", timezone: "UTC" },
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
@@ -500,7 +499,7 @@ it.each(["pending", "failed"] as const)(
         const onSuccess = vi.fn()
         act(() => {
             result.current.updateWorkflow(
-                { name: "Renamed", cron_expression: "0 9 * * *", expected_config_revision: 1 } as Parameters<WorkflowDetails["updateWorkflow"]>[0],
+                { name: "Renamed", schedule: { cron_expression: "0 9 * * *", timezone: "UTC" }, expected_config_revision: 1 } as Parameters<WorkflowDetails["updateWorkflow"]>[0],
                 { onSuccess },
             )
         })
@@ -512,7 +511,7 @@ it.each(["pending", "failed"] as const)(
         const [, , init] = mocks.fetchApi.mock.calls[0] as [string, string, RequestInit]
         expect(init.method).toBe("PUT")
         expect(JSON.parse(String(init.body))).toMatchObject({
-            cron_expression: "0 9 * * *",
+            schedule: { cron_expression: "0 9 * * *" },
             expected_config_revision: 1,
         })
         expect(mocks.toast.success).toHaveBeenCalledWith("Workflow updated")
@@ -531,7 +530,7 @@ it.each(["pending", "failed"] as const)(
 
         const saved = workflow({
             name: "Renamed",
-            cron_expression: "0 9 * * *",
+            schedule: { cron_expression: "0 9 * * *", timezone: "UTC" },
             updated_at: "2026-01-03T00:00:00Z",
             config_revision: 2,
         })

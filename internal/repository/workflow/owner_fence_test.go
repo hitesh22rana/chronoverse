@@ -27,7 +27,7 @@ func TestWorkflowEventOwnerFence(t *testing.T) {
 			t.Run(action.ToString()+"/"+eventUser, func(t *testing.T) {
 				t.Parallel()
 				workflow := lifecycleWorkflow()
-				workflow.CronExpression = noOccurrenceExpression
+				workflow.Schedule.CronExpression = noOccurrenceExpression
 				repo, lock := lifecycleRepository(workflow)
 				client, ok := repo.svc.Workflows.(*testWorkflowsClient)
 				if !ok {

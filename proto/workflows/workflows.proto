@@ -4,12 +4,9 @@ package workflows;
 
 option go_package = "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows;workflows";
 
-// CreateWorkflowRequest contains the details needed to create a new workflow.
-message CreateWorkflowRequest {
-  string        user_id                              = 1; // ID of the user
-  string        name                                 = 2; // Name of the workflow
-  string        payload                              = 3; // JSON string for payload (canonical size limit 256 KiB)
-  string        kind                                 = 4; // Kind of workflow
+// Schedule is a workflow's automatic schedule: a cron expression
+// evaluated as wall-clock time in an IANA timezone.
+message Schedule {
   // Five-field cron expression (minute hour day-of-month month day-of-week,
   // day-of-week 0-7 with 0 and 7 = Sunday; lists, ranges, steps up to 10000 and
   // month/weekday names) or a descriptor (@yearly, @annually, @monthly,
@@ -19,17 +16,29 @@ message CreateWorkflowRequest {
   // example February 30). Wall-clock times in a daylight-saving gap are
   // skipped. Ambiguous fall-back times run at both instants when the minute
   // or hour field starts with * (cadence-like schedules), and once at the
-  // first instant for fixed-time schedules.
-  string        cron_expression                      = 5;
+  // first instant for fixed-time schedules. In responses this is the stored
+  // expression as supplied, whitespace-normalized.
+  string cron_expression = 1;
   // IANA timezone the cron expression is evaluated in, at most 64 characters
-  // after trimming; empty means UTC. Aliases are canonicalized (for example
-  // Etc/UTC is stored as UTC; names are accepted case-insensitively and
-  // stored canonically); "Local" and other host-dependent names are
-  // rejected.
-  string        timezone                             = 6;
-  int32         max_consecutive_job_failures_allowed = 7; // Maximum number of consecutive job failures allowed
-  optional bool log_retention                        = 8; // Indicates log retention status
-  string        idempotency_key                      = 9; // Idempotency key for retry-safe creation
+  // after trimming. On create, empty means UTC; on update it is required, so
+  // an omitted timezone cannot silently reset the schedule to UTC. Aliases
+  // are canonicalized (for example Etc/UTC is stored as UTC; names are
+  // accepted case-insensitively and stored canonically); "Local" and other
+  // host-dependent names are rejected. In responses this is the canonical
+  // timezone and is never empty.
+  string timezone = 2;
+}
+
+// CreateWorkflowRequest contains the details needed to create a new workflow.
+message CreateWorkflowRequest {
+  string        user_id                              = 1; // ID of the user
+  string        name                                 = 2; // Name of the workflow
+  string        payload                              = 3; // JSON string for payload (canonical size limit 256 KiB)
+  string        kind                                 = 4; // Kind of workflow
+  Schedule      schedule                             = 5; // Automatic schedule; timezone empty means UTC on create
+  int32         max_consecutive_job_failures_allowed = 6; // Maximum number of consecutive job failures allowed
+  optional bool log_retention                        = 7; // Indicates log retention status
+  string        idempotency_key                      = 8; // Idempotency key for retry-safe creation
 }
 
 // CreateWorkflowResponse contains the result of a workflow creation attempt.
@@ -44,20 +53,15 @@ message UpdateWorkflowRequest {
   string user_id                              = 2; // ID of the user
   string name                                 = 3; // Name of the workflow
   string payload                              = 4; // JSON string for payload (canonical size limit 256 KiB)
-  // Cron expression as on CreateWorkflowRequest.
-  string cron_expression                      = 5;
-  // IANA timezone as on CreateWorkflowRequest, except required on
-  // update: empty is rejected, so an omitted timezone cannot silently
-  // reset the schedule to UTC.
-  string timezone                             = 6;
-  int32  max_consecutive_job_failures_allowed = 7; // Maximum number of consecutive job failures allowed
-  string idempotency_key                      = 8; // Idempotency key for retry-safe update
+  Schedule schedule                           = 5; // Automatic schedule; timezone is required on update
+  int32  max_consecutive_job_failures_allowed = 6; // Maximum number of consecutive job failures allowed
+  string idempotency_key                      = 7; // Idempotency key for retry-safe update
   // Required. The config_revision the caller loaded before editing. The
   // update is refused with ABORTED when the stored revision has moved, so
   // a stale editor cannot overwrite a newer configuration. A retry of an
   // already-recorded command under the same idempotency key replays
   // instead of conflicting, even though its expected revision is stale.
-  int64  expected_config_revision             = 9;
+  int64  expected_config_revision             = 8;
 }
 
 // UpdateWorkflowResponse contains the result of a workflow update attempt.
@@ -97,19 +101,18 @@ message GetWorkflowResponse {
   string payload                              = 3; // JSON string for payload
   string kind                                 = 4; // Kind of workflow
   string build_status                         = 5; // Build Status of the workflow
-  string cron_expression                      = 6; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
-  string timezone                             = 7; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
-  int32  consecutive_job_failures_count       = 8; // Number of consecutive job failures
-  int32  max_consecutive_job_failures_allowed = 9; // Maximum number of consecutive job failures allowed
-  string created_at                           = 10; // Time the workflow was created
-  string updated_at                           = 11; // Time the workflow was last updated
-  string terminated_at                        = 12; // Time the workflow was terminated
-  bool   log_retention                        = 13; // Indicates log retention status
-  int64  generation                           = 14; // Workflow generation
-  string resolved_image_ref                   = 15; // Resolved source image ref for container workflows
-  string resolved_image_digest                = 16; // Immutable image digest for container workflows
-  int64  config_revision                      = 17; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
-  string schedule_quiesced_at                 = 18; // Server-recorded time automatic scheduling quiesced (no future occurrence) for the current generation; empty when scheduling is live
+  Schedule schedule                           = 6; // Stored automatic schedule; timezone is canonical and never empty
+  int32  consecutive_job_failures_count       = 7; // Number of consecutive job failures
+  int32  max_consecutive_job_failures_allowed = 8; // Maximum number of consecutive job failures allowed
+  string created_at                           = 9; // Time the workflow was created
+  string updated_at                           = 10; // Time the workflow was last updated
+  string terminated_at                        = 11; // Time the workflow was terminated
+  bool   log_retention                        = 12; // Indicates log retention status
+  int64  generation                           = 13; // Workflow generation
+  string resolved_image_ref                   = 14; // Resolved source image ref for container workflows
+  string resolved_image_digest                = 15; // Immutable image digest for container workflows
+  int64  config_revision                      = 16; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
+  string schedule_quiesced_at                 = 17; // Server-recorded time automatic scheduling quiesced (no future occurrence) for the current generation; empty when scheduling is live
 }
 
 // GetWorkflowByIDRequest contains the details needed to get a workflow by workflow_id.
@@ -135,11 +138,10 @@ message GetWorkflowMetadataResponse {
   bool   log_retention                        = 6; // Indicates log retention status
   int64  generation                           = 7; // Workflow generation
   string build_status                         = 8; // Build Status of the workflow
-  string cron_expression                      = 9; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
-  string timezone                             = 10; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
-  int32  max_consecutive_job_failures_allowed = 11; // Maximum number of consecutive job failures allowed
-  int64  config_revision                      = 12; // Optimistic-concurrency revision of the editable configuration
-  string schedule_quiesced_at                 = 13; // Server-recorded quiescence time for the current generation; empty when scheduling is live
+  Schedule schedule                           = 9; // Stored automatic schedule; timezone is canonical and never empty
+  int32  max_consecutive_job_failures_allowed = 10; // Maximum number of consecutive job failures allowed
+  int64  config_revision                      = 11; // Optimistic-concurrency revision of the editable configuration
+  string schedule_quiesced_at                 = 12; // Server-recorded quiescence time for the current generation; empty when scheduling is live
 }
 
 // GetWorkflowByIDResponse contains the result of a workflow retrieval attempt.
@@ -150,19 +152,18 @@ message GetWorkflowByIDResponse {
   string payload                              = 4; // JSON string for payload
   string kind                                 = 5; // Kind of workflow
   string build_status                         = 6; // Build Status of the workflow
-  string cron_expression                      = 7; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
-  string timezone                             = 8; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
-  int32  consecutive_job_failures_count       = 9; // Number of consecutive job failures
-  int32  max_consecutive_job_failures_allowed = 10; // Maximum number of consecutive job failures allowed
-  string created_at                           = 11; // Time the workflow was created
-  string updated_at                           = 12; // Time the workflow was last updated
-  string terminated_at                        = 13; // Time the workflow was terminated
-  bool   log_retention                        = 14; // Indicates log retention status
-  int64  generation                           = 15; // Workflow generation
-  string resolved_image_ref                   = 16; // Resolved source image ref for container workflows
-  string resolved_image_digest                = 17; // Immutable image digest for container workflows
-  int64  config_revision                      = 18; // Optimistic-concurrency revision of the editable configuration
-  string schedule_quiesced_at                 = 19; // Server-recorded quiescence time for the current generation; empty when scheduling is live
+  Schedule schedule                           = 7; // Stored automatic schedule; timezone is canonical and never empty
+  int32  consecutive_job_failures_count       = 8; // Number of consecutive job failures
+  int32  max_consecutive_job_failures_allowed = 9; // Maximum number of consecutive job failures allowed
+  string created_at                           = 10; // Time the workflow was created
+  string updated_at                           = 11; // Time the workflow was last updated
+  string terminated_at                        = 12; // Time the workflow was terminated
+  bool   log_retention                        = 13; // Indicates log retention status
+  int64  generation                           = 14; // Workflow generation
+  string resolved_image_ref                   = 15; // Resolved source image ref for container workflows
+  string resolved_image_digest                = 16; // Immutable image digest for container workflows
+  int64  config_revision                      = 17; // Optimistic-concurrency revision of the editable configuration
+  string schedule_quiesced_at                 = 18; // Server-recorded quiescence time for the current generation; empty when scheduling is live
 }
 
 // IncrementWorkflowConsecutiveJobFailuresCountRequest contains the details needed to increment the consecutive job failures count of a workflow.
@@ -245,18 +246,17 @@ message WorkflowsByUserIDResponse {
   string payload                              = 3; // JSON string for payload
   string kind                                 = 4; // Kind of workflow
   string build_status                         = 5; // Build Status of the workflow
-  string cron_expression                      = 6; // Stored cron expression as supplied, whitespace-normalized (five-field or descriptor)
-  string timezone                             = 7; // Canonical IANA timezone the cron expression is evaluated in; never empty (UTC when unset at creation)
-  int32  consecutive_job_failures_count       = 8; // Number of consecutive job failures
-  int32  max_consecutive_job_failures_allowed = 9; // Maximum number of consecutive job failures allowed
-  string created_at                           = 10; // Time the workflow was created
-  string updated_at                           = 11; // Time the workflow was last updated
-  string terminated_at                        = 12; // Time the workflow was terminated
-  bool   log_retention                        = 13; // Indicates log retention status
-  string resolved_image_ref                   = 14; // Resolved source image ref for container workflows
-  string resolved_image_digest                = 15; // Immutable image digest for container workflows
-  int64  config_revision                      = 16; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
-  string schedule_quiesced_at                 = 17; // Server-recorded quiescence time for the current generation; empty when scheduling is live
+  Schedule schedule                           = 6; // Stored automatic schedule; timezone is canonical and never empty
+  int32  consecutive_job_failures_count       = 7; // Number of consecutive job failures
+  int32  max_consecutive_job_failures_allowed = 8; // Maximum number of consecutive job failures allowed
+  string created_at                           = 9; // Time the workflow was created
+  string updated_at                           = 10; // Time the workflow was last updated
+  string terminated_at                        = 11; // Time the workflow was terminated
+  bool   log_retention                        = 12; // Indicates log retention status
+  string resolved_image_ref                   = 13; // Resolved source image ref for container workflows
+  string resolved_image_digest                = 14; // Immutable image digest for container workflows
+  int64  config_revision                      = 15; // Optimistic-concurrency revision of the editable configuration; pass it back as expected_config_revision on update
+  string schedule_quiesced_at                 = 16; // Server-recorded quiescence time for the current generation; empty when scheduling is live
 }
 
 // ListWorkflowsResponse contains the result of a workflow listing attempt.

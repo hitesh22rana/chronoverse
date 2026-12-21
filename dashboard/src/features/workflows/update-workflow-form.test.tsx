@@ -55,8 +55,7 @@ const containerWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
         timeout: "30s",
     }),
     build_status: "COMPLETED",
-    cron_expression: "*/15 * * * *",
-    timezone: "UTC",
+    schedule: { cron_expression: "*/15 * * * *", timezone: "UTC" },
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
@@ -76,8 +75,7 @@ const heartbeatWorkflow = (overrides: Partial<Workflow> = {}): Workflow => ({
         timeout: "10s",
     }),
     build_status: "COMPLETED",
-    cron_expression: "*/5 * * * *",
-    timezone: "America/New_York",
+    schedule: { cron_expression: "*/5 * * * *", timezone: "America/New_York" },
     max_consecutive_job_failures_allowed: 4,
     log_retention: false,
     created_at: "2026-01-01T00:00:00Z",
@@ -253,8 +251,7 @@ it("re-initializes a pristine form when a newer workflow version arrives", async
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed elsewhere",
-        cron_expression: "*/45 * * * *",
-        timezone: "Europe/London",
+        schedule: { cron_expression: "*/45 * * * *", timezone: "Europe/London" },
         updated_at: "2026-01-05T00:00:00Z",
         config_revision: 2,
     })
@@ -281,8 +278,7 @@ it("never overwrites dirty inputs when a newer workflow version arrives", async 
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed elsewhere",
-        cron_expression: "*/45 * * * *",
-        timezone: "Europe/London",
+        schedule: { cron_expression: "*/45 * * * *", timezone: "Europe/London" },
         updated_at: "2026-01-06T00:00:00Z",
         config_revision: 2,
     })
@@ -335,7 +331,7 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
     // America/New_Zone is stored by a server on newer tzdata than the
     // dashboard catalog: it is retained through validation only as the
     // zone the form was initialized with.
-    mocks.workflow = containerWorkflow({ build_status: "STARTED", timezone: "America/New_Zone" })
+    mocks.workflow = containerWorkflow({ build_status: "STARTED", schedule: { cron_expression: "*/15 * * * *", timezone: "America/New_Zone" } })
     const user = userEvent.setup()
     renderDialog()
     const name = await screen.findByLabelText("Name")
@@ -352,7 +348,7 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed elsewhere",
-        timezone: "UTC",
+        schedule: { cron_expression: "*/15 * * * *", timezone: "UTC" },
         updated_at: "2026-01-06T00:00:00Z",
         config_revision: 2,
     })
@@ -372,7 +368,7 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed again elsewhere",
-        timezone: "Europe/London",
+        schedule: { cron_expression: "*/15 * * * *", timezone: "Europe/London" },
         updated_at: "2026-01-07T00:00:00Z",
         config_revision: 3,
     })
@@ -401,7 +397,7 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
     expect(mocks.updateCalls).toHaveLength(1)
     expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
         name: "My local edit",
-        timezone: "America/New_Zone",
+        schedule: { timezone: "America/New_Zone" },
         expected_config_revision: 1,
     })
 
@@ -409,7 +405,7 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
     expect(JSON.parse(String(mocks.updateCalls[1].init?.body))).toMatchObject({
         name: "My local edit",
-        timezone: "America/New_Zone",
+        schedule: { timezone: "America/New_Zone" },
         expected_config_revision: 3,
     })
     // The overwrite is a new intent under a fresh idempotency key.
@@ -419,7 +415,7 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
 
 it("reloads the latest version from the conflict notice, discarding dirty edits", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    mocks.workflow = containerWorkflow({ build_status: "STARTED", timezone: "America/New_Zone" })
+    mocks.workflow = containerWorkflow({ build_status: "STARTED", schedule: { cron_expression: "*/15 * * * *", timezone: "America/New_Zone" } })
     const user = userEvent.setup()
     renderDialog()
     const name = await screen.findByLabelText("Name")
@@ -430,8 +426,7 @@ it("reloads the latest version from the conflict notice, discarding dirty edits"
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed elsewhere",
-        cron_expression: "*/45 * * * *",
-        timezone: "UTC",
+        schedule: { cron_expression: "*/45 * * * *", timezone: "UTC" },
         updated_at: "2026-01-06T00:00:00Z",
         config_revision: 2,
     })
@@ -452,13 +447,13 @@ it("reloads the latest version from the conflict notice, discarding dirty edits"
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
     expect(body.name).toBe("Renamed elsewhere")
-    expect(body.timezone).toBe("UTC")
+    expect(body.schedule.timezone).toBe("UTC")
     expect(body.expected_config_revision).toBe(2)
 })
 
 it("moves the retained-zone snapshot with a pristine refresh away from a newer stored zone", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    mocks.workflow = containerWorkflow({ build_status: "STARTED", timezone: "America/New_Zone" })
+    mocks.workflow = containerWorkflow({ build_status: "STARTED", schedule: { cron_expression: "*/15 * * * *", timezone: "America/New_Zone" } })
     const user = userEvent.setup()
     renderDialog()
     expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Nightly container")
@@ -467,7 +462,7 @@ it("moves the retained-zone snapshot with a pristine refresh away from a newer s
     mocks.workflow = containerWorkflow({
         build_status: "STARTED",
         name: "Renamed elsewhere",
-        timezone: "UTC",
+        schedule: { cron_expression: "*/15 * * * *", timezone: "UTC" },
         updated_at: "2026-01-06T00:00:00Z",
         config_revision: 2,
     })
@@ -482,7 +477,7 @@ it("moves the retained-zone snapshot with a pristine refresh away from a newer s
     await user.click(saveButton())
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
-    expect(body.timezone).toBe("UTC")
+    expect(body.schedule.timezone).toBe("UTC")
     // The pristine snapshot followed the refresh, revision included.
     expect(body.expected_config_revision).toBe(2)
 })
@@ -513,8 +508,7 @@ it("submits the edited payload with an idempotency key and closes on success", a
             headers: { "X-Token": "secret" },
             timeout: "10s",
         }),
-        cron_expression: "*/5 * * * *",
-        timezone: "America/New_York",
+        schedule: { cron_expression: "*/5 * * * *", timezone: "America/New_York" },
         max_consecutive_job_failures_allowed: 4,
         expected_config_revision: 1,
     })
@@ -602,7 +596,7 @@ it("submits a schedule browser data shows never occurring and reports the server
     // through for the server to decide; when the server rejects it as
     // never occurring, its message reaches the user and the dialog stays
     // open with the edit intact.
-    mocks.workflow = heartbeatWorkflow({ timezone: "Australia/Sydney" })
+    mocks.workflow = heartbeatWorkflow({ schedule: { cron_expression: "*/5 * * * *", timezone: "Australia/Sydney" } })
     const rejection = "failed to update workflow: invalid schedule: cron expression \"30 2 */100 10 */7\" has no occurrence in timezone Australia/Sydney; check the scheduled time as well as the day-of-month and month fields"
     mocks.fetchApi.mockImplementation(async (url: string, _message: string, init?: RequestInit) => {
         mocks.updateCalls.push({ url, init })
@@ -622,8 +616,7 @@ it("submits a schedule browser data shows never occurring and reports the server
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith(rejection))
     expect(mocks.updateCalls).toHaveLength(1)
     expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
-        cron_expression: "30 2 */100 10 */7",
-        timezone: "Australia/Sydney",
+        schedule: { cron_expression: "30 2 */100 10 */7", timezone: "Australia/Sydney" },
         expected_config_revision: 1,
     })
     expect(onOpenChange).not.toHaveBeenCalled()
@@ -741,13 +734,13 @@ it("blocks an empty cron expression and allows a corrected one", async () => {
     await user.click(saveButton())
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
-    expect(body.cron_expression).toBe("*/10 * * * *")
+    expect(body.schedule.cron_expression).toBe("*/10 * * * *")
     // The stored timezone is preserved when only the expression changes.
-    expect(body.timezone).toBe("America/New_York")
+    expect(body.schedule.timezone).toBe("America/New_York")
 })
 
 it("shows the preset matching the stored schedule and saves a changed preset", async () => {
-    mocks.workflow = containerWorkflow({ cron_expression: "0 0 * * *", timezone: "Europe/London" })
+    mocks.workflow = containerWorkflow({ schedule: { cron_expression: "0 0 * * *", timezone: "Europe/London" } })
     const user = userEvent.setup()
     renderDialog()
     await screen.findByLabelText("Name")
@@ -763,15 +756,15 @@ it("shows the preset matching the stored schedule and saves a changed preset", a
     await user.click(saveButton())
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
-    expect(body.cron_expression).toBe("0 * * * *")
-    expect(body.timezone).toBe("Europe/London")
+    expect(body.schedule.cron_expression).toBe("0 * * * *")
+    expect(body.schedule.timezone).toBe("Europe/London")
 })
 
 it.each([
     ["terminated", { terminated_at: "2026-01-03T00:00:00Z" }],
     ["not yet completed", { build_status: "STARTED" }],
 ] as const)("previews only the configured schedule for a %s workflow", async (_label, overrides) => {
-    mocks.workflow = containerWorkflow({ cron_expression: "0 0 * * *", timezone: "Europe/London", ...overrides })
+    mocks.workflow = containerWorkflow({ schedule: { cron_expression: "0 0 * * *", timezone: "Europe/London" }, ...overrides })
     const user = userEvent.setup()
     renderDialog()
     await screen.findByLabelText("Name")
@@ -848,8 +841,7 @@ function refuseStaleSaves(latest: Workflow, acceptedRevision: number) {
             ...latest,
             name: submitted.name,
             payload: submitted.payload,
-            cron_expression: submitted.cron_expression,
-            timezone: submitted.timezone,
+            schedule: submitted.schedule,
             max_consecutive_job_failures_allowed: submitted.max_consecutive_job_failures_allowed,
             updated_at: "2026-01-08T00:00:00Z",
             config_revision: acceptedRevision,
@@ -866,8 +858,7 @@ it("refuses a stale name-only save instead of restoring the old schedule, until 
     const latest = containerWorkflow({
         name: "Renamed elsewhere",
         payload: JSON.stringify({ image: "ubuntu:24.04", cmd: ["sh", "-c", "echo hi"], env: { MODE: "prod" }, timeout: "30s" }),
-        cron_expression: "*/45 * * * *",
-        timezone: "Europe/London",
+        schedule: { cron_expression: "*/45 * * * *", timezone: "Europe/London" },
         max_consecutive_job_failures_allowed: 5,
         updated_at: "2026-01-06T00:00:00Z",
         config_revision: 2,
@@ -887,7 +878,7 @@ it("refuses a stale name-only save instead of restoring the old schedule, until 
     expect(mocks.updateCalls).toHaveLength(1)
     expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
         name: "My rename",
-        cron_expression: "*/15 * * * *",
+        schedule: { cron_expression: "*/15 * * * *" },
         expected_config_revision: 1,
     })
     expect(screen.getByText("Latest: Renamed elsewhere")).toBeTruthy()
@@ -910,7 +901,7 @@ it("refuses a stale name-only save instead of restoring the old schedule, until 
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
     expect(JSON.parse(String(mocks.updateCalls[1].init?.body))).toMatchObject({
         name: "My rename",
-        cron_expression: "*/15 * * * *",
+        schedule: { cron_expression: "*/15 * * * *" },
         expected_config_revision: 2,
     })
     const keys = mocks.updateCalls.map((call) => (call.init?.headers as Record<string, string>)["Idempotency-Key"])
@@ -932,8 +923,7 @@ it("keeps the conflict comparison readable and its actions reachable when it is 
     // pins the structural contract that geometry relies on.
     const latest = containerWorkflow({
         name: "renamed-elsewhere-with-a-very-long-unbroken-workflow-name-that-cannot-wrap-naturally",
-        cron_expression: "0,15,30,45 0,6,12,18 1,8,15,22,29 1,3,5,7,9,11 0,1,2,3,4,5,6",
-        timezone: "America/Argentina/Buenos_Aires",
+        schedule: { cron_expression: "0,15,30,45 0,6,12,18 1,8,15,22,29 1,3,5,7,9,11 0,1,2,3,4,5,6", timezone: "America/Argentina/Buenos_Aires" },
         max_consecutive_job_failures_allowed: 5,
         updated_at: "2026-01-06T00:00:00Z",
         config_revision: 2,
@@ -1001,8 +991,7 @@ it("keeps the conflict comparison readable and its actions reachable when it is 
 it("keeps editing after a refused save without rebasing, then reloads the latest from the review", async () => {
     const latest = containerWorkflow({
         name: "Renamed elsewhere",
-        cron_expression: "*/45 * * * *",
-        timezone: "Europe/London",
+        schedule: { cron_expression: "*/45 * * * *", timezone: "Europe/London" },
         updated_at: "2026-01-06T00:00:00Z",
         config_revision: 2,
     })
@@ -1045,8 +1034,7 @@ it("keeps editing after a refused save without rebasing, then reloads the latest
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(3))
     expect(JSON.parse(String(mocks.updateCalls[2].init?.body))).toMatchObject({
         name: "Renamed elsewhere",
-        cron_expression: "*/45 * * * *",
-        timezone: "Europe/London",
+        schedule: { cron_expression: "*/45 * * * *", timezone: "Europe/London" },
         expected_config_revision: 2,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
@@ -1312,7 +1300,7 @@ it("never pairs the pre-save schedule with the revision a save produced while it
         storedRevision += 1
         mocks.workflow = containerWorkflow({
             name: submitted.name,
-            cron_expression: submitted.cron_expression,
+            schedule: submitted.schedule,
             updated_at: "2026-01-06T00:00:00Z",
             config_revision: storedRevision,
         })
@@ -1337,7 +1325,7 @@ it("never pairs the pre-save schedule with the revision a save produced while it
     await user.click(saveButton())
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     expect(JSON.parse(String(mocks.updateCalls[0].init?.body))).toMatchObject({
-        cron_expression: "0 9 * * *",
+        schedule: { cron_expression: "0 9 * * *" },
         expected_config_revision: 1,
     })
     onOpenChange.mockClear()
@@ -1377,7 +1365,7 @@ it("never pairs the pre-save schedule with the revision a save produced while it
     expect(await screen.findByText(/Your save was not applied/)).toBeTruthy()
     expect(mocks.updateCalls).toHaveLength(2)
     expect(JSON.parse(String(mocks.updateCalls[1].init?.body))).toMatchObject({
-        cron_expression: "*/15 * * * *",
+        schedule: { cron_expression: "*/15 * * * *" },
         expected_config_revision: 1,
     })
     expect(screen.getByText(/Latest: 0 9 \* \* \*/)).toBeTruthy()
@@ -1409,7 +1397,7 @@ it("resubmits an API-created heartbeat payload byte for byte on a schedule-only 
 
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
-    expect(body.cron_expression).toBe("*/10 * * * *")
+    expect(body.schedule.cron_expression).toBe("*/10 * * * *")
     expect(body.payload).toBe(payload)
 })
 
@@ -1439,7 +1427,7 @@ it("passes heartbeat header arrays through a schedule-only edit unchanged", asyn
 
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(1))
     const body = JSON.parse(String(mocks.updateCalls[0].init?.body))
-    expect(body.cron_expression).toBe("*/10 * * * *")
+    expect(body.schedule.cron_expression).toBe("*/10 * * * *")
     expect(body.payload).toBe(payload)
 })
 
@@ -1478,7 +1466,7 @@ it("serializes a replacement only when the heartbeat configuration changes, keep
 
     await waitFor(() => expect(mocks.updateCalls).toHaveLength(2))
     const secondBody = JSON.parse(String(mocks.updateCalls[1].init?.body))
-    expect(secondBody.cron_expression).toBe("*/10 * * * *")
+    expect(secondBody.schedule.cron_expression).toBe("*/10 * * * *")
     expect(secondBody.payload).toBe(firstBody.payload)
     expect(secondBody.expected_config_revision).toBe(2)
 })

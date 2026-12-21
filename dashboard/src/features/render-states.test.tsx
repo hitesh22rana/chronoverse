@@ -71,7 +71,7 @@ it("renders unfinished and completed job timelines", () => {
 })
 
 it("uses the same failure defaults for text and progress", () => {
-    const html = renderToStaticMarkup(<WorkflowCard workflow={{ id: "w", name: "Workflow", kind: "CONTAINER", payload: "", build_status: "COMPLETED", cron_expression: "0 * * * *", timezone: "UTC", log_retention: true, created_at: "2026-01-01", updated_at: "2026-01-01", max_consecutive_job_failures_allowed: 3, config_revision: 1 }} />)
+    const html = renderToStaticMarkup(<WorkflowCard workflow={{ id: "w", name: "Workflow", kind: "CONTAINER", payload: "", build_status: "COMPLETED", schedule: { cron_expression: "0 * * * *", timezone: "UTC" }, log_retention: true, created_at: "2026-01-01", updated_at: "2026-01-01", max_consecutive_job_failures_allowed: 3, config_revision: 1 }} />)
     expect(html).toContain("0 / 3")
     expect(html).toContain("width:0%")
     expect(html).toContain("Runs every hour")

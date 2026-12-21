@@ -78,8 +78,7 @@ const workflow = (overrides: Partial<Workflow> = {}): Workflow => ({
     kind: "CONTAINER",
     payload: JSON.stringify({ image: "alpine:latest" }),
     build_status: "COMPLETED",
-    cron_expression: "*/15 * * * *",
-    timezone: "UTC",
+    schedule: { cron_expression: "*/15 * * * *", timezone: "UTC" },
     max_consecutive_job_failures_allowed: 3,
     log_retention: true,
     created_at: "2026-01-01T00:00:00Z",
@@ -317,7 +316,7 @@ it("does not claim a non-runnable workflow runs on its schedule", async () => {
 
 it("falls back to the quoted expression when no cadence label applies", async () => {
     mocks.list = {
-        workflows: [workflow({ cron_expression: "0 0 13 * 5" })],
+        workflows: [workflow({ schedule: { cron_expression: "0 0 13 * 5", timezone: "UTC" } })],
     } as WorkflowsResponse
     renderList()
 

@@ -147,8 +147,10 @@ function CreateWorkflowForm({ open, onOpenChange }: CreateWorkflowDialogProps) {
             name: data.name,
             kind: data.kind,
             payload: serializeWorkflowPayload(data.kind, data),
-            cron_expression: data.cronExpression,
-            timezone: data.timezone,
+            schedule: {
+                cron_expression: data.cronExpression,
+                timezone: data.timezone,
+            },
             max_consecutive_job_failures_allowed: data.maxConsecutiveJobFailuresAllowed,
             log_retention: data.retainLogs
         }, () => onOpenChange(false))

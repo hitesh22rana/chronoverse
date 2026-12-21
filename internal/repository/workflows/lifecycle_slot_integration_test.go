@@ -120,7 +120,7 @@ func TestIntegrationLifecycleReplacementSameInstantExactlyOne(t *testing.T) {
 			t.Helper()
 			if _, err := repo.UpdateWorkflow(
 				ctx, fixture.WorkflowID, fixture.UserID, loaded.Name, fixturePayload,
-				"30 * * * *", fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+				workflowsmodel.Schedule{CronExpression: "30 * * * *", Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 				loaded.ConfigRevision, "cv-lifecycle-edit-"+fixtureTag(),
 			); err != nil {
 				t.Fatalf("UpdateWorkflow (schedule edit): %v", err)
@@ -137,7 +137,7 @@ func TestIntegrationLifecycleReplacementSameInstantExactlyOne(t *testing.T) {
 			if _, err := repo.UpdateWorkflow(
 				ctx, fixture.WorkflowID, fixture.UserID, loaded.Name,
 				`{"image":"`+rebuiltImage+`"}`,
-				fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+				workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 				loaded.ConfigRevision, "cv-lifecycle-rebuild-"+fixtureTag(),
 			); err != nil {
 				t.Fatalf("UpdateWorkflow (rebuild): %v", err)
@@ -175,7 +175,7 @@ func TestIntegrationLifecycleReplacementSameInstantExactlyOne(t *testing.T) {
 			// transaction.
 			if _, err := repo.UpdateWorkflow(
 				ctx, fixture.WorkflowID, fixture.UserID, loaded.Name, fixturePayload,
-				fixture.CronExpression, fixture.Timezone, fixture.MaxConsecutiveJobFailures,
+				workflowsmodel.Schedule{CronExpression: fixture.CronExpression, Timezone: fixture.Timezone}, fixture.MaxConsecutiveJobFailures,
 				terminated.ConfigRevision, "cv-lifecycle-reactivate-"+fixtureTag(),
 			); err != nil {
 				t.Fatalf("UpdateWorkflow (reactivate): %v", err)

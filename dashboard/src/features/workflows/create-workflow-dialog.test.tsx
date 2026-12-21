@@ -395,8 +395,7 @@ it("keeps a rejected heartbeat configuration out of the request", async () => {
             expected_status_code: 200,
             headers: { "X-Token": "secret" },
         }),
-        cron_expression: "*/5 * * * *",
-        timezone: browserTimezone(),
+        schedule: { cron_expression: "*/5 * * * *", timezone: browserTimezone() },
         max_consecutive_job_failures_allowed: 3,
         log_retention: false,
     })
@@ -559,8 +558,7 @@ it("refuses to create from the schedule step until the schedule is usable", asyn
 
     await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
     expect(createBody()).toMatchObject({
-        cron_expression: "*/15 * * * *",
-        timezone: browserTimezone(),
+        schedule: { cron_expression: "*/15 * * * *", timezone: browserTimezone() },
         max_consecutive_job_failures_allowed: 3,
     })
 })
@@ -594,8 +592,7 @@ it("applies schedule presets and a chosen timezone, and allows a custom expressi
     await user.click(submitButton())
     await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
     expect(createBody()).toMatchObject({
-        cron_expression: "0 9 * * MON-FRI",
-        timezone: "Europe/London",
+        schedule: { cron_expression: "0 9 * * MON-FRI", timezone: "Europe/London" },
     })
 })
 
@@ -620,8 +617,7 @@ it("sends the heartbeat request the API expects and closes on success", async ()
             headers: { "X-Token": "secret" },
             timeout: "10s",
         }),
-        cron_expression: "*/15 * * * *",
-        timezone: browserTimezone(),
+        schedule: { cron_expression: "*/15 * * * *", timezone: browserTimezone() },
         max_consecutive_job_failures_allowed: 4,
         // A heartbeat emits no job logs, so retention is not its choice.
         log_retention: false,
@@ -661,7 +657,7 @@ it("refuses to create with an emptied cron expression instead of sending none", 
     await user.click(submitButton())
 
     await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
-    expect(createBody()).toMatchObject({ cron_expression: "*/15 * * * *" })
+    expect(createBody()).toMatchObject({ schedule: { cron_expression: "*/15 * * * *" } })
 })
 
 it("sends the untouched five-minute default and browser timezone without the user setting them", async () => {
@@ -673,8 +669,7 @@ it("sends the untouched five-minute default and browser timezone without the use
 
     await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
     expect(createBody()).toMatchObject({
-        cron_expression: "*/5 * * * *",
-        timezone: browserTimezone(),
+        schedule: { cron_expression: "*/5 * * * *", timezone: browserTimezone() },
     })
 })
 
@@ -698,8 +693,7 @@ it("sends the container request the API expects, honouring the log-retention swi
             env: { MODE: "prod" },
             timeout: "30s",
         }),
-        cron_expression: "*/15 * * * *",
-        timezone: browserTimezone(),
+        schedule: { cron_expression: "*/15 * * * *", timezone: browserTimezone() },
         max_consecutive_job_failures_allowed: 3,
         log_retention: false,
     })
@@ -786,8 +780,7 @@ it("keeps the dialog and its values when the create is rejected, and retries on 
     expect(JSON.parse(String(mocks.createCalls[0].init?.body))).toMatchObject({
         name: "API heartbeat",
         kind: "HEARTBEAT",
-        cron_expression: "*/15 * * * *",
-        timezone: browserTimezone(),
+        schedule: { cron_expression: "*/15 * * * *", timezone: browserTimezone() },
         max_consecutive_job_failures_allowed: 4,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
@@ -867,7 +860,7 @@ it("canonicalizes a browser timezone alias to the stored catalog name", async ()
 
         await user.click(submitButton())
         await waitFor(() => expect(mocks.createCalls).toHaveLength(1))
-        expect(createBody()).toMatchObject({ timezone: "Asia/Kolkata" })
+        expect(createBody()).toMatchObject({ schedule: { timezone: "Asia/Kolkata" } })
     } finally {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
     }

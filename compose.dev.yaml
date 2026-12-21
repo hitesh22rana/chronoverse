@@ -5,7 +5,7 @@
 name: chronoverse
 services:
   postgres:
-    image: postgres:18.7-alpine3.24
+    image: postgres:19.0-alpine3.25
     container_name: postgres
     environment:
       POSTGRES_USER: primary
@@ -41,7 +41,7 @@ services:
       - chronoverse
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.11.24.18
+    image: clickhouse/clickhouse-server:26.12.2.9
     container_name: clickhouse
     environment:
       CLICKHOUSE_USER: chronoverse-client
@@ -58,8 +58,15 @@ services:
     healthcheck:
       test:
         [
-          "CMD-SHELL",
-          "clickhouse-client --secure --host=127.0.0.1 --port=9440 --user=chronoverse-client --password=chronoverse --query 'SELECT 1'",
+          "CMD",
+          "clickhouse-client",
+          "--secure",
+          "--host=127.0.0.1",
+          "--port=9440",
+          "--user=chronoverse-client",
+          "--password=chronoverse",
+          "--query",
+          "SELECT 1",
         ]
       interval: 10s
       timeout: 5s
@@ -145,7 +152,7 @@ services:
       - chronoverse
 
   kafka:
-    image: confluentinc/cp-kafka:8.3.3
+    image: confluentinc/cp-kafka:8.4.1
     hostname: kafka
     container_name: kafka
     ports:
@@ -202,7 +209,7 @@ services:
       - chronoverse
 
   init-kafka-topics:
-    image: confluentinc/cp-kafka:8.3.3
+    image: confluentinc/cp-kafka:8.4.1
     container_name: init-kafka-topics
     environment:
       KAFKA_BOOTSTRAP_SERVER: kafka:9094
@@ -327,12 +334,15 @@ services:
       - chronoverse
 
   docker-proxy:
-    image: haproxy:3.4.10-alpine3.25
+    image: haproxy:3.5.1-alpine3.25
     container_name: docker-proxy
     user: root
     read_only: true
     cap_drop:
       - ALL
+    cap_add:
+      # HAProxy 3.5 explicit `chroot /` opt-out of automatic chrooting.
+      - SYS_CHROOT
     security_opt:
       - no-new-privileges:true
     volumes:
@@ -354,7 +364,7 @@ services:
   # Host firewall for the workload bridge, same as prod (rules are scoped to
   # the workload subnet only, so the shared dev daemon is otherwise untouched).
   workload-firewall:
-    image: alpine:3.24.4
+    image: alpine:3.25.1
     container_name: workload-firewall
     network_mode: host
     user: root
@@ -464,7 +474,7 @@ services:
       - chronoverse
 
   init-certs:
-    image: alpine:3.24.4
+    image: alpine:3.25.1
     container_name: init-certs
     volumes:
       - ./certs:/certs:rw
@@ -509,8 +519,8 @@ services:
 
         echo "🔐 Initializing TLS certificates for services..."
 
-        apk update && apk add --no-cache openssl openjdk11-jre-headless
-        export JAVA_HOME=/usr/lib/jvm/java-11-openjdk
+        apk update && apk add --no-cache openssl openjdk25-jre-headless
+        export JAVA_HOME=/usr/lib/jvm/java-25-openjdk
 
         mkdir -p /certs/ca
         if [ ! -f /certs/ca/ca.key ]; then
@@ -708,6 +718,7 @@ services:
         cat > "$$CLICKHOUSE_TLS_CONF" << 'EOF'
       <?xml version="1.0"?>
       <clickhouse>
+        <listen_host>0.0.0.0</listen_host>
         <tcp_port>0</tcp_port>
         <tcp_port_secure>9440</tcp_port_secure>
         <openSSL>

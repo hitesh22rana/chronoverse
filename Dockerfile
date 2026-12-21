@@ -1,4 +1,4 @@
-FROM golang:1.27.5-alpine3.24 AS build
+FROM golang:1.27.5-alpine3.25 AS build
 
 RUN apk --no-cache upgrade ca-certificates-bundle && \
     apk --no-cache add "ca-certificates>=20261020-r0"
@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -X '${PKG_PATH}.authPublicKeyPath=${PUBLIC_KEY_PATH}'" \
     -o /go/bin/service ./cmd/${NAME}
 
-FROM alpine:3.24.4
+FROM alpine:3.25.1
 
 # Keep this identity stable: Kubernetes fsGroup and Compose Docker-proxy role
 # directories grant private-key access only to app UID/GID 100:101.
@@ -51,7 +51,7 @@ RUN chmod 500 /bin/service
 # tzdata would compute occurrences with rules the stored canonical/alias
 # names were not generated from. An exact apk pin would instead break
 # the build with an unsatisfiable-constraint error as soon as Alpine's
-# 3.24 repo supersedes that build (including a same-release -r1
+# 3.25 repo supersedes that build (including a same-release -r1
 # rebuild, which is harmless here). Keep the floor the alignment test
 # parses, accept any 2026f revision, and fail loudly with the
 # regeneration step when the IANA release moves.
@@ -62,7 +62,7 @@ RUN apk --no-cache upgrade ca-certificates-bundle && \
     2026f-r*) ;; \
     *) echo "tzdata ${TZDATA_VERSION:-unknown} does not match the 2026f timezone manifest: regenerate it and the dashboard catalog (scripts/timezone/README.md), then update this check" >&2; exit 1 ;; \
     esac && \
-    GRPC_HEALTH_PROBE_VERSION=v0.4.60 && \
+    GRPC_HEALTH_PROBE_VERSION=v0.4.65 && \
     ARCH=$(uname -m) && \
     case ${ARCH} in \
     x86_64) ARCH="amd64" ;; \

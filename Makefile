@@ -1,6 +1,7 @@
 GO_BIN?=$(shell pwd)/.bin
 PROTOC_GEN_GO_VERSION?=$(shell go list -m -f '{{.Version}}' google.golang.org/protobuf)
 PROTOC_GEN_GO_GRPC_VERSION?=v1.6.2
+MOCKGEN_VERSION?=$(shell go list -m -f '{{.Version}}' go.uber.org/mock)
 BUF_VERSION?=v1.76.0
 export PATH := $(GO_BIN):$(PATH)
 PKG_PATH=github.com/hitesh22rana/chronoverse/internal/pkg/svc
@@ -147,6 +148,7 @@ tools:
 		version=latest; \
 		if [ "$$tool" = "google.golang.org/protobuf/cmd/protoc-gen-go" ]; then version=${PROTOC_GEN_GO_VERSION}; fi; \
 		if [ "$$tool" = "google.golang.org/grpc/cmd/protoc-gen-go-grpc" ]; then version=${PROTOC_GEN_GO_GRPC_VERSION}; fi; \
+		if [ "$$tool" = "go.uber.org/mock/mockgen" ]; then version=${MOCKGEN_VERSION}; fi; \
 		GOBIN=${GO_BIN} go install "$$tool@$$version"; \
 	done
 

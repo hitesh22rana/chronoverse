@@ -114,7 +114,8 @@ validate_compose() {
 
   if [ "$compose_file" = "compose.prod.yaml" ] && ! jq -e '
     .services as $services
-    | ($services.clickhouse.healthcheck.test[1] | contains("$${CLICKHOUSE_PASSWORD}"))
+    | ($services.clickhouse.healthcheck.test[0] == "CMD")
+      and ($services.clickhouse.healthcheck.test | contains(["--password=compose-validation"]))
       and ($services["init-certs"].entrypoint[2] | contains("<password from_env=\"CLICKHOUSE_PASSWORD\"/>"))
       and ([
         "init-database-migration",
@@ -751,7 +752,7 @@ validate_key_permissions() {
     echo "note: skipping UID readability checks on non-Linux (mode checks above still apply)"
     return 0
   fi
-  if ! docker run --rm alpine:3.24.4 true >/dev/null 2>&1; then
+  if ! docker run --rm alpine:3.25.1 true >/dev/null 2>&1; then
     echo "note: docker unavailable for UID readability checks; skipping"
     return 0
   fi
@@ -759,7 +760,7 @@ validate_key_permissions() {
     # $1 = uid:gid, $2... = paths relative to certs/
     id="$1"; shift
     for rel in "$@"; do
-      if ! docker run --rm -u "$id" -v "$root_dir/certs:/certs:ro" alpine:3.24.4 test -r "/certs/$rel" >/dev/null 2>&1; then
+      if ! docker run --rm -u "$id" -v "$root_dir/certs:/certs:ro" alpine:3.25.1 test -r "/certs/$rel" >/dev/null 2>&1; then
         echo "key permission smoke: $id cannot read $rel" >&2
         exit 1
       fi
@@ -768,7 +769,7 @@ validate_key_permissions() {
   check_cannot_read() {
     id="$1"; shift
     for rel in "$@"; do
-      if docker run --rm -u "$id" -v "$root_dir/certs:/certs:ro" alpine:3.24.4 test -r "/certs/$rel" >/dev/null 2>&1; then
+      if docker run --rm -u "$id" -v "$root_dir/certs:/certs:ro" alpine:3.25.1 test -r "/certs/$rel" >/dev/null 2>&1; then
         echo "key permission smoke: $id can read $rel (should be denied)" >&2
         exit 1
       fi

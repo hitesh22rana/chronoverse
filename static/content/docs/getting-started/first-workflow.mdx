@@ -29,7 +29,7 @@ curl -X POST http://localhost:8080/workflows \
   -b cookies.txt \
   -d '{
     "name": "hello-chronoverse",
-    "payload": "{\"image\":\"alpine:3.24.4\",\"cmd\":[\"echo\",\"hello from chronoverse\"]}",
+    "payload": "{\"image\":\"alpine:3.25.1\",\"cmd\":[\"echo\",\"hello from chronoverse\"]}",
     "kind": "CONTAINER",
     "schedule": {
       "cron_expression": "0 * * * *",

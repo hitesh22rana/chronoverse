@@ -6,7 +6,7 @@ package cronschedule
 // timezoneAliases maps IANA timezone alias names to the canonical
 // name the server stores for them, generated from the shared
 // manifest in scripts/timezone/timezone-manifest.json (IANA tzdata
-// 2026f, Alpine 3.24 tzdata build profile: the profile files
+// 2026f, Alpine 3.25 tzdata build profile: the profile files
 // africa..factory including backward, excluding backzone, compiled
 // with zic -b fat and no -r truncation). Merged names such as
 // Africa/Accra are aliases of their canonical zone

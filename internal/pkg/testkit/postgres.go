@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	postgresImage = "postgres:18.7-alpine3.24"
+	postgresImage = "postgres:19.0-alpine3.25"
 	postgresUser  = "primary"
 	postgresPass  = "chronoverse"
 	postgresDB    = "chronoverse"

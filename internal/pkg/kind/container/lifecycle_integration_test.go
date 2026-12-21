@@ -25,7 +25,7 @@ func TestIntegrationDockerCreatedContainerIsNeverAnExecutedSuccess(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const image = "alpine:3.24.4"
+	const image = "alpine:3.25.1"
 	if err = workflow.Build(ctx, image); err != nil {
 		t.Fatal(err)
 	}

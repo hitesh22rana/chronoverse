@@ -22,7 +22,7 @@ spec:
         fsGroup: 999
       initContainers:
       - name: prepare-postgres-tls
-        image: alpine:3.24.4
+        image: alpine:3.25.1
         imagePullPolicy: IfNotPresent
         command:
         - sh
@@ -64,7 +64,7 @@ spec:
           mountPath: /postgres-config
       containers:
       - name: postgres
-        image: postgres:18.7-alpine3.24
+        image: postgres:19.0-alpine3.25
         imagePullPolicy: IfNotPresent
         args:
         - postgres
@@ -167,7 +167,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       initContainers:
       - name: wait-for-redis-certs
-        image: alpine:3.24.4
+        image: alpine:3.25.1
         imagePullPolicy: IfNotPresent
         command:
         - sh
@@ -283,7 +283,7 @@ spec:
       automountServiceAccountToken: false
       initContainers:
       - name: prepare-clickhouse-tls
-        image: alpine:3.24.4
+        image: alpine:3.25.1
         imagePullPolicy: IfNotPresent
         command:
         - sh
@@ -381,7 +381,7 @@ spec:
           mountPath: /clickhouse-client
       containers:
       - name: clickhouse
-        image: clickhouse/clickhouse-server:26.11.24.18-alpine
+        image: clickhouse/clickhouse-server:26.12.2.9-alpine
         imagePullPolicy: IfNotPresent
         ports:
         - name: clickhouse
@@ -500,7 +500,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       initContainers:
       - name: prepare-kafka-storage
-        image: alpine:3.24.4
+        image: alpine:3.25.1
         command: ["sh", "-c", "mkdir -p /var/lib/kafka/data && chown -R 1000:1000 /var/lib/kafka/data"]
         securityContext:
           runAsUser: 0
@@ -513,7 +513,7 @@ spec:
         - name: kafka-storage
           mountPath: /var/lib/kafka/data
       - name: wait-for-kafka-certs
-        image: alpine:3.24.4
+        image: alpine:3.25.1
         command: ["sh", "-c", "until [ -f /etc/kafka/secrets/kafka.keystore.jks ] && [ -f /etc/kafka/secrets/kafka.truststore.jks ] && [ -f /etc/kafka/secrets/keystore_creds.txt ] && [ -f /etc/kafka/secrets/truststore_creds.txt ] && [ -f /etc/kafka/secrets/key_creds.txt ]; do echo waiting for kafka certificates; sleep 2; done"]
         volumeMounts:
         - name: kafka-secrets-storage
@@ -522,7 +522,7 @@ spec:
           readOnly: true
       containers:
       - name: kafka
-        image: confluentinc/cp-kafka:8.3.3
+        image: confluentinc/cp-kafka:8.4.1
         imagePullPolicy: IfNotPresent
         ports:
         - name: kafka
@@ -634,7 +634,7 @@ spec:
       automountServiceAccountToken: false
       initContainers:
       - name: wait-for-meilisearch-certs
-        image: alpine:3.24.4
+        image: alpine:3.25.1
         imagePullPolicy: IfNotPresent
         command:
         - sh

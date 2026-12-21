@@ -198,7 +198,8 @@ func TestIntegrationWorkerConsumesEmittedRescheduleReplacementSameInstant(t *tes
 	if _, updateErr := fixture.workflows.UpdateWorkflow(
 		ctx, fixture.workflowID, fixture.userID, loaded.Name, loaded.Payload,
 		workflowsmodel.Schedule{CronExpression: editedCron, Timezone: "UTC"}, loaded.MaxConsecutiveJobFailuresAllowed,
-		loaded.ConfigRevision, "lifecycle-replacement-edit-"+fixture.tag); updateErr != nil {
+		loaded.ConfigRevision, "lifecycle-replacement-edit-"+fixture.tag,
+	); updateErr != nil {
 		t.Fatalf("UpdateWorkflow (schedule edit): %v", updateErr)
 	}
 

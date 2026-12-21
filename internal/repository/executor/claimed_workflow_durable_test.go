@@ -1305,7 +1305,8 @@ func TestIntegrationAutomaticFetchFailureSettlesAgainstCurrentWorkflow(t *testin
 				} else if _, updateErr := workflows.UpdateWorkflow(
 					ctx, f.WorkflowID, f.UserID, before.Name, before.Payload,
 					workflowsmodel.Schedule{CronExpression: "*/6 * * * *", Timezone: before.Timezone},
-					before.MaxConsecutiveJobFailuresAllowed, before.ConfigRevision, "cron-"+f.WorkflowID); updateErr != nil {
+					before.MaxConsecutiveJobFailuresAllowed, before.ConfigRevision, "cron-"+f.WorkflowID,
+				); updateErr != nil {
 					t.Fatal(updateErr)
 				}
 			}

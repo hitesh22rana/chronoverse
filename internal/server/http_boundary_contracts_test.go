@@ -115,6 +115,42 @@ func (c *boundaryWorkflowClient) DeleteWorkflow(
 	return &workflowspb.DeleteWorkflowResponse{}, nil
 }
 
+func (c *boundaryWorkflowClient) ListWorkflows(
+	ctx context.Context,
+	req *workflowspb.ListWorkflowsRequest,
+	_ ...grpc.CallOption,
+) (
+	*workflowspb.ListWorkflowsResponse,
+	error,
+) {
+	if err := c.call(ctx, req); err != nil {
+		return nil, err
+	}
+	return &workflowspb.ListWorkflowsResponse{
+		Workflows: []*workflowspb.WorkflowsByUserIDResponse{
+			{
+				Id:                               boundaryWorkflowID,
+				Name:                             "health check",
+				Payload:                          `{"url":"https://example.com"}`,
+				Kind:                             "HEARTBEAT",
+				BuildStatus:                      "COMPLETED",
+				Schedule:                         &workflowspb.Schedule{CronExpression: "0 9 * * MON-FRI", Timezone: "America/New_York"},
+				ConsecutiveJobFailuresCount:      2,
+				MaxConsecutiveJobFailuresAllowed: 5,
+				CreatedAt:                        "2026-12-21T01:02:03.000000004Z",
+				UpdatedAt:                        "2026-12-21T02:03:04.000000005Z",
+				TerminatedAt:                     "2026-12-21T03:04:05.000000006Z",
+				LogRetention:                     true,
+				ResolvedImageRef:                 "registry.example.com/health-check:latest",
+				ResolvedImageDigest:              "sha256:0123456789abcdef",
+				ConfigRevision:                   7,
+				ScheduleQuiescedAt:               "2026-12-21T04:05:06.000000007Z",
+			},
+		},
+		Cursor: "next-page",
+	}, nil
+}
+
 func (c *boundaryUserClient) GetUser(
 	ctx context.Context,
 	req *userspb.GetUserRequest,
@@ -188,6 +224,18 @@ func boundaryEndpoints(userID string) []boundaryEndpoint {
 		{
 			"user update", http.MethodPut, "/users", `{"notification_preference":"ALERTS"}`, "", http.StatusNoContent,
 			&userspb.UpdateUserRequest{Id: userID, NotificationPreference: "ALERTS"}, (*Server).handleUpdateUser,
+		},
+		{
+			"list", http.MethodGet, "/workflows", "",
+			`{"workflows":[{"id":"` + boundaryWorkflowID + `","name":"health check","payload":"{\"url\":\"https://example.com\"}",` +
+				`"kind":"HEARTBEAT","build_status":"COMPLETED","schedule":{"cron_expression":"0 9 * * MON-FRI","timezone":"America/New_York"},` +
+				`"consecutive_job_failures_count":2,"max_consecutive_job_failures_allowed":5,` +
+				`"created_at":"2026-12-21T01:02:03.000000004Z","updated_at":"2026-12-21T02:03:04.000000005Z",` +
+				`"terminated_at":"2026-12-21T03:04:05.000000006Z","log_retention":true,` +
+				`"resolved_image_ref":"registry.example.com/health-check:latest","resolved_image_digest":"sha256:0123456789abcdef",` +
+				`"config_revision":7,"schedule_quiesced_at":"2026-12-21T04:05:06.000000007Z"}],"cursor":"next-page"}`,
+			http.StatusOK,
+			&workflowspb.ListWorkflowsRequest{UserId: userID, Filters: &workflowspb.ListWorkflowsFilters{}}, (*Server).handleListWorkflows,
 		},
 	}
 }
@@ -272,6 +320,69 @@ func TestBoundaryCreatePreservesExplicitRetention(t *testing.T) {
 				t.Fatalf("RPC calls=%d", calls)
 			}
 		})
+	}
+}
+
+// TestBoundaryWorkflowWritesMapEmptyScheduleRejection pins the HTTP
+// spelling of a missing schedule: omitted, null and empty-object
+// schedule values all decode to the same explicit empty nested
+// Schedule, which the workflows service rejects; the handler maps
+// that rejection to 400 without leaking the backend detail.
+func TestBoundaryWorkflowWritesMapEmptyScheduleRejection(t *testing.T) {
+	endpoints := boundaryEndpoints(boundaryUserID)
+	scheduleFields := []string{
+		`"schedule":{"cron_expression":"0 * * * *","timezone":"UTC"},`,
+		`"schedule":{"cron_expression":"0 */2 * * *","timezone":"UTC"},`,
+	}
+	variants := []struct {
+		name        string
+		replacement string
+	}{
+		{name: "omitted", replacement: ""},
+		{name: "null", replacement: `"schedule":null,`},
+		{name: "empty object", replacement: `"schedule":{},`},
+	}
+
+	for i, endpoint := range endpoints[:2] {
+		for _, variant := range variants {
+			t.Run(endpoint.name+"/"+variant.name, func(t *testing.T) {
+				invalid := endpoint
+				invalid.body = strings.Replace(endpoint.body, scheduleFields[i], variant.replacement, 1)
+				if invalid.body == endpoint.body {
+					t.Fatalf("schedule field %q not found in body %q", scheduleFields[i], endpoint.body)
+				}
+
+				want := proto.Clone(endpoint.request)
+				switch req := want.(type) {
+				case *workflowspb.CreateWorkflowRequest:
+					req.Schedule = &workflowspb.Schedule{}
+				case *workflowspb.UpdateWorkflowRequest:
+					req.Schedule = &workflowspb.Schedule{}
+				default:
+					t.Fatalf("unexpected workflow write request type %T", want)
+				}
+
+				calls := 0
+				s := boundaryServer(func(_ context.Context, got proto.Message) error {
+					calls++
+					if !proto.Equal(got, want) {
+						t.Errorf("RPC request=%v; want %v", got, want)
+					}
+					return status.Error(codes.InvalidArgument, "private backend detail")
+				})
+				response := httptest.NewRecorder()
+				invalid.handler(s, response, boundaryRequest(t, &invalid))
+				if response.Code != http.StatusBadRequest {
+					t.Fatalf("status=%d body=%q; want %d", response.Code, response.Body.String(), http.StatusBadRequest)
+				}
+				if strings.Contains(response.Body.String(), "private backend detail") {
+					t.Fatal("backend detail leaked")
+				}
+				if calls != 1 {
+					t.Fatalf("RPC calls=%d; want 1", calls)
+				}
+			})
+		}
 	}
 }
 
@@ -409,8 +520,8 @@ func assertReadNoStore(t *testing.T, method string, response *httptest.ResponseR
 func TestIntegrationBoundaryRoutesAuthenticateAndForward(t *testing.T) {
 	store := newSessionRedisStore(t.Context(), t)
 	authService := authmock.NewMockIAuth(gomock.NewController(t))
-	authService.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ string) (context.Context, any, error) { return ctx, nil, nil }).Times(8)
-	authService.EXPECT().IssueToken(gomock.Any(), testSessionUserID, auth.ServiceNameWorkflows).Return("boundary-token", nil).Times(5)
+	authService.EXPECT().ValidateToken(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ string) (context.Context, any, error) { return ctx, nil, nil }).Times(9)
+	authService.EXPECT().IssueToken(gomock.Any(), testSessionUserID, auth.ServiceNameWorkflows).Return("boundary-token", nil).Times(6)
 	authService.EXPECT().IssueToken(gomock.Any(), testSessionUserID, auth.ServiceNameUsers).Return("boundary-token", nil).Times(2)
 	var want proto.Message
 	calls := 0
@@ -473,7 +584,7 @@ func TestIntegrationBoundaryRoutesAuthenticateAndForward(t *testing.T) {
 	if response.Code != http.StatusOK || response.Body.Len() != 0 {
 		t.Fatalf("validate status=%d body=%q", response.Code, response.Body.String())
 	}
-	if calls != 7 {
+	if calls != 8 {
 		t.Fatalf("validation made an unexpected RPC: total calls=%d", calls)
 	}
 }

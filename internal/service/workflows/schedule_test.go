@@ -1,12 +1,14 @@
 package workflows_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/go-playground/validator/v10"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/service/workflows"
@@ -316,5 +318,79 @@ func TestUpdateWorkflowRequiresTimezone(t *testing.T) {
 		if status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("timezone %q: code = %v, want InvalidArgument (err: %v)", timezone, status.Code(err), err)
 		}
+	}
+}
+
+// TestWorkflowWritesRejectMissingScheduleObject pins the gRPC JSON
+// spellings of a missing nested schedule. Omitted and null decode to
+// a nil Schedule, while an empty object decodes to a non-nil zero
+// Schedule; create and update reject all three before the repository.
+func TestWorkflowWritesRejectMissingScheduleObject(t *testing.T) {
+	t.Parallel()
+
+	variants := []struct {
+		name         string
+		scheduleJSON string
+		wantNil      bool
+	}{
+		{name: "omitted", scheduleJSON: "", wantNil: true},
+		{name: "null", scheduleJSON: `,"schedule":null`, wantNil: true},
+		{name: "empty object", scheduleJSON: `,"schedule":{}`},
+	}
+
+	for _, variant := range variants {
+		t.Run("create/"+variant.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := &workflowspb.CreateWorkflowRequest{}
+			body := fmt.Sprintf(
+				`{"user_id":"user1","name":"workflow1","payload":%q,"kind":"HEARTBEAT"%s,`+
+					`"max_consecutive_job_failures_allowed":5,"idempotency_key":"workflow-key"}`,
+				scheduleHeartbeatPayload, variant.scheduleJSON,
+			)
+			if err := protojson.Unmarshal([]byte(body), req); err != nil {
+				t.Fatalf("protojson.Unmarshal(create): %v", err)
+			}
+			if gotNil := req.GetSchedule() == nil; gotNil != variant.wantNil {
+				t.Fatalf("decoded schedule nil = %v, want %v (schedule: %v)", gotNil, variant.wantNil, req.GetSchedule())
+			}
+			if !variant.wantNil && (req.GetSchedule().GetCronExpression() != "" || req.GetSchedule().GetTimezone() != "") {
+				t.Fatalf("decoded empty schedule = %v, want zero fields", req.GetSchedule())
+			}
+
+			repo := workflowsmock.NewMockRepository(gomock.NewController(t))
+			svc := workflows.New(validator.New(), repo)
+			_, err := svc.CreateWorkflow(t.Context(), req)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
+			}
+		})
+
+		t.Run("update/"+variant.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := &workflowspb.UpdateWorkflowRequest{}
+			body := fmt.Sprintf(
+				`{"id":"workflow1","user_id":"user1","name":"workflow1","payload":%q%s,`+
+					`"max_consecutive_job_failures_allowed":5,"idempotency_key":"workflow-key","expected_config_revision":1}`,
+				scheduleHeartbeatPayload, variant.scheduleJSON,
+			)
+			if err := protojson.Unmarshal([]byte(body), req); err != nil {
+				t.Fatalf("protojson.Unmarshal(update): %v", err)
+			}
+			if gotNil := req.GetSchedule() == nil; gotNil != variant.wantNil {
+				t.Fatalf("decoded schedule nil = %v, want %v (schedule: %v)", gotNil, variant.wantNil, req.GetSchedule())
+			}
+			if !variant.wantNil && (req.GetSchedule().GetCronExpression() != "" || req.GetSchedule().GetTimezone() != "") {
+				t.Fatalf("decoded empty schedule = %v, want zero fields", req.GetSchedule())
+			}
+
+			repo := workflowsmock.NewMockRepository(gomock.NewController(t))
+			svc := workflows.New(validator.New(), repo)
+			_, err := svc.UpdateWorkflow(t.Context(), req)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code = %v, want InvalidArgument (err: %v)", status.Code(err), err)
+			}
+		})
 	}
 }

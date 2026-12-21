@@ -2951,10 +2951,11 @@ components:
             - {$ref: '#/components/schemas/ConfigRevision'}
           description: >-
             The config_revision after the update: incremented when the
-            configuration canonically changed, unchanged for a pure
-            respelling or a reactivation with no configuration change. A
-            replayed command returns the revision its original execution
-            produced. Pass it as expected_config_revision on the next edit.
+            configuration canonically changed or the workflow was
+            reactivated, unchanged for a pure respelling of an active
+            workflow. A replayed command returns the revision its original
+            execution produced. Pass it as expected_config_revision on the
+            next edit.
     WorkflowListItem:
       type: object
       required: [id, name, payload, kind, build_status, schedule, max_consecutive_job_failures_allowed, config_revision, created_at, updated_at]

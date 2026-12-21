@@ -1080,33 +1080,46 @@ $deployments
 EOF
 }
 
-# A Ready DaemonSet does not prove the scheduler can select its agents.
-wait_for_runtime_nodes() {
-  local desired nodes ready node missing attempt
-  desired="$(kubectl_cmd -n "$NAMESPACE" get ds/docker-proxy -o jsonpath='{.status.desiredNumberScheduled}')"
-  nodes="$(kubectl_cmd -n "$NAMESPACE" get pods -l app.kubernetes.io/name=docker-proxy \
-    -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{println .spec.nodeName}}{{end}}{{end}}' | sort -u)"
-  [ "$desired" -gt 0 ] && [ "$(wc -w <<<"$nodes")" -eq "$desired" ] ||
-    die "expected $desired scheduled docker-proxy pods, found nodes: $nodes"
+runtime_query() {
+  kubectl_cmd -n "$NAMESPACE" exec -i postgres-0 -c postgres -- sh -c \
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -XAt -v ON_ERROR_STOP=1 -v since="$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' sh "${1:-infinity}"
+}
 
+# Runtime IDs survive pod replacements. Require a new heartbeat on the
+# database clock after observing the current agent containers.
+wait_for_runtime_nodes() {
+  local desired agents previous="" since="" ready node missing attempt
   info "Waiting for fresh runtime registrations on the scheduled Docker nodes"
   for ((attempt=0; attempt<60; attempt++)); do
-    ready="$(kubectl_cmd -n "$NAMESPACE" exec -i postgres-0 -c postgres -- sh -c \
-      'PGPASSWORD="$POSTGRES_PASSWORD" psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
-SELECT DISTINCT node_name
+    ready="$(runtime_query "$since" <<'SQL'
+SELECT node_name
 FROM runtime_nodes
 WHERE status = 'READY'
+  AND last_heartbeat_at > :'since'::timestamp
   AND last_heartbeat_at > (now() AT TIME ZONE 'utc') - interval '30 seconds';
 SQL
 )"
-    missing=""
-    for node in $nodes; do
-      grep -Fxq -- "$node" <<<"$ready" || missing+=" $node"
-    done
-    [ -n "$missing" ] || return 0
+    desired="$(kubectl_cmd -n "$NAMESPACE" get ds/docker-proxy -o jsonpath='{.status.desiredNumberScheduled}')"
+    agents="$(kubectl_cmd -n "$NAMESPACE" get pods -l app.kubernetes.io/name=docker-proxy \
+      -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{ $node := .spec.nodeName }}{{range .status.containerStatuses}}{{if and (eq .name "runtime-agent") .ready .containerID}}{{println $node .containerID}}{{end}}{{end}}{{end}}{{end}}' | sort -u)"
+    if [ "$desired" -le 0 ] || [ "$(awk 'NF {print $1}' <<<"$agents" | sort -u | wc -l)" -ne "$desired" ]; then
+      missing="expected $desired ready Docker nodes"
+      previous=""
+    elif [ "$agents" != "$previous" ]; then
+      previous="$agents"
+      since="$(runtime_query <<<"SELECT now() AT TIME ZONE 'utc';")"
+      missing="waiting for heartbeats from the current runtime agents"
+    else
+      missing=""
+      while read -r node _; do
+        grep -Fxq -- "$node" <<<"$ready" || missing+=" $node"
+      done <<<"$agents"
+      [ -n "$missing" ] || return 0
+      missing="no fresh READY heartbeat for:$missing"
+    fi
     sleep 3
   done
-  die "no fresh READY runtime heartbeat for:$missing"
+  die "runtime readiness timed out: $missing"
 }
 
 check_storage

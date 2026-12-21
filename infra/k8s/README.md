@@ -106,7 +106,8 @@ controller use loopback for controller traffic. Only the TLS broker port 9094
 is exposed by the Service. A multi-broker topology needs a separate quorum and
 network policy design.
 
-Run `bash scripts/k8s/check-overlays.sh` for offline manifest checks. On a
+Run `bash scripts/k8s/check-overlays.sh` with kubectl and Ruby 2.6 or newer
+for offline manifest checks. Ruby is only needed for this check. On a
 disposable cluster enforcing NetworkPolicy, run setup from empty storage,
 then repeat it with the same volumes. Verify the bootstrap Jobs complete,
 the ClickHouse and Kafka restart counts stay stable and the HPAs report

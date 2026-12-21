@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/postgres"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/testkit"
@@ -56,17 +57,61 @@ func automaticJobCount(ctx context.Context, t *testing.T, pg *postgres.Postgres,
 	return count
 }
 
-// TestIntegrationQuiescenceReplaySafeAcrossPaths proves an accepted
-// automatic scheduling identity can never be quiesced by a redelivery
-// that recomputes no occurrence under changed timezone rules — for the
-// build, reschedule and executor successor identities alike — and that
-// scheduling after genuine quiescence clears it atomically.
-func TestIntegrationQuiescenceReplaySafeAcrossPaths(t *testing.T) {
-	ctx := context.Background()
-	pg := testkit.Postgres(t)
-	scheduledAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+func automaticJobID(ctx context.Context, t *testing.T, pg *postgres.Postgres, workflowID, key string) string {
+	t.Helper()
+	var jobID string
+	err := pg.QueryRow(ctx, fmt.Sprintf(`
+		SELECT
+			id
+		FROM
+			%s
+		WHERE
+			workflow_id = $1
+			AND idempotency_key = $2
+			AND trigger = 'AUTOMATIC'
+	`, postgres.TableJobs), workflowID, key).Scan(&jobID)
+	if err != nil {
+		t.Fatalf("read automatic job: %v", err)
+	}
+	return jobID
+}
 
-	identities := map[string]func(workflowID string) string{
+// removeCompletedSchedulingLedgerEntry expires the completed automatic
+// scheduling ledger entry for key and deletes it, as ledger cleanup
+// does once the replay window lapses.
+func removeCompletedSchedulingLedgerEntry(ctx context.Context, t *testing.T, pg *postgres.Postgres, workflowID, key string) {
+	t.Helper()
+	scope := commandidempotency.WorkflowScope(workflowID)
+	operation := commandidempotency.OperationJobScheduleAutomatic
+	tag, err := pg.Exec(ctx, fmt.Sprintf(`
+		UPDATE %s
+		SET expires_at = (clock_timestamp() AT TIME ZONE 'utc') - interval '1 hour'
+		WHERE
+			scope = $1
+			AND operation = $2
+			AND idempotency_key = $3
+			AND status = 'COMPLETED'
+	`, postgres.TableCommandIdempotencyKeys), scope, operation, key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expire ledger entry affected %d rows, err %v; want 1/nil", tag.RowsAffected(), err)
+	}
+	tag, err = pg.Exec(ctx, fmt.Sprintf(`
+		DELETE FROM %s
+		WHERE
+			scope = $1
+			AND operation = $2
+			AND idempotency_key = $3
+	`, postgres.TableCommandIdempotencyKeys), scope, operation, key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("delete ledger entry affected %d rows, err %v; want 1/nil", tag.RowsAffected(), err)
+	}
+}
+
+// automaticSchedulingIdentities returns the deterministic scheduling
+// identity each automatic path (build, reschedule, executor successor)
+// derives for generation 1.
+func automaticSchedulingIdentities() map[string]func(workflowID string) string {
+	return map[string]func(workflowID string) string{
 		"build": func(workflowID string) string {
 			return idempotency.AutomaticScheduleEventKey("workflow:" + workflowID + ":BUILD:1")
 		},
@@ -77,7 +122,19 @@ func TestIntegrationQuiescenceReplaySafeAcrossPaths(t *testing.T) {
 			return idempotency.AutomaticScheduleEventKey("job:" + uuid.Must(uuid.NewV7()).String())
 		},
 	}
-	for name, identity := range identities {
+}
+
+// TestIntegrationQuiescenceReplaySafeAcrossPaths proves an accepted
+// automatic scheduling identity can never be quiesced by a redelivery
+// that recomputes no occurrence under changed timezone rules — for the
+// build, reschedule and executor successor identities alike — and that
+// scheduling after genuine quiescence clears it atomically.
+func TestIntegrationQuiescenceReplaySafeAcrossPaths(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	scheduledAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+
+	for name, identity := range automaticSchedulingIdentities() {
 		t.Run(name, func(t *testing.T) {
 			repo, jobs, userID, workflowID := quiesceFixture(ctx, t, pg, name)
 			key := identity(workflowID)
@@ -123,6 +180,72 @@ func TestIntegrationQuiescenceReplaySafeAcrossPaths(t *testing.T) {
 			t.Fatal("quiescence reappeared after replay")
 		}
 	})
+}
+
+// TestIntegrationQuiescenceSuppressedByPersistedJobAfterLedgerRemoval
+// proves the persisted automatic job row alone suppresses quiescence
+// once the completed scheduling ledger entry is gone. The ledger replay
+// window is finite: expiry plus cleanup physically deletes the entry,
+// while the job row outlives it. A redelivery of the same scheduling
+// identity that then recomputes no occurrence must still not quiesce
+// the workflow, for the build, reschedule and executor successor
+// identities alike. Expiring the entry without deleting it would not
+// isolate this branch, because the accepted check matches a completed
+// ledger row regardless of its expiry.
+func TestIntegrationQuiescenceSuppressedByPersistedJobAfterLedgerRemoval(t *testing.T) {
+	ctx := context.Background()
+	pg := testkit.Postgres(t)
+	scheduledAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+
+	for name, identity := range automaticSchedulingIdentities() {
+		t.Run(name, func(t *testing.T) {
+			repo, jobs, userID, workflowID := quiesceFixture(ctx, t, pg, "persisted-"+name)
+			key := identity(workflowID)
+			jobID, err := jobs.ScheduleJob(ctx, workflowID, userID, scheduledAt, "AUTOMATIC", key, 1)
+			if err != nil || jobID == "" {
+				t.Fatalf("ScheduleJob = %q, %v; want accepted job", jobID, err)
+			}
+
+			// Expire and delete the completed scheduling ledger entry,
+			// leaving only the persisted automatic job as evidence the
+			// identity was accepted.
+			removeCompletedSchedulingLedgerEntry(ctx, t, pg, workflowID, key)
+
+			// Redelivery under rules with no occurrence: the persisted
+			// job alone must suppress quiescence.
+			applied, err := repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key)
+			if err != nil || applied {
+				t.Fatalf("quiesce persisted-job identity applied=%v err=%v, want false/nil", applied, err)
+			}
+			if quiescedState(ctx, t, pg, workflowID) {
+				t.Fatal("workflow quiesced despite persisted accepted job")
+			}
+			if count := automaticJobCount(ctx, t, pg, workflowID, key); count != 1 {
+				t.Fatalf("automatic jobs = %d, want the accepted job preserved", count)
+			}
+			if persistedID := automaticJobID(ctx, t, pg, workflowID, key); persistedID != jobID {
+				t.Fatalf("persisted job = %q, want accepted job %q", persistedID, jobID)
+			}
+
+			// Negative control: with the job row also removed, nothing
+			// evidences acceptance and the same call records
+			// quiescence, proving the suppression above came from the
+			// persisted job rather than fencing or fixture state.
+			tag, err := pg.Exec(ctx, fmt.Sprintf(
+				`DELETE FROM %s WHERE id = $1`, postgres.TableJobs,
+			), jobID)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("delete persisted job affected %d rows, err %v; want 1/nil", tag.RowsAffected(), err)
+			}
+			applied, err = repo.SetWorkflowScheduleQuiesced(ctx, workflowID, userID, 1, key)
+			if err != nil || !applied {
+				t.Fatalf("quiesce without evidence applied=%v err=%v, want true/nil", applied, err)
+			}
+			if !quiescedState(ctx, t, pg, workflowID) {
+				t.Fatal("quiescence not recorded once acceptance evidence removed")
+			}
+		})
+	}
 }
 
 // waitForWorkflowRowWaiters waits until a backend is blocked on a

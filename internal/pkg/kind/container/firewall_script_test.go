@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // stubFirewallBins fakes apk/iptables/iptables-legacy/ip6tables on PATH, each

@@ -386,6 +386,9 @@ services:
     read_only: true
     cap_drop:
       - ALL
+    cap_add:
+      # HAProxy 3.5 explicit `chroot /` opt-out of automatic chrooting.
+      - SYS_CHROOT
     security_opt:
       - no-new-privileges:true
     volumes:
@@ -569,8 +572,8 @@ services:
 
         echo "🔐 Initializing TLS certificates for services..."
 
-        apk update && apk add --no-cache openssl openjdk11-jre-headless
-        export JAVA_HOME=/usr/lib/jvm/java-11-openjdk
+        apk update && apk add --no-cache openssl openjdk25-jre-headless
+        export JAVA_HOME=/usr/lib/jvm/java-25-openjdk
 
         mkdir -p /certs/ca
         if [ ! -f /certs/ca/ca.key ]; then

@@ -10,7 +10,7 @@ crapper decides complexity, coverage, and CRAP; kept here is only whether a func
 had a coverage record at all, since crapper substitutes 0% for a function no report
 mentions, hiding "measured zero" from "never measured".
 
-Pinned tool: https://github.com/unclebob/crapper at 9f1bead298b5a9d576bdd6319289fcf426e5b18a.
+Pinned tool: https://github.com/unclebob/crapper at fdd0c01387e4211c74b23c2cdd11c06d90883838.
 Invocation and caveats: docs/coverage.md.
 """
 
@@ -31,7 +31,7 @@ from crapper.languages import functions_in_file
 from crapper.metrics import render_edn
 from crapper.report import format_report
 
-CRAPPER_REVISION = "9f1bead298b5a9d576bdd6319289fcf426e5b18a"
+CRAPPER_REVISION = "fdd0c01387e4211c74b23c2cdd11c06d90883838"
 
 # Where crapper looks for each report: its own native layout, so
 # `--use-existing-coverage` finds them with no extra flags.

@@ -180,6 +180,7 @@ spec:
           readOnlyRootFilesystem: true
           capabilities:
             drop: ["ALL"]
+            add: ["SYS_CHROOT"] # HAProxy 3.5 explicit chroot / opt-out
       - name: runtime-agent
         image: ghcr.io/hitesh22rana/chronoverse/runtime-agent:latest
         imagePullPolicy: Always

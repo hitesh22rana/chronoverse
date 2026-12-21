@@ -946,12 +946,12 @@ EOF
   info "Docker-capable nodes: $(echo "$nodes" | sed 's|node/||g' | tr '\n' ' ')"
 }
 
-check_optional_cluster_services() {
+check_cluster_services() {
   if [ "$DRY_RUN" = true ]; then
     return
   fi
-  if [ "$MODE" = "production" ] && ! kubectl_cmd get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null | grep -q True; then
-    warn "Kubernetes resource metrics API is unavailable; install metrics-server (or your provider's equivalent) before relying on service CPU/memory HPAs"
+  if [ "$MODE" = "production" ] && [ "$SKIP_APPLY" != true ] && ! kubectl_cmd get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null | grep -q True; then
+    die "Kubernetes resource metrics API is unavailable; install metrics-server (or your provider's equivalent) before relying on service CPU/memory HPAs"
   fi
   if ! kubectl_cmd get ingressclass nginx >/dev/null 2>&1; then
     warn "IngressClass nginx is unavailable; the Chronoverse Ingress will not route until an nginx-compatible ingress controller is provisioned (port-forward access remains available)"
@@ -999,10 +999,9 @@ reconcile_keda_scaled_objects() {
     return
   fi
 
-  local reconcile_id scaled_object scaled_objects
-  scaled_objects="$(kubectl_cmd -n "$NAMESPACE" get scaledobjects.keda.sh \
-    -l app.kubernetes.io/part-of=chronoverse -o name 2>/dev/null || true)"
-  [ -n "$scaled_objects" ] || return 0
+  local reconcile_id scaled_object scaled_objects hpa
+  scaled_objects="$(awk -F/ '$1 == "scaledobject.keda.sh"' <<<"$applied")"
+  [ -n "$scaled_objects" ] || die "no Kafka ScaledObjects applied"
 
   # KEDA can evaluate the ScaledObjects before Kafka has started on a cold
   # cluster.  A failed initial scaler check does not necessarily reconcile as
@@ -1023,6 +1022,9 @@ EOF
   while IFS= read -r scaled_object; do
     [ -n "$scaled_object" ] || continue
     kubectl_cmd -n "$NAMESPACE" wait --for=condition=Ready "$scaled_object" --timeout=5m
+    hpa="$(kubectl_cmd -n "$NAMESPACE" get "$scaled_object" -o jsonpath='{.status.hpaName}')"
+    [ -n "$hpa" ] || die "$scaled_object has no generated HPA"
+    autoscalers+=("hpa/$hpa")
   done <<EOF
 $scaled_objects
 EOF
@@ -1078,10 +1080,39 @@ $deployments
 EOF
 }
 
+# A Ready DaemonSet does not prove the scheduler can select its agents.
+wait_for_runtime_nodes() {
+  local desired nodes ready node missing attempt
+  desired="$(kubectl_cmd -n "$NAMESPACE" get ds/docker-proxy -o jsonpath='{.status.desiredNumberScheduled}')"
+  nodes="$(kubectl_cmd -n "$NAMESPACE" get pods -l app.kubernetes.io/name=docker-proxy \
+    -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{println .spec.nodeName}}{{end}}{{end}}' | sort -u)"
+  [ "$desired" -gt 0 ] && [ "$(wc -w <<<"$nodes")" -eq "$desired" ] ||
+    die "expected $desired scheduled docker-proxy pods, found nodes: $nodes"
+
+  info "Waiting for fresh runtime registrations on the scheduled Docker nodes"
+  for ((attempt=0; attempt<60; attempt++)); do
+    ready="$(kubectl_cmd -n "$NAMESPACE" exec -i postgres-0 -c postgres -- sh -c \
+      'PGPASSWORD="$POSTGRES_PASSWORD" psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT DISTINCT node_name
+FROM runtime_nodes
+WHERE status = 'READY'
+  AND last_heartbeat_at > (now() AT TIME ZONE 'utc') - interval '30 seconds';
+SQL
+)"
+    missing=""
+    for node in $nodes; do
+      grep -Fxq -- "$node" <<<"$ready" || missing+=" $node"
+    done
+    [ -n "$missing" ] || return 0
+    sleep 3
+  done
+  die "no fresh READY runtime heartbeat for:$missing"
+}
+
 check_storage
 check_keda
 check_docker_nodes
-check_optional_cluster_services
+check_cluster_services
 create_data_secrets
 create_local_keda_tls_placeholders
 if [ "$MODE" = "production" ]; then
@@ -1450,7 +1481,15 @@ if [ "$DRY_RUN" = true ]; then
   render_manifests | kubectl_cmd apply --dry-run=client --validate=false -f -
 else
   info "Applying $MODE overlay"
-  render_manifests | kubectl_cmd apply -f -
+  applied="$(render_manifests | kubectl_cmd apply -f - -o name)"
+  printf '%s\n' "$applied"
+  autoscalers=()
+  while IFS= read -r resource; do
+    case "$resource" in
+      statefulset.apps/*) kubectl_cmd -n "$NAMESPACE" rollout status "$resource" --timeout=10m ;;
+      horizontalpodautoscaler.autoscaling/*) autoscalers+=("$resource") ;;
+    esac
+  done <<<"$applied"
 
   # ConfigMap volume updates reach the mounted file only via kubelet sync,
   # and nginx never re-reads configuration on its own. When the realip trust
@@ -1459,8 +1498,6 @@ else
   if [ -n "$REALIP_CIDRS" ]; then
     info "Restarting nginx to apply the client-IP trust ranges"
     kubectl_cmd -n "$NAMESPACE" rollout restart deployment/nginx
-    kubectl_cmd -n "$NAMESPACE" rollout status deployment/nginx --timeout=10m ||
-      warn "nginx rollout did not complete in time; check pod logs"
   fi
 
   wait_for_bootstrap_jobs
@@ -1477,6 +1514,11 @@ else
     fi
     "$ROOT_DIR/scripts/k8s/rotate-docker-proxy-certs.sh" "${rotation_args[@]}"
   fi
+
+  kubectl_cmd -n "$NAMESPACE" rollout status deployment/lgtm --timeout=10m
+  kubectl_cmd -n "$NAMESPACE" rollout status deployment/nginx --timeout=10m
+  kubectl_cmd -n "$NAMESPACE" wait --for=condition=ScalingActive --timeout=5m "${autoscalers[@]}"
+  wait_for_runtime_nodes
 
   KUBECTL_CONTEXT_PREFIX=""
   if [ -n "$CONTEXT" ]; then

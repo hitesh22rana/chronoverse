@@ -131,15 +131,15 @@ jobs:
 
       - name: Pull container images for integration tests
         run: |
-          docker pull postgres:18.7-alpine3.24
-          docker pull clickhouse/clickhouse-server:26.11.24.18
+          docker pull postgres:19.0-alpine3.25
+          docker pull clickhouse/clickhouse-server:26.12.2.9
           docker pull redis:8.12.2-alpine3.23
           docker pull getmeili/meilisearch:v1.60.2
-          docker pull confluentinc/cp-kafka:8.3.3
+          docker pull confluentinc/cp-kafka:8.4.1
           # Pre-pulled for speed and determinism; DockerWorkflow.Build pulls
           # the image itself when missing. The mq image used by the remote-pull
           # test case is deliberately not pre-pulled.
-          docker pull alpine:3.24.4
+          docker pull alpine:3.25.1
 
       # Same -covermode=atomic as the unit job over the same package set, so the
       # two profiles merge instead of one masking the other.
@@ -317,7 +317,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: "3.15"
+          python-version: "3.15.3"
 
       # Pinned by revision so the scores are reproducible.
       - name: Install crapper

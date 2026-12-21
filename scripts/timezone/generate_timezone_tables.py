@@ -12,8 +12,8 @@ package in the deployment image links those names to their canonical
 zone (Africa/Accra -> Africa/Abidjan). Generating the tables from the
 host file therefore splits one schedule into two canonical keys.
 
-Profile (Alpine 3.24 main/tzdata APKBUILD, the package the Dockerfile
-installs as ``tzdata>=2026f-r0`` on alpine:3.24.4):
+Profile (Alpine 3.25 main/tzdata APKBUILD, the package the Dockerfile
+installs as ``tzdata>=2026f-r0`` on alpine:3.25.1):
 
 - IANA tzdata release matching the Dockerfile floor (2026f).
 - Input files, in APKBUILD order: africa, antarctica, asia,
@@ -59,7 +59,7 @@ import json
 import sys
 from pathlib import Path
 
-# Alpine 3.24 main/tzdata APKBUILD `_timezones`, in order. `backzone`
+# Alpine 3.25 main/tzdata APKBUILD `_timezones`, in order. `backzone`
 # is absent there and must stay absent here.
 PROFILE_FILES = (
     "africa",
@@ -165,7 +165,7 @@ def render_manifest(version: str, canonical: list[str], alias_pairs: list[list[s
         "version": version,
         "profile": {
             "source": f"IANA tzdata {version} (tzdata{version}.tar.gz)",
-            "deployment": "Alpine 3.24 tzdata package (Dockerfile alpine:3.24.4)",
+            "deployment": "Alpine 3.25 tzdata package (Dockerfile alpine:3.25.1)",
             "files": list(PROFILE_FILES),
             "excludedFiles": ["backzone"],
             "zic": "zic -b fat, no -r truncation (main tree)",
@@ -187,7 +187,7 @@ def render_go_alias_table(version: str, alias_pairs: list[list[str]]) -> str:
         "// timezoneAliases maps IANA timezone alias names to the canonical",
         "// name the server stores for them, generated from the shared",
         "// manifest in scripts/timezone/timezone-manifest.json (IANA tzdata",
-        f"// {version}, Alpine 3.24 tzdata build profile: the profile files",
+        f"// {version}, Alpine 3.25 tzdata build profile: the profile files",
         "// africa..factory including backward, excluding backzone, compiled",
         "// with zic -b fat and no -r truncation). Merged names such as",
         "// Africa/Accra are aliases of their canonical zone",

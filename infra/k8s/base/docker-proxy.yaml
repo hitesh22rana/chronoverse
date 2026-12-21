@@ -7,6 +7,9 @@ data:
     global
       log stdout format raw daemon
       maxconn 4000
+      # HAProxy 3.5 auto-chroots into an empty jail when no chroot is set;
+      # the Docker socket backend is a filesystem path used after startup.
+      chroot /
 
     defaults
       mode http
@@ -137,7 +140,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
       - name: docker-proxy
-        image: haproxy:3.4.10-alpine3.25
+        image: haproxy:3.5.1-alpine3.25
         imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-ec"]
         args:
@@ -260,7 +263,7 @@ spec:
       - name: workload-firewall
         # Plain alpine, tools installed at boot (no image to build); the loop
         # re-applies and refreshes the registration gate marker.
-        image: alpine:3.24.4
+        image: alpine:3.25.1
         imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-c", "while true; do /apply/apply.sh; sleep 60; done"]
         env:

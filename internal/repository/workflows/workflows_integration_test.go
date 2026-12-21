@@ -603,7 +603,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	idempotencyKey := "workflow-lifecycle-" + t.Name()
 
 	created, err := repo.CreateWorkflow(
-		ctx, userID, "nightly-backup", `{"image":"alpine:3.24.4"}`, "CONTAINER",
+		ctx, userID, "nightly-backup", `{"image":"alpine:3.25.1"}`, "CONTAINER",
 		workflowsmodel.Schedule{CronExpression: "0 0 * * *", Timezone: "UTC"}, 3, true, idempotencyKey,
 	)
 	if err != nil {
@@ -624,7 +624,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 
 	// Replaying the same idempotency key returns the same workflow.
 	replayed, err := repo.CreateWorkflow(
-		ctx, userID, "nightly-backup", `{"image":"alpine:3.24.4"}`, "CONTAINER",
+		ctx, userID, "nightly-backup", `{"image":"alpine:3.25.1"}`, "CONTAINER",
 		workflowsmodel.Schedule{CronExpression: "0 0 * * *", Timezone: "UTC"}, 3, true, idempotencyKey,
 	)
 	if err != nil {
@@ -648,7 +648,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 
 	// UpdateWorkflow changes the payload and schedule.
 	if _, updateErr := repo.UpdateWorkflow(
-		ctx, created.ID, userID, "nightly-backup", `{"image":"alpine:3.24.4","tag":"v2"}`,
+		ctx, created.ID, userID, "nightly-backup", `{"image":"alpine:3.25.1","tag":"v2"}`,
 		workflowsmodel.Schedule{CronExpression: "0 0 * * 0", Timezone: "UTC"}, 5, created.ConfigRevision, idempotencyKey,
 	); updateErr != nil {
 		t.Fatalf("UpdateWorkflow: %v", updateErr)
@@ -669,7 +669,7 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	if buildErr := repo.UpdateWorkflowBuildStatus(ctx, created.ID, userID, "STARTED", updated.Generation, "", ""); buildErr != nil {
 		t.Fatalf("UpdateWorkflowBuildStatus(STARTED): %v", buildErr)
 	}
-	if buildErr := repo.UpdateWorkflowBuildStatus(ctx, created.ID, userID, "COMPLETED", updated.Generation, "alpine:3.24.4", "sha256:abc123"); buildErr != nil {
+	if buildErr := repo.UpdateWorkflowBuildStatus(ctx, created.ID, userID, "COMPLETED", updated.Generation, "alpine:3.25.1", "sha256:abc123"); buildErr != nil {
 		t.Fatalf("UpdateWorkflowBuildStatus(COMPLETED): %v", buildErr)
 	}
 	built, err := repo.GetWorkflow(ctx, created.ID, userID)
@@ -679,8 +679,8 @@ func TestIntegrationWorkflowLifecycle(t *testing.T) {
 	if built.WorkflowBuildStatus != "COMPLETED" {
 		t.Fatalf("build_status = %q, want %q", built.WorkflowBuildStatus, "COMPLETED")
 	}
-	if built.ResolvedImageRef.String != "alpine:3.24.4" {
-		t.Fatalf("resolved_image_ref = %q, want %q", built.ResolvedImageRef.String, "alpine:3.24.4")
+	if built.ResolvedImageRef.String != "alpine:3.25.1" {
+		t.Fatalf("resolved_image_ref = %q, want %q", built.ResolvedImageRef.String, "alpine:3.25.1")
 	}
 
 	// Build status updates are gated on the generation.

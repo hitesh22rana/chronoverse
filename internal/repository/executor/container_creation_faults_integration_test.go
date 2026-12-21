@@ -151,7 +151,7 @@ func TestIntegrationContainerCreationLostRepliesRemainRecoverable(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer daemon.Client.Close()
-	if err = daemon.Build(t.Context(), "alpine:3.24.4"); err != nil {
+	if err = daemon.Build(t.Context(), "alpine:3.25.1"); err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"success", "Ensure reply lost", "Create reply lost", "Observe reply lost", "Attach reply lost", "Start grant reply lost", "late Create", "process death"} {
@@ -175,7 +175,7 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 		UPDATE workflows
 		SET
 			kind = 'CONTAINER',
-			payload = '{"image":"alpine:3.24.4","cmd":["true"],"timeout":"5s"}'
+			payload = '{"image":"alpine:3.25.1","cmd":["true"],"timeout":"5s"}'
 		WHERE
 			id = $1
 	`, fixture.WorkflowID); err != nil {
@@ -200,13 +200,13 @@ func testContainerCreationFault(t *testing.T, daemon *containerpkg.DockerWorkflo
 	repo.svc.CsvcForEndpoint = func(string, string) (ContainerSvc, error) { return runtime, nil }
 	workflow := containerWorkflow()
 	workflow.Id, workflow.UserId, workflow.Generation = fixture.WorkflowID, fixture.UserID, 1
-	workflow.ResolvedImageDigest = "alpine:3.24.4"
+	workflow.ResolvedImageDigest = "alpine:3.25.1"
 	var runErr error
 	if mode == "process death" {
 		killContainerCreationChild(t, fixture, node)
 	} else {
 		_, runErr = repo.executeContainerIntent(ctx, runtime, fixture.JobID, fixture.LeaseToken, node, 1, workflow, containerpkg.CreateRequest{
-			Image: "alpine:3.24.4", Cmd: []string{"true"}, Timeout: 5 * time.Second,
+			Image: "alpine:3.25.1", Cmd: []string{"true"}, Timeout: 5 * time.Second,
 		}, new(uint64))
 	}
 
@@ -353,7 +353,7 @@ func TestContainerCreationCrashChild(t *testing.T) {
 	workflow := containerWorkflow()
 	workflow.Id, workflow.Generation = fixture.WorkflowID, 1
 	_, err = repo.executeContainerIntent(ctx, runtime, fixture.JobID, fixture.LeaseToken, os.Getenv("CV015_CRASH_NODE"), 1, workflow, containerpkg.CreateRequest{
-		Image: "alpine:3.24.4", Cmd: []string{"true"}, Timeout: 5 * time.Second,
+		Image: "alpine:3.25.1", Cmd: []string{"true"}, Timeout: 5 * time.Second,
 	}, new(uint64))
 	t.Fatalf("child survived the crash boundary: %v", err)
 }

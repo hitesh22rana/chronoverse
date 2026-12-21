@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	clickHouseImage    = "clickhouse/clickhouse-server:26.11.24.18"
+	clickHouseImage    = "clickhouse/clickhouse-server:26.12.2.9"
 	clickHouseUser     = "chronoverse-client"
 	clickHousePassword = "chronoverse"
 	clickHouseDatabase = "chronoverse"

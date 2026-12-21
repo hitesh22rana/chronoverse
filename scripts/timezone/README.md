@@ -23,7 +23,7 @@ A host `/usr/share/zoneinfo/tzdata.zi` is built with distributor-chosen
 inputs. Debian/Ubuntu build it with `backzone` (header: `# ddeps
 backzone zone.tab`, `# dataform rearguard`), which turns merged names
 such as `Africa/Accra` back into separate Zone entries carrying
-pre-1970 history. The deployment image (Alpine 3.24; the Dockerfile
+pre-1970 history. The deployment image (Alpine 3.25; the Dockerfile
 floors `tzdata>=2026f-r0` and then verifies at build time that the
 installed package is a 2026f revision, failing the build otherwise)
 builds its package from the IANA release files

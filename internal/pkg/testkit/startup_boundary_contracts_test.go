@@ -39,7 +39,7 @@ func TestKafkaStartupFailuresRetainOwnershipAndCause(t *testing.T) {
 				startContainer: func(ctx context.Context, request testcontainers.GenericContainerRequest) (testcontainers.Container, error) {
 					started++
 					require.Equal(t, t.Context(), ctx)
-					require.Equal(t, "confluentinc/cp-kafka:8.3.3", request.Image)
+					require.Equal(t, "confluentinc/cp-kafka:8.4.1", request.Image)
 					require.True(t, request.Started)
 					require.Equal(t, "false", request.Env["KAFKA_AUTO_CREATE_TOPICS_ENABLE"])
 					require.Equal(t, "PLAINTEXT://localhost:19092", request.Env["KAFKA_ADVERTISED_LISTENERS"])

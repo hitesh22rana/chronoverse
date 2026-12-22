@@ -11,6 +11,13 @@ patches:
     - op: add
       path: /spec/cruiseControl
       value:
+        resources:
+          requests: {cpu: 500m, memory: 1Gi}
+          limits: {cpu: "1", memory: 2Gi}
+        brokerCapacity:
+          cpu: "2"
+          inboundNetwork: 100MiB/s
+          outboundNetwork: 100MiB/s
         autoRebalance:
         - mode: add-brokers
         - mode: remove-brokers

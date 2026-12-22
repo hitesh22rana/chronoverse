@@ -59,13 +59,31 @@ Dir.mktmpdir(".k8s-check.", Dir.pwd) do |dir|
         abort "Wrong #{profile} #{role} count" unless count == replicas
       end
       topics = resources(cluster, "KafkaTopic").values
+      kafka = resources(cluster, "Kafka").fetch("events")
+      auth = resources(cluster, "KafkaUser").fetch("events-client").fetch("authorization")
+      abort "Expected simple authorization" unless kafka.dig("kafka", "authorization", "type") == "simple" && auth["type"] == "simple"
+      expected = [[{"type" => "cluster"}, ["IdempotentWrite"]]]
+      if profile == "ha"
+        pools.each do |pool|
+          %w[requests limits].each do |key|
+            %w[cpu memory].each { |unit| pool.fetch("resources").fetch(key).fetch(unit) }
+          end
+        end
+        broker = pools.find { |pool| pool["roles"].include?("broker") }
+        capacity = kafka.fetch("cruiseControl").fetch("brokerCapacity")
+        abort "Broker CPU capacity mismatch" unless capacity.fetch("cpu") == broker.dig("resources", "limits", "cpu")
+      end
       scalers.each do |s|
         trigger = s["triggers"].first["metadata"]
         abort "KEDA bootstrap mismatch" unless trigger["bootstrapServers"] == address
+        expected << [{"type" => "topic", "name" => trigger.fetch("topic"), "patternType" => "literal"}, %w[Read Write Describe]]
+        expected << [{"type" => "group", "name" => trigger.fetch("consumerGroup"), "patternType" => "literal"}, %w[Read Describe]]
         topic = topics.find { |t| t["topicName"] == trigger["topic"] }
         abort "Topic mismatch for #{trigger["topic"]}" unless topic && topic["replicas"] == replicas &&
           topic["partitions"] >= s["maxReplicaCount"]
       end
+      actual = auth.fetch("acls").map { |rule| [rule.fetch("resource"), rule.fetch("operations")] }
+      abort "Unexpected Kafka permissions" unless actual.size == expected.size && (expected - actual).empty?
     end
   end
 end

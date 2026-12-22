@@ -5,6 +5,8 @@ metadata:
 spec:
   kafka:
     version: 4.4.0
+    authorization:
+      type: simple
     listeners:
     - name: tls
       port: 9094
@@ -42,3 +44,24 @@ metadata:
 spec:
   authentication:
     type: tls
+  authorization:
+    type: simple
+    acls:
+    - resource: {type: topic, name: workflows, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: topic, name: jobs, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: topic, name: job_logs, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: topic, name: analytics, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: group, name: workflow-worker, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: group, name: execution-worker, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: group, name: joblogs-processor, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: group, name: analytics-processor, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: cluster}
+      operations: [IdempotentWrite]

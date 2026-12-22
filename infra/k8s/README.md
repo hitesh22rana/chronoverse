@@ -140,7 +140,10 @@ defaults for small installations. A second pod using the same claim and
 identity would risk corruption. For a **fresh** installation, supply
 `--platform-services "kafka postgres"` to delegate just those services.
 The remaining services stay bundled. Use the same list on every setup run.
-The installer records the selection in `chronoverse-platform-services`.
+Setup claims `chronoverse-platform-services` before writing Secrets on a real
+apply. Serialize installs and retry a failed first apply with the same selection.
+Setup needs permission to list pods and create pods/exec sessions. Synchronize
+host clocks for external metrics checks (60 seconds old to 30 seconds ahead).
 Changing the list or moving between Kafka profiles requires a separate
 migration with backups, data transfer and cutover. Do not apply the plain
 production overlay on top of a customized installation.
@@ -218,6 +221,23 @@ Repeat setup after the old CA is removed. Check the deployed expiry with:
 kubectl -n chronoverse get secret events-client -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A | openssl x509 -noout -dates
 ```
 
+Only application clients and KEDA consume this credential. Strimzi manages
+broker restarts. For separate bundled TLS changes, schedule downtime, back up
+data, distribute overlapping trust and replace the source certificates. Restart
+each affected bundled StatefulSet with `kubectl -n chronoverse rollout restart
+statefulset/redis` (substitute the affected name), then wait with
+`kubectl -n chronoverse rollout status statefulset/redis`. Include
+`deployment/pgbouncer` for PostgreSQL changes. Verify a new TLS connection
+and certificate expiry at each endpoint before retiring old trust.
+
+Both Strimzi profiles share one client identity restricted to the four
+application topics and consumer groups plus idempotent writes. HA spreads
+each pool across hosts. It does not guarantee zone survival. Size the
+requests, limits and Cruise Control capacity for your disks and network
+before enabling HA. The example assumes two CPUs per broker and 100 MiB/s
+each way. Set retention to cover your replay window and size storage for
+replication. No custom quotas or retention overrides are imposed.
+
 To add capacity in the HA profile, provision another host and update
 `spec.replicas` on the **broker** KafkaNodePool in your deployment source.
 For example, change 3 to 4 and reapply that profile. Keep the controller
@@ -242,8 +262,14 @@ For each selected service below, provision a stable Service in
 `chronoverse` before setup. The installer omits its bundled workload,
 Service and claim. The platform owns clustering, failover, backups and
 availability. A same-namespace gateway can front a separately operated
-cluster. The Service selector must include the listed `app.kubernetes.io/name`
-label for the existing policies. Supply narrow egress policies to their
+cluster. Create the namespace first. Reserve bundled StatefulSet names and
+`deployment/lgtm` for setup. Give gateway workloads distinct names. Both the
+Service selector and gateway pods need `app.kubernetes.io/name` and
+`chronoverse.io/platform-service` set to the option name (e.g. `postgres`).
+Setup checks both selectors and the listed TCP ports. Omit `targetPort` or
+set it to the same number as `port` so that pod traffic matches NetworkPolicy.
+Named targets cannot be verified at preflight. Verify ready endpoints,
+TLS and writable routing independently. Supply narrow egress policies to their
 upstreams and any required peer policies. The namespace denies other
 traffic by default. Use server certificates valid for the Service name,
 the same trust chain and credentials as the bundled clients, and prepare

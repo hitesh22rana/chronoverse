@@ -1089,24 +1089,24 @@ restart_application_deployments() {
     return
   fi
 
-  local deployment deployments
-  deployments="$(kubectl_cmd -n "$NAMESPACE" get deployments -l app.kubernetes.io/part-of=chronoverse -o name | grep -Ev '/(lgtm|nginx|pgbouncer)$' || true)"
-  [ -n "$deployments" ] || return 0
+  # Kafka clients load TLS material at startup. Roll every applied app
+  # even when the installer cannot list deployments across the namespace.
+  local deployment deployments=()
+  while IFS= read -r deployment; do
+    case "$deployment" in
+      deployment.apps/lgtm|deployment.apps/nginx|deployment.apps/pgbouncer) continue ;;
+      deployment.apps/*) deployments+=("$deployment") ;;
+    esac
+  done <<<"$applied"
+  [ "${#deployments[@]}" -gt 0 ] || die "no application Deployments applied"
 
   info "Restarting stateless Chronoverse Deployments after bootstrap completion"
-  while IFS= read -r deployment; do
-    [ -n "$deployment" ] || continue
+  for deployment in "${deployments[@]}"; do
     kubectl_cmd -n "$NAMESPACE" rollout restart "$deployment"
-  done <<EOF
-$deployments
-EOF
-
-  while IFS= read -r deployment; do
-    [ -n "$deployment" ] || continue
+  done
+  for deployment in "${deployments[@]}"; do
     kubectl_cmd -n "$NAMESPACE" rollout status "$deployment" --timeout=10m
-  done <<EOF
-$deployments
-EOF
+  done
 }
 
 runtime_query() {

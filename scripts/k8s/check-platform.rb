@@ -63,12 +63,12 @@ Dir.mktmpdir(".k8s-check.", Dir.pwd) do |dir|
       auth = resources(cluster, "KafkaUser").fetch("events-client").fetch("authorization")
       abort "Expected simple authorization" unless kafka.dig("kafka", "authorization", "type") == "simple" && auth["type"] == "simple"
       expected = [[{"type" => "cluster"}, ["IdempotentWrite"]]]
-      if profile == "ha"
-        pools.each do |pool|
-          %w[requests limits].each do |key|
-            %w[cpu memory].each { |unit| pool.fetch("resources").fetch(key).fetch(unit) }
-          end
+      pools.each do |pool|
+        %w[requests limits].each do |key|
+          %w[cpu memory].each { |unit| pool.fetch("resources").fetch(key).fetch(unit) }
         end
+      end
+      if profile == "ha"
         broker = pools.find { |pool| pool["roles"].include?("broker") }
         capacity = kafka.fetch("cruiseControl").fetch("brokerCapacity")
         abort "Broker CPU capacity mismatch" unless capacity.fetch("cpu") == broker.dig("resources", "limits", "cpu")

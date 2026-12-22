@@ -1166,11 +1166,28 @@ check_platform_services() {
   previous="$(kubectl_cmd -n "$NAMESPACE" get configmap chronoverse-platform-services --ignore-not-found -o jsonpath='{.data.services}')"
   if [ -n "$previous" ]; then
     [ "$previous" = "$profile" ] || die "installed platform profile is '$previous', requested '$profile' (changing backends requires a migration)"
-  elif [ -n "$PLATFORM_SERVICES" ]; then
-    existing="$(kubectl_cmd -n "$NAMESPACE" get deployment/server deployment/lgtm \
-      statefulset/postgres statefulset/kafka statefulset/clickhouse statefulset/redis statefulset/meilisearch \
-      pvc/postgres-pvc pvc/kafka-pvc pvc/clickhouse-pvc pvc/redis-pvc pvc/meilisearch-pvc --ignore-not-found -o name)"
-    [ -z "$existing" ] || die "--platform-services requires a fresh installation"
+  else
+    # Never infer a previous profile from a partial restore. Claim names
+    # remain reserved even when the associated workload is gone.
+    local reserved=(configmap/kafka-connection-config job/init-certs job/init-service-certs job/init-keda-secrets
+      pvc/certs-pvc pvc/auth-certs-pvc pvc/postgres-pvc pvc/kafka-pvc pvc/clickhouse-pvc pvc/redis-pvc pvc/meilisearch-pvc)
+    for service in postgres kafka clickhouse redis meilisearch lgtm; do
+      # Delegated endpoints may use the same workload names. Strimzi
+      # lives in a separate namespace, so it never needs these names.
+      if [ "$service" != kafka ] && platform_service "$service"; then
+        continue
+      fi
+      case "$service" in
+        lgtm) reserved+=(deployment/lgtm service/lgtm) ;;
+        postgres) reserved+=(statefulset/postgres service/postgres-primary) ;;
+        *) reserved+=("statefulset/$service" "service/$service") ;;
+      esac
+    done
+    existing="$(kubectl_cmd -n "$NAMESPACE" get deployment,daemonset,job -l app.kubernetes.io/part-of=chronoverse -o name)"
+    if [ -z "$existing" ]; then
+      existing="$(kubectl_cmd -n "$NAMESPACE" get "${reserved[@]}" --ignore-not-found -o name)"
+    fi
+    [ -z "$existing" ] || die "missing chronoverse-platform-services with existing resources ($existing). Restore the verified profile before setup. See infra/k8s/README.md"
   fi
 
   [ "$SKIP_APPLY" = false ] || return 0

@@ -5,6 +5,15 @@ for mode in local production; do
   echo "Checking $mode ClickHouse probes and single-node Kafka controller"
   kubectl kustomize "infra/k8s/overlays/$mode" | ruby -ryaml -e '
     resources = STDIN.read.split(/^---$/).map { |doc| YAML.safe_load(doc) }.compact
+    # Setup uses this label to recognize surviving application workloads
+    # when the profile record is missing. Local certificate jobs and LGTM
+    # are checked by name.
+    resources.each do |r|
+      next unless %w[Deployment DaemonSet Job].include?(r["kind"])
+      name = r.dig("metadata", "name")
+      next if %w[lgtm init-certs init-service-certs init-keda-secrets].include?(name)
+      abort "Missing profile recovery label on #{name}" unless r.dig("metadata", "labels", "app.kubernetes.io/part-of") == "chronoverse"
+    end
     specs = resources.to_h { |r| [[r["kind"], r.dig("metadata", "name")], r["spec"]] }
     pod = specs.fetch(["StatefulSet", "clickhouse"]).dig("template", "spec")
     client = pod.fetch("containers").find { |c| c["name"] == "clickhouse" }

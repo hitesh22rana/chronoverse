@@ -91,20 +91,19 @@ DaemonSet, and restarts/waits for stateless application Deployments. A
 successful return therefore means the post-bootstrap workload rollout is
 available; direct `kubectl apply -k` users must perform equivalent checks.
 
-Setup waits for the applied StatefulSets, LGTM and Nginx. Production requires
+Setup waits for the applied StatefulSets, bundled LGTM and Nginx. Production requires
 an available resource metrics API before apply. Both modes require active
 metrics (ScalingActive) on each applied or KEDA-generated HPA. Setup also
-needs permission to create pods/exec sessions in the Chronoverse namespace. It
-queries PostgreSQL in postgres-0 for a READY heartbeat less than 30 seconds
+needs permission to create pods/exec sessions in the Chronoverse namespace. With bundled PostgreSQL it
+queries postgres-0 for a READY heartbeat less than 30 seconds
 old on every scheduled Docker node. If this fails, inspect runtime-agent logs
 and the network path to PgBouncer. Ingress routing and scaling under load need
 separate checks.
 
 Both overlays run the authenticated ClickHouse TLS probes directly because
-filesystem isolation can hide the shell. The single combined Kafka broker and
+filesystem isolation can hide the shell. The default combined Kafka broker and
 controller use loopback for controller traffic. Only the TLS broker port 9094
-is exposed by the Service. A multi-broker topology needs a separate quorum and
-network policy design.
+is exposed by the Service. The optional Strimzi profile supplies separate controller and broker pools.
 
 Run `bash scripts/k8s/check-overlays.sh` with kubectl and Ruby 2.6 or newer
 for offline manifest checks. Ruby is only needed for this check. On a
@@ -128,6 +127,105 @@ scripts/k8s/setup.sh --mode local --create-kind
 `--skip-apply` bootstraps prerequisites without applying manifests. `--context`
 is passed to every kubectl operation. Run `scripts/k8s/setup.sh --help` for the
 authoritative option list.
+
+## Choosing stateful services
+
+Production defaults to one instance of each bundled datastore. Keep these
+defaults for small installations. A second pod using the same claim and
+identity would risk corruption. For a **fresh** installation, supply
+`--platform-services "kafka postgres"` to delegate just those services.
+The remaining services stay bundled. Use the same list on every setup run.
+The installer records the selection in `chronoverse-platform-services`.
+Changing the list or moving between Kafka profiles requires a separate
+migration with backups, data transfer and cutover. Do not apply the plain
+production overlay on top of a customized installation.
+
+### Self-hosted Kafka
+
+For the operator path, use a dedicated namespace and a default dynamic
+StorageClass. Run these commands against the intended context after
+installing the normal prerequisites, including KEDA. Choose `single` for
+one combined broker/controller or `ha` for three controllers and three
+brokers on at least three schedulable hosts. Each pool spreads its members
+across hosts. Plan 100 GiB per broker and 10 GiB per dedicated controller.
+Review the pool storage and resource sizing before first apply. The setup
+storage flag applies only to bundled claims.
+
+```sh
+context="$(kubectl config current-context)"
+profile=single
+helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator \
+  --version 1.4.0 --namespace chronoverse-kafka --create-namespace \
+  --kube-context "$context" --wait
+kubectl --context "$context" apply -k "infra/k8s/platform/kafka/$profile"
+scripts/k8s/setup.sh --mode production --context "$context" \
+  --platform-services kafka --runtime-node-cidrs "$RUNTIME_NODE_CIDRS" \
+  --realip-cidrs "$INGRESS_CIDRS"
+kubectl --context "$context" -n chronoverse-kafka get kafka,kafkanodepool,kafkatopic,kafkauser
+```
+
+Set both CIDR variables to the stable ranges for your cluster first.
+Both profiles use the same TLS listener on 9094, KafkaUser, topics,
+applications and KEDA scalers. Strimzi owns Kafka storage, metadata,
+certificate issuance and topic reconciliation. The bundled topic Job is
+omitted. Topic replication and minimum in-sync replicas are 1/1 for
+`single` and 3/2 for `ha`. Keep the cluster dedicated to Chronoverse.
+The application and KEDA share one client identity. Restrict access to both
+namespaces, especially Secret reads.
+
+Setup needs read access to the operator resources and Secrets
+`events-cluster-ca-cert` and `events-client`. It publishes the broker CA
+and client key pair as `chronoverse/events-client` on each apply.
+The copy does not update automatically. Monitor certificate expiry and
+Strimzi renewal events. After each user or broker CA renewal, repeat the
+setup command above with the original service list before old trust expires.
+Setup copies overlapping CA certificates, reconciles KEDA and rolls the
+application deployments. Verify that all four ScaledObjects are Ready,
+HPAs report metrics and a new job completes before retiring old trust.
+Repeat setup after the old CA is removed. Check the deployed expiry with:
+
+```sh
+kubectl -n chronoverse get secret events-client -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A | openssl x509 -noout -dates
+```
+
+To add capacity in the HA profile, provision another host and update
+`spec.replicas` on the **broker** KafkaNodePool in your deployment source.
+For example, change 3 to 4 and reapply that profile. Keep the controller
+pool at three. Watch the operator and Cruise Control before another change.
+
+```sh
+kubectl -n chronoverse-kafka get kafkanodepool,kafkarebalance
+kubectl -n chronoverse-kafka describe kafka events
+kubectl -n chronoverse get scaledobjects,hpa
+```
+
+Confirm partition reassignment and full replication before removing hosts.
+Never shrink below three brokers with replication factor three. PVCs are
+retained. Broker count, consumer count and partition count are independent.
+Increasing partitions changes keyed routing. Follow the
+[Strimzi operations guide](https://strimzi.io/docs/operators/latest/full/deploying.html)
+for scaling, recovery and CA rotation.
+
+### Other platform services
+
+For each selected service below, provision a stable Service in
+`chronoverse` before setup. The installer omits its bundled workload,
+Service and claim. The platform owns clustering, failover, backups and
+availability. A same-namespace gateway can front a separately operated
+cluster. The Service selector must include the listed `app.kubernetes.io/name`
+label for the existing policies. Supply narrow egress policies to their
+upstreams and any required peer policies. The namespace denies other
+traffic by default. Use server certificates valid for the Service name,
+the same trust chain and credentials as the bundled clients, and prepare
+the production Secrets before setup. A Service alone cannot replicate data.
+
+| Option and pod label | Service | Required behavior |
+| --- | --- | --- |
+| postgres | postgres-primary:5432 | Route to the writable primary. Provide the dedicated database, role bootstrap privileges and mTLS. Keep the two bundled PgBouncers. Setup checks heartbeats from PgBouncer with the application role. |
+| redis | redis:6379 | Expose one writable mTLS endpoint with failover. Clients use single-server commands and do not follow Redis Cluster redirects. |
+| clickhouse | clickhouse:9440 | Expose native TLS and a consistent schema and job-log dataset across failovers. The bundled migration uses ReplacingMergeTree. Arrange replication at the platform level before routing reads across nodes. |
+| meilisearch | meilisearch:7700 | Provide HTTPS, the configured master key and one consistent index. Native replication requires a compatible enterprise deployment. |
+| lgtm | lgtm:4317 and lgtm:3000 | Provide OTLP gRPC ingestion and Grafana access. Check telemetry delivery and dashboard provisioning independently. |
 
 ## Render and Apply Directly
 

@@ -1801,6 +1801,12 @@ defaults for small installations. A second pod using the same claim and
 identity would risk corruption. For a **fresh** installation, supply
 `--platform-services "kafka postgres"` to delegate just those services.
 The remaining services stay bundled. Use the same list on every setup run.
+
+Setup adds the Kustomize component at `infra/k8s/platform/<service>/component`
+for each selected service. These components modify the Chronoverse overlay.
+Provision the service first. For Kafka, apply the `single` or `ha` profile
+under `infra/k8s/platform/kafka/` separately. Both profiles reuse `common/`.
+
 Setup claims `chronoverse-platform-services` before writing Secrets on a real
 apply. Serialize installs and retry a failed first apply with the same selection.
 Setup needs permission to list pods and create pods/exec sessions. Synchronize

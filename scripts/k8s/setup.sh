@@ -197,6 +197,9 @@ fi
 
 need_cmd kubectl
 need_cmd openssl
+if [ "$DRY_RUN" = false ] && [ "$SKIP_APPLY" = false ]; then
+  need_cmd jq
+fi
 if [ "$MODE" = "production" ]; then
   need_cmd keytool
 fi
@@ -1023,6 +1026,24 @@ wait_for_bootstrap_jobs() {
   done
 }
 
+# ScalingActive may still reflect an HPA poll from before credential renewal.
+# Ask the adapter for the same Kafka metric and selector the HPA uses.
+wait_for_kafka_metric() {
+  local scaler="$1" hpa="$2" metric path attempt
+  metric="$(kubectl_cmd -n "$NAMESPACE" get "hpa/$hpa" \
+    -o jsonpath='{.spec.metrics[?(@.type=="External")].external.metric.name}')"
+  [[ "$metric" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || die "expected one external Kafka metric on $hpa"
+  path="/apis/external.metrics.k8s.io/v1beta1/namespaces/$NAMESPACE/$metric?labelSelector=scaledobject.keda.sh%2Fname%3D$scaler"
+  for ((attempt=0; attempt<12; attempt++)); do
+    if kubectl_cmd get --request-timeout=10s --raw "$path" |
+      jq -e --arg metric "$metric" 'any(.items[]; .metricName == $metric and .value != null and .value != "")' >/dev/null; then
+      return 0
+    fi
+    sleep 5
+  done
+  die "cannot read $metric for $scaler. Check Kafka TLS, KEDA and external.metrics.k8s.io permissions"
+}
+
 reconcile_keda_scaled_objects() {
   if [ "$DRY_RUN" = true ] || [ "$SKIP_APPLY" = true ]; then
     return
@@ -1032,18 +1053,17 @@ reconcile_keda_scaled_objects() {
   scaled_objects="$(awk -F/ '$1 == "scaledobject.keda.sh"' <<<"$applied")"
   [ -n "$scaled_objects" ] || die "no Kafka ScaledObjects applied"
 
-  # KEDA can evaluate the ScaledObjects before Kafka has started on a cold
-  # cluster.  A failed initial scaler check does not necessarily reconcile as
-  # soon as the broker becomes ready, leaving the generated HPAs absent.  The
-  # topic bootstrap Job or operator confirms topic readiness, so
-  # force one reconciliation after that readiness barrier and require every
-  # scaler to become Ready before setup succeeds.
-  reconcile_id="$(date +%s)"
+  # KEDA caches Kafka clients by ScaledObject generation. An annotation
+  # alone cannot invalidate the cache after bootstrap or TLS renewal.
+  reconcile_id="$(random_hex 12)"
   info "Reconciling KEDA ScaledObjects after Kafka bootstrap"
   while IFS= read -r scaled_object; do
     [ -n "$scaled_object" ] || continue
-    kubectl_cmd -n "$NAMESPACE" annotate "$scaled_object" \
-      chronoverse.io/reconcile="$reconcile_id" --overwrite >/dev/null
+    kubectl_cmd -n "$NAMESPACE" patch "$scaled_object" --type=json -p "[
+      {\"op\":\"test\",\"path\":\"/spec/triggers/0/type\",\"value\":\"kafka\"},
+      {\"op\":\"add\",\"path\":\"/spec/triggers/0/name\",\"value\":\"kafka_$reconcile_id\"},
+      {\"op\":\"add\",\"path\":\"/metadata/labels/chronoverse.io~1reconcile\",\"value\":\"$reconcile_id\"}
+    ]" >/dev/null
   done <<EOF
 $scaled_objects
 EOF
@@ -1053,6 +1073,11 @@ EOF
     kubectl_cmd -n "$NAMESPACE" wait --for=condition=Ready "$scaled_object" --timeout=5m
     hpa="$(kubectl_cmd -n "$NAMESPACE" get "$scaled_object" -o jsonpath='{.status.hpaName}')"
     [ -n "$hpa" ] || die "$scaled_object has no generated HPA"
+    # KEDA copies labels to the HPA after resolving the new scaler. An
+    # already-Ready condition may belong to the previous generation.
+    kubectl_cmd -n "$NAMESPACE" wait "hpa/$hpa" --timeout=5m \
+      --for="jsonpath={.metadata.labels.chronoverse\.io/reconcile}=$reconcile_id"
+    wait_for_kafka_metric "${scaled_object#*/}" "$hpa"
     autoscalers+=("hpa/$hpa")
   done <<EOF
 $scaled_objects

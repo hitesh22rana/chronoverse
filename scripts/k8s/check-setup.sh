@@ -12,25 +12,83 @@ info() { :; }
 sleep() { tick=$((tick+1)); }
 tick=0
 
+MODE=production
+stored="" remaining="" kafka_namespace="" ready=true target=6379
 kubectl_cmd() {
-  case "$3 $4" in
-    'get configmap'|'get deployment,daemonset,job') return 0 ;;
-    'get configmap/kafka-connection-config')
-      if [[ "$*" == *statefulset/redis* ]]; then echo "$remaining"; fi ;;
-    'get service/redis')
+  case "$*" in
+    'get namespace chronoverse-kafka '*) printf '%s' "$kafka_namespace" ;;
+    *'get configmap chronoverse-platform-services '*)
+      [[ "$*" == *data.mode* && "$*" == *data.services* ]] || die "incomplete profile read"
+      printf '%s' "$stored" ;;
+    *'get deployment,daemonset,job '*) return 0 ;;
+    *'get configmap/kafka-connection-config '*|*'get statefulset/'*|*'get deployment/lgtm '*)
+      if [[ -n "$remaining" && " $* " == *" $remaining "* ]]; then echo "$remaining"; fi ;;
+    *'get service/redis '*)
       echo '{"spec":{"selector":{"app.kubernetes.io/name":"redis","chronoverse.io/platform-service":"redis"},"ports":[{"protocol":"TCP","port":6379,"targetPort":'"$target"'}]}}' ;;
-    'create configmap') return 0 ;;
+    *'get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=redis '*)
+      echo '{"items":[{"ports":[{"protocol":"TCP","port":6379}],"endpoints":[{"conditions":{"ready":'"$ready"'}}]}]}' ;;
+    *'create configmap chronoverse-platform-services '*) echo "$*" ;;
     *) die "unexpected request $*" ;;
   esac
 }
+
+reject_profile() {
+  local result
+  if result="$(check_platform_services 2>&1)" || [[ "$result" != *"$1"* ]]; then
+    die "expected $1, got $result"
+  fi
+}
+
 remaining=statefulset/redis
-target=6379
-if (check_platform_services) 2>/dev/null; then die "accepted orphaned Redis"; fi
+reject_profile "missing chronoverse-platform-services"
 remaining=""
-check_platform_services
-for target in 16379 '"redis"'; do
-  if (check_platform_services) 2>/dev/null; then die "accepted unverified target $target"; fi
+kafka_namespace=namespace/chronoverse-kafka
+reject_profile "reserved chronoverse-kafka"
+kafka_namespace=""
+for skip in false true; do
+  claim="$(SKIP_APPLY="$skip" check_platform_services)"
+  [[ "$claim" == *"--from-literal=mode=production --from-literal=services=redis" ]] || die "wrong profile claim"
 done
+stored=production:redis
+check_platform_services
+for remaining in statefulset/redis pvc/redis-pvc; do
+  reject_profile "still have bundled resources"
+done
+remaining=""
+for target in 16379 '"redis"'; do
+  reject_profile "matching numeric TCP"
+done
+target=6379
+ready=false
+reject_profile "requires ready endpoints"
+PLATFORM_SERVICES=""
+for stored in production:redis local:bundled :bundled; do
+  reject_profile "installed profile"
+done
+stored=production:bundled
+check_platform_services
+MODE=local
+reject_profile "installed profile"
+MODE=production
+
+# A failed GET must never become permission to overwrite bootstrap credentials.
+source <(sed -n '/^secret_exists() {/,/^}/p; /^create_literal_secret() {/,/^}/p; /^create_secret_yaml() {/,/^}/p; /^secret_decoded_length() {/,/^}/p' scripts/k8s/setup.sh)
+kubectl_cmd() {
+  case "$*" in
+    *'get secret redis-secret --ignore-not-found -o name') return "$read_status" ;;
+    *'get secret redis-secret '*) return 1 ;;
+    *'create secret generic redis-secret '*) echo fixture ;;
+    'create -f -') cat ;;
+    *) die "unexpected request $*" ;;
+  esac
+}
+read_status=1
+if output="$(create_literal_secret redis-secret 2>&1)" || [[ "$output" != *"cannot determine"* ]]; then
+  die "failed Secret lookup treated as absence"
+fi
+if (secret_decoded_length redis-secret key) 2>/dev/null; then die "ignored key read failure"; fi
+read_status=0
+[[ "$(create_literal_secret redis-secret)" == fixture ]] || die "expected exclusive Secret creation"
 
 kubectl_cmd() {
   if [ "$1" = get ]; then

@@ -287,7 +287,10 @@ secret_keys() {
 }
 
 secret_exists() {
-  kubectl_cmd -n "$NAMESPACE" get secret "$1" >/dev/null 2>&1
+  local found
+  found="$(kubectl_cmd -n "$NAMESPACE" get secret "$1" --ignore-not-found -o name)" ||
+    die "cannot determine whether secret $1 exists"
+  [ -n "$found" ]
 }
 
 validate_secret_complete() {
@@ -308,7 +311,7 @@ secret_decoded_length() {
   local name="$1"
   local key="$2"
   local encoded
-  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}" 2>/dev/null || true)"
+  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}")" || die "cannot read $key from secret $name"
   if [ -z "$encoded" ]; then
     echo 0
     return
@@ -320,17 +323,17 @@ secret_decoded_value() {
   local name="$1"
   local key="$2"
   local encoded
-  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}" 2>/dev/null || true)"
+  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}")" || die "cannot read $key from secret $name"
   [ -n "$encoded" ] || return
   printf '%s' "$encoded" | openssl base64 -d -A
 }
 
-apply_secret_yaml() {
+create_secret_yaml() {
   local yaml="$1"
   if [ "$DRY_RUN" = true ]; then
-    printf '%s\n' "$yaml" | kubectl_cmd apply --dry-run=client -f - >/dev/null
+    printf '%s\n' "$yaml" | kubectl_cmd create --dry-run=client -f - >/dev/null
   else
-    printf '%s\n' "$yaml" | kubectl_cmd apply -f -
+    printf '%s\n' "$yaml" | kubectl_cmd create -f -
   fi
 }
 
@@ -345,7 +348,7 @@ create_literal_secret() {
   info "Creating missing secret $name"
   local yaml
   yaml="$(kubectl_cmd -n "$NAMESPACE" create secret generic "$name" "$@" --dry-run=client -o yaml)"
-  apply_secret_yaml "$yaml"
+  create_secret_yaml "$yaml"
 }
 
 validate_postgres_database_name() {
@@ -384,7 +387,7 @@ create_local_keda_tls_placeholders() {
         --from-literal=tls.key=pending-local-certificate-bootstrap \
         --dry-run=client -o yaml)"
     fi
-    apply_secret_yaml "$yaml"
+    create_secret_yaml "$yaml"
   done
 }
 
@@ -527,7 +530,7 @@ create_server_security_secret() {
         --from-literal=CRYPTO_SECRET="$crypto_secret" \
         --from-literal=SERVER_CSRF_HMAC_SECRET="$csrf_secret" \
         --dry-run=client -o yaml)"
-      apply_secret_yaml "$yaml"
+      create_secret_yaml "$yaml"
       return
     fi
 
@@ -545,9 +548,9 @@ create_server_security_secret() {
 # and values are compared without ever being printed.
 compare_payload_key_with_server_security() {
   local payload_value="$1"
-  local session_encoded session_key lookup_error=""
+  local session_encoded session_key
 
-  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security 2>&1 >/dev/null)"; then
+  if secret_exists chronoverse-server-security; then
     for session_key in CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET; do
       if ! session_encoded="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security -o "go-template={{ index .data \"$session_key\" }}")"; then
         die "failed to look up secret chronoverse-server-security"
@@ -556,8 +559,6 @@ compare_payload_key_with_server_security() {
         die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from $session_key"
       fi
     done
-  elif ! printf '%s' "$lookup_error" | grep -q NotFound; then
-    die "failed to look up secret chronoverse-server-security: $lookup_error"
   fi
 }
 
@@ -589,19 +590,12 @@ validate_workflow_payload_secret() {
 create_workflow_payload_secret() {
   local payload_secret="$1"
   local secret_name="chronoverse-workflow-payload-encryption"
-  local lookup_error=""
 
-  # The payload key is persistent data-encryption material: unlike other
-  # bootstrap secrets it must never be overwritten or deleted, including in
-  # local mode, or stored workflows become undecryptable. Distinguish a
-  # genuine absence from lookup failures and create without apply so a
-  # concurrent setup run keeps the first value.
-  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret "$secret_name" 2>&1 >/dev/null)"; then
+  # A concurrent creator wins. Validate its persistent key before proceeding.
+  if secret_exists "$secret_name"; then
     validate_workflow_payload_secret
     info "Keeping existing complete secret $secret_name"
     return
-  elif ! printf '%s' "$lookup_error" | grep -q "NotFound"; then
-    die "failed to look up secret $secret_name: $lookup_error"
   fi
 
   info "Creating missing secret $secret_name"
@@ -655,7 +649,7 @@ create_file_secret() {
   info "Creating missing secret $name"
   local yaml
   yaml="$(kubectl_cmd -n "$NAMESPACE" create secret generic "$name" "$@" --dry-run=client -o yaml)"
-  apply_secret_yaml "$yaml"
+  create_secret_yaml "$yaml"
 }
 
 create_tls_secret() {
@@ -670,7 +664,7 @@ create_tls_secret() {
   info "Creating missing secret $name"
   local yaml
   yaml="$(kubectl_cmd -n "$NAMESPACE" create secret tls "$name" --cert="$cert" --key="$key" --dry-run=client -o yaml)"
-  apply_secret_yaml "$yaml"
+  create_secret_yaml "$yaml"
 }
 
 create_ingress_tls_secret() {
@@ -1003,7 +997,7 @@ delete_bootstrap_jobs() {
   fi
 
   info "Recreating bootstrap jobs for $MODE apply"
-  kubectl_cmd -n "$NAMESPACE" delete job "${jobs[@]}" --ignore-not-found >/dev/null
+  kubectl_cmd -n "$NAMESPACE" delete job "${jobs[@]}" --ignore-not-found --cascade=foreground --wait=true --timeout=5m >/dev/null
 }
 
 wait_for_bootstrap_jobs() {
@@ -1013,9 +1007,6 @@ wait_for_bootstrap_jobs() {
 
   local job jobs=(init-postgres-app-role database-migration)
   platform_service kafka || jobs+=(init-kafka-topics)
-  if [ "$MODE" = "local" ]; then
-    jobs=(init-certs init-service-certs init-keda-secrets "${jobs[@]}")
-  fi
   # Deployments are applied in the same transaction as these Jobs.  Waiting
   # here establishes the schema/topic readiness barrier before we declare the
   # application rollout complete; otherwise a cold datastore start can leave
@@ -1211,10 +1202,30 @@ SQL
 check_platform_services() {
   [ "$DRY_RUN" = false ] || return 0
   local previous service endpoint existing ports profile="${PLATFORM_SERVICES:-bundled}"
-  previous="$(kubectl_cmd -n "$NAMESPACE" get configmap chronoverse-platform-services --ignore-not-found -o jsonpath='{.data.services}')"
+  previous="$(kubectl_cmd -n "$NAMESPACE" get configmap chronoverse-platform-services --ignore-not-found -o jsonpath='{.data.mode}{":"}{.data.services}')" || die "cannot read deployment profile"
   if [ -n "$previous" ]; then
-    [ "$previous" = "$profile" ] || die "installed platform profile is '$previous', requested '$profile' (changing backends requires a migration)"
+    [ "$previous" = "$MODE:$profile" ] ||
+      die "installed profile is '$previous', requested '$MODE:$profile'. Verify the original mode and services before migration. See infra/k8s/README.md"
+    local conflicts=()
+    for service in $PLATFORM_SERVICES; do
+      case "$service" in
+        lgtm) conflicts+=(deployment/lgtm) ;;
+        kafka) conflicts+=(statefulset/kafka pvc/kafka-pvc service/kafka job/init-kafka-topics) ;;
+        *) conflicts+=("statefulset/$service" "pvc/$service-pvc") ;;
+      esac
+    done
+    if [ "${#conflicts[@]}" -gt 0 ]; then
+      existing="$(kubectl_cmd -n "$NAMESPACE" get "${conflicts[@]}" --ignore-not-found -o name)" ||
+        die "cannot check for conflicting bundled resources"
+      [ -z "$existing" ] || die "delegated services still have bundled resources ($existing). Verify data ownership before proceeding"
+    fi
   else
+    # The operator and retained claims can outlive the application namespace.
+    if ! platform_service kafka; then
+      existing="$(kubectl_cmd get namespace chronoverse-kafka --ignore-not-found -o name)" ||
+        die "cannot check for a surviving Kafka namespace"
+      [ -z "$existing" ] || die "missing profile with reserved chronoverse-kafka namespace. Verify Kafka ownership before choosing bundled Kafka"
+    fi
     # Never infer a previous profile from a partial restore. Claim names
     # remain reserved even when the associated workload is gone.
     local reserved=(configmap/kafka-connection-config job/init-certs job/init-service-certs job/init-keda-secrets
@@ -1239,8 +1250,8 @@ check_platform_services() {
     [ -z "$existing" ] || die "missing chronoverse-platform-services with existing resources ($existing). Restore the verified profile before setup. See infra/k8s/README.md"
   fi
 
-  [ "$SKIP_APPLY" = false ] || return 0
   for service in $PLATFORM_SERVICES; do
+    [ "$SKIP_APPLY" = false ] || break
     if [ "$service" = kafka ]; then
       kubectl_cmd -n chronoverse-kafka wait --for=condition=Ready --timeout=15m \
         kafka.kafka.strimzi.io/events kafkauser.kafka.strimzi.io/events-client \
@@ -1262,11 +1273,16 @@ check_platform_services() {
           .spec.selector["chronoverse.io/platform-service"] == $name and
           ($ports - [.spec.ports[] | select(.protocol == "TCP" and (.targetPort // .port) == .port) | .port] == [])
         ' >/dev/null || die "service/$endpoint requires both platform selectors and matching numeric TCP service and target ports $ports. See infra/k8s/README.md"
+      kubectl_cmd -n "$NAMESPACE" get endpointslices.discovery.k8s.io -l "kubernetes.io/service-name=$endpoint" -o json |
+        jq -e --argjson ports "$ports" '
+          ($ports - [.items[] | select(any(.endpoints[]; .conditions.ready == true and .conditions.terminating != true)) |
+            .ports[] | select(.protocol == "TCP") | .port]) == []
+        ' >/dev/null || die "service/$endpoint requires ready endpoints on TCP ports $ports"
     fi
   done
   # An exclusive create fences competing first installs before any Secret writes.
   if [ -z "$previous" ]; then
-    kubectl_cmd -n "$NAMESPACE" create configmap chronoverse-platform-services --from-literal=services="$profile" ||
+    kubectl_cmd -n "$NAMESPACE" create configmap chronoverse-platform-services --from-literal=mode="$MODE" --from-literal=services="$profile" ||
       die "could not claim platform profile. Verify the installed selection and retry"
   fi
 }
@@ -1684,6 +1700,12 @@ else
   info "Applying $MODE overlay"
   applied="$(render_manifests | kubectl_cmd apply -f - -o name)"
   printf '%s\n' "$applied"
+  # Local datastores mount files prepared by the certificate Jobs.
+  if [ "$MODE" = local ]; then
+    for job in init-certs init-service-certs init-keda-secrets; do
+      kubectl_cmd -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout=20m
+    done
+  fi
   autoscalers=()
   while IFS= read -r resource; do
     case "$resource" in

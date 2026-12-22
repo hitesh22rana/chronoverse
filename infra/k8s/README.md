@@ -91,6 +91,11 @@ DaemonSet, and restarts/waits for stateless application Deployments. A
 successful return therefore means the post-bootstrap workload rollout is
 available; direct `kubectl apply -k` users must perform equivalent checks.
 
+For real applies, install `jq` and allow the installer to list the Kafka
+metrics in `external.metrics.k8s.io` in the Chronoverse namespace. After KEDA
+reconciles each scaler, setup reads its external lag metric directly. Zero
+lag is valid. Missing or unavailable metrics block completion.
+
 Setup waits for the applied StatefulSets, bundled LGTM and Nginx. Production requires
 an available resource metrics API before apply. Both modes require active
 metrics (ScalingActive) on each applied or KEDA-generated HPA. Setup also
@@ -140,6 +145,28 @@ Changing the list or moving between Kafka profiles requires a separate
 migration with backups, data transfer and cutover. Do not apply the plain
 production overlay on top of a customized installation.
 
+### Recovering a missing deployment profile
+
+When the profile ConfigMap is missing, setup needs permission to list
+Deployments, DaemonSets and Jobs in the namespace. If application resources or reserved
+claims remain, setup stops before creating Secrets. This also applies to
+installations that predate the ConfigMap. Restore the original ConfigMap
+from backup. If no backup exists, verify the original service selection,
+credentials and data locations against the deployment records first.
+The five bundled claim names (`postgres-pvc`, `redis-pvc`, `clickhouse-pvc`,
+`kafka-pvc` and `meilisearch-pvc`) are reserved. Use distinct claim names
+for platform storage.
+
+Only after verification, recreate the missing record in the correct context.
+Use `bundled` for an all-bundled installation, or the original space-separated
+platform service names in alphabetical order. Rerun setup with the original
+flags. If the selection is uncertain, stop and recover the deployment records.
+
+```sh
+kubectl --context "$context" -n chronoverse create configmap chronoverse-platform-services \
+  --from-literal=services="${VERIFIED_PROFILE:?set the verified original profile}"
+```
+
 ### Self-hosted Kafka
 
 For the operator path, use a dedicated namespace and a default dynamic
@@ -179,8 +206,11 @@ and client key pair as `chronoverse/events-client` on each apply.
 The copy does not update automatically. Monitor certificate expiry and
 Strimzi renewal events. After each user or broker CA renewal, repeat the
 setup command above with the original service list before old trust expires.
-Setup copies overlapping CA certificates, reconciles KEDA and rolls the
-application deployments. Verify that all four ScaledObjects are Ready,
+Setup copies overlapping CA certificates and rolls the application deployments.
+It changes the Kafka trigger name to refresh KEDA’s cached clients and waits
+for the generated HPAs to carry the same reconciliation label. Allow setup
+to patch ScaledObjects and keep `chronoverse.io/reconcile` in the labels
+KEDA propagates to HPAs. Verify that all four ScaledObjects are Ready,
 HPAs report metrics and a new job completes before retiring old trust.
 Repeat setup after the old CA is removed. Check the deployed expiry with:
 

@@ -146,11 +146,21 @@ for each selected service. These components modify the Chronoverse overlay.
 Provision the service first. For Kafka, apply the `single` or `ha` profile
 under `infra/k8s/platform/kafka/` separately. Both profiles reuse `common/`.
 
-Setup claims `chronoverse-platform-services` before writing Secrets on a real
-apply. Serialize installs and retry a failed first apply with the same selection.
+Setup records both `mode` and `services` in `chronoverse-platform-services`
+before writing Secrets, including with `--skip-apply`. Choose the final service
+list even when preparing prerequisites. Serialize installs and retry with the
+same mode and selection. Secret lookup failures stop setup. Missing bootstrap
+Secrets use create-only writes. Restore persistent secrets from backup before
+running setup over retained data.
+
+Each run checks for conflicting bundled workloads and claims for delegated
+services. Resolve ownership before continuing. Setup never prunes these
+resources. Allow reads of those objects and the profile, and allow creation
+of the profile on first install. Bootstrap Job replacement waits for foreground
+deletion. Local setup waits for the certificate Jobs before checking StatefulSets.
 Setup needs permission to list pods and create pods/exec sessions. Synchronize
 host clocks for external metrics checks (60 seconds old to 30 seconds ahead).
-Changing the list or moving between Kafka profiles requires a separate
+Changing mode, changing the list or moving between Kafka profiles requires a separate
 migration with backups, data transfer and cutover. Do not apply the plain
 production overlay on top of a customized installation.
 
@@ -166,6 +176,17 @@ The five bundled claim names (`postgres-pvc`, `redis-pvc`, `clickhouse-pvc`,
 `kafka-pvc` and `meilisearch-pvc`) are reserved. Use distinct claim names
 for platform storage.
 
+Without a profile, selecting bundled Kafka also requires permission to get
+the reserved `chronoverse-kafka` Namespace. Even an empty surviving namespace
+blocks this selection. Check for retained operator resources and broker
+storage before restoring the verified profile. Never delete the namespace
+to bypass this check.
+
+If a legacy profile contains only `services`, verify that list and the
+original mode against the installation records. Use `kubectl --context
+"$context" -n chronoverse edit configmap chronoverse-platform-services`
+to add `data.mode` as `local` or `production` without changing `data.services`.
+
 Only after verification, recreate the missing record in the correct context.
 Use `bundled` for an all-bundled installation, or the original space-separated
 platform service names in alphabetical order. Rerun setup with the original
@@ -173,6 +194,7 @@ flags. If the selection is uncertain, stop and recover the deployment records.
 
 ```sh
 kubectl --context "$context" -n chronoverse create configmap chronoverse-platform-services \
+  --from-literal=mode="${VERIFIED_MODE:?set the original local or production mode}" \
   --from-literal=services="${VERIFIED_PROFILE:?set the verified original profile}"
 ```
 
@@ -185,7 +207,10 @@ one combined broker/controller or `ha` for three controllers and three
 brokers on at least three schedulable hosts. Each pool spreads its members
 across hosts. Plan 100 GiB per broker and 10 GiB per dedicated controller.
 Review the pool storage and resource sizing before first apply. The setup
-storage flag applies only to bundled claims.
+storage flag applies only to bundled claims. Apply only a complete profile.
+The shared `common/` directory lacks node pools and uses HA replication defaults.
+The single pool requests one CPU and 1 GiB of memory with limits of two CPUs
+and 2 GiB. Budget separately for the operators.
 
 ```sh
 context="$(kubectl config current-context)"
@@ -274,8 +299,9 @@ Service selector and gateway pods need `app.kubernetes.io/name` and
 `chronoverse.io/platform-service` set to the option name (e.g. `postgres`).
 Setup checks both selectors and the listed TCP ports. Omit `targetPort` or
 set it to the same number as `port` so that pod traffic matches NetworkPolicy.
-Named targets cannot be verified at preflight. Verify ready endpoints,
-TLS and writable routing independently. Supply narrow egress policies to their
+Named targets cannot be verified at preflight. Before apply, setup needs
+permission to list EndpointSlices. It requires a ready, non-terminating
+endpoint on each required port. Verify TLS and writable routing independently. Supply narrow egress policies to their
 upstreams and any required peer policies. The namespace denies other
 traffic by default. Use server certificates valid for the Service name,
 the same trust chain and credentials as the bundled clients, and prepare
@@ -287,7 +313,7 @@ the production Secrets before setup. A Service alone cannot replicate data.
 | redis | redis:6379 | Expose one writable mTLS endpoint with failover. Clients use single-server commands and do not follow Redis Cluster redirects. |
 | clickhouse | clickhouse:9440 | Expose native TLS and a consistent schema and job-log dataset across failovers. The bundled migration uses ReplacingMergeTree. Arrange replication at the platform level before routing reads across nodes. |
 | meilisearch | meilisearch:7700 | Provide HTTPS, the configured master key and one consistent index. Native replication requires a compatible enterprise deployment. |
-| lgtm | lgtm:4317 and lgtm:3000 | Provide OTLP gRPC ingestion and Grafana access. Check telemetry delivery and dashboard provisioning independently. |
+| lgtm | lgtm:4317 and lgtm:3000 | Provide OTLP gRPC ingestion. Use `kubectl -n chronoverse port-forward svc/lgtm 3000:3000` for Grafana. Default policies keep port 3000 closed to other pods. |
 
 ## Render and Apply Directly
 

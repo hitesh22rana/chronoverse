@@ -1036,7 +1036,8 @@ wait_for_kafka_metric() {
   path="/apis/external.metrics.k8s.io/v1beta1/namespaces/$NAMESPACE/$metric?labelSelector=scaledobject.keda.sh%2Fname%3D$scaler"
   for ((attempt=0; attempt<12; attempt++)); do
     if kubectl_cmd get --request-timeout=10s --raw "$path" |
-      jq -e --arg metric "$metric" 'any(.items[]; .metricName == $metric and .value != null and .value != "")' >/dev/null; then
+      jq -e --arg metric "$metric" 'any(.items[]; .metricName == $metric and .value != null and .value != "" and
+          (.timestamp | fromdateiso8601 | . >= now - 60 and . <= now + 30))' >/dev/null; then
       return 0
     fi
     sleep 5
@@ -1114,8 +1115,7 @@ restart_application_deployments() {
     return
   fi
 
-  # Kafka clients load TLS material at startup. Roll every applied app
-  # even when the installer cannot list deployments across the namespace.
+  # Kafka clients load TLS material at startup. Scope restarts to the applied set.
   local deployment deployments=()
   while IFS= read -r deployment; do
     case "$deployment" in
@@ -1149,27 +1149,50 @@ runtime_query() {
 # Runtime IDs survive pod replacements. Require a new heartbeat on the
 # database clock after observing the current agent containers.
 wait_for_runtime_nodes() {
-  local desired agents previous="" since="" ready node missing attempt
+  local rollout desired agents previous="" since="" ready node missing attempt
   info "Waiting for fresh runtime registrations on the scheduled Docker nodes"
   for ((attempt=0; attempt<60; attempt++)); do
-    ready="$(runtime_query "$since" <<'SQL'
+    if [ -n "$previous" ] && ! ready="$(runtime_query "$since" <<'SQL'
 SELECT node_name
 FROM runtime_nodes
 WHERE status = 'READY'
   AND last_heartbeat_at > :'since'::timestamp
   AND last_heartbeat_at > (now() AT TIME ZONE 'utc') - interval '30 seconds';
 SQL
-)"
-    desired="$(kubectl_cmd -n "$NAMESPACE" get ds/docker-proxy -o jsonpath='{.status.desiredNumberScheduled}')"
-    agents="$(kubectl_cmd -n "$NAMESPACE" get pods -l app.kubernetes.io/name=docker-proxy \
-      -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{ $node := .spec.nodeName }}{{range .status.containerStatuses}}{{if and (eq .name "runtime-agent") .ready .containerID}}{{println $node .containerID}}{{end}}{{end}}{{end}}{{end}}' | sort -u)"
-    if [ "$desired" -le 0 ] || [ "$(awk 'NF {print $1}' <<<"$agents" | sort -u | wc -l)" -ne "$desired" ]; then
+)"; then
+      missing="waiting for the runtime database query"
+      sleep 3
+      continue
+    fi
+    if ! rollout="$(kubectl_cmd -n "$NAMESPACE" get ds/docker-proxy -o json |
+      jq -er 'select(.metadata.generation == .status.observedGeneration) |
+        .status.desiredNumberScheduled as $n |
+        select($n > 0 and .status.updatedNumberScheduled == $n and
+          .status.numberReady == $n and .status.numberAvailable == $n and .status.numberMisscheduled == 0) |
+        [.metadata.uid, .metadata.generation, $n] | @tsv')" ||
+      ! agents="$(kubectl_cmd -n "$NAMESPACE" get pods -l app.kubernetes.io/name=docker-proxy -o json |
+        jq -r --arg uid "${rollout%%[[:space:]]*}" '
+          .items[] | select(.metadata.deletionTimestamp == null and
+            any(.metadata.ownerReferences[]?; .controller and .uid == $uid)) |
+          .spec.nodeName as $node | .status.containerStatuses[]? |
+          select(.name == "runtime-agent" and .ready and .containerID) |
+          [$node, .containerID] | @tsv' | sort -u)"; then
+      previous=""
+      missing="waiting for the current Docker proxy rollout and pod inventory"
+      sleep 3
+      continue
+    fi
+    desired="${rollout##*[[:space:]]}"
+    if ! awk -v n="$desired" 'NF {if (!seen[$1]++) nodes++; count++} END {exit count != n || nodes != n}' <<<"$agents"; then
       missing="expected $desired ready Docker nodes"
       previous=""
-    elif [ "$agents" != "$previous" ]; then
-      previous="$agents"
-      since="$(runtime_query <<<"SELECT now() AT TIME ZONE 'utc';")"
-      missing="waiting for heartbeats from the current runtime agents"
+    elif [ "$rollout $agents" != "$previous" ]; then
+      previous=""
+      missing="waiting for database time"
+      if since="$(runtime_query <<<"SELECT now() AT TIME ZONE 'utc';")" && [ -n "$since" ]; then
+        previous="$rollout $agents"
+        missing="waiting for heartbeats from the current runtime agents"
+      fi
     else
       missing=""
       while read -r node _; do
@@ -1187,7 +1210,7 @@ SQL
 # backends on reapply, including when an operator omits the flag.
 check_platform_services() {
   [ "$DRY_RUN" = false ] || return 0
-  local previous service endpoint existing selector profile="${PLATFORM_SERVICES:-bundled}"
+  local previous service endpoint existing ports profile="${PLATFORM_SERVICES:-bundled}"
   previous="$(kubectl_cmd -n "$NAMESPACE" get configmap chronoverse-platform-services --ignore-not-found -o jsonpath='{.data.services}')"
   if [ -n "$previous" ]; then
     [ "$previous" = "$profile" ] || die "installed platform profile is '$previous', requested '$profile' (changing backends requires a migration)"
@@ -1197,16 +1220,17 @@ check_platform_services() {
     local reserved=(configmap/kafka-connection-config job/init-certs job/init-service-certs job/init-keda-secrets
       pvc/certs-pvc pvc/auth-certs-pvc pvc/postgres-pvc pvc/kafka-pvc pvc/clickhouse-pvc pvc/redis-pvc pvc/meilisearch-pvc)
     for service in postgres kafka clickhouse redis meilisearch lgtm; do
-      # Delegated endpoints may use the same workload names. Strimzi
-      # lives in a separate namespace, so it never needs these names.
-      if [ "$service" != kafka ] && platform_service "$service"; then
-        continue
+      # A restored bundled controller can recreate pods even without its PVC.
+      if [ "$service" = lgtm ]; then
+        reserved+=(deployment/lgtm)
+      else
+        reserved+=("statefulset/$service")
       fi
-      case "$service" in
-        lgtm) reserved+=(deployment/lgtm service/lgtm) ;;
-        postgres) reserved+=(statefulset/postgres service/postgres-primary) ;;
-        *) reserved+=("statefulset/$service" "service/$service") ;;
-      esac
+      if [ "$service" = kafka ] || ! platform_service "$service"; then
+        endpoint="$service"
+        [ "$service" != postgres ] || endpoint=postgres-primary
+        reserved+=("service/$endpoint")
+      fi
     done
     existing="$(kubectl_cmd -n "$NAMESPACE" get deployment,daemonset,job -l app.kubernetes.io/part-of=chronoverse -o name)"
     if [ -z "$existing" ]; then
@@ -1225,13 +1249,26 @@ check_platform_services() {
     else
       endpoint="$service"
       [ "$service" != postgres ] || endpoint=postgres-primary
-      selector="$(kubectl_cmd -n "$NAMESPACE" get "service/$endpoint" \
-        -o jsonpath='{.spec.selector.app\.kubernetes\.io/name}')"
-      [ "$selector" = "$service" ] ||
-        die "service/$endpoint must select app.kubernetes.io/name=$service in $NAMESPACE for the datastore NetworkPolicies"
+      case "$service" in
+        postgres) ports='[5432]' ;;
+        redis) ports='[6379]' ;;
+        clickhouse) ports='[9440]' ;;
+        meilisearch) ports='[7700]' ;;
+        lgtm) ports='[4317,3000]' ;;
+      esac
+      kubectl_cmd -n "$NAMESPACE" get "service/$endpoint" -o json |
+        jq -e --arg name "$service" --argjson ports "$ports" '
+          .spec.selector["app.kubernetes.io/name"] == $name and
+          .spec.selector["chronoverse.io/platform-service"] == $name and
+          ($ports - [.spec.ports[] | select(.protocol == "TCP" and (.targetPort // .port) == .port) | .port] == [])
+        ' >/dev/null || die "service/$endpoint requires both platform selectors and matching numeric TCP service and target ports $ports. See infra/k8s/README.md"
     fi
   done
-  INSTALLED_PROFILE="$previous"
+  # An exclusive create fences competing first installs before any Secret writes.
+  if [ -z "$previous" ]; then
+    kubectl_cmd -n "$NAMESPACE" create configmap chronoverse-platform-services --from-literal=services="$profile" ||
+      die "could not claim platform profile. Verify the installed selection and retry"
+  fi
 }
 
 sync_kafka_client() {
@@ -1629,9 +1666,6 @@ if [ "$SKIP_APPLY" = true ]; then
 fi
 
 if [ "$DRY_RUN" = false ]; then
-  if [ -z "$INSTALLED_PROFILE" ]; then
-    kubectl_cmd -n "$NAMESPACE" create configmap chronoverse-platform-services --from-literal=services="${PLATFORM_SERVICES:-bundled}"
-  fi
   if platform_service kafka; then
     sync_kafka_client
   fi

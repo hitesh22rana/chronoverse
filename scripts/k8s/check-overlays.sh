@@ -45,3 +45,4 @@ for mode in local production; do
   '
 done
 ruby scripts/k8s/check-platform.rb
+bash scripts/k8s/check-setup.sh

@@ -1,0 +1,92 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: kafka
+      namespace: chronoverse
+    $patch: delete
+- patch: |-
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: kafka
+      namespace: chronoverse
+    $patch: delete
+- patch: |-
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: kafka-pvc
+      namespace: chronoverse
+    $patch: delete
+- patch: |-
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: init-kafka-topics
+      namespace: chronoverse
+    $patch: delete
+- patch: |-
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: kafka-from-keda
+      namespace: chronoverse
+    $patch: delete
+- target:
+    kind: Deployment
+    labelSelector: chronoverse.io/kafka-client=true
+  patch: |-
+    - op: add
+      path: /spec/template/spec/volumes/-
+      value:
+        name: kafka-client
+        secret:
+          secretName: events-client
+          defaultMode: 0440
+    - op: add
+      path: /spec/template/spec/containers/0/volumeMounts/-
+      value:
+        name: kafka-client
+        mountPath: /kafka-client
+        readOnly: true
+- target:
+    kind: ConfigMap
+    name: kafka-connection-config
+  patch: |-
+    - op: replace
+      path: /data/KAFKA_BROKERS
+      value: events-kafka-bootstrap.chronoverse-kafka.svc:9094
+    - op: replace
+      path: /data/KAFKA_TLS_CA_FILE
+      value: /kafka-client/ca.crt
+    - op: replace
+      path: /data/KAFKA_TLS_CERT_FILE
+      value: /kafka-client/tls.crt
+    - op: replace
+      path: /data/KAFKA_TLS_KEY_FILE
+      value: /kafka-client/tls.key
+- target:
+    kind: ScaledObject
+  patch: |-
+    - op: test
+      path: /spec/triggers/0/type
+      value: kafka
+    - op: replace
+      path: /spec/triggers/0/metadata/bootstrapServers
+      value: events-kafka-bootstrap.chronoverse-kafka.svc:9094
+- target:
+    kind: TriggerAuthentication
+    name: kafka-tls-auth
+  patch: |-
+    - op: replace
+      path: /spec/secretTargetRef
+      value:
+      - {parameter: ca, name: events-client, key: ca.crt}
+      - {parameter: cert, name: events-client, key: tls.crt}
+      - {parameter: key, name: events-client, key: tls.key}
+resources:
+- egress.yaml

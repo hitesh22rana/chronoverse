@@ -9,6 +9,7 @@ DRY_RUN=false
 SKIP_APPLY=false
 CREATE_KIND=false
 STORAGE_CLASS=""
+PLATFORM_SERVICES=""
 REALIP_CIDRS=""
 RUNTIME_NODE_CIDRS="${RUNTIME_NODE_CIDRS:-}"
 ALLOW_REALIP_SNAPSHOT=false
@@ -22,6 +23,8 @@ Usage: scripts/k8s/setup.sh [options]
 
 Options:
   --mode local|production       Deployment strategy.
+  --platform-services <list>    Fresh production only. Space-separated platform-managed
+                               kafka, postgres, redis, clickhouse, meilisearch or lgtm.
   --context <name>              kubectl context to use.
   --dry-run                     Validate and print dry-run apply output.
   --skip-apply                  Bootstrap prerequisites but do not apply manifests.
@@ -106,6 +109,10 @@ while [ "$#" -gt 0 ]; do
       SKIP_APPLY=true
       shift
       ;;
+    --platform-services)
+      PLATFORM_SERVICES="${2:?missing platform service list}"
+      shift 2
+      ;;
     --storage-class)
       STORAGE_CLASS="${2:-}"
       shift 2
@@ -165,6 +172,22 @@ EOF
 
 [ -n "$MODE" ] || select_mode
 [ "$MODE" = "local" ] || [ "$MODE" = "production" ] || die "--mode must be local or production"
+platform_service() {
+  [[ " $PLATFORM_SERVICES " == *" $1 "* ]]
+}
+
+if [ -n "$PLATFORM_SERVICES" ]; then
+  [ "$MODE" = production ] || die "--platform-services requires production mode"
+  [[ "$PLATFORM_SERVICES" =~ ^[a-z]+(\ [a-z]+)*$ ]] || die "use a space-separated list of platform services"
+  for service in $PLATFORM_SERVICES; do
+    case "$service" in
+      kafka|postgres|redis|clickhouse|meilisearch|lgtm) ;;
+      *) die "unknown platform service: $service" ;;
+    esac
+  done
+  PLATFORM_SERVICES="$(printf '%s\n' $PLATFORM_SERVICES | LC_ALL=C sort -u | paste -sd ' ' -)"
+fi
+
 case "$CHRONOVERSE_IMAGE_TAG" in
   ""|*[!A-Za-z0-9._-]*) die "CHRONOVERSE_IMAGE_TAG contains unsafe characters" ;;
 esac
@@ -866,6 +889,10 @@ check_storage() {
   if [ "$MODE" != "production" ]; then
     return
   fi
+  if platform_service kafka && platform_service postgres && platform_service redis &&
+     platform_service clickhouse && platform_service meilisearch; then
+    return
+  fi
   if [ -n "$STORAGE_CLASS" ]; then
     info "Using requested production StorageClass: $STORAGE_CLASS"
     return
@@ -966,7 +993,8 @@ delete_bootstrap_jobs() {
     return
   fi
 
-  local jobs=(init-postgres-app-role database-migration init-kafka-topics)
+  local jobs=(init-postgres-app-role database-migration)
+  platform_service kafka || jobs+=(init-kafka-topics)
   if [ "$MODE" = "local" ]; then
     jobs+=(init-certs init-service-certs init-keda-secrets)
   fi
@@ -980,7 +1008,8 @@ wait_for_bootstrap_jobs() {
     return
   fi
 
-  local job jobs=(init-postgres-app-role database-migration init-kafka-topics)
+  local job jobs=(init-postgres-app-role database-migration)
+  platform_service kafka || jobs+=(init-kafka-topics)
   if [ "$MODE" = "local" ]; then
     jobs=(init-certs init-service-certs init-keda-secrets "${jobs[@]}")
   fi
@@ -1006,7 +1035,7 @@ reconcile_keda_scaled_objects() {
   # KEDA can evaluate the ScaledObjects before Kafka has started on a cold
   # cluster.  A failed initial scaler check does not necessarily reconcile as
   # soon as the broker becomes ready, leaving the generated HPAs absent.  The
-  # topic bootstrap Job proves that Kafka and its TLS listener are usable, so
+  # topic bootstrap Job or operator confirms topic readiness, so
   # force one reconciliation after that readiness barrier and require every
   # scaler to become Ready before setup succeeds.
   reconcile_id="$(date +%s)"
@@ -1081,6 +1110,13 @@ EOF
 }
 
 runtime_query() {
+  if platform_service postgres; then
+    kubectl_cmd -n "$NAMESPACE" exec -i deployment/pgbouncer -c pgbouncer -- sh -c '
+      export PGSSLROOTCERT=/certs/ca/ca.crt PGSSLCERT=/certs/clients/client.crt PGSSLKEY=/certs/clients/client.key
+      PGSSLMODE=verify-full psql -h postgres-primary -XAt -v ON_ERROR_STOP=1 -v since="$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+    ' sh "${1:-infinity}"
+    return
+  fi
   kubectl_cmd -n "$NAMESPACE" exec -i postgres-0 -c postgres -- sh -c \
     'PGPASSWORD="$POSTGRES_PASSWORD" psql -XAt -v ON_ERROR_STOP=1 -v since="$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' sh "${1:-infinity}"
 }
@@ -1122,10 +1158,72 @@ SQL
   die "runtime readiness timed out: $missing"
 }
 
+# A profile chooses where persistent state lives. Never silently switch
+# backends on reapply, including when an operator omits the flag.
+check_platform_services() {
+  [ "$DRY_RUN" = false ] || return 0
+  local previous service endpoint existing selector profile="${PLATFORM_SERVICES:-bundled}"
+  previous="$(kubectl_cmd -n "$NAMESPACE" get configmap chronoverse-platform-services --ignore-not-found -o jsonpath='{.data.services}')"
+  if [ -n "$previous" ]; then
+    [ "$previous" = "$profile" ] || die "installed platform profile is '$previous', requested '$profile' (changing backends requires a migration)"
+  elif [ -n "$PLATFORM_SERVICES" ]; then
+    existing="$(kubectl_cmd -n "$NAMESPACE" get deployment/server deployment/lgtm \
+      statefulset/postgres statefulset/kafka statefulset/clickhouse statefulset/redis statefulset/meilisearch \
+      pvc/postgres-pvc pvc/kafka-pvc pvc/clickhouse-pvc pvc/redis-pvc pvc/meilisearch-pvc --ignore-not-found -o name)"
+    [ -z "$existing" ] || die "--platform-services requires a fresh installation"
+  fi
+
+  [ "$SKIP_APPLY" = false ] || return 0
+  for service in $PLATFORM_SERVICES; do
+    if [ "$service" = kafka ]; then
+      kubectl_cmd -n chronoverse-kafka wait --for=condition=Ready --timeout=15m \
+        kafka.kafka.strimzi.io/events kafkauser.kafka.strimzi.io/events-client \
+        kafkatopic.kafka.strimzi.io/workflows kafkatopic.kafka.strimzi.io/jobs \
+        kafkatopic.kafka.strimzi.io/job-logs kafkatopic.kafka.strimzi.io/analytics
+    else
+      endpoint="$service"
+      [ "$service" != postgres ] || endpoint=postgres-primary
+      selector="$(kubectl_cmd -n "$NAMESPACE" get "service/$endpoint" \
+        -o jsonpath='{.spec.selector.app\.kubernetes\.io/name}')"
+      [ "$selector" = "$service" ] ||
+        die "service/$endpoint must select app.kubernetes.io/name=$service in $NAMESPACE for the datastore NetworkPolicies"
+    fi
+  done
+  INSTALLED_PROFILE="$previous"
+}
+
+sync_kafka_client() {
+  # Read the pair in one request so a renewal cannot mix two generations.
+  local dir="$TMP_DIR/events-client" cert key
+  mkdir -m 700 "$dir"
+  kubectl_cmd -n chronoverse-kafka get secret events-client \
+    -o go-template='{{index .data "user.crt"}} {{index .data "user.key"}}{{"\n"}}' > "$dir/pair"
+  read -r cert key < "$dir/pair"
+  printf '%s' "$cert" | openssl base64 -d -A > "$dir/tls.crt"
+  printf '%s' "$key" | openssl base64 -d -A > "$dir/tls.key"
+  openssl x509 -in "$dir/tls.crt" -pubkey -noout > "$dir/public"
+  openssl pkey -in "$dir/tls.key" -pubout | cmp -s - "$dir/public" || die "invalid Kafka client key pair"
+
+  # Preserve overlapping broker CAs during rotation. The user CA is distinct.
+  local name encoded
+  kubectl_cmd -n chronoverse-kafka get secret events-cluster-ca-cert \
+    -o go-template='{{range $k,$v := .data}}{{println $k $v}}{{end}}' > "$dir/trust"
+  while read -r name encoded; do
+    case "$name" in
+      *.crt) printf '%s' "$encoded" | openssl base64 -d -A | openssl x509 >> "$dir/ca.crt" ;;
+    esac
+  done < "$dir/trust"
+  [ -s "$dir/ca.crt" ] || die "missing Strimzi broker CA"
+  kubectl_cmd -n "$NAMESPACE" create secret generic events-client --dry-run=client -o yaml \
+    --from-file="$dir/ca.crt" --from-file="$dir/tls.crt" --from-file="$dir/tls.key" |
+    kubectl_cmd -n "$NAMESPACE" apply --server-side --field-manager=chronoverse-kafka-client -f - >/dev/null
+}
+
 check_storage
 check_keda
 check_docker_nodes
 check_cluster_services
+check_platform_services
 create_data_secrets
 create_local_keda_tls_placeholders
 if [ "$MODE" = "production" ]; then
@@ -1353,7 +1451,7 @@ EOF
 fi
 
 USE_PATCH_DIR=false
-if [ -n "$STORAGE_CLASS" ] || [ -n "$REALIP_CIDRS" ] || [ -n "$RUNTIME_NODE_CIDRS" ]; then
+if [ -n "$PLATFORM_SERVICES" ] || [ -n "$STORAGE_CLASS" ] || [ -n "$REALIP_CIDRS" ] || [ -n "$RUNTIME_NODE_CIDRS" ]; then
   USE_PATCH_DIR=true
   PATCH_DIR="$(mktemp -d "$ROOT_DIR/.k8s-setup.XXXXXX")"
   mkdir -p "$PATCH_DIR"
@@ -1363,8 +1461,14 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
 - ../infra/k8s/overlays/$MODE
-patches:
 EOF
+    if [ -n "$PLATFORM_SERVICES" ]; then
+      echo "components:"
+      for service in $PLATFORM_SERVICES; do
+        echo "- ../infra/k8s/components/platform-$service"
+      done
+    fi
+    echo "patches:"
     if [ -n "$STORAGE_CLASS" ]; then
       cat <<EOF
 - target:
@@ -1482,6 +1586,14 @@ if [ "$SKIP_APPLY" = true ]; then
   exit 0
 fi
 
+if [ "$DRY_RUN" = false ]; then
+  if [ -z "$INSTALLED_PROFILE" ]; then
+    kubectl_cmd -n "$NAMESPACE" create configmap chronoverse-platform-services --from-literal=services="${PLATFORM_SERVICES:-bundled}"
+  fi
+  if platform_service kafka; then
+    sync_kafka_client
+  fi
+fi
 delete_bootstrap_jobs
 
 render_manifests() {
@@ -1528,7 +1640,7 @@ else
     "$ROOT_DIR/scripts/k8s/rotate-docker-proxy-certs.sh" "${rotation_args[@]}"
   fi
 
-  kubectl_cmd -n "$NAMESPACE" rollout status deployment/lgtm --timeout=10m
+  platform_service lgtm || kubectl_cmd -n "$NAMESPACE" rollout status deployment/lgtm --timeout=10m
   kubectl_cmd -n "$NAMESPACE" rollout status deployment/nginx --timeout=10m
   kubectl_cmd -n "$NAMESPACE" wait --for=condition=ScalingActive --timeout=5m "${autoscalers[@]}"
   wait_for_runtime_nodes
@@ -1582,8 +1694,10 @@ Check the ingress controller address:
 
 EOF
   fi
-  cat <<EOF
+  if ! platform_service postgres; then
+    cat <<EOF
 Check registered runtimes:
   kubectl ${KUBECTL_CONTEXT_PREFIX}-n $NAMESPACE exec postgres-0 -- sh -c 'PGPASSWORD="\$POSTGRES_PASSWORD" psql -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" -c "select id,node_name,docker_endpoint,status from runtime_nodes;"'
 EOF
+  fi
 fi

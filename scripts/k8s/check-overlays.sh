@@ -35,3 +35,4 @@ for mode in local production; do
     abort "Expected only the Kafka TLS broker" unless ports.map { |p| [p["port"], p["targetPort"]] } == [[9094, "kafka"]]
   '
 done
+ruby scripts/k8s/check-platform.rb

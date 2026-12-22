@@ -1544,7 +1544,7 @@ EOF
     if [ -n "$PLATFORM_SERVICES" ]; then
       echo "components:"
       for service in $PLATFORM_SERVICES; do
-        echo "- ../infra/k8s/components/platform-$service"
+        echo "- ../infra/k8s/platform/$service/component"
       done
     fi
     echo "patches:"

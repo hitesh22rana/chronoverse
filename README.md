@@ -1,6 +1,6 @@
 # Chronoverse
 
-![chronoverse](./.github/assets/chronoverse.png)
+![Chronoverse](./.github/assets/chronoverse-banner.webp)
 
 **Distributed job scheduler and orchestrator for your own infrastructure.**
 

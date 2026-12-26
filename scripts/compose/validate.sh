@@ -75,6 +75,18 @@ validate_compose() {
   fi
 
   if ! jq -e '
+    .services as $s
+    | $s["docker-proxy"].healthcheck.test == ["CMD", "nc", "-z", "-w", "1", "127.0.0.1", "2376"]
+      and $s["runtime-agent"].depends_on["workload-firewall"].condition == "service_healthy"
+      and all(["runtime-agent", "workflow-worker", "execution-worker"][];
+        $s[.].depends_on["docker-proxy"].condition == "service_healthy" and
+        $s[.].depends_on["init-database-migration"].condition == "service_completed_successfully")
+  ' "$output_file" >/dev/null; then
+    echo "$compose_file must gate Docker clients on proxy readiness and database migration" >&2
+    exit 1
+  fi
+
+  if ! jq -e '
     . as $root
     | ["runtime-agent", "workflow-worker", "execution-worker"]
     | all(

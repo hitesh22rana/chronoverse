@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: chronoverse-kafka
+resources:
+- ../common
+- pools.yaml
+patches:
+- target:
+    kind: Kafka
+  patch: |-
+    - op: replace
+      path: /spec/kafka/config/offsets.topic.replication.factor
+      value: 1
+    - op: replace
+      path: /spec/kafka/config/transaction.state.log.replication.factor
+      value: 1
+    - op: replace
+      path: /spec/kafka/config/transaction.state.log.min.isr
+      value: 1
+    - op: replace
+      path: /spec/kafka/config/default.replication.factor
+      value: 1
+    - op: replace
+      path: /spec/kafka/config/min.insync.replicas
+      value: 1
+- target:
+    kind: KafkaTopic
+  patch: |-
+    - op: replace
+      path: /spec/replicas
+      value: 1

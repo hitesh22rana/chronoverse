@@ -336,6 +336,13 @@ services:
   docker-proxy:
     image: haproxy:3.5.1-alpine3.25
     container_name: docker-proxy
+    healthcheck:
+      test: ["CMD", "nc", "-z", "-w", "1", "127.0.0.1", "2376"]
+      interval: 10s
+      timeout: 2s
+      start_period: 10s
+      start_interval: 1s
+      retries: 3
     user: root
     read_only: true
     cap_drop:
@@ -386,7 +393,7 @@ services:
       READY_FILE: /firewall/ready
     command: ["/bin/sh", "-c", "while true; do /apply.sh; sleep 60; done"]
     healthcheck:
-      test: ["CMD", "/bin/sh", "/probe.sh"]
+      test: ["CMD", "/bin/sh", "-ec", "test -f /firewall/ready && /bin/sh /probe.sh"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -462,8 +469,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      workload-firewall:
+        condition: service_healthy
       docker-proxy:
-        condition: service_started
+        condition: service_healthy
       lgtm:
         condition: service_started
       init-certs:
@@ -1470,7 +1479,7 @@ services:
       '
     depends_on:
       docker-proxy:
-        condition: service_started
+        condition: service_healthy
       runtime-agent:
         condition: service_started
       redis:
@@ -1594,7 +1603,7 @@ services:
       '
     depends_on:
       docker-proxy:
-        condition: service_started
+        condition: service_healthy
       # No workloads until the firewall is healthy.
       workload-firewall:
         condition: service_healthy

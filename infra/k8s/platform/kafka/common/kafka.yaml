@@ -1,0 +1,67 @@
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: events
+spec:
+  kafka:
+    version: 4.4.0
+    authorization:
+      type: simple
+    listeners:
+    - name: tls
+      port: 9094
+      type: internal
+      tls: true
+      authentication:
+        type: tls
+      networkPolicyPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: chronoverse
+        podSelector:
+          matchLabels:
+            chronoverse.io/kafka-client: "true"
+      - namespaceSelector:
+          matchLabels:
+            chronoverse.io/keda-kafka-access: "true"
+    config:
+      auto.create.topics.enable: false
+      offsets.topic.replication.factor: 3
+      transaction.state.log.replication.factor: 3
+      transaction.state.log.min.isr: 2
+      default.replication.factor: 3
+      min.insync.replicas: 2
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: events-client
+  labels:
+    strimzi.io/cluster: events
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+    - resource: {type: topic, name: workflows, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: topic, name: jobs, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: topic, name: job_logs, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: topic, name: analytics, patternType: literal}
+      operations: [Read, Write, Describe]
+    - resource: {type: group, name: workflow-worker, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: group, name: execution-worker, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: group, name: joblogs-processor, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: group, name: analytics-processor, patternType: literal}
+      operations: [Read, Describe]
+    - resource: {type: cluster}
+      operations: [IdempotentWrite]

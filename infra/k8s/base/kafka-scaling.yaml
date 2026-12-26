@@ -17,6 +17,8 @@ spec:
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: workflow-worker-kafka
 spec:
   scaleTargetRef:
@@ -40,6 +42,8 @@ spec:
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: execution-worker-kafka
 spec:
   scaleTargetRef:
@@ -63,6 +67,8 @@ spec:
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: joblogs-processor-kafka
 spec:
   scaleTargetRef:
@@ -86,6 +92,8 @@ spec:
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: analytics-processor-kafka
 spec:
   scaleTargetRef:

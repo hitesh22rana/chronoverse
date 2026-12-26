@@ -22,6 +22,9 @@ jobs:
       - name: Validate Docker Compose configurations
         run: make compose/validate
 
+      - name: Check rendered Kubernetes overlays
+        run: bash scripts/k8s/check-overlays.sh
+
       - name: Setup Go Environment and Dependencies
         uses: ./.github/actions/setup-go-env
 

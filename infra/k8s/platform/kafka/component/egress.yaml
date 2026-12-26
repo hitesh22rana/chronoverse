@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: events-kafka
+  namespace: chronoverse
+spec:
+  podSelector:
+    matchLabels:
+      chronoverse.io/kafka-client: "true"
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: chronoverse-kafka
+      podSelector:
+        matchLabels:
+          strimzi.io/cluster: events
+    ports:
+    - port: 9094
+      protocol: TCP

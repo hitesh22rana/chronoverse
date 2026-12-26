@@ -195,7 +195,10 @@ The local strategy is a single-node, self-contained Kubernetes setup for
 validation with kind/minikube-style clusters. The production strategy is the
 self-hosted Chronoverse stack on your Kubernetes infrastructure: services,
 workers, PostgreSQL, Redis, Kafka, ClickHouse, Meilisearch, runtime-agent, and
-storage all run under your cluster. Application database traffic is bounded by
+storage all run under your cluster. Each bundled datastore defaults to one instance.
+Fresh production installations can opt into [Strimzi Kafka or platform-managed
+services](./infra/k8s/README.md#choosing-stateful-services) independently.
+Application database traffic is bounded by
 PgBouncer transaction pooling, while Kafka consumers scale from lag through
 KEDA. KEDA is a platform prerequisite and is validated, not installed, by the
 setup script. The setup script preserves valid, complete

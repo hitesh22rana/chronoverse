@@ -4,11 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MODE=""
 NAMESPACE="chronoverse"
+DATA_COMPONENTS="database,broker,cache,search,database-pooler,init-job"
+APPLICATION_COMPONENTS="backend,frontend,gateway,ingress,proxy,worker,autoscaler"
 CONTEXT=""
 DRY_RUN=false
 SKIP_APPLY=false
 CREATE_KIND=false
 STORAGE_CLASS=""
+PLATFORM_SERVICES=""
 REALIP_CIDRS=""
 RUNTIME_NODE_CIDRS="${RUNTIME_NODE_CIDRS:-}"
 ALLOW_REALIP_SNAPSHOT=false
@@ -22,6 +25,8 @@ Usage: scripts/k8s/setup.sh [options]
 
 Options:
   --mode local|production       Deployment strategy.
+  --platform-services <list>    Fresh production only. Space-separated platform-managed
+                               kafka, postgres, redis, clickhouse, meilisearch or lgtm.
   --context <name>              kubectl context to use.
   --dry-run                     Validate and print dry-run apply output.
   --skip-apply                  Bootstrap prerequisites but do not apply manifests.
@@ -106,6 +111,10 @@ while [ "$#" -gt 0 ]; do
       SKIP_APPLY=true
       shift
       ;;
+    --platform-services)
+      PLATFORM_SERVICES="${2:?missing platform service list}"
+      shift 2
+      ;;
     --storage-class)
       STORAGE_CLASS="${2:-}"
       shift 2
@@ -165,6 +174,22 @@ EOF
 
 [ -n "$MODE" ] || select_mode
 [ "$MODE" = "local" ] || [ "$MODE" = "production" ] || die "--mode must be local or production"
+platform_service() {
+  [[ " $PLATFORM_SERVICES " == *" $1 "* ]]
+}
+
+if [ -n "$PLATFORM_SERVICES" ]; then
+  [ "$MODE" = production ] || die "--platform-services requires production mode"
+  [[ "$PLATFORM_SERVICES" =~ ^[a-z]+(\ [a-z]+)*$ ]] || die "use a space-separated list of platform services"
+  for service in $PLATFORM_SERVICES; do
+    case "$service" in
+      kafka|postgres|redis|clickhouse|meilisearch|lgtm) ;;
+      *) die "unknown platform service: $service" ;;
+    esac
+  done
+  PLATFORM_SERVICES="$(printf '%s\n' $PLATFORM_SERVICES | LC_ALL=C sort -u | paste -sd ' ' -)"
+fi
+
 case "$CHRONOVERSE_IMAGE_TAG" in
   ""|*[!A-Za-z0-9._-]*) die "CHRONOVERSE_IMAGE_TAG contains unsafe characters" ;;
 esac
@@ -174,6 +199,7 @@ fi
 
 need_cmd kubectl
 need_cmd openssl
+need_cmd jq
 if [ "$MODE" = "production" ]; then
   need_cmd keytool
 fi
@@ -261,28 +287,55 @@ secret_keys() {
 }
 
 secret_exists() {
-  kubectl_cmd -n "$NAMESPACE" get secret "$1" >/dev/null 2>&1
+  local found
+  found="$(kubectl_cmd -n "$NAMESPACE" get secret "$1" --ignore-not-found -o name)" ||
+    die "cannot determine whether secret $1 exists"
+  [ -n "$found" ]
 }
 
 validate_secret_complete() {
-  local name="$1"
-  local missing=()
-  local key
-  for key in $(secret_keys "$name"); do
-    if ! kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}" 2>/dev/null | grep -q .; then
-      missing+=("$key")
+  local name="$1" keys
+  keys="$(secret_keys "$name")" || die "unknown secret $name"
+  # Check one snapshot without printing values. Local credentials and KEDA
+  # placeholders share reserved prefixes, including across Secret keys.
+  kubectl_cmd -n "$NAMESPACE" get secret "$name" -o json |
+    jq -e --arg keys "$keys" --arg mode "$MODE" '
+      .data as $data |
+      all($keys | split(" ")[]; ($data[.] // "") != "") and
+      ($mode != "production" or all($data[];
+        (startswith("chronoverse-local-" | @base64) or
+         . == ("pending-local-certificate-bootstrap" | @base64)) | not))
+    ' >/dev/null || die "cannot validate secret $name. Check access, required keys and local-only credentials"
+}
+
+check_bootstrap_secrets() {
+  local name
+  case "$MODE:${GF_SECURITY_ADMIN_PASSWORD:-}" in
+    production:chronoverse-local-*|production:pending-local-certificate-bootstrap)
+      die "GF_SECURITY_ADMIN_PASSWORD uses a reserved local credential" ;;
+  esac
+  for name in postgres-secret postgres-app-secret clickhouse-secret meilisearch-secret kafka-tls-secret \
+    chronoverse-server-security chronoverse-workflow-payload-encryption docker-proxy-auth grafana-secret; do
+    if secret_exists "$name"; then
+      validate_secret_complete "$name"
     fi
   done
-  if [ "${#missing[@]}" -gt 0 ]; then
-    die "secret $name exists but is missing required key(s): ${missing[*]}"
+  if [ "$MODE" = production ]; then
+    for name in chronoverse-auth chronoverse-ingress-tls; do
+      if secret_exists "$name"; then
+        validate_secret_complete "$name"
+      fi
+    done
+    check_production_tls_secrets
   fi
+  check_docker_proxy_tls_secrets
 }
 
 secret_decoded_length() {
   local name="$1"
   local key="$2"
   local encoded
-  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}" 2>/dev/null || true)"
+  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}")" || die "cannot read $key from secret $name"
   if [ -z "$encoded" ]; then
     echo 0
     return
@@ -294,17 +347,17 @@ secret_decoded_value() {
   local name="$1"
   local key="$2"
   local encoded
-  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}" 2>/dev/null || true)"
+  encoded="$(kubectl_cmd -n "$NAMESPACE" get secret "$name" -o "go-template={{ index .data \"$key\" }}")" || die "cannot read $key from secret $name"
   [ -n "$encoded" ] || return
   printf '%s' "$encoded" | openssl base64 -d -A
 }
 
-apply_secret_yaml() {
+create_secret_yaml() {
   local yaml="$1"
   if [ "$DRY_RUN" = true ]; then
-    printf '%s\n' "$yaml" | kubectl_cmd apply --dry-run=client -f - >/dev/null
+    printf '%s\n' "$yaml" | kubectl_cmd create --dry-run=client -f - >/dev/null
   else
-    printf '%s\n' "$yaml" | kubectl_cmd apply -f -
+    printf '%s\n' "$yaml" | kubectl_cmd create -f - || die "exclusive Secret creation failed. Verify existing credentials before retrying"
   fi
 }
 
@@ -319,7 +372,7 @@ create_literal_secret() {
   info "Creating missing secret $name"
   local yaml
   yaml="$(kubectl_cmd -n "$NAMESPACE" create secret generic "$name" "$@" --dry-run=client -o yaml)"
-  apply_secret_yaml "$yaml"
+  create_secret_yaml "$yaml"
 }
 
 validate_postgres_database_name() {
@@ -358,16 +411,13 @@ create_local_keda_tls_placeholders() {
         --from-literal=tls.key=pending-local-certificate-bootstrap \
         --dry-run=client -o yaml)"
     fi
-    apply_secret_yaml "$yaml"
+    create_secret_yaml "$yaml"
   done
 }
 
 TMP_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "$TMP_DIR"
-  if [ -n "${PATCH_DIR:-}" ]; then
-    rm -rf "$PATCH_DIR"
-  fi
 }
 trap cleanup EXIT
 
@@ -501,7 +551,7 @@ create_server_security_secret() {
         --from-literal=CRYPTO_SECRET="$crypto_secret" \
         --from-literal=SERVER_CSRF_HMAC_SECRET="$csrf_secret" \
         --dry-run=client -o yaml)"
-      apply_secret_yaml "$yaml"
+      create_secret_yaml "$yaml"
       return
     fi
 
@@ -519,9 +569,9 @@ create_server_security_secret() {
 # and values are compared without ever being printed.
 compare_payload_key_with_server_security() {
   local payload_value="$1"
-  local session_encoded session_key lookup_error=""
+  local session_encoded session_key
 
-  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security 2>&1 >/dev/null)"; then
+  if secret_exists chronoverse-server-security; then
     for session_key in CRYPTO_SECRET SERVER_CSRF_HMAC_SECRET; do
       if ! session_encoded="$(kubectl_cmd -n "$NAMESPACE" get secret chronoverse-server-security -o "go-template={{ index .data \"$session_key\" }}")"; then
         die "failed to look up secret chronoverse-server-security"
@@ -530,8 +580,6 @@ compare_payload_key_with_server_security() {
         die "WORKFLOW_PAYLOAD_ENCRYPTION_SECRET must be distinct from $session_key"
       fi
     done
-  elif ! printf '%s' "$lookup_error" | grep -q NotFound; then
-    die "failed to look up secret chronoverse-server-security: $lookup_error"
   fi
 }
 
@@ -563,19 +611,12 @@ validate_workflow_payload_secret() {
 create_workflow_payload_secret() {
   local payload_secret="$1"
   local secret_name="chronoverse-workflow-payload-encryption"
-  local lookup_error=""
 
-  # The payload key is persistent data-encryption material: unlike other
-  # bootstrap secrets it must never be overwritten or deleted, including in
-  # local mode, or stored workflows become undecryptable. Distinguish a
-  # genuine absence from lookup failures and create without apply so a
-  # concurrent setup run keeps the first value.
-  if lookup_error="$(kubectl_cmd -n "$NAMESPACE" get secret "$secret_name" 2>&1 >/dev/null)"; then
+  # A concurrent creator wins. Validate its persistent key before proceeding.
+  if secret_exists "$secret_name"; then
     validate_workflow_payload_secret
     info "Keeping existing complete secret $secret_name"
     return
-  elif ! printf '%s' "$lookup_error" | grep -q "NotFound"; then
-    die "failed to look up secret $secret_name: $lookup_error"
   fi
 
   info "Creating missing secret $secret_name"
@@ -621,15 +662,12 @@ generate_cert() {
 create_file_secret() {
   local name="$1"
   shift
-  if secret_exists "$name"; then
-    validate_secret_complete "$name"
-    info "Keeping existing complete secret $name"
-    return
-  fi
+  # Preflight already checked the set. Never adopt a competing CA after
+  # generating leaves: the first exclusive CA create owns this chain.
   info "Creating missing secret $name"
   local yaml
   yaml="$(kubectl_cmd -n "$NAMESPACE" create secret generic "$name" "$@" --dry-run=client -o yaml)"
-  apply_secret_yaml "$yaml"
+  create_secret_yaml "$yaml"
 }
 
 create_tls_secret() {
@@ -644,7 +682,7 @@ create_tls_secret() {
   info "Creating missing secret $name"
   local yaml
   yaml="$(kubectl_cmd -n "$NAMESPACE" create secret tls "$name" --cert="$cert" --key="$key" --dry-run=client -o yaml)"
-  apply_secret_yaml "$yaml"
+  create_secret_yaml "$yaml"
 }
 
 create_ingress_tls_secret() {
@@ -721,7 +759,7 @@ create_auth_secret() {
     --from-file=outbox-relay-auth.ed.pub="$TMP_DIR/issuers/outbox-relay/auth.ed.pub"
 }
 
-create_production_tls_secrets() {
+check_production_tls_secrets() {
   local tls_required=(
     chronoverse-ca
     chronoverse-client-tls
@@ -729,8 +767,6 @@ create_production_tls_secrets() {
     chronoverse-infra-tls
     chronoverse-kafka-tls
   )
-  create_auth_secret
-  create_ingress_tls_secret
 
   local existing_count=0
   local secret
@@ -748,9 +784,15 @@ create_production_tls_secrets() {
     return
   fi
   if [ "$existing_count" -gt 0 ]; then
-    die "production TLS secrets are an atomic trust chain; either provide all of ${tls_required[*]} or delete the partial set and rerun setup"
+    die "partial production TLS trust chain. Restore the matching set: ${tls_required[*]}"
   fi
+  GENERATE_PRODUCTION_TLS=true
+}
 
+create_production_tls_secrets() {
+  create_auth_secret
+  create_ingress_tls_secret
+  [ "${GENERATE_PRODUCTION_TLS:-false}" = true ] || return 0
   info "Generating missing production TLS material"
   generate_ca
   local svc
@@ -809,7 +851,7 @@ create_production_tls_secrets() {
 
 }
 
-create_docker_proxy_tls_secrets() {
+check_docker_proxy_tls_secrets() {
   local required=(docker-proxy-ca docker-proxy-server docker-proxy-client-runtime-agent docker-proxy-client-workflow-worker docker-proxy-client-execution-worker)
   local existing_count=0
   local secret
@@ -823,9 +865,13 @@ create_docker_proxy_tls_secrets() {
     return
   fi
   if [ "$existing_count" -gt 0 ]; then
-    die "docker-proxy TLS secrets are an atomic set; either provide all of ${required[*]} or delete the partial set and rerun setup"
+    die "partial docker-proxy trust chain. Restore the matching set: ${required[*]}"
   fi
+  GENERATE_PROXY_TLS=true
+}
 
+create_docker_proxy_tls_secrets() {
+  [ "${GENERATE_PROXY_TLS:-false}" = true ] || return 0
   info "Generating missing docker-proxy mTLS material"
   openssl genrsa -out "$TMP_DIR/docker-proxy-ca.key" 4096 >/dev/null 2>&1
   openssl req -x509 -new -nodes -key "$TMP_DIR/docker-proxy-ca.key" -sha256 -days 3650 -out "$TMP_DIR/docker-proxy-ca.crt" -subj "/CN=docker-proxy-ca" \
@@ -864,6 +910,10 @@ EOF
 
 check_storage() {
   if [ "$MODE" != "production" ]; then
+    return
+  fi
+  if platform_service kafka && platform_service postgres && platform_service redis &&
+     platform_service clickhouse && platform_service meilisearch; then
     return
   fi
   if [ -n "$STORAGE_CLASS" ]; then
@@ -946,12 +996,12 @@ EOF
   info "Docker-capable nodes: $(echo "$nodes" | sed 's|node/||g' | tr '\n' ' ')"
 }
 
-check_optional_cluster_services() {
+check_cluster_services() {
   if [ "$DRY_RUN" = true ]; then
     return
   fi
-  if [ "$MODE" = "production" ] && ! kubectl_cmd get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null | grep -q True; then
-    warn "Kubernetes resource metrics API is unavailable; install metrics-server (or your provider's equivalent) before relying on service CPU/memory HPAs"
+  if [ "$MODE" = "production" ] && [ "$SKIP_APPLY" != true ] && ! kubectl_cmd get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null | grep -q True; then
+    die "Kubernetes resource metrics API is unavailable; install metrics-server (or your provider's equivalent) before relying on service CPU/memory HPAs"
   fi
   if ! kubectl_cmd get ingressclass nginx >/dev/null 2>&1; then
     warn "IngressClass nginx is unavailable; the Chronoverse Ingress will not route until an nginx-compatible ingress controller is provisioned (port-forward access remains available)"
@@ -966,13 +1016,30 @@ delete_bootstrap_jobs() {
     return
   fi
 
-  local jobs=(init-postgres-app-role database-migration init-kafka-topics)
+  local jobs=(init-postgres-app-role database-migration)
+  platform_service kafka || jobs+=(init-kafka-topics)
   if [ "$MODE" = "local" ]; then
     jobs+=(init-certs init-service-certs init-keda-secrets)
   fi
 
   info "Recreating bootstrap jobs for $MODE apply"
-  kubectl_cmd -n "$NAMESPACE" delete job "${jobs[@]}" --ignore-not-found >/dev/null
+  kubectl_cmd -n "$NAMESPACE" delete job "${jobs[@]}" --ignore-not-found --cascade=foreground --wait=true --timeout=5m >/dev/null
+}
+
+wait_for_bootstrap_job() {
+  local job="$1" state deadline=$((SECONDS + 1200))
+  info "Waiting for bootstrap Job $job"
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    state="$(kubectl_cmd -n "$NAMESPACE" get "job/$job" --request-timeout=10s -o json |
+      jq -r '.status.conditions[]? | select(.status == "True") | .type')" ||
+      die "cannot read bootstrap Job $job"
+    case "$state" in
+      *Failed*|*FailureTarget*) die "bootstrap Job $job failed. Inspect its logs before retrying" ;;
+      *Complete*) return 0 ;;
+    esac
+    sleep 3
+  done
+  die "timed out waiting for bootstrap Job $job"
 }
 
 wait_for_bootstrap_jobs() {
@@ -980,18 +1047,30 @@ wait_for_bootstrap_jobs() {
     return
   fi
 
-  local job jobs=(init-postgres-app-role database-migration init-kafka-topics)
-  if [ "$MODE" = "local" ]; then
-    jobs=(init-certs init-service-certs init-keda-secrets "${jobs[@]}")
-  fi
-  # Deployments are applied in the same transaction as these Jobs.  Waiting
-  # here establishes the schema/topic readiness barrier before we declare the
-  # application rollout complete; otherwise a cold datastore start can leave
-  # pods permanently CrashLooping after their short startup retry budget.
+  local job jobs=(init-postgres-app-role database-migration)
+  platform_service kafka || jobs+=(init-kafka-topics)
   for job in "${jobs[@]}"; do
-    info "Waiting for bootstrap Job $job"
-    kubectl_cmd -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout=20m
+    wait_for_bootstrap_job "$job"
   done
+}
+
+# ScalingActive may still reflect an HPA poll from before credential renewal.
+# Ask the adapter for the same Kafka metric and selector the HPA uses.
+wait_for_kafka_metric() {
+  local scaler="$1" hpa="$2" metric path attempt
+  metric="$(kubectl_cmd -n "$NAMESPACE" get "hpa/$hpa" \
+    -o jsonpath='{.spec.metrics[?(@.type=="External")].external.metric.name}')"
+  [[ "$metric" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || die "expected one external Kafka metric on $hpa"
+  path="/apis/external.metrics.k8s.io/v1beta1/namespaces/$NAMESPACE/$metric?labelSelector=scaledobject.keda.sh%2Fname%3D$scaler"
+  for ((attempt=0; attempt<12; attempt++)); do
+    if kubectl_cmd get --request-timeout=10s --raw "$path" |
+      jq -e --arg metric "$metric" 'any(.items[]; .metricName == $metric and .value != null and .value != "" and
+          (.timestamp | fromdateiso8601 | . >= now - 60 and . <= now + 30))' >/dev/null; then
+      return 0
+    fi
+    sleep 5
+  done
+  die "cannot read $metric for $scaler. Check Kafka TLS, KEDA and external.metrics.k8s.io permissions"
 }
 
 reconcile_keda_scaled_objects() {
@@ -999,23 +1078,21 @@ reconcile_keda_scaled_objects() {
     return
   fi
 
-  local reconcile_id scaled_object scaled_objects
-  scaled_objects="$(kubectl_cmd -n "$NAMESPACE" get scaledobjects.keda.sh \
-    -l app.kubernetes.io/part-of=chronoverse -o name 2>/dev/null || true)"
-  [ -n "$scaled_objects" ] || return 0
+  local reconcile_id scaled_object scaled_objects hpa
+  scaled_objects="$(awk -F/ '$1 == "scaledobject.keda.sh"' <<<"$applied")"
+  [ -n "$scaled_objects" ] || die "no Kafka ScaledObjects applied"
 
-  # KEDA can evaluate the ScaledObjects before Kafka has started on a cold
-  # cluster.  A failed initial scaler check does not necessarily reconcile as
-  # soon as the broker becomes ready, leaving the generated HPAs absent.  The
-  # topic bootstrap Job proves that Kafka and its TLS listener are usable, so
-  # force one reconciliation after that readiness barrier and require every
-  # scaler to become Ready before setup succeeds.
-  reconcile_id="$(date +%s)"
+  # KEDA caches Kafka clients by ScaledObject generation. An annotation
+  # alone cannot invalidate the cache after bootstrap or TLS renewal.
+  reconcile_id="$(random_hex 12)"
   info "Reconciling KEDA ScaledObjects after Kafka bootstrap"
   while IFS= read -r scaled_object; do
     [ -n "$scaled_object" ] || continue
-    kubectl_cmd -n "$NAMESPACE" annotate "$scaled_object" \
-      chronoverse.io/reconcile="$reconcile_id" --overwrite >/dev/null
+    kubectl_cmd -n "$NAMESPACE" patch "$scaled_object" --type=json -p "[
+      {\"op\":\"test\",\"path\":\"/spec/triggers/0/type\",\"value\":\"kafka\"},
+      {\"op\":\"add\",\"path\":\"/spec/triggers/0/name\",\"value\":\"kafka_$reconcile_id\"},
+      {\"op\":\"add\",\"path\":\"/metadata/labels/chronoverse.io~1reconcile\",\"value\":\"$reconcile_id\"}
+    ]" >/dev/null
   done <<EOF
 $scaled_objects
 EOF
@@ -1023,6 +1100,14 @@ EOF
   while IFS= read -r scaled_object; do
     [ -n "$scaled_object" ] || continue
     kubectl_cmd -n "$NAMESPACE" wait --for=condition=Ready "$scaled_object" --timeout=5m
+    hpa="$(kubectl_cmd -n "$NAMESPACE" get "$scaled_object" -o jsonpath='{.status.hpaName}')"
+    [ -n "$hpa" ] || die "$scaled_object has no generated HPA"
+    # KEDA copies labels to the HPA after resolving the new scaler. An
+    # already-Ready condition may belong to the previous generation.
+    kubectl_cmd -n "$NAMESPACE" wait "hpa/$hpa" --timeout=5m \
+      --for="jsonpath={.metadata.labels.chronoverse\.io/reconcile}=$reconcile_id"
+    wait_for_kafka_metric "${scaled_object#*/}" "$hpa"
+    autoscalers+=("hpa/$hpa")
   done <<EOF
 $scaled_objects
 EOF
@@ -1040,48 +1125,278 @@ wait_for_database_pooler() {
   kubectl_cmd -n "$NAMESPACE" rollout status deployment/pgbouncer --timeout=10m
 }
 
-restart_runtime_daemonset() {
-  if [ "$DRY_RUN" = true ] || [ "$SKIP_APPLY" = true ]; then
-    return
+# Existing pods may still hold the previous mounted certificates or config.
+# A newly created workload already starts with the current material.
+restart_existing() {
+  if grep -Fxq "$1" <<<"$existing_workloads"; then
+    kubectl_cmd -n "$NAMESPACE" rollout restart "$1"
   fi
-
-  # runtime-agent registers itself in the runtime_nodes table.  On a clean
-  # install the DaemonSet can start before database-migration creates that
-  # table and remain in CrashLoopBackOff after setup otherwise completes.
-  info "Restarting docker-proxy DaemonSet after database bootstrap"
-  kubectl_cmd -n "$NAMESPACE" rollout restart daemonset/docker-proxy
-  kubectl_cmd -n "$NAMESPACE" rollout status daemonset/docker-proxy --timeout=10m
 }
 
-restart_application_deployments() {
-  if [ "$DRY_RUN" = true ] || [ "$SKIP_APPLY" = true ]; then
+roll_application_deployments() {
+  # Kafka clients load TLS material at startup. Scope restarts to the applied set.
+  local deployment deployments=()
+  while IFS= read -r deployment; do
+    case "$deployment" in
+      deployment.apps/lgtm|deployment.apps/nginx|deployment.apps/pgbouncer) continue ;;
+      deployment.apps/*) deployments+=("$deployment") ;;
+    esac
+  done <<<"$applied"
+  [ "${#deployments[@]}" -gt 0 ] || die "no application Deployments applied"
+
+  info "Rolling out Chronoverse Deployments after bootstrap"
+  for deployment in "${deployments[@]}"; do
+    restart_existing "$deployment"
+  done
+  for deployment in "${deployments[@]}"; do
+    kubectl_cmd -n "$NAMESPACE" rollout status "$deployment" --timeout=10m
+  done
+}
+
+runtime_query() {
+  if platform_service postgres; then
+    kubectl_cmd -n "$NAMESPACE" exec -i deployment/pgbouncer -c pgbouncer -- sh -c '
+      export PGSSLROOTCERT=/certs/ca/ca.crt PGSSLCERT=/certs/clients/client.crt PGSSLKEY=/certs/clients/client.key
+      PGSSLMODE=verify-full psql -h postgres-primary -XAt -v ON_ERROR_STOP=1 -v since="$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+    ' sh "${1:-infinity}"
     return
   fi
+  kubectl_cmd -n "$NAMESPACE" exec -i postgres-0 -c postgres -- sh -c \
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -XAt -v ON_ERROR_STOP=1 -v since="$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' sh "${1:-infinity}"
+}
 
-  local deployment deployments
-  deployments="$(kubectl_cmd -n "$NAMESPACE" get deployments -l app.kubernetes.io/part-of=chronoverse -o name | grep -Ev '/(lgtm|nginx|pgbouncer)$' || true)"
-  [ -n "$deployments" ] || return 0
+# Runtime IDs survive pod replacements. Require a new heartbeat on the
+# database clock after observing the current agent containers.
+wait_for_runtime_nodes() {
+  local rollout desired agents previous="" since="" ready node missing attempt
+  info "Waiting for fresh runtime registrations on the scheduled Docker nodes"
+  for ((attempt=0; attempt<60; attempt++)); do
+    if [ -n "$previous" ] && ! ready="$(runtime_query "$since" <<'SQL'
+SELECT node_name
+FROM runtime_nodes
+WHERE status = 'READY'
+  AND last_heartbeat_at > :'since'::timestamp
+  AND last_heartbeat_at > (now() AT TIME ZONE 'utc') - interval '30 seconds';
+SQL
+)"; then
+      missing="waiting for the runtime database query"
+      sleep 3
+      continue
+    fi
+    if ! rollout="$(kubectl_cmd -n "$NAMESPACE" get ds/docker-proxy -o json |
+      jq -er 'select(.metadata.generation == .status.observedGeneration) |
+        .status.desiredNumberScheduled as $n |
+        select($n > 0 and .status.updatedNumberScheduled == $n and
+          .status.numberReady == $n and .status.numberAvailable == $n and .status.numberMisscheduled == 0) |
+        [.metadata.uid, .metadata.generation, $n] | @tsv')" ||
+      ! agents="$(kubectl_cmd -n "$NAMESPACE" get pods -l app.kubernetes.io/name=docker-proxy -o json |
+        jq -r --arg uid "${rollout%%[[:space:]]*}" '
+          [.items[] | select(any(.metadata.ownerReferences[]?; .controller and .uid == $uid))] |
+          select(all(.[]; .metadata.deletionTimestamp == null)) | .[] |
+          .spec.nodeName as $node | .status.containerStatuses[]? |
+          select(.name == "runtime-agent" and .ready and .containerID) |
+          [$node, .containerID] | @tsv' | sort -u)"; then
+      previous=""
+      missing="waiting for the current Docker proxy rollout and pod inventory"
+      sleep 3
+      continue
+    fi
+    desired="${rollout##*[[:space:]]}"
+    if ! awk -v n="$desired" 'NF {if (!seen[$1]++) nodes++; count++} END {exit count != n || nodes != n}' <<<"$agents"; then
+      missing="expected $desired ready Docker nodes"
+      previous=""
+    elif [ "$rollout $agents" != "$previous" ]; then
+      previous=""
+      missing="waiting for database time"
+      if since="$(runtime_query <<<"SELECT now() AT TIME ZONE 'utc';")" && [ -n "$since" ]; then
+        previous="$rollout $agents"
+        missing="waiting for heartbeats from the current runtime agents"
+      fi
+    else
+      missing=""
+      while read -r node _; do
+        grep -Fxq -- "$node" <<<"$ready" || missing+=" $node"
+      done <<<"$agents"
+      [ -n "$missing" ] || return 0
+      missing="no fresh READY heartbeat for:$missing"
+    fi
+    sleep 3
+  done
+  die "runtime readiness timed out: $missing"
+}
 
-  info "Restarting stateless Chronoverse Deployments after bootstrap completion"
-  while IFS= read -r deployment; do
-    [ -n "$deployment" ] || continue
-    kubectl_cmd -n "$NAMESPACE" rollout restart "$deployment"
-  done <<EOF
-$deployments
-EOF
+# A profile chooses where persistent state lives. Never silently switch
+# backends on reapply, including when an operator omits the flag.
+check_platform_services() {
+  local previous service endpoint existing profile="${PLATFORM_SERVICES:-bundled}"
+  previous="$(kubectl_cmd -n "$NAMESPACE" get configmap chronoverse-platform-services --ignore-not-found -o jsonpath='{.data.mode}{":"}{.data.services}')" || die "cannot read deployment profile"
+  # A matching profile is not proof that a restore was internally consistent.
+  if ! platform_service kafka; then
+    existing="$(kubectl_cmd get namespace chronoverse-kafka --ignore-not-found -o name)" ||
+      die "cannot check for a surviving Kafka namespace"
+    [ -z "$existing" ] || die "reserved chronoverse-kafka namespace present. Verify Kafka ownership before choosing bundled Kafka"
+  fi
+  local foreign
+  if [ "$MODE" = production ]; then
+    foreign=(job/init-certs job/init-service-certs job/init-keda-secrets pvc/certs-pvc pvc/auth-certs-pvc
+      serviceaccount/chronoverse-bootstrap role/chronoverse-bootstrap rolebinding/chronoverse-bootstrap)
+    existing="$(kubectl_cmd -n "$NAMESPACE" get pods -l app.kubernetes.io/name=init-keda-secrets -o name)" ||
+      die "cannot check for local KEDA bootstrap pods"
+    [ -z "$existing" ] || die "local certificate bootstrap pod present ($existing)"
+  else
+    foreign=(secret/chronoverse-auth secret/chronoverse-ingress-tls secret/chronoverse-service-tls
+      secret/chronoverse-infra-tls secret/chronoverse-kafka-tls)
+  fi
+  existing="$(kubectl_cmd -n "$NAMESPACE" get "${foreign[@]}" --ignore-not-found -o name)" ||
+    die "cannot check for resources from the other deployment mode"
+  [ -z "$existing" ] || die "resources from the other deployment mode remain ($existing)"
+  if [ -n "$previous" ]; then
+    [ "$previous" = "$MODE:$profile" ] ||
+      die "installed profile is '$previous', requested '$MODE:$profile'. Verify the original mode and services before migration. See infra/k8s/README.md"
+    local conflicts=()
+    for service in $PLATFORM_SERVICES; do
+      case "$service" in
+        lgtm) conflicts+=(deployment/lgtm) ;;
+        kafka) conflicts+=(statefulset/kafka pvc/kafka-pvc service/kafka job/init-kafka-topics) ;;
+        *) conflicts+=("statefulset/$service" "pvc/$service-pvc") ;;
+      esac
+    done
+    if [ "${#conflicts[@]}" -gt 0 ]; then
+      existing="$(kubectl_cmd -n "$NAMESPACE" get "${conflicts[@]}" --ignore-not-found -o name)" ||
+        die "cannot check for conflicting bundled resources"
+      [ -z "$existing" ] || die "delegated services still have bundled resources ($existing). Verify data ownership before proceeding"
+    fi
+  else
+    # Never infer a previous profile from a partial restore. Claim names
+    # remain reserved even when the associated workload is gone.
+    local reserved=(configmap/kafka-connection-config job/init-certs job/init-service-certs job/init-keda-secrets
+      pvc/certs-pvc pvc/auth-certs-pvc pvc/postgres-pvc pvc/kafka-pvc pvc/clickhouse-pvc pvc/redis-pvc pvc/meilisearch-pvc)
+    for service in postgres kafka clickhouse redis meilisearch lgtm; do
+      # A restored bundled controller can recreate pods even without its PVC.
+      if [ "$service" = lgtm ]; then
+        reserved+=(deployment/lgtm)
+      else
+        reserved+=("statefulset/$service")
+      fi
+      if [ "$service" = kafka ] || ! platform_service "$service"; then
+        endpoint="$service"
+        [ "$service" != postgres ] || endpoint=postgres-primary
+        reserved+=("service/$endpoint")
+      fi
+    done
+    existing="$(kubectl_cmd -n "$NAMESPACE" get deployment,daemonset,job -l app.kubernetes.io/part-of=chronoverse -o name)"
+    if [ -z "$existing" ]; then
+      existing="$(kubectl_cmd -n "$NAMESPACE" get "${reserved[@]}" --ignore-not-found -o name)"
+    fi
+    [ -z "$existing" ] || die "missing chronoverse-platform-services with existing resources ($existing). Restore the verified profile before setup. See infra/k8s/README.md"
+  fi
 
-  while IFS= read -r deployment; do
-    [ -n "$deployment" ] || continue
-    kubectl_cmd -n "$NAMESPACE" rollout status "$deployment" --timeout=10m
-  done <<EOF
-$deployments
-EOF
+  # Bundled Services select by name alone. Even a gateway whose Service
+  # disappeared can still receive traffic through a recreated Service.
+  local bundled="" endpoints=()
+  for service in postgres redis clickhouse meilisearch lgtm; do
+    platform_service "$service" && continue
+    bundled="${bundled:+$bundled,}$service"
+    endpoint="$service"
+    [ "$service" != postgres ] || endpoint=postgres-primary
+    endpoints+=("service/$endpoint")
+  done
+  if [ -n "$bundled" ]; then
+    existing="$(kubectl_cmd -n "$NAMESPACE" get pods -l "chronoverse.io/platform-service,app.kubernetes.io/name in ($bundled)" -o name)" ||
+      die "cannot check for platform gateway pods"
+    [ -z "$existing" ] || die "platform gateway pods conflict with bundled services ($existing)"
+    if [ -n "$previous" ]; then
+      existing="$(kubectl_cmd -n "$NAMESPACE" get "${endpoints[@]}" --ignore-not-found -o json |
+        jq -r '(.items // [.])[] | select(.spec.selector["chronoverse.io/platform-service"] != null) | .metadata.name')" ||
+        die "cannot check for platform gateway Services"
+      [ -z "$existing" ] || die "platform gateway Services conflict with bundled services ($existing)"
+    fi
+  fi
+  check_platform_endpoints
+  [ "$DRY_RUN" = false ] || return 0
+  # An exclusive create fences competing first installs before any Secret writes.
+  if [ -z "$previous" ]; then
+    kubectl_cmd -n "$NAMESPACE" create configmap chronoverse-platform-services --from-literal=mode="$MODE" --from-literal=services="$profile" ||
+      die "could not claim platform profile. Verify the installed selection and retry"
+  fi
+}
+
+check_platform_endpoints() {
+  local service endpoint ports service_json timeout=15m
+  if [ "$DRY_RUN" = true ]; then timeout=0s; fi
+  for service in $PLATFORM_SERVICES; do
+    if [ "$service" = kafka ]; then
+      [ "$SKIP_APPLY" = false ] || continue
+      kubectl_cmd -n chronoverse-kafka wait --for=condition=Ready --timeout="$timeout" \
+        kafka.kafka.strimzi.io/events kafkauser.kafka.strimzi.io/events-client \
+        kafkatopic.kafka.strimzi.io/workflows kafkatopic.kafka.strimzi.io/jobs \
+        kafkatopic.kafka.strimzi.io/job-logs kafkatopic.kafka.strimzi.io/analytics
+    else
+      endpoint="$service"
+      [ "$service" != postgres ] || endpoint=postgres-primary
+      case "$service" in
+        postgres) ports='[5432]' ;;
+        redis) ports='[6379]' ;;
+        clickhouse) ports='[9440]' ;;
+        meilisearch) ports='[7700]' ;;
+        lgtm) ports='[4317,3000]' ;;
+      esac
+      # Gateways may need the credentials created by --skip-apply. Only
+      # absence is safe to defer when checking Service ownership.
+      service_json="$(kubectl_cmd -n "$NAMESPACE" get "service/$endpoint" --ignore-not-found -o json)" ||
+        die "cannot check service/$endpoint"
+      if [ -z "$service_json" ] && [ "$SKIP_APPLY" = true ]; then continue; fi
+      jq -e --arg name "$service" --argjson ports "$ports" '
+          .spec.publishNotReadyAddresses != true and
+          .spec.selector["app.kubernetes.io/name"] == $name and
+          .spec.selector["chronoverse.io/platform-service"] == $name and
+          ($ports - [.spec.ports[] | select(.protocol == "TCP" and (.targetPort // .port) == .port) | .port] == [])
+      ' <<<"$service_json" >/dev/null || die "service/$endpoint requires both platform selectors and matching numeric TCP service and target ports $ports with publishNotReadyAddresses disabled. See infra/k8s/README.md"
+      [ "$SKIP_APPLY" = false ] || continue
+      kubectl_cmd -n "$NAMESPACE" get endpointslices.discovery.k8s.io -l "kubernetes.io/service-name=$endpoint" -o json |
+        jq -e --argjson ports "$ports" '
+          ($ports - [.items[] | select(any(.endpoints[]; .conditions.ready == true and .conditions.serving != false and .conditions.terminating != true)) |
+            .ports[] | select(.protocol == "TCP") | .port]) == []
+        ' >/dev/null || die "service/$endpoint requires ready endpoints on TCP ports $ports"
+    fi
+  done
+}
+
+sync_kafka_client() {
+  # Read the pair in one request so a renewal cannot mix two generations.
+  local dir="$TMP_DIR/events-client" cert key
+  mkdir -m 700 "$dir"
+  kubectl_cmd -n chronoverse-kafka get secret events-client \
+    -o go-template='{{index .data "user.crt"}} {{index .data "user.key"}}{{"\n"}}' > "$dir/pair"
+  read -r cert key < "$dir/pair"
+  printf '%s' "$cert" | openssl base64 -d -A > "$dir/tls.crt"
+  printf '%s' "$key" | openssl base64 -d -A > "$dir/tls.key"
+  openssl x509 -in "$dir/tls.crt" -pubkey -noout > "$dir/public"
+  openssl pkey -in "$dir/tls.key" -pubout | cmp -s - "$dir/public" || die "invalid Kafka client key pair"
+
+  # Preserve overlapping broker CAs during rotation. The user CA is distinct.
+  local name encoded
+  kubectl_cmd -n chronoverse-kafka get secret events-cluster-ca-cert \
+    -o go-template='{{range $k,$v := .data}}{{println $k $v}}{{end}}' > "$dir/trust"
+  while read -r name encoded; do
+    case "$name" in
+      *.crt) printf '%s' "$encoded" | openssl base64 -d -A | openssl x509 >> "$dir/ca.crt" ;;
+    esac
+  done < "$dir/trust"
+  [ -s "$dir/ca.crt" ] || die "missing Strimzi broker CA"
+  kubectl_cmd -n "$NAMESPACE" create secret generic events-client --dry-run=client -o yaml \
+    --from-file="$dir/ca.crt" --from-file="$dir/tls.crt" --from-file="$dir/tls.key" |
+    kubectl_cmd -n "$NAMESPACE" apply --server-side --field-manager=chronoverse-kafka-client -f - >/dev/null
 }
 
 check_storage
 check_keda
 check_docker_nodes
-check_optional_cluster_services
+check_cluster_services
+check_platform_services
+GENERATE_PRODUCTION_TLS=false
+GENERATE_PROXY_TLS=false
+check_bootstrap_secrets
 create_data_secrets
 create_local_keda_tls_placeholders
 if [ "$MODE" = "production" ]; then
@@ -1309,18 +1624,27 @@ EOF
 fi
 
 USE_PATCH_DIR=false
-if [ -n "$STORAGE_CLASS" ] || [ -n "$REALIP_CIDRS" ] || [ -n "$RUNTIME_NODE_CIDRS" ]; then
+if [ -n "$PLATFORM_SERVICES" ] || [ -n "$STORAGE_CLASS" ] || [ -n "$REALIP_CIDRS" ] || [ -n "$RUNTIME_NODE_CIDRS" ]; then
   USE_PATCH_DIR=true
-  PATCH_DIR="$(mktemp -d "$ROOT_DIR/.k8s-setup.XXXXXX")"
+  PATCH_DIR="$TMP_DIR/overlay"
   mkdir -p "$PATCH_DIR"
+  cp -R "$ROOT_DIR/infra/k8s" "$PATCH_DIR/k8s"
+  # Copies inherit read-only directory modes, which would prevent cleanup.
+  chmod -R u+w "$PATCH_DIR/k8s"
   {
     cat <<EOF
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- ../infra/k8s/overlays/$MODE
-patches:
+- k8s/overlays/$MODE
 EOF
+    if [ -n "$PLATFORM_SERVICES" ]; then
+      echo "components:"
+      for service in $PLATFORM_SERVICES; do
+        echo "- k8s/platform/$service/component"
+      done
+    fi
+    echo "patches:"
     if [ -n "$STORAGE_CLASS" ]; then
       cat <<EOF
 - target:
@@ -1438,6 +1762,11 @@ if [ "$SKIP_APPLY" = true ]; then
   exit 0
 fi
 
+if [ "$DRY_RUN" = false ]; then
+  if platform_service kafka; then
+    sync_kafka_client
+  fi
+fi
 delete_bootstrap_jobs
 
 render_manifests() {
@@ -1449,25 +1778,54 @@ if [ "$DRY_RUN" = true ]; then
   info "Running dry-run apply for $MODE"
   render_manifests | kubectl_cmd apply --dry-run=client --validate=false -f -
 else
-  info "Applying $MODE overlay"
-  render_manifests | kubectl_cmd apply -f -
-
-  # ConfigMap volume updates reach the mounted file only via kubelet sync,
-  # and nginx never re-reads configuration on its own. When the realip trust
-  # list changed, roll the nginx Deployment so the new ranges take effect
-  # immediately instead of trusting stale addresses indefinitely.
-  if [ -n "$REALIP_CIDRS" ]; then
-    info "Restarting nginx to apply the client-IP trust ranges"
-    kubectl_cmd -n "$NAMESPACE" rollout restart deployment/nginx
-    kubectl_cmd -n "$NAMESPACE" rollout status deployment/nginx --timeout=10m ||
-      warn "nginx rollout did not complete in time; check pod logs"
+  # All phases must see the same inputs, even during a long bootstrap.
+  manifests="$TMP_DIR/manifests.yaml"
+  render_manifests >"$manifests"
+  component=app.kubernetes.io/component
+  data_selector="$component notin ($APPLICATION_COMPONENTS)"
+  if [ "$MODE" = local ]; then
+    # A missing file mounted via subPath can become a directory. Finish
+    # writing the shared certificate volumes before creating their readers.
+    info "Applying local storage, configuration and certificate Jobs"
+    kubectl_cmd apply -f "$manifests" -o name -l "$component notin ($APPLICATION_COMPONENTS,$DATA_COMPONENTS)"
+    wait_for_bootstrap_job init-certs
+    wait_for_bootstrap_job init-service-certs
+    data_selector="$component in ($DATA_COMPONENTS)"
   fi
 
+  info "Applying $MODE infrastructure and bootstrap Jobs"
+  applied="$(kubectl_cmd apply -f "$manifests" -o name -l "$data_selector")"
+  printf '%s\n' "$applied"
+  if [ "$MODE" = local ]; then
+    wait_for_bootstrap_job init-keda-secrets
+  fi
+  while IFS= read -r resource; do
+    case "$resource" in
+      statefulset.apps/*) kubectl_cmd -n "$NAMESPACE" rollout status "$resource" --timeout=10m ;;
+    esac
+  done <<<"$applied"
   wait_for_bootstrap_jobs
-  reconcile_keda_scaled_objects
   wait_for_database_pooler
-  restart_runtime_daemonset
-  restart_application_deployments
+
+  info "Applying $MODE applications and autoscalers"
+  existing_workloads="$(kubectl_cmd -n "$NAMESPACE" get deployment,daemonset -l app.kubernetes.io/part-of=chronoverse -o name)"
+  applied="$(kubectl_cmd apply -f "$manifests" -o name -l "$component in ($APPLICATION_COMPONENTS)")"
+  printf '%s\n' "$applied"
+  autoscalers=()
+  while IFS= read -r resource; do
+    case "$resource" in
+      horizontalpodautoscaler.autoscaling/*) autoscalers+=("$resource") ;;
+    esac
+  done <<<"$applied"
+
+  # nginx reads the trusted client-IP ranges only at startup.
+  if [ -n "$REALIP_CIDRS" ]; then
+    restart_existing deployment.apps/nginx
+  fi
+  reconcile_keda_scaled_objects
+  restart_existing daemonset.apps/docker-proxy
+  kubectl_cmd -n "$NAMESPACE" rollout status daemonset/docker-proxy --timeout=10m
+  roll_application_deployments
 
   if [ "$ROTATE_DOCKER_PROXY_CERTS" = true ]; then
     info "Rotating Docker proxy certificates with overlapping CA trust"
@@ -1477,6 +1835,12 @@ else
     fi
     "$ROOT_DIR/scripts/k8s/rotate-docker-proxy-certs.sh" "${rotation_args[@]}"
   fi
+
+  platform_service lgtm || kubectl_cmd -n "$NAMESPACE" rollout status deployment/lgtm --timeout=10m
+  kubectl_cmd -n "$NAMESPACE" rollout status deployment/nginx --timeout=10m
+  kubectl_cmd -n "$NAMESPACE" wait --for=condition=ScalingActive --timeout=5m "${autoscalers[@]}"
+  check_platform_endpoints
+  wait_for_runtime_nodes
 
   KUBECTL_CONTEXT_PREFIX=""
   if [ -n "$CONTEXT" ]; then
@@ -1527,8 +1891,10 @@ Check the ingress controller address:
 
 EOF
   fi
-  cat <<EOF
+  if ! platform_service postgres; then
+    cat <<EOF
 Check registered runtimes:
   kubectl ${KUBECTL_CONTEXT_PREFIX}-n $NAMESPACE exec postgres-0 -- sh -c 'PGPASSWORD="\$POSTGRES_PASSWORD" psql -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" -c "select id,node_name,docker_endpoint,status from runtime_nodes;"'
 EOF
+  fi
 fi

@@ -1,6 +1,8 @@
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: server
 spec:
   scaleTargetRef:
@@ -26,6 +28,8 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: users-service
 spec:
   scaleTargetRef:
@@ -51,6 +55,8 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: workflows-service
 spec:
   scaleTargetRef:
@@ -76,6 +82,8 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: jobs-service
 spec:
   scaleTargetRef:
@@ -101,6 +109,8 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: notifications-service
 spec:
   scaleTargetRef:
@@ -126,6 +136,8 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: analytics-service
 spec:
   scaleTargetRef:
@@ -151,6 +163,8 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: outbox-relay
 spec:
   scaleTargetRef:
@@ -176,6 +190,8 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  labels:
+    app.kubernetes.io/component: autoscaler
   name: scheduling-worker
 spec:
   scaleTargetRef:

@@ -131,9 +131,9 @@ patches:
     labelSelector: chronoverse.io/client-certs=true
   patch: |-
     - op: add
-      path: /spec/template/spec/initContainers
+      path: /spec/template/spec/initContainers/0
       value:
-      - name: wait-for-certs
+        name: wait-for-certs
         image: alpine:3.25.1
         command: ["sh", "-c", "until [ -f /certs/ca/ca.crt ] && [ -f /certs/clients/client.crt ] && [ -f /certs/clients/client.key ] && [ -f /trusted.json ]; do echo waiting for local certificates; sleep 2; done"]
         securityContext:
@@ -178,10 +178,10 @@ patches:
       path: /spec/template/spec/volumes/4/name
       value: certs
     - op: test
-      path: /spec/template/spec/containers/1/name
+      path: /spec/template/spec/containers/0/name
       value: runtime-agent
     - op: replace
-      path: /spec/template/spec/containers/1/volumeMounts
+      path: /spec/template/spec/containers/0/volumeMounts
       value:
         - name: auth-certs
           mountPath: /certs/issuers/runtime-agent/auth.ed

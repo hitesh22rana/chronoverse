@@ -315,25 +315,29 @@ spec:
           </clickhouse>
           EOF
 
-          cat > /clickhouse-users/users.xml <<'EOF'
+          # Both files contain credentials. Only the ClickHouse UID may read them.
+          umask 077
+          password=$(printf '%s' "$CLICKHOUSE_PASSWORD" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+          cat > /clickhouse-users/users.xml <<EOF
           <clickhouse>
             <users>
-              <__CLICKHOUSE_USERNAME__>
-                <password>__CLICKHOUSE_PASSWORD__</password>
+              <${CLICKHOUSE_USERNAME}>
+                <password>${password}</password>
                 <networks>
                   <ip>::/0</ip>
                   <ip>0.0.0.0/0</ip>
                 </networks>
                 <profile>default</profile>
                 <quota>default</quota>
-              </__CLICKHOUSE_USERNAME__>
+              </${CLICKHOUSE_USERNAME}>
             </users>
           </clickhouse>
           EOF
-          sed -i "s|__CLICKHOUSE_USERNAME__|${CLICKHOUSE_USERNAME}|g; s|__CLICKHOUSE_PASSWORD__|${CLICKHOUSE_PASSWORD}|g" /clickhouse-users/users.xml
 
-          cat > /clickhouse-client/config.xml <<'EOF'
+          cat > /clickhouse-client/config.xml <<EOF
           <config>
+            <user>${CLICKHOUSE_USERNAME}</user>
+            <password>${password}</password>
             <secure>true</secure>
             <openSSL>
               <client>
@@ -346,6 +350,8 @@ spec:
             </openSSL>
           </config>
           EOF
+          chown 101:101 /clickhouse-users/users.xml /clickhouse-client/config.xml
+          chmod 0400 /clickhouse-users/users.xml /clickhouse-client/config.xml
         resources:
           requests:
             cpu: 25m
@@ -381,17 +387,6 @@ spec:
         ports:
         - name: clickhouse
           containerPort: 9440
-        env:
-        - name: CLICKHOUSE_PROBE_USERNAME
-          valueFrom:
-            configMapKeyRef:
-              name: clickhouse-connection-config
-              key: CLICKHOUSE_USERNAME
-        - name: CLICKHOUSE_PROBE_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: clickhouse-secret
-              key: CLICKHOUSE_PASSWORD
         resources:
           requests:
             cpu: 250m
@@ -418,18 +413,18 @@ spec:
           subPath: users.xml
           readOnly: true
         - name: clickhouse-client
-          mountPath: /etc/clickhouse-client/config.xml
+          mountPath: /etc/clickhouse-server/probe-client.xml
           subPath: config.xml
           readOnly: true
         readinessProbe:
           exec:
-            command: ["sh", "-c", "clickhouse-client --secure --host=127.0.0.1 --port=9440 --user=\"$CLICKHOUSE_PROBE_USERNAME\" --password \"$CLICKHOUSE_PROBE_PASSWORD\" --query='SELECT 1'"]
+            command: ["/usr/bin/clickhouse-client", "--config-file=/etc/clickhouse-server/probe-client.xml", "--secure", "--host=127.0.0.1", "--port=9440", "--query=SELECT 1"]
           periodSeconds: 10
           timeoutSeconds: 5
           failureThreshold: 10
         livenessProbe:
           exec:
-            command: ["sh", "-c", "clickhouse-client --secure --host=127.0.0.1 --port=9440 --user=\"$CLICKHOUSE_PROBE_USERNAME\" --password \"$CLICKHOUSE_PROBE_PASSWORD\" --query='SELECT 1'"]
+            command: ["/usr/bin/clickhouse-client", "--config-file=/etc/clickhouse-server/probe-client.xml", "--secure", "--host=127.0.0.1", "--port=9440", "--query=SELECT 1"]
           periodSeconds: 20
           timeoutSeconds: 5
           failureThreshold: 10
@@ -517,8 +512,6 @@ spec:
         ports:
         - name: kafka
           containerPort: 9094
-        - name: controller
-          containerPort: 9093
         env:
         - name: CLUSTER_ID
           value: eCkcIadWQ-6iYFZWSxNJag
@@ -527,9 +520,9 @@ spec:
         - name: KAFKA_PROCESS_ROLES
           value: controller,broker
         - name: KAFKA_CONTROLLER_QUORUM_VOTERS
-          value: 1@kafka:9093
+          value: 1@127.0.0.1:9093
         - name: KAFKA_LISTENERS
-          value: SSL://0.0.0.0:9094,CONTROLLER://0.0.0.0:9093
+          value: SSL://0.0.0.0:9094,CONTROLLER://127.0.0.1:9093
         - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
           value: SSL:SSL,CONTROLLER:PLAINTEXT
         - name: KAFKA_INTER_BROKER_LISTENER_NAME
@@ -598,9 +591,6 @@ spec:
   - name: kafka
     port: 9094
     targetPort: kafka
-  - name: controller
-    port: 9093
-    targetPort: controller
 ---
 apiVersion: apps/v1
 kind: StatefulSet

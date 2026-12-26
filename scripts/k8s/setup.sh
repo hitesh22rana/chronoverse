@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MODE=""
 NAMESPACE="chronoverse"
+DATA_COMPONENTS="database,broker,cache,search,database-pooler,init-job"
+APPLICATION_COMPONENTS="backend,frontend,gateway,ingress,proxy,worker,autoscaler"
 CONTEXT=""
 DRY_RUN=false
 SKIP_APPLY=false
@@ -1047,10 +1049,6 @@ wait_for_bootstrap_jobs() {
 
   local job jobs=(init-postgres-app-role database-migration)
   platform_service kafka || jobs+=(init-kafka-topics)
-  # Deployments are applied in the same transaction as these Jobs.  Waiting
-  # here establishes the schema/topic readiness barrier before we declare the
-  # application rollout complete; otherwise a cold datastore start can leave
-  # pods permanently CrashLooping after their short startup retry budget.
   for job in "${jobs[@]}"; do
     wait_for_bootstrap_job "$job"
   done
@@ -1127,24 +1125,15 @@ wait_for_database_pooler() {
   kubectl_cmd -n "$NAMESPACE" rollout status deployment/pgbouncer --timeout=10m
 }
 
-restart_runtime_daemonset() {
-  if [ "$DRY_RUN" = true ] || [ "$SKIP_APPLY" = true ]; then
-    return
+# Existing pods may still hold the previous mounted certificates or config.
+# A newly created workload already starts with the current material.
+restart_existing() {
+  if grep -Fxq "$1" <<<"$existing_workloads"; then
+    kubectl_cmd -n "$NAMESPACE" rollout restart "$1"
   fi
-
-  # runtime-agent registers itself in the runtime_nodes table.  On a clean
-  # install the DaemonSet can start before database-migration creates that
-  # table and remain in CrashLoopBackOff after setup otherwise completes.
-  info "Restarting docker-proxy DaemonSet after database bootstrap"
-  kubectl_cmd -n "$NAMESPACE" rollout restart daemonset/docker-proxy
-  kubectl_cmd -n "$NAMESPACE" rollout status daemonset/docker-proxy --timeout=10m
 }
 
-restart_application_deployments() {
-  if [ "$DRY_RUN" = true ] || [ "$SKIP_APPLY" = true ]; then
-    return
-  fi
-
+roll_application_deployments() {
   # Kafka clients load TLS material at startup. Scope restarts to the applied set.
   local deployment deployments=()
   while IFS= read -r deployment; do
@@ -1155,9 +1144,9 @@ restart_application_deployments() {
   done <<<"$applied"
   [ "${#deployments[@]}" -gt 0 ] || die "no application Deployments applied"
 
-  info "Restarting stateless Chronoverse Deployments after bootstrap completion"
+  info "Rolling out Chronoverse Deployments after bootstrap"
   for deployment in "${deployments[@]}"; do
-    kubectl_cmd -n "$NAMESPACE" rollout restart "$deployment"
+    restart_existing "$deployment"
   done
   for deployment in "${deployments[@]}"; do
     kubectl_cmd -n "$NAMESPACE" rollout status "$deployment" --timeout=10m
@@ -1789,37 +1778,54 @@ if [ "$DRY_RUN" = true ]; then
   info "Running dry-run apply for $MODE"
   render_manifests | kubectl_cmd apply --dry-run=client --validate=false -f -
 else
-  info "Applying $MODE overlay"
-  applied="$(render_manifests | kubectl_cmd apply -f - -o name)"
-  printf '%s\n' "$applied"
-  # Local datastores mount files prepared by the certificate Jobs.
+  # All phases must see the same inputs, even during a long bootstrap.
+  manifests="$TMP_DIR/manifests.yaml"
+  render_manifests >"$manifests"
+  component=app.kubernetes.io/component
+  data_selector="$component notin ($APPLICATION_COMPONENTS)"
   if [ "$MODE" = local ]; then
-    for job in init-certs init-service-certs init-keda-secrets; do
-      wait_for_bootstrap_job "$job"
-    done
+    # A missing file mounted via subPath can become a directory. Finish
+    # writing the shared certificate volumes before creating their readers.
+    info "Applying local storage, configuration and certificate Jobs"
+    kubectl_cmd apply -f "$manifests" -o name -l "$component notin ($APPLICATION_COMPONENTS,$DATA_COMPONENTS)"
+    wait_for_bootstrap_job init-certs
+    wait_for_bootstrap_job init-service-certs
+    data_selector="$component in ($DATA_COMPONENTS)"
   fi
-  autoscalers=()
+
+  info "Applying $MODE infrastructure and bootstrap Jobs"
+  applied="$(kubectl_cmd apply -f "$manifests" -o name -l "$data_selector")"
+  printf '%s\n' "$applied"
+  if [ "$MODE" = local ]; then
+    wait_for_bootstrap_job init-keda-secrets
+  fi
   while IFS= read -r resource; do
     case "$resource" in
       statefulset.apps/*) kubectl_cmd -n "$NAMESPACE" rollout status "$resource" --timeout=10m ;;
+    esac
+  done <<<"$applied"
+  wait_for_bootstrap_jobs
+  wait_for_database_pooler
+
+  info "Applying $MODE applications and autoscalers"
+  existing_workloads="$(kubectl_cmd -n "$NAMESPACE" get deployment,daemonset -l app.kubernetes.io/part-of=chronoverse -o name)"
+  applied="$(kubectl_cmd apply -f "$manifests" -o name -l "$component in ($APPLICATION_COMPONENTS)")"
+  printf '%s\n' "$applied"
+  autoscalers=()
+  while IFS= read -r resource; do
+    case "$resource" in
       horizontalpodautoscaler.autoscaling/*) autoscalers+=("$resource") ;;
     esac
   done <<<"$applied"
 
-  # ConfigMap volume updates reach the mounted file only via kubelet sync,
-  # and nginx never re-reads configuration on its own. When the realip trust
-  # list changed, roll the nginx Deployment so the new ranges take effect
-  # immediately instead of trusting stale addresses indefinitely.
+  # nginx reads the trusted client-IP ranges only at startup.
   if [ -n "$REALIP_CIDRS" ]; then
-    info "Restarting nginx to apply the client-IP trust ranges"
-    kubectl_cmd -n "$NAMESPACE" rollout restart deployment/nginx
+    restart_existing deployment.apps/nginx
   fi
-
-  wait_for_bootstrap_jobs
   reconcile_keda_scaled_objects
-  wait_for_database_pooler
-  restart_runtime_daemonset
-  restart_application_deployments
+  restart_existing daemonset.apps/docker-proxy
+  kubectl_cmd -n "$NAMESPACE" rollout status daemonset/docker-proxy --timeout=10m
+  roll_application_deployments
 
   if [ "$ROTATE_DOCKER_PROXY_CERTS" = true ]; then
     info "Rotating Docker proxy certificates with overlapping CA trust"

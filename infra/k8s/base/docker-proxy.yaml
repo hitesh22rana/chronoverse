@@ -138,8 +138,69 @@ spec:
                 values: ["true"]
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
-      containers:
+      initContainers:
+      # Firewall sidecar: workload containers aren't pods, so NetworkPolicies
+      # can't select them. Shares the pod's host netns (only this container
+      # gets NET_ADMIN/NET_RAW).
+      - name: workload-firewall
+        restartPolicy: Always
+        startupProbe:
+          exec:
+            command: ["/bin/sh", "-c", "test -f /firewall/ready"]
+          periodSeconds: 2
+          failureThreshold: 90
+        # Plain alpine, tools installed at boot (no image to build); the loop
+        # re-applies and refreshes the registration gate marker.
+        image: alpine:3.25.1
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "-c", "while true; do /apply/apply.sh; sleep 60; done"]
+        env:
+        - name: WORKLOAD_SUBNET
+          value: 198.18.247.0/24
+        - name: WORKLOAD_BRIDGE_IF
+          value: chronoverse-br
+        # Extra non-RFC1918 cluster ranges.
+        - name: CLUSTER_CIDRS
+          value: ""
+        - name: READY_FILE
+          value: /firewall/ready
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+        # Jumps + terminal rules: proves a complete apply.
+        readinessProbe:
+          exec:
+            command: ["/bin/sh", "/apply/probe.sh"]
+          periodSeconds: 60
+        livenessProbe:
+          exec:
+            command: ["/bin/sh", "/apply/probe.sh"]
+          periodSeconds: 60
+        securityContext:
+          runAsUser: 0
+          runAsGroup: 0
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+            add: ["NET_ADMIN", "NET_RAW"]
+        volumeMounts:
+        - name: firewall-script
+          mountPath: /apply
+          readOnly: true
+        - name: firewall-state
+          mountPath: /firewall
       - name: docker-proxy
+        restartPolicy: Always
+        startupProbe:
+          exec:
+            command: ["nc", "-z", "-w", "1", "127.0.0.1", "2376"]
+          periodSeconds: 1
+          timeoutSeconds: 2
+          failureThreshold: 60
         image: haproxy:3.5.1-alpine3.25
         imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-ec"]
@@ -181,6 +242,7 @@ spec:
           capabilities:
             drop: ["ALL"]
             add: ["SYS_CHROOT"] # HAProxy 3.5 explicit chroot / opt-out
+      containers:
       - name: runtime-agent
         image: ghcr.io/hitesh22rana/chronoverse/runtime-agent:latest
         imagePullPolicy: Always
@@ -258,54 +320,6 @@ spec:
         - name: firewall-state
           mountPath: /firewall
           readOnly: true
-      # Firewall sidecar: workload containers aren't pods, so NetworkPolicies
-      # can't select them. Shares the pod's host netns (only this container
-      # gets NET_ADMIN/NET_RAW). Kept last: local overlay pins containers/1.
-      - name: workload-firewall
-        # Plain alpine, tools installed at boot (no image to build); the loop
-        # re-applies and refreshes the registration gate marker.
-        image: alpine:3.25.1
-        imagePullPolicy: IfNotPresent
-        command: ["/bin/sh", "-c", "while true; do /apply/apply.sh; sleep 60; done"]
-        env:
-        - name: WORKLOAD_SUBNET
-          value: 198.18.247.0/24
-        - name: WORKLOAD_BRIDGE_IF
-          value: chronoverse-br
-        # Extra non-RFC1918 cluster ranges.
-        - name: CLUSTER_CIDRS
-          value: ""
-        - name: READY_FILE
-          value: /firewall/ready
-        resources:
-          requests:
-            cpu: 50m
-            memory: 64Mi
-          limits:
-            cpu: 100m
-            memory: 128Mi
-        # Jumps + terminal rules: proves a complete apply.
-        readinessProbe:
-          exec:
-            command: ["/bin/sh", "/apply/probe.sh"]
-          periodSeconds: 60
-        livenessProbe:
-          exec:
-            command: ["/bin/sh", "/apply/probe.sh"]
-          periodSeconds: 60
-        securityContext:
-          runAsUser: 0
-          runAsGroup: 0
-          allowPrivilegeEscalation: false
-          capabilities:
-            drop: ["ALL"]
-            add: ["NET_ADMIN", "NET_RAW"]
-        volumeMounts:
-        - name: firewall-script
-          mountPath: /apply
-          readOnly: true
-        - name: firewall-state
-          mountPath: /firewall
       volumes:
       - name: docker-socket
         hostPath:

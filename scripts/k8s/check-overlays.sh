@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source <(sed -n '/^APPLICATION_COMPONENTS=/p; /^DATA_COMPONENTS=/p' scripts/k8s/setup.sh)
+export APPLICATION_COMPONENTS DATA_COMPONENTS
 for mode in local production; do
   echo "Checking $mode ClickHouse probes and single-node Kafka controller"
   kubectl kustomize "infra/k8s/overlays/$mode" | ruby -ryaml -e '
@@ -15,6 +17,28 @@ for mode in local production; do
       abort "Missing profile recovery label on #{name}" unless r.dig("metadata", "labels", "app.kubernetes.io/part-of") == "chronoverse"
     end
     specs = resources.to_h { |r| [[r["kind"], r.dig("metadata", "name")], r["spec"]] }
+    resources.each do |r|
+      kind, name = r["kind"], r.dig("metadata", "name")
+      next if kind == "Service"
+      component = r.dig("metadata", "labels", "app.kubernetes.io/component")
+      delayed = ENV.fetch("APPLICATION_COMPONENTS").split(",").include?(component)
+      data = ENV.fetch("DATA_COMPONENTS").split(",").include?(component)
+      reader = kind == "StatefulSet" || (kind == "Deployment" && name == "pgbouncer") ||
+        (kind == "Job" && !%w[init-certs init-service-certs].include?(name))
+      abort "Wrong certificate phase for #{kind}/#{name}" unless data == reader
+      expected = %w[DaemonSet ScaledObject HorizontalPodAutoscaler].include?(kind) ||
+        (kind == "Deployment" && !%w[lgtm pgbouncer].include?(name))
+      abort "Wrong bootstrap phase for #{kind}/#{name}" unless delayed == expected
+    end
+    migration = specs.fetch(["Job", "database-migration"]).dig("template", "spec", "containers").first
+    abort "Missing migration environment" unless migration["env"].include?({"name"=>"ENV", "value"=>"production"})
+    proxy = specs.fetch(["DaemonSet", "docker-proxy"]).dig("template", "spec")
+    firewall, sidecar = proxy.fetch("initContainers", []).last(2)
+    abort "Runtime must wait for firewall" unless firewall && firewall["name"] == "workload-firewall" &&
+      firewall["restartPolicy"] == "Always" && firewall.dig("startupProbe", "exec", "command").last == "test -f /firewall/ready"
+    abort "Runtime must wait for HAProxy" unless sidecar && sidecar["name"] == "docker-proxy" &&
+      sidecar["restartPolicy"] == "Always" && sidecar.dig("startupProbe", "exec", "command") == %w[nc -z -w 1 127.0.0.1 2376] &&
+      proxy.fetch("containers").any? { |c| c["name"] == "runtime-agent" }
     pod = specs.fetch(["StatefulSet", "clickhouse"]).dig("template", "spec")
     client = pod.fetch("containers").find { |c| c["name"] == "clickhouse" }
     config = "/etc/clickhouse-server/probe-client.xml"

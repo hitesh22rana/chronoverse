@@ -1533,6 +1533,8 @@ spec:
         # are incompatible with PgBouncer transaction pooling. Bootstrap
         # migrations therefore connect to the primary directly.
         env:
+        - name: ENV
+          value: production
         - name: POSTGRES_HOST
           value: postgres-primary
         envFrom:

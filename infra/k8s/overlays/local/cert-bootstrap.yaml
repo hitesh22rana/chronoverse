@@ -4,7 +4,7 @@ metadata:
   name: init-certs
   labels:
     app.kubernetes.io/name: init-certs
-    app.kubernetes.io/component: init-job
+    app.kubernetes.io/component: bootstrap
 spec:
   backoffLimit: 6
   template:
@@ -88,7 +88,7 @@ metadata:
   name: init-service-certs
   labels:
     app.kubernetes.io/name: init-service-certs
-    app.kubernetes.io/component: init-job
+    app.kubernetes.io/component: bootstrap
 spec:
   backoffLimit: 6
   template:

@@ -224,3 +224,27 @@ wait_for_runtime_nodes
 scenario=stale
 tick=0
 if (wait_for_runtime_nodes) 2>/dev/null; then die "accepted stale generation"; fi
+
+# Cold installs start once. A partial retry refreshes only existing clients
+# and still verifies rollout of the newly created ones.
+source <(sed -n '/^restart_existing() {/,/^}/p; /^roll_application_deployments() {/,/^}/p' scripts/k8s/setup.sh)
+applied=$'deployment.apps/server\ndeployment.apps/users-service\ndeployment.apps/nginx\ndaemonset.apps/docker-proxy'
+kubectl_cmd() {
+  [[ "$1 $2 $3" == "-n chronoverse rollout" ]] || die "unexpected rollout call $*"
+  echo "$4 $5"
+}
+check_rollouts() {
+  restart_existing daemonset.apps/docker-proxy
+  restart_existing deployment.apps/nginx
+  roll_application_deployments
+}
+existing_workloads=""
+cold="$(check_rollouts)"
+[[ "$cold" != *restart* && "$cold" == *"status deployment.apps/server"* && "$cold" == *"status deployment.apps/users-service"* ]] ||
+  die "unexpected cold rollout: $cold"
+existing_workloads=$'deployment.apps/server\ndaemonset.apps/docker-proxy\ndeployment.apps/nginx'
+retry="$(check_rollouts)"
+for resource in $existing_workloads; do
+  [[ "$retry" == *"restart $resource"* ]] || die "missing refresh for $resource"
+done
+[[ "$retry" != *"restart deployment.apps/users-service"* ]] || die "restarted a new deployment"

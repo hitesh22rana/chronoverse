@@ -84,12 +84,18 @@ includes Chronoverse services, workers, PostgreSQL, Redis, Kafka, ClickHouse,
 Meilisearch, runtime-agent, Docker proxy, Nginx, migrations, topic
 initialization, dynamic PVCs, and HPAs.
 
-After applying either overlay, the setup entrypoint waits for certificate,
-role, migration, and topic bootstrap Jobs as applicable. It then reconciles
-and verifies the KEDA Kafka scalers, waits for PgBouncer, rolls the Docker proxy
-DaemonSet, and restarts/waits for stateless application Deployments. A
-successful return therefore means the post-bootstrap workload rollout is
-available; direct `kubectl apply -k` users must perform equivalent checks.
+Use a cluster with native sidecar support enabled. In both overlays, the Docker
+proxy DaemonSet waits for the workload firewall marker and HAProxy listener
+before starting the runtime agent. The agent still checks firewall freshness
+and authenticates to Docker before registration.
+
+On a fresh install, setup finishes local certificate generation where applicable,
+then waits for the bundled datastores, bootstrap Jobs and PgBouncer before
+applying application workloads and autoscalers. It checks the rollouts and
+KEDA metrics without restarting newly created workloads. On reruns it lists
+Deployments and DaemonSets to roll existing application clients and runtime
+agents so they reload mounted credentials. Existing workloads continue running
+during bootstrap. Direct `kubectl apply -k` bypasses this sequencing.
 
 For real applies, allow the installer to list the Kafka
 metrics in `external.metrics.k8s.io` in the Chronoverse namespace. After KEDA

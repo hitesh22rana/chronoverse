@@ -9,11 +9,11 @@ repositories; Kafka broker images are not used as certificate-tool images.
 
 ## Prerequisites
 
-- `kubectl` configured for the intended cluster.
+- `kubectl` configured for the intended cluster and `jq` for all setup modes.
 - OpenSSL for generated credentials and certificates.
 - Java `keytool` when production Kafka TLS material must be generated.
 - kind only when using `--create-kind`.
-- A default dynamic StorageClass or `--storage-class <name>` for production.
+- A default dynamic StorageClass or `--storage-class <name>` for bundled production claims.
 - KEDA installed by the platform team; Chronoverse uses it for Kafka consumer
   lag autoscaling in every overlay.
 - metrics-server or an equivalent `autoscaling/v2` resource-metrics provider
@@ -91,7 +91,7 @@ DaemonSet, and restarts/waits for stateless application Deployments. A
 successful return therefore means the post-bootstrap workload rollout is
 available; direct `kubectl apply -k` users must perform equivalent checks.
 
-For real applies, install `jq` and allow the installer to list the Kafka
+For real applies, allow the installer to list the Kafka
 metrics in `external.metrics.k8s.io` in the Chronoverse namespace. After KEDA
 reconciles each scaler, setup reads its external lag metric directly. Zero
 lag is valid. Missing or unavailable metrics block completion.
@@ -110,7 +110,7 @@ filesystem isolation can hide the shell. The default combined Kafka broker and
 controller use loopback for controller traffic. Only the TLS broker port 9094
 is exposed by the Service. The optional Strimzi profile supplies separate controller and broker pools.
 
-Run `bash scripts/k8s/check-overlays.sh` with kubectl and Ruby 2.6 or newer
+Run `bash scripts/k8s/check-overlays.sh` with kubectl, jq and Ruby 2.6 or newer
 for offline manifest checks. Ruby is only needed for this check. On a
 disposable cluster enforcing NetworkPolicy, run setup from empty storage,
 then repeat it with the same volumes. Verify the bootstrap Jobs complete,
@@ -150,11 +150,24 @@ Setup records both `mode` and `services` in `chronoverse-platform-services`
 before writing Secrets, including with `--skip-apply`. Choose the final service
 list even when preparing prerequisites. Serialize installs and retry with the
 same mode and selection. Secret lookup failures stop setup. Missing bootstrap
-Secrets use create-only writes. Restore persistent secrets from backup before
-running setup over retained data.
+Secrets use create-only writes. Setup checks required keys and TLS sets before
+generating credentials. Production rejects the reserved `chronoverse-local-`
+credential prefix and local TLS placeholders. Restore persistent secrets from
+backup before running setup over retained data. A missing Secret cannot prove
+that its data is new. Never regenerate a key to recover encrypted workflows.
+
+Setup stages patches in the system temporary directory. A dry run checks the
+profile and platform readiness without claiming the profile or waiting for
+Strimzi. Use `--skip-apply` to prepare credentials needed to bring up a gateway.
+This checks ownership and claims the profile but defers endpoint readiness
+until deployment. A real apply checks endpoints before apply and again near
+completion. Both checks are snapshots. Test client connectivity separately.
 
 Each run checks for conflicting bundled workloads and claims for delegated
-services. Resolve ownership before continuing. Setup never prunes these
+services. For bundled services it also checks for surviving gateway Services
+and pods. A gateway can still receive traffic through a recreated Service.
+Stop any controller that could recreate those pods during recovery. Resolve
+ownership before continuing. Setup never prunes these
 resources. Allow reads of those objects and the profile, and allow creation
 of the profile on first install. Bootstrap Job replacement waits for foreground
 deletion. Local setup waits for the certificate Jobs before checking StatefulSets.
@@ -176,11 +189,15 @@ The five bundled claim names (`postgres-pvc`, `redis-pvc`, `clickhouse-pvc`,
 `kafka-pvc` and `meilisearch-pvc`) are reserved. Use distinct claim names
 for platform storage.
 
-Without a profile, selecting bundled Kafka also requires permission to get
-the reserved `chronoverse-kafka` Namespace. Even an empty surviving namespace
+Even with a matching profile, bundled Kafka requires permission to get the
+reserved `chronoverse-kafka` Namespace. An empty surviving namespace also
 blocks this selection. Check for retained operator resources and broker
 storage before restoring the verified profile. Never delete the namespace
-to bypass this check.
+to bypass this check. Every run checks for resources from the opposite mode.
+Allow production setup to read local certificate Jobs, PVCs and the
+`chronoverse-bootstrap` ServiceAccount, Role and RoleBinding, and to list
+bootstrap pods. Local setup needs read access to production auth and TLS
+Secret names. Resolve conflicting restores before retrying.
 
 If a legacy profile contains only `services`, verify that list and the
 original mode against the installation records. Use `kubectl --context
@@ -253,13 +270,35 @@ kubectl -n chronoverse get secret events-client -o jsonpath='{.data.tls\.crt}' |
 ```
 
 Only application clients and KEDA consume this credential. Strimzi manages
-broker restarts. For separate bundled TLS changes, schedule downtime, back up
-data, distribute overlapping trust and replace the source certificates. Restart
-each affected bundled StatefulSet with `kubectl -n chronoverse rollout restart
-statefulset/redis` (substitute the affected name), then wait with
-`kubectl -n chronoverse rollout status statefulset/redis`. Include
-`deployment/pgbouncer` for PostgreSQL changes. Verify a new TLS connection
-and certificate expiry at each endpoint before retiring old trust.
+broker restarts.
+
+### Rotating production TLS for bundled services
+
+Schedule downtime and back up data and Secrets. Use the original context,
+service list, image tag and network flags for each setup run. Keep the Docker
+proxy rotation procedure separate.
+
+1. For a CA change, distribute both old and new trust before replacing any
+   leaf certificates. Include `chronoverse-ca`, the bundled Kafka truststore
+   and any delegated gateways using this CA. Refresh consumers as described
+   below while the original certificates still work.
+2. Replace the affected server and client pairs together with matching
+   keystores and passwords. Include `chronoverse-client-tls`,
+   `chronoverse-service-tls`, `chronoverse-infra-tls` and
+   `chronoverse-kafka-tls` as applicable. Repeat the refresh.
+3. Verify new TLS connections, certificate issuers and expiry, all four Kafka
+   lag metrics, fresh runtime heartbeats and a completed test job. Only then
+   remove old trust and repeat the refresh and verification.
+
+For each refresh, restart every affected bundled StatefulSet and wait for it.
+For example, run `kubectl -n chronoverse rollout restart statefulset/redis`
+and `kubectl -n chronoverse rollout status statefulset/redis`. Include
+`deployment/pgbouncer` when its trust, client or server material changes.
+Repeat the full setup command to rerun bootstrap Jobs, refresh KEDA clients,
+roll the runtime DaemonSet and application Deployments, and check readiness.
+Setup alone does not force restarts of unchanged StatefulSets or PgBouncer.
+
+### Kafka capacity and scaling
 
 Both Strimzi profiles share one client identity restricted to the four
 application topics and consumer groups plus idempotent writes. HA spreads
@@ -299,7 +338,8 @@ Service selector and gateway pods need `app.kubernetes.io/name` and
 `chronoverse.io/platform-service` set to the option name (e.g. `postgres`).
 Setup checks both selectors and the listed TCP ports. Omit `targetPort` or
 set it to the same number as `port` so that pod traffic matches NetworkPolicy.
-Named targets cannot be verified at preflight. Before apply, setup needs
+Named targets cannot be verified at preflight. Leave `publishNotReadyAddresses`
+disabled so EndpointSlice readiness reflects pod readiness. Before apply, setup needs
 permission to list EndpointSlices. It requires a ready, non-terminating
 endpoint on each required port. Verify TLS and writable routing independently. Supply narrow egress policies to their
 upstreams and any required peer policies. The namespace denies other
@@ -317,16 +357,16 @@ the production Secrets before setup. A Service alone cannot replicate data.
 
 ## Render and Apply Directly
 
-Direct Kustomize usage remains available after required Secrets, certificates,
-node labels, storage, public URLs, and ingress values are prepared:
+Use these commands for offline inspection of the bundled defaults.
 
 ```sh
 kubectl kustomize infra/k8s/overlays/local
 kubectl kustomize infra/k8s/overlays/production
-
-kubectl apply -k infra/k8s/overlays/local
-kubectl apply -k infra/k8s/overlays/production
 ```
+
+Use setup for deployment. Applying a raw overlay bypasses profile and Secret
+checks, network patches, platform selection, Job replacement and readiness
+verification. Never apply a bundled default over a delegated installation.
 
 Because host-network runtime agents may reach PgBouncer as node IPs, direct
 production applies must also carry the private JSON6902 patches described in

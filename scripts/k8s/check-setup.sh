@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Exercise the installer gates without running top-level cluster setup.
-source <(sed -n '/^platform_service() {/,/^}/p; /^check_platform_services() {/,/^}/p; /^wait_for_runtime_nodes() {/,/^}/p; /^wait_for_kafka_metric() {/,/^}/p' scripts/k8s/setup.sh)
+source <(sed -n '/^platform_service() {/,/^}/p; /^check_platform_services() {/,/^}/p; /^check_platform_endpoints() {/,/^}/p; /^wait_for_runtime_nodes() {/,/^}/p; /^wait_for_kafka_metric() {/,/^}/p' scripts/k8s/setup.sh)
 NAMESPACE=chronoverse
 DRY_RUN=false
 SKIP_APPLY=false
@@ -13,7 +13,7 @@ sleep() { tick=$((tick+1)); }
 tick=0
 
 MODE=production
-stored="" remaining="" kafka_namespace="" ready=true target=6379
+stored="" remaining="" kafka_namespace="" ready=true publish=false target=6379
 kubectl_cmd() {
   case "$*" in
     'get namespace chronoverse-kafka '*) printf '%s' "$kafka_namespace" ;;
@@ -21,10 +21,23 @@ kubectl_cmd() {
       [[ "$*" == *data.mode* && "$*" == *data.services* ]] || die "incomplete profile read"
       printf '%s' "$stored" ;;
     *'get deployment,daemonset,job '*) return 0 ;;
-    *'get configmap/kafka-connection-config '*|*'get statefulset/'*|*'get deployment/lgtm '*)
+    *'get pods -l app.kubernetes.io/name=init-keda-secrets '*) return 0 ;;
+    *'get job/init-certs '*|*'get secret/chronoverse-auth '*|*'get configmap/kafka-connection-config '*|*'get statefulset/'*|*'get deployment/lgtm '*)
       if [[ -n "$remaining" && " $* " == *" $remaining "* ]]; then echo "$remaining"; fi ;;
+    *'get pods -l chronoverse.io/platform-service,'*)
+      if [[ "$remaining" == pod/gateway && "$*" == *postgres* ]]; then echo "$remaining"; fi ;;
+    *'get service/postgres-primary '*)
+      if [ "$remaining" = service/postgres-primary ]; then
+        echo '{"items":[{"metadata":{"name":"postgres-primary"},"spec":{"selector":{"chronoverse.io/platform-service":"postgres"}}}]}'
+      else
+        echo '{"items":[]}'
+      fi ;;
     *'get service/redis '*)
-      echo '{"spec":{"selector":{"app.kubernetes.io/name":"redis","chronoverse.io/platform-service":"redis"},"ports":[{"protocol":"TCP","port":6379,"targetPort":'"$target"'}]}}' ;;
+      case "$remaining" in
+        service/redis) echo '{"spec":{"selector":{"app.kubernetes.io/name":"redis"}}}'; return ;;
+        absent) return 0 ;;
+      esac
+      echo '{"spec":{"publishNotReadyAddresses":'"$publish"',"selector":{"app.kubernetes.io/name":"redis","chronoverse.io/platform-service":"redis"},"ports":[{"protocol":"TCP","port":6379,"targetPort":'"$target"'}]}}' ;;
     *'get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=redis '*)
       echo '{"items":[{"ports":[{"protocol":"TCP","port":6379}],"endpoints":[{"conditions":{"ready":'"$ready"'}}]}]}' ;;
     *'create configmap chronoverse-platform-services '*) echo "$*" ;;
@@ -49,6 +62,13 @@ for skip in false true; do
   claim="$(SKIP_APPLY="$skip" check_platform_services)"
   [[ "$claim" == *"--from-literal=mode=production --from-literal=services=redis" ]] || die "wrong profile claim"
 done
+SKIP_APPLY=true
+remaining=service/redis
+reject_profile "requires both platform selectors"
+remaining=absent
+[[ "$(check_platform_services)" == *"--from-literal=services=redis" ]] || die "missing gateway blocked preparation"
+remaining=""
+SKIP_APPLY=false
 stored=production:redis
 check_platform_services
 for remaining in statefulset/redis pvc/redis-pvc; do
@@ -59,6 +79,9 @@ for target in 16379 '"redis"'; do
   reject_profile "matching numeric TCP"
 done
 target=6379
+publish=true
+reject_profile "publishNotReadyAddresses"
+publish=false
 ready=false
 reject_profile "requires ready endpoints"
 PLATFORM_SERVICES=""
@@ -67,9 +90,27 @@ for stored in production:redis local:bundled :bundled; do
 done
 stored=production:bundled
 check_platform_services
+for remaining in service/postgres-primary pod/gateway; do
+  reject_profile "platform gateway"
+done
+remaining=""
+kafka_namespace=namespace/chronoverse-kafka
+reject_profile "reserved chronoverse-kafka"
+kafka_namespace=""
+for remaining in job/init-keda-secrets rolebinding/chronoverse-bootstrap pvc/certs-pvc; do
+  reject_profile "other deployment mode"
+done
+remaining=""
 MODE=local
 reject_profile "installed profile"
+stored=local:bundled
+remaining=secret/chronoverse-infra-tls
+reject_profile "other deployment mode"
+remaining=""
 MODE=production
+DRY_RUN=true
+reject_profile "installed profile"
+DRY_RUN=false
 
 # A failed GET must never become permission to overwrite bootstrap credentials.
 source <(sed -n '/^secret_exists() {/,/^}/p; /^create_literal_secret() {/,/^}/p; /^create_secret_yaml() {/,/^}/p; /^secret_decoded_length() {/,/^}/p' scripts/k8s/setup.sh)
@@ -89,6 +130,53 @@ fi
 if (secret_decoded_length redis-secret key) 2>/dev/null; then die "ignored key read failure"; fi
 read_status=0
 [[ "$(create_literal_secret redis-secret)" == fixture ]] || die "expected exclusive Secret creation"
+
+# Two installers preflight empty sets. The other installer publishes its CA
+# first. A loser must never accept that CA and publish its own leaves.
+source <(sed -n '/^create_file_secret() {/,/^}/p; /^check_bootstrap_secrets() {/,/^}/p' scripts/k8s/setup.sh)
+kubectl_cmd() {
+  case "$*" in
+    *"get secret $ca "*) echo "secret/$ca" ;;
+    *"create secret generic $ca "*) echo fixture ;;
+    'create -f -') cat >/dev/null; return 1 ;;
+    *) die "unexpected request $*" ;;
+  esac
+}
+for ca in chronoverse-ca docker-proxy-ca; do
+  if output="$(create_file_secret "$ca" 2>&1)" || [[ "$output" != *"exclusive Secret creation failed"* ]]; then
+    die "did not reject concurrent creation of $ca"
+  fi
+done
+for value in chronoverse-local-grafana-password pending-local-certificate-bootstrap; do
+  if output="$(GF_SECURITY_ADMIN_PASSWORD="$value" check_bootstrap_secrets 2>&1)" ||
+    [[ "$output" != *"reserved local credential"* ]]; then
+    die "accepted reserved Grafana credential"
+  fi
+done
+
+source <(sed -n '/^secret_keys() {/,/^}/p; /^validate_secret_complete() {/,/^}/p; /^wait_for_bootstrap_job() {/,/^}/p' scripts/k8s/setup.sh)
+kubectl_cmd() {
+  jq -n --arg value "$fixture" '{data:{CLICKHOUSE_PASSWORD:($value | @base64)}}'
+}
+fixture=chronoverse-local-clickhouse-password
+if (validate_secret_complete clickhouse-secret) 2>/dev/null; then die "accepted local password in production"; fi
+MODE=local
+validate_secret_complete clickhouse-secret
+MODE=production
+fixture=operator-provided
+validate_secret_complete clickhouse-secret
+fixture=""
+if (validate_secret_complete clickhouse-secret) 2>/dev/null; then die "accepted missing credential"; fi
+
+kubectl_cmd() {
+  jq -n --arg state "$condition" '{status:{conditions:[{type:$state,status:"True"}]}}'
+}
+condition=Complete
+wait_for_bootstrap_job example
+condition=Failed
+if output="$(wait_for_bootstrap_job example 2>&1)" || [[ "$output" != *"Job example failed"* ]]; then
+  die "missed failed bootstrap Job"
+fi
 
 kubectl_cmd() {
   if [ "$1" = get ]; then
@@ -122,17 +210,17 @@ kubectl_cmd() {
       }' ;;
     pods)
       if [[ $tick -ge 5 ]]; then id=b; fi
-      jq -n --arg id "$id" '{items:[{
+      jq -n --arg id "$id" --argjson tick "$tick" '{items:[{
         metadata:{ownerReferences:[{controller:true,uid:"ds"}]},spec:{nodeName:"node"},
         status:{containerStatuses:[{name:"runtime-agent",containerID:$id,ready:true}]}
-      }]}' ;;
+      }]} | if $tick == 6 then .items += [.items[0] | .metadata.deletionTimestamp = "terminating"] else . end' ;;
     *) die "unexpected request $*" ;;
   esac
 }
 scenario=retry
 tick=0
 wait_for_runtime_nodes
-[[ $tick == 6 ]] || die "unexpected readiness at tick $tick"
+[[ $tick == 8 ]] || die "unexpected readiness at tick $tick"
 scenario=stale
 tick=0
 if (wait_for_runtime_nodes) 2>/dev/null; then die "accepted stale generation"; fi

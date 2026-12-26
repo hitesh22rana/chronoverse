@@ -1,3 +1,4 @@
+require "fileutils"
 require "open3"
 require "tmpdir"
 require "yaml"
@@ -13,12 +14,13 @@ def resources(objects, kind)
 end
 
 services = %w[postgres redis clickhouse meilisearch kafka lgtm]
-Dir.mktmpdir(".k8s-check.", Dir.pwd) do |dir|
+Dir.mktmpdir(".k8s-check.") do |dir|
+  FileUtils.cp_r("infra/k8s", "#{dir}/k8s")
   (services.map { |name| [name] } + [services]).each do |selected|
     puts "Checking platform services #{selected.join(", ")}"
     File.write("#{dir}/kustomization.yaml", YAML.dump({
-      "resources" => ["../infra/k8s/overlays/production"],
-      "components" => selected.map { |name| "../infra/k8s/platform/#{name}/component" }
+      "resources" => ["k8s/overlays/production"],
+      "components" => selected.map { |name| "k8s/platform/#{name}/component" }
     }))
     app = render(dir)
     bundled = services - selected

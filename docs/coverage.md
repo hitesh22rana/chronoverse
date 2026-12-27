@@ -64,8 +64,9 @@ Repeat `--go-native <profile>` when invoking the scorer directly; `make coverage
 includes available native profiles automatically. Native hits supplement, rather than
 replace, the unit and integration profiles. Missing files, incompatible block shapes
 and mismatched modes fail the merge; a passing subprocess cannot silently discard
-its coverage. Without coverage collection the tests still verify their temporary
-native counters and discard them when they finish.
+its coverage. Without coverage collection the tests still verify their
+native counters under `target/native-coverage/<pid>/<command>`, cleared on
+first use in each test process.
 
 Every Go job must use the same `-covermode`: the Makefile defaults `COVERMODE` to `atomic`
 because the race detector needs atomic counters, and summing atomic hit counts is what the
@@ -242,7 +243,7 @@ Limits worth stating plainly:
   scored from a function's branch records when its span has any and from line hits otherwise.
   A matched Go record can hold zero hits, and a file that matched a report can still contain a
   function with no statements in its span, which reads as 0%.
-- Both Go jobs test and instrument the same package set: `cmd/`, `internal/`, and `pkg/`. A
+- Every Go job tests and instruments the same package set: `cmd/`, `internal/`, and `pkg/`. A
   call made from another package's tests is recorded. Broader instrumentation corrects
   measurement rather than adding tests, so a percentage that rises here is not new coverage
   evidence. Discovery stops the build when `go list ./...` reports a package no required tree

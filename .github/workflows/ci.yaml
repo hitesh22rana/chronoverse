@@ -14,7 +14,7 @@ on:
 # runs always finish.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
   lint:
@@ -347,7 +347,7 @@ jobs:
       pull-requests: write
     concurrency:
       group: crap-report-${{ github.event.pull_request.number || github.sha }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     steps:
       # Fail closed before touching artifacts: profiles from a failed or

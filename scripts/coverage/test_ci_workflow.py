@@ -146,13 +146,18 @@ class IntegrationShardTests(unittest.TestCase):
         # The aggregate job keeps the pre-sharding required check name.
         self.assertIn("name: Integration tests (Docker)\n", workflow)
         self.assertIn('test "$INTEGRATION_RESULT" = success', workflow)
+        aggregate = workflow.split("integration-complete:", 1)[1].split("\n  dashboard:", 1)[0]
+        self.assertIn("needs: [integration]", aggregate)
+        self.assertIn("if: ${{ !cancelled() }}", aggregate)
+        self.assertIn("INTEGRATION_PACKAGES: ${{ matrix.packages }}", workflow)
+        self.assertIn("fail-fast: false", workflow)
         # The score step refuses anything but the four shard profiles.
         self.assertEqual(len(integration_shards()), 4)
         self.assertIn('test "${#integration_args[@]}" -eq 8', workflow)
 
     def test_superseded_pull_request_runs_are_cancelled(self):
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", workflow)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}", workflow)
         # Non-PR runs get a per-run group so main runs never queue or cancel.
         self.assertIn("group: ci-${{ github.event.pull_request.number || github.run_id }}", workflow)
 

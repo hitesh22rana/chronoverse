@@ -58,6 +58,9 @@ type nativeBuild struct {
 var (
 	nativeBuildsMu sync.Mutex
 	nativeBuilds   = map[string]*nativeBuild{}
+	// Bounds concurrent race/coverage links on many-core machines; the
+	// reject and lifecycle processes themselves stay parallel.
+	nativeBuildSlots = make(chan struct{}, 4)
 )
 
 func build(t *testing.T, name string) (binary, coverage string) {
@@ -109,6 +112,8 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 	if err != nil {
 		return "", "", err
 	}
+	nativeBuildSlots <- struct{}{}
+	defer func() { <-nativeBuildSlots }()
 	pruneNativeDirsOnce.Do(func() { pruneStaleNativeDirs(root) })
 	binDir := filepath.Join(root, "target", "native-bin", strconv.Itoa(os.Getpid()))
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
@@ -132,16 +137,24 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 		}
 		cover = filepath.Join(base, name)
 	}
-	// The coverage directory is dedicated to this command: either the
-	// runner-selected CHRONOVERSE_COMMAND_COVERAGE_DIR or a PID-scoped
-	// target directory. Clearing it keeps stale counters out of this run.
-	// #nosec G703 -- Dedicated directory as described above; name is validated.
-	if err := os.RemoveAll(cover); err != nil {
-		return "", "", err
-	}
-	// #nosec G703 -- Same runner-selected directory as above.
+	// #nosec G703 -- Runner-selected or PID-scoped directory; name is validated.
 	if err := os.MkdirAll(cover, 0o700); err != nil {
 		return "", "", err
+	}
+	// Clear only known coverage entries, never the directory itself: the
+	// base comes from the environment, so a mis-set value must not turn
+	// into a recursive delete of unrelated files.
+	entries, err := os.ReadDir(cover)
+	if err != nil {
+		return "", "", err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "coverage.out" || strings.HasPrefix(name, "covmeta.") || strings.HasPrefix(name, "covcounters.") {
+			if err := os.RemoveAll(filepath.Join(cover, name)); err != nil {
+				return "", "", err
+			}
+		}
 	}
 	return bin, cover, nil
 }

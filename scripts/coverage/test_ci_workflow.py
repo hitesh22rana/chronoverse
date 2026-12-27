@@ -628,6 +628,21 @@ class IntegrationProfileValidationTests(unittest.TestCase):
             [str(self.profile(shard)) for shard in EXPECTED_SHARDS],
         )
 
+    def test_validator_accepts_real_go_coverprofile_shapes(self):
+        # Multi-package -coverpkg runs repeat block locations across test
+        # binaries, and Go emits zero-statement blocks. Both are valid;
+        # the merge step sums repeats and rejects contradictions.
+        block = f"{MODULE}/internal/pkg/workflows/thing.go:10.20,12.2"
+        self.profile("workflows").write_text(
+            "mode: atomic\n"
+            f"{block} 3 1\n"
+            f"{block} 3 0\n"
+            f"{MODULE}/internal/pkg/workflows/empty.go:72.31,72.31 0 0\n",
+            encoding="utf-8",
+        )
+        result = self.validate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_validator_rejects_bad_profile_trees(self):
         def missing():
             self.profile("jobs").unlink()
@@ -654,10 +669,12 @@ class IntegrationProfileValidationTests(unittest.TestCase):
         def empty():
             self.profile("native").write_text("", encoding="utf-8")
 
-        def duplicate_block():
-            text = self.profile("workflows").read_text(encoding="utf-8")
-            block = text.splitlines()[1]
-            self.profile("workflows").write_text(text + block + "\n", encoding="utf-8")
+        def only_zero_statement_blocks():
+            self.profile("native").write_text(
+                "mode: atomic\n"
+                f"{MODULE}/internal/pkg/native/empty.go:72.31,72.31 0 0\n",
+                encoding="utf-8",
+            )
 
         def malformed_block():
             self.profile("jobs").write_text(
@@ -700,7 +717,7 @@ class IntegrationProfileValidationTests(unittest.TestCase):
             "extra file in shard": extra_file_in_shard,
             "mode only, no blocks": mode_only,
             "empty profile": empty,
-            "duplicate block path": duplicate_block,
+            "only zero-statement blocks": only_zero_statement_blocks,
             "malformed block": malformed_block,
             "second mode line": second_mode,
             "symlinked shard": symlinked_shard,

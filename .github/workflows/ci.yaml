@@ -457,10 +457,12 @@ jobs:
           # globbed files would accept a missing shard beside an unexpected
           # one, and a size check would accept a mode-only profile with no
           # coverage blocks, which the merge would silently score as
-          # nothing. Duplicate block locations within one shard profile
-          # mean the file was concatenated or spliced: a single go test
-          # coverprofile already merges its packages into unique blocks,
-          # and the merge step summing a duplicate would hide that.
+          # nothing. Repeated block locations and zero-statement blocks
+          # are legitimate coverprofile output: a multi-package run with
+          # shared -coverpkg repeats locations across test binaries, and
+          # Go emits zero-statement blocks. The merge step sums repeats
+          # and rejects contradictory statement counts, so the validator
+          # only requires at least one block with statements.
           python - target/coverage-inputs/integration > /tmp/integration-profiles.txt <<'PYTHON'
           # validate-integration-profiles
           import re
@@ -507,7 +509,8 @@ jobs:
               seen_paths.add(resolved)
               seen_files.add((stat.st_dev, stat.st_ino))
               mode = None
-              locations = set()
+              blocks = 0
+              statements = 0
               try:
                   text = profile.read_text(encoding="utf-8")
               except (OSError, UnicodeDecodeError) as error:
@@ -517,7 +520,7 @@ jobs:
                   if not line:
                       continue
                   if line.startswith("mode:"):
-                      if mode is not None or locations:
+                      if mode is not None or blocks:
                           fail(f"{shard}:{number}: misplaced or second mode line")
                       mode = line[len("mode:"):].strip()
                       if mode not in ("set", "count", "atomic"):
@@ -528,16 +531,14 @@ jobs:
                       fail(f"{shard}:{number}: malformed coverage block {raw!r}")
                   if mode is None:
                       fail(f"{shard}:{number}: coverage block before mode line")
-                  if int(match.group(2)) == 0:
-                      fail(f"{shard}:{number}: coverage block with no statements")
-                  location = match.group(1)
-                  if location in locations:
-                      fail(f"{shard}:{number}: duplicate block path {location}")
-                  locations.add(location)
+                  blocks += 1
+                  statements += int(match.group(2))
               if mode is None:
                   fail(f"{shard}: no mode line, so this is not a Go coverprofile")
-              if not locations:
+              if not blocks:
                   fail(f"{shard}: no coverage blocks")
+              if not statements:
+                  fail(f"{shard}: no coverage blocks with statements")
               print(profile)
           PYTHON
           integration_args=()

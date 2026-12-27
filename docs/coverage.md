@@ -58,8 +58,10 @@ and repeats `--go-integration` per shard; the merge sums their hits with the
 unit and native profiles. Before scoring, the score step validates the
 downloaded tree by shard name: exactly the four expected
 `coverage-integration-<shard>` directories, each holding only `coverage.out`,
-with a mode line, at least one coverage block, and no duplicate block
-location or profile path. A missing shard beside an unexpected one, or a
+with a mode line, at least one coverage block with statements, and no
+duplicate profile path. Repeated block locations and zero-statement blocks
+are legitimate coverprofile output and pass; the merge sums repeats and
+rejects contradictory statement counts. A missing shard beside an unexpected one, or a
 mode-only profile the merge would score as nothing, fails there instead of
 passing a count and size check.
 

@@ -148,11 +148,26 @@ runs:
           subsets="$subsets $subset"
         done
         TOOLS_INPUT=$subsets
+        # Restrictive modes in a restored tree must not defeat
+        # removal: a read-only directory extra or squatting tree
+        # would otherwise fail every run on an immutable cache
+        # entry instead of self-healing. chmod -R does not follow
+        # symlinks inside the tree, and a symlink entry itself is
+        # removed by the first rm without touching its target.
+        remove_entry() {
+          if rm -rf -- "$1"; then
+            return 0
+          fi
+          if ! chmod -R u+rwx -- "$1" 2>/dev/null; then
+            :
+          fi
+          rm -rf -- "$1"
+        }
         # A symlinked or non-directory .bin is never trusted: pruning
         # below must only ever remove entries inside a real directory
         # this step owns, not files at a link target.
         if [ -L ./.bin ] || { [ -e ./.bin ] && [ ! -d ./.bin ]; }; then
-          rm -rf ./.bin
+          remove_entry ./.bin
         fi
         mkdir -p ./.bin
         # A restored .bin may carry restrictive modes; pruning and
@@ -170,7 +185,10 @@ runs:
         prune_unrequested() {
           local entry name binary keep list
           list=$(mktemp)
-          find ./.bin -mindepth 1 -maxdepth 1 -print0 > "$list"
+          find ./.bin -mindepth 1 -maxdepth 1 -print0 > "$list" || {
+            rm -f "$list"
+            return 1
+          }
           while IFS= read -r -d '' entry; do
             name=${entry##*/}
             keep=0
@@ -180,7 +198,10 @@ runs:
               fi
             done
             if [ "$keep" -eq 0 ]; then
-              rm -rf -- "$entry"
+              remove_entry "$entry" || {
+                rm -f "$list"
+                return 1
+              }
             fi
           done < "$list"
           rm -f "$list"
@@ -193,7 +214,7 @@ runs:
         # real file this step verified.
         for binary in $requested; do
           if [ -L "./.bin/$binary" ]; then
-            rm -rf "./.bin/$binary"
+            remove_entry "./.bin/$binary"
           fi
         done
         for subset in $TOOLS_INPUT; do
@@ -214,7 +235,7 @@ runs:
             # self-heals instead of failing every run.
             for binary in $binaries; do
               if [ -L "./.bin/$binary" ] || { [ -e "./.bin/$binary" ] && { [ ! -f "./.bin/$binary" ] || [ ! -x "./.bin/$binary" ]; }; }; then
-                rm -rf "./.bin/$binary"
+                remove_entry "./.bin/$binary"
               fi
             done
             echo "Installing $subset tools (make tools/$subset)..."
@@ -332,7 +353,7 @@ runs:
           esac
           reinstalled="$reinstalled $subset"
           echo "Reinstalling $subset tools after version check failure..."
-          rm -rf "./.bin/$failed"
+          remove_entry "./.bin/$failed"
           BUF_VERSION="$BUF_VERSION" make "tools/$subset"
         done
         prune_unrequested

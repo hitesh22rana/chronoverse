@@ -99,8 +99,13 @@ class CoverageJobBoundaryTests(unittest.TestCase):
         for label, override, expected in cases:
             with self.subTest(label), tempfile.TemporaryDirectory() as name:
                 summary = Path(name) / "summary.md"
-                result = subprocess.run(
-                    ["bash", "-c", script],
+                with tempfile.TemporaryDirectory() as cwd:
+                    # A checkout file named "generate" must not make
+                    # the glob input "generat?" valid.
+                    (Path(cwd) / "generate").write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        ["bash", "-c", "IFS=:;\n" + script],
+                        cwd=cwd,
                     env={**os.environ, **environment, **override,
                          "GITHUB_STEP_SUMMARY": str(summary)},
                     text=True,
@@ -597,13 +602,13 @@ def setup_action_text() -> str:
     return path.read_text(encoding="utf-8")
 
 
-def install_tools_script() -> str:
-    """The setup action's install step, as the workflow runs it."""
+def install_tools_script(step_name="Install requested tools") -> str:
+    """One setup action step's script, as the workflow runs it."""
     lines = setup_action_text().splitlines()
     step = next(
         index
         for index, line in enumerate(lines)
-        if line.strip() == "- name: Install requested tools"
+        if line.strip() == f"- name: {step_name}"
     )
     run = next(
         index for index in range(step, len(lines)) if lines[index].strip() == "run: |"
@@ -617,7 +622,7 @@ def install_tools_script() -> str:
 
 
 class SetupGoEnvTests(unittest.TestCase):
-    """Setup installs only the tools a job runs, and only on a cache miss.
+    """Setup installs only the tools a job runs, when binaries are missing.
 
     Every Go job target already regenerates stubs through ``dependencies``,
     so setup running it too paid generate plus tidy twice per job; the
@@ -626,26 +631,82 @@ class SetupGoEnvTests(unittest.TestCase):
     no CI job, so neither belongs in every job's setup.
     """
 
-    def run_install(self, tools, present=(), produce=True, present_dirs=(), buf_output='1.76.0'):
+    VERSION_OUTPUT = {
+        "buf": "1.76.0",
+        "protoc-gen-go": "protoc-gen-go v1.36.12",
+        "protoc-gen-go-grpc": "protoc-gen-go-grpc 1.6.2",
+        "golangci-lint": "golangci-lint has version 2.16.0 built with go1.27.5",
+        "mockgen": "v0.6.0",
+    }
+
+    def run_install(
+        self,
+        tools,
+        present=(),
+        produce=True,
+        present_dirs=(),
+        buf_output="1.76.0",
+        buf_exit=0,
+        present_noexec=(),
+        extra_files=(),
+        version_output=None,
+        produce_wrong=(),
+        produce_wrong_once=(),
+        buf_version_env="v1.76.0",
+    ):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         bindir = root / ".bin"
         bindir.mkdir()
+        outputs = dict(self.VERSION_OUTPUT)
+        outputs["buf"] = buf_output
+        if version_output:
+            outputs.update(version_output)
         for binary in present:
             path = bindir / binary
-            body = buf_output if binary == "buf" else "1.76.0"
-            path.write_text(f"#!/bin/sh\necho {body}\n", encoding="utf-8")
-            path.chmod(0o755)
+            exit_line = f"exit {buf_exit}\n" if binary == "buf" and buf_exit else ""
+            path.write_text(
+                f"#!/bin/sh\necho '{outputs[binary]}'\n{exit_line}",
+                encoding="utf-8",
+            )
+            path.chmod(0o644 if binary in present_noexec else 0o755)
         for binary in present_dirs:
             (bindir / binary).mkdir()
+        for name in extra_files:
+            (root / name).write_text("", encoding="utf-8")
         fakebin = root / "fakebin"
         fakebin.mkdir()
         log = root / "make.log"
         fake_make = fakebin / "make"
         fake_make.write_text(
             "#!/bin/sh\n"
-            f'echo "$@ buf=$BUF_VERSION golangci=${{GOLANGCI_LINT_VERSION:-unset}}" >> "{log}"\n'
+            "case \"$2\" in\n"
+            f"  tools/versions/*) echo \"$2\" >> \"{root}/versions.log\" ;;\n"
+            "esac\n"
+            "case \"$2\" in\n"
+            "  tools/versions/generate) printf '%s\\n' 'buf v1.76.0' "
+            "'protoc-gen-go v1.36.12' 'protoc-gen-go-grpc v1.6.2'; exit 0 ;;\n"
+            "  tools/versions/lint) echo 'golangci-lint v2.16.0'; exit 0 ;;\n"
+            "  tools/versions/mockgen) echo 'mockgen v0.6.0'; exit 0 ;;\n"
+            "esac\n"
+            f'echo "$* buf=$BUF_VERSION go_bin=${{GO_BIN:-unset}} '
+            "protoc=${PROTOC_GEN_GO_VERSION:-unset} "
+            "grpc=${PROTOC_GEN_GO_GRPC_VERSION:-unset} "
+            "mockgen=${MOCKGEN_VERSION:-unset} "
+            "golangci=${GOLANGCI_LINT_VERSION:-unset} "
+            "goos=${GOOS:-unset} goarch=${GOARCH:-unset} "
+            "cgo=${CGO_ENABLED:-unset} goflags=${GOFLAGS:-unset} "
+            "gopath=${GOPATH:-unset} goproxy=${GOPROXY:-unset} "
+            "gosumdb=${GOSUMDB:-unset} gonosumdb=${GONOSUMDB:-unset} "
+            "goprivate=${GOPRIVATE:-unset} goenv=${GOENV:-unset} "
+            "makeflags=${MAKEFLAGS:-unset} "
+            "makeoverrides=${MAKEOVERRIDES:-unset} "
+            "go111=${GO111MODULE:-unset} gowork=${GOWORK:-unset} "
+            "goamd64=${GOAMD64:-unset} goexp=${GOEXPERIMENT:-unset} "
+            "gonoproxy=${GONOPROXY:-unset} goinsecure=${GOINSECURE:-unset} "
+            "govcs=${GOVCS:-unset} "
+            f'gotc=${{GOTOOLCHAIN:-unset}}" >> "{log}"\n'
             "case \"$1\" in\n"
             "  tools/generate) binaries='buf protoc-gen-go protoc-gen-go-grpc' ;;\n"
             "  tools/lint) binaries='golangci-lint' ;;\n"
@@ -653,7 +714,17 @@ class SetupGoEnvTests(unittest.TestCase):
             "esac\n"
             + (
                 "for binary in $binaries; do\n"
-                "  printf '#!/bin/sh\\necho 1.76.0\\n' > \".bin/$binary\"\n"
+                "  case $binary in\n"
+                "    buf) out='1.76.0' ;;\n"
+                "    protoc-gen-go) out='protoc-gen-go v1.36.12' ;;\n"
+                "    protoc-gen-go-grpc) out='protoc-gen-go-grpc 1.6.2' ;;\n"
+                "    golangci-lint) out='golangci-lint has version 2.16.0' ;;\n"
+                "    mockgen) out='v0.6.0' ;;\n"
+                "  esac\n"
+                "  case \" $PRODUCE_WRONG \" in *\" $binary \"*) out='wrong 0.0.1' ;; esac\n"
+                "  case \" $PRODUCE_WRONG_ONCE \" in *\" $binary \"*) "
+                "[ -e .wrong-once-$binary ] || { out='wrong 0.0.1'; touch .wrong-once-$binary; } ;; esac\n"
+                "  printf '#!/bin/sh\\necho \"%s\"\\n' \"$out\" > \".bin/$binary\"\n"
                 "  chmod +x \".bin/$binary\"\n"
                 "done\n"
                 if produce
@@ -666,12 +737,41 @@ class SetupGoEnvTests(unittest.TestCase):
             **os.environ,
             "PATH": f"{fakebin}:{os.environ['PATH']}",
             "TOOLS_INPUT": tools,
-            "BUF_VERSION": "v1.76.0",
+            "BUF_VERSION": buf_version_env,
+            "PRODUCE_WRONG": " ".join(produce_wrong),
+            "GO_VERSION": "1.27.5",
+            "PRODUCE_WRONG_ONCE": " ".join(produce_wrong_once),
+            "GO_BIN": "/tmp/nowhere",
+            "PROTOC_GEN_GO_VERSION": "v9.9.9",
+            "PROTOC_GEN_GO_GRPC_VERSION": "v9.9.9",
+            "MOCKGEN_VERSION": "v9.9.9",
             "GOLANGCI_LINT_VERSION": "v9.9.9",
+            "GOOS": "windows",
+            "GOARCH": "386",
+            "CGO_ENABLED": "1",
+            "GOFLAGS": "-tags=hostile",
+            "GOPATH": "/tmp/nowhere",
+            "GOPROXY": "off",
+            "GOSUMDB": "off",
+            "GONOSUMDB": "off",
+            "GOPRIVATE": "example.com",
+            "GOENV": "/tmp/nowhere/goenv",
+            "MAKEFLAGS": "GOLANGCI_LINT_VERSION=v9.9.9",
+            "MAKEOVERRIDES": "GOLANGCI_LINT_VERSION=v9.9.9",
+            "GO111MODULE": "off",
+            "GOWORK": "/nonexistent/go.work",
+            "GOAMD64": "v3",
+            "GOEXPERIMENT": "hostile",
+            "GONOPROXY": "off",
+            "GOINSECURE": "example.com",
+            "GOVCS": "off",
+            "IFS": ":",
+            "GOTOOLCHAIN": "go1.0.0",
             "GITHUB_PATH": str(root / "github_path"),
+            "GITHUB_ENV": str(root / "github_env"),
         }
         result = subprocess.run(
-            ["bash", "-c", install_tools_script()],
+            ["bash", "-c", "IFS=:;\n" + install_tools_script()],
             cwd=root,
             env=env,
             capture_output=True,
@@ -685,25 +785,42 @@ class SetupGoEnvTests(unittest.TestCase):
             if github_path.exists()
             else []
         )
-        return result, calls, path_entries
+        github_env = root / "github_env"
+        env_entries = (
+            github_env.read_text(encoding="utf-8").splitlines()
+            if github_env.exists()
+            else []
+        )
+        versions_log = root / "versions.log"
+        version_calls = (
+            versions_log.read_text(encoding="utf-8").splitlines()
+            if versions_log.exists()
+            else []
+        )
+        return result, calls, path_entries, env_entries, version_calls
 
     def test_installs_only_requested_subsets(self):
-        result, calls, path_entries = self.run_install("generate")
+        result, calls, path_entries, env_entries, version_calls = self.run_install("generate")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset"])
+        self.assertEqual(calls, ["tools/generate buf=v1.76.0 go_bin=unset protoc=unset grpc=unset mockgen=unset golangci=unset goos=unset goarch=unset cgo=0 goflags=unset gopath=unset goproxy=unset gosumdb=unset gonosumdb=unset goprivate=unset goenv=off makeflags=unset makeoverrides=unset go111=on gowork=off goamd64=unset goexp=unset gonoproxy=unset goinsecure=unset govcs=unset gotc=local"])
         self.assertIn("buf version: 1.76.0", result.stdout)
+        self.assertEqual(len(env_entries), 2)
+        self.assertTrue(env_entries[0].startswith("GO_BIN="))
+        self.assertTrue(env_entries[0].endswith("/.bin"))
+        self.assertEqual(env_entries[1], "BUF_VERSION=v1.76.0")
         self.assertEqual(len(path_entries), 1)
         self.assertTrue(path_entries[0].endswith("/.bin"))
-        result, calls, path_entries = self.run_install("generate-lint")
+        result, calls, path_entries, env_entries, version_calls = self.run_install("generate-lint")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset", "tools/lint buf=v1.76.0 golangci=unset"])
-        result, calls, path_entries = self.run_install("mockgen")
+        self.assertEqual(calls, ["tools/generate buf=v1.76.0 go_bin=unset protoc=unset grpc=unset mockgen=unset golangci=unset goos=unset goarch=unset cgo=0 goflags=unset gopath=unset goproxy=unset gosumdb=unset gonosumdb=unset goprivate=unset goenv=off makeflags=unset makeoverrides=unset go111=on gowork=off goamd64=unset goexp=unset gonoproxy=unset goinsecure=unset govcs=unset gotc=local", "tools/lint buf=v1.76.0 go_bin=unset protoc=unset grpc=unset mockgen=unset golangci=unset goos=unset goarch=unset cgo=0 goflags=unset gopath=unset goproxy=unset gosumdb=unset gonosumdb=unset goprivate=unset goenv=off makeflags=unset makeoverrides=unset go111=on gowork=off goamd64=unset goexp=unset gonoproxy=unset goinsecure=unset govcs=unset gotc=local"])
+        self.assertEqual(version_calls, ["tools/versions/generate", "tools/versions/lint"])
+        result, calls, path_entries, env_entries, version_calls = self.run_install("mockgen")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["tools/mockgen buf=v1.76.0 golangci=unset"])
+        self.assertEqual(calls, ["tools/mockgen buf=v1.76.0 go_bin=unset protoc=unset grpc=unset mockgen=unset golangci=unset goos=unset goarch=unset cgo=0 goflags=unset gopath=unset goproxy=unset gosumdb=unset gonosumdb=unset goprivate=unset goenv=off makeflags=unset makeoverrides=unset go111=on gowork=off goamd64=unset goexp=unset gonoproxy=unset goinsecure=unset govcs=unset gotc=local"])
 
     def test_restored_binaries_skip_install(self):
         present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc", "golangci-lint")
-        result, calls, path_entries = self.run_install("generate-lint", present=present)
+        result, calls, path_entries, env_entries, version_calls = self.run_install("generate-lint", present=present)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
         # A partial restore installs the whole subset again rather than
@@ -712,44 +829,173 @@ class SetupGoEnvTests(unittest.TestCase):
         for missing in present[:3]:
             with self.subTest(missing=missing):
                 partial = tuple(b for b in present[:3] if b != missing)
-                result, calls, path_entries = self.run_install(
+                result, calls, path_entries, env_entries, version_calls = self.run_install(
                     "generate", present=partial
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset"])
+                self.assertEqual(calls, ["tools/generate buf=v1.76.0 go_bin=unset protoc=unset grpc=unset mockgen=unset golangci=unset goos=unset goarch=unset cgo=0 goflags=unset gopath=unset goproxy=unset gosumdb=unset gonosumdb=unset goprivate=unset goenv=off makeflags=unset makeoverrides=unset go111=on gowork=off goamd64=unset goexp=unset gonoproxy=unset goinsecure=unset govcs=unset gotc=local"])
+        # A present but non-executable file is not a restored tool.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=present[:3],
+            present_noexec=("protoc-gen-go",),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
         # A directory squatting on a binary name is not a restored tool.
-        result, calls, path_entries = self.run_install(
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
             "generate",
             present=("protoc-gen-go", "protoc-gen-go-grpc"),
             present_dirs=("buf",),
         )
-        self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset"])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("did not produce .bin/buf", result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_broken_or_wrong_buf_fails_before_cache_save(self):
-        present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc")
-        for output in ("0.0.1", "not-a-version"):
-            with self.subTest(output=output):
-                result, calls, path_entries = self.run_install(
-                    "generate", present=present, buf_output=output
+    def test_wrong_version_restored_binary_reinstalls_and_self_heals(self):
+        present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc", "golangci-lint")
+        # A bad exact-key cache entry cannot be overwritten, so setup
+        # reinstalls the subset and rechecks instead of failing forever.
+        for binary, output in (
+            ("buf", "0.0.1"),
+            ("protoc-gen-go", "protoc-gen-go v0.0.1"),
+            ("protoc-gen-go-grpc", "protoc-gen-go-grpc 0.0.1"),
+            ("golangci-lint", "golangci-lint has version 0.0.1"),
+            ("golangci-lint", "golangci-lint has version 2.16.0-rc1"),
+            ("golangci-lint", "golangci-lint has version 0.0.1 built with go2.16.0"),
+            ("golangci-lint", "golangci-lint has version 2.16.0 built with go1.20.0"),
+            ("buf", "buf 1.76.0"),
+            ("protoc-gen-go", "protoc-gen-go v1.36.12-rc1"),
+        ):
+            with self.subTest(binary=binary, output=output):
+                result, calls, path_entries, env_entries, version_calls = self.run_install(
+                    "generate-lint",
+                    present=present,
+                    version_output={binary: output},
                 )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("buf version mismatch", result.stderr)
-                self.assertEqual(calls, [])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"{binary} version mismatch", result.stderr)
+                self.assertEqual(len(calls), 1)
+        # Correct version printed, then failure: capture must not mask
+        # it, and the reinstall self-heals the same way.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate", present=present[:3], buf_exit=9
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("buf --version failed", result.stderr)
+        self.assertEqual(len(calls), 1)
+
+    def test_wrong_mockgen_reinstalls_and_clobber_is_rechecked(self):
+        present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc", "mockgen")
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate-mockgen",
+            present=present,
+            version_output={"mockgen": "v0.0.1"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("tools/mockgen", calls[0])
+        # Reinstalling generate for a wrong protoc-gen-go overwrites the
+        # already-verified buf; the recheck from the top must catch a
+        # wrong buf produced by that reinstall.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=present[:3],
+            version_output={"protoc-gen-go": "protoc-gen-go v0.0.1"},
+            produce_wrong_once=("buf",),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("buf version mismatch", result.stderr)
+        self.assertEqual(path_entries, [])
+        self.assertEqual(env_entries, [])
+
+    def test_freshly_installed_wrong_version_fails_before_cache_save(self):
+        # Reinstall cannot fix a producer that keeps emitting the wrong
+        # version; that must fail before PATH, GO_BIN or cache save.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate", produce_wrong=("protoc-gen-go",)
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("protoc-gen-go version mismatch", result.stderr)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(path_entries, [])
+        self.assertEqual(env_entries, [])
+
+    def test_buf_version_without_leading_v_is_normalized(self):
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate", buf_version_env="1.76.0"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("buf=v1.76.0", calls[0])
+        self.assertEqual(env_entries[1], "BUF_VERSION=v1.76.0")
+
+    def test_validate_inputs_step_executes(self):
+        script = install_tools_script("Validate inputs")
+        cases = (
+            ({"GO_VERSION": "1.27", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "generate"}, False),
+            ({"GO_VERSION": "latest", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "generate"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "latest",
+              "TOOLS_INPUT": "generate"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "generate,lint"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "1.76.0",
+              "TOOLS_INPUT": "generate-lint"}, True),
+            ({"GO_VERSION": "1.27.5rc1", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "generate"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": ""}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "bogus"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "generat?"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "generate-generate"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "lint-generate"}, False),
+            ({"GO_VERSION": "1.27.5", "BUF_VERSION": "v1.76.0",
+              "TOOLS_INPUT": "generate lint"}, False),
+        )
+        for env, ok in cases:
+            with self.subTest(env=env):
+                with tempfile.TemporaryDirectory() as cwd:
+                    # A checkout file named "generate" must not make
+                    # the glob input "generat?" valid.
+                    (Path(cwd) / "generate").write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        ["bash", "-c", "IFS=:;\n" + script],
+                        cwd=cwd,
+                        env={**os.environ, **env},
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
 
     def test_install_without_binaries_fails_before_cache_save(self):
-        result, calls, path_entries = self.run_install("generate", produce=False)
+        result, calls, path_entries, env_entries, version_calls = self.run_install("generate", produce=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not produce .bin/buf", result.stderr)
 
     def test_unknown_or_empty_subset_fails_loud(self):
         for tools in ("", "   ", "\t", "generate bogus", "all"):
             with self.subTest(tools):
-                result, calls, path_entries = self.run_install(tools)
+                result, calls, path_entries, env_entries, version_calls = self.run_install(tools)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("setup-go-env:", result.stderr)
                 self.assertEqual(calls, [])
+                # Rejected before publishing .bin on PATH or GO_BIN.
+                self.assertEqual(path_entries, [])
+                self.assertEqual(env_entries, [])
+        # Glob characters must not expand against checkout filenames:
+        # a file named "generate" does not make "generat?" valid.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generat?", extra_files=("generate",)
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown tool subset 'generat?'", result.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(path_entries, [])
 
     def test_action_contract(self):
         action = setup_action_text()
@@ -760,7 +1006,15 @@ class SetupGoEnvTests(unittest.TestCase):
         self.assertNotIn("make tools\n", action)
         # Only the module cache may partially restore; a partial tools
         # restore plus skip-on-present would run stale binaries.
-        self.assertEqual(action.count("restore-keys: |"), 1)
+        # Any spelling: a scalar restore-keys is as much a fallback.
+        self.assertEqual(
+            sum(
+                1
+                for line in action.splitlines()
+                if line.strip().startswith("restore-keys:")
+            ),
+            1,
+        )
         # The harness supplies env itself, so pin the action's mapping.
         self.assertIn("TOOLS_INPUT: ${{ inputs.tools }}", action)
         self.assertIn("BUF_VERSION: ${{ inputs.buf-version }}", action)
@@ -772,7 +1026,7 @@ class SetupGoEnvTests(unittest.TestCase):
             "runner.arch",
             "inputs.go-version",
             "inputs.buf-version",
-            "hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum')",
+            "hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum', '.github/actions/setup-go-env/action.yaml')",
             "if: steps.tools-cache.outputs.cache-hit != 'true'",
             "key: ${{ steps.tools-cache.outputs.cache-primary-key }}",
         ):
@@ -788,9 +1042,19 @@ class SetupGoEnvTests(unittest.TestCase):
             "key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-"
             "${{ inputs.tools }}-go-${{ inputs.go-version }}"
             "-buf-${{ inputs.buf-version }}-"
-            "${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum') }}",
+            "${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum', '.github/actions/setup-go-env/action.yaml') }}",
             action,
         )
+        # Floating version inputs fail before setup or caching.
+        self.assertIn("Validate inputs", action)
+        self.assertLess(
+            action.index("Validate inputs"),
+            action.index("Set up Go"),
+        )
+        self.assertIn("is not an exact pin", action)
+        # No glob expansion, no masked version failures.
+        self.assertIn("set -f", install_tools_script())
+        self.assertNotIn("|| true", install_tools_script())
         self.assertIn("go-version: ${{ inputs.go-version }}", action)
         self.assertIn("cache: false", action)
         self.assertIn("default: '1.27.5'", action)
@@ -816,6 +1080,23 @@ class SetupGoEnvTests(unittest.TestCase):
                 f"\n  {following}:\n", 1
             )[0]
             self.assertIn("uses: ./.github/actions/setup-go-env", section)
+        # Setup precedes the make step that consumes its tools, in
+        # every job, not only the proto job.
+        for job, following, make_step in (
+            ("lint", "build", "run: make lint"),
+            ("build", "proto-generated", "run: make build/all"),
+            ("test", "integration", "make test/short"),
+            ("integration", "integration-complete", "make test/integration"),
+            ("proto-generated", "test", "run: make generate"),
+        ):
+            with self.subTest(job=job):
+                section = workflow.split(f"\n  {job}:\n", 1)[1].split(
+                    f"\n  {following}:\n", 1
+                )[0]
+                self.assertLess(
+                    section.index("uses: ./.github/actions/setup-go-env"),
+                    section.index(make_step),
+                )
         # The proto job regenerates explicitly before checking freshness,
         # since setup no longer does it as a side effect.
         proto_job = workflow.split("\n  proto-generated:\n", 1)[1].split(
@@ -847,6 +1128,32 @@ class SetupGoEnvTests(unittest.TestCase):
         self.assertIn("golangci-lint@${GOLANGCI_LINT_VERSION}", lint)
         self.assertNotIn("buf@", lint)
         self.assertNotIn("mockgen", lint)
+        # Every install lands in GO_BIN at a pinned or module-derived
+        # version; no floating latest anywhere in the subsets.
+        for line in makefile.splitlines():
+            if "go install " in line:
+                self.assertIn("GOBIN=${GO_BIN} go install ", line)
+                self.assertNotIn("@latest", line)
+        self.assertIn(
+            "PROTOC_GEN_GO_VERSION?=$(shell go list -m -f '{{.Version}}' "
+            "google.golang.org/protobuf)",
+            makefile,
+        )
+        self.assertIn(
+            "MOCKGEN_VERSION?=$(shell go list -m -f '{{.Version}}' "
+            "go.uber.org/mock)",
+            makefile,
+        )
+        for subset in ("generate", "lint", "mockgen"):
+            self.assertIn(f"tools/versions/{subset}:", makefile)
+        for fragment in (
+            "'buf ${BUF_VERSION}'",
+            '"protoc-gen-go $$protoc"',
+            "'protoc-gen-go-grpc ${PROTOC_GEN_GO_GRPC_VERSION}'",
+            "'golangci-lint ${GOLANGCI_LINT_VERSION}'",
+            '"mockgen $$mockgen"',
+        ):
+            self.assertIn(fragment, makefile)
         self.assertIn("BUF_VERSION?=v1.76.0", makefile)
         self.assertIn("GOLANGCI_LINT_VERSION?=v2.16.0", makefile)
         self.assertIn("PROTOC_GEN_GO_GRPC_VERSION?=v1.6.2", makefile)

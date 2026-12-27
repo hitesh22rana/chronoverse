@@ -33,8 +33,10 @@ jobs:
       - name: Check rendered Kubernetes overlays
         run: bash scripts/k8s/check-overlays.sh
 
-      - name: Setup Go Environment and Dependencies
+      - name: Setup Go Environment
         uses: ./.github/actions/setup-go-env
+        with:
+          tools: generate-lint
 
       - name: Run linters
         run: make lint
@@ -47,7 +49,7 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7.0.1
 
-      - name: Setup Go Environment and Dependencies
+      - name: Setup Go Environment
         uses: ./.github/actions/setup-go-env
 
       - name: Build code
@@ -62,8 +64,13 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7.0.1
 
-      - name: Setup Go Environment and Dependencies
+      - name: Setup Go Environment
         uses: ./.github/actions/setup-go-env
+
+      # Setup installs tools only; regeneration is this job's check, and
+      # generate alone is what decides pkg/proto and buf.lock freshness.
+      - name: Regenerate protobuf stubs
+        run: make generate
 
       - name: Verify generated protobuf stubs are committed
         shell: bash
@@ -84,7 +91,7 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7.0.1
 
-      - name: Setup Go Environment and Dependencies
+      - name: Setup Go Environment
         uses: ./.github/actions/setup-go-env
 
       # Run every unit suite with the race detector. Docker-backed integration
@@ -180,7 +187,7 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7.0.1
 
-      - name: Setup Go Environment and Dependencies
+      - name: Setup Go Environment
         uses: ./.github/actions/setup-go-env
 
       # Only the images this shard's packages provision. Pre-pulled for speed

@@ -382,11 +382,13 @@ make build/all
 
 Important notes:
 
-- `make generate` requires the pinned Buf version; run `make tools` to install it into `./.bin`. A mismatched Buf on `PATH` fails early.
+- `make generate` requires the pinned Buf version; run `make tools/generate` to install it into `./.bin`. A mismatched Buf on `PATH` fails early.
 - `make dependencies` regenerates protobuf stubs and runs `go mod tidy -v`.
-- `make mockgen` installs the configured tools and runs every `//go:generate`
+- `make mockgen` installs mockgen and runs every `//go:generate`
   directive.
-- `make tools` installs Go tooling into `./.bin`.
+- `make tools` installs all Go tooling into `./.bin`; `make tools/generate`,
+  `make tools/lint` and `make tools/mockgen` install one subset, which is
+  what CI requests per job.
 - `make test/short` runs every unit suite with the race detector; Docker-backed
   integration tests self-skip under `-short`.
 - `make build/all` builds all Go services and workers, including `outbox-relay`.

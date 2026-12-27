@@ -3,16 +3,18 @@ PROTOC_GEN_GO_VERSION?=$(shell go list -m -f '{{.Version}}' google.golang.org/pr
 PROTOC_GEN_GO_GRPC_VERSION?=v1.6.2
 MOCKGEN_VERSION?=$(shell go list -m -f '{{.Version}}' go.uber.org/mock)
 BUF_VERSION?=v1.76.0
+GOLANGCI_LINT_VERSION?=v2.16.0
 export PATH := $(GO_BIN):$(PATH)
 PKG_PATH=github.com/hitesh22rana/chronoverse/internal/pkg/svc
 APP_VERSION?=v0.0.1
 
 .PHONY: generate
 generate:
-	@command -v buf > /dev/null 2>&1 || (echo "buf is not installed. Run 'make tools' to install the pinned buf ${BUF_VERSION} into .bin/." && exit 1)
-	@version=$$(buf --version); \
-	if [ "v$$version" != "${BUF_VERSION}" ]; then \
-		echo "buf version mismatch: found v$$version, want ${BUF_VERSION}. Run 'make tools' to install the pinned buf into .bin/."; \
+	@command -v buf > /dev/null 2>&1 || (echo "buf is not installed. Run 'make tools/generate' to install the pinned buf ${BUF_VERSION} into .bin/." && exit 1)
+	@version=$$(buf --version) || exit 1; \
+	want='${BUF_VERSION}'; want=$${want#v}; \
+	if [ "$$version" != "$$want" ]; then \
+		echo "buf version mismatch: found v$$version, want ${BUF_VERSION}. Run 'make tools/generate' to install the pinned buf into .bin/."; \
 		exit 1; \
 	fi
 	@rm -rf pkg/proto && buf dep update && buf generate
@@ -157,21 +159,47 @@ k8s/dry-run/local:
 k8s/dry-run/production:
 	@kubectl apply --dry-run=client --validate=false -k infra/k8s/overlays/production
 
-.PHONY: tools
-tools:
+# Tool subsets, so CI installs only what a job runs: Go job targets
+# regenerate stubs via dependencies (the proto job runs generate
+# directly), only the lint job needs golangci-lint, and no CI job runs
+# mockgen. `make tools` remains the local all-tools install.
+.PHONY: tools tools/generate tools/lint tools/mockgen
+.PHONY: tools/versions/generate tools/versions/lint tools/versions/mockgen
+tools: tools/generate tools/lint tools/mockgen
+
+# Expected tool versions per subset, one "name version" line each, so
+# setup can version-check restored binaries against the same pins it
+# installs, without expanding derivations for subsets nobody asked for.
+tools/versions/generate:
+	@protoc='${PROTOC_GEN_GO_VERSION}'; \
+	test -n '${BUF_VERSION}' -a -n "$$protoc" -a -n '${PROTOC_GEN_GO_GRPC_VERSION}' || { echo 'generate tool version derivation failed' >&2; exit 1; }; \
+	printf '%s\n' 'buf ${BUF_VERSION}' "protoc-gen-go $$protoc" 'protoc-gen-go-grpc ${PROTOC_GEN_GO_GRPC_VERSION}'
+
+tools/versions/lint:
+	@test -n '${GOLANGCI_LINT_VERSION}' || { echo 'golangci-lint version pin is empty' >&2; exit 1; }
+	@printf '%s\n' 'golangci-lint ${GOLANGCI_LINT_VERSION}'
+
+tools/versions/mockgen:
+	@mockgen='${MOCKGEN_VERSION}'; \
+	test -n "$$mockgen" || { echo 'mockgen version derivation failed' >&2; exit 1; }; \
+	printf '%s\n' "mockgen $$mockgen"
+
+tools/generate:
 	@mkdir -p ${GO_BIN}
 	@GOBIN=${GO_BIN} go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
-	@GOBIN=${GO_BIN} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
-	@grep _ tools.go | awk -F'"' '{print $$2}' | while read tool; do \
-		version=latest; \
-		if [ "$$tool" = "google.golang.org/protobuf/cmd/protoc-gen-go" ]; then version=${PROTOC_GEN_GO_VERSION}; fi; \
-		if [ "$$tool" = "google.golang.org/grpc/cmd/protoc-gen-go-grpc" ]; then version=${PROTOC_GEN_GO_GRPC_VERSION}; fi; \
-		if [ "$$tool" = "go.uber.org/mock/mockgen" ]; then version=${MOCKGEN_VERSION}; fi; \
-		GOBIN=${GO_BIN} go install "$$tool@$$version"; \
-	done
+	@GOBIN=${GO_BIN} go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
+	@GOBIN=${GO_BIN} go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+
+tools/lint:
+	@mkdir -p ${GO_BIN}
+	@GOBIN=${GO_BIN} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}
+
+tools/mockgen:
+	@mkdir -p ${GO_BIN}
+	@GOBIN=${GO_BIN} go install go.uber.org/mock/mockgen@${MOCKGEN_VERSION}
 
 .PHONY: mockgen
-mockgen: tools
+mockgen: tools/mockgen
 	@go generate -v ./...
 
 SERVICES := users-service workflows-service jobs-service notifications-service analytics-service scheduling-worker workflow-worker execution-worker runtime-agent joblogs-processor analytics-processor outbox-relay database-migration server

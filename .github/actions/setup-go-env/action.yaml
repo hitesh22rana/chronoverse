@@ -26,11 +26,11 @@ runs:
         TOOLS_INPUT: ${{ inputs.tools }}
       run: |
         set -euo pipefail
-        if [[ ! $GO_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        if [[ ! $GO_VERSION =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
           echo "setup-go-env: go-version '$GO_VERSION' is not an exact pin (want X.Y.Z)" >&2
           exit 1
         fi
-        if [[ ! $BUF_VERSION =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        if [[ ! $BUF_VERSION =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
           echo "setup-go-env: buf-version '$BUF_VERSION' is not an exact pin (want vX.Y.Z)" >&2
           exit 1
         fi
@@ -93,7 +93,7 @@ runs:
       uses: actions/cache/restore@v6.1.0
       with:
         path: ./.bin
-        key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-${{ inputs.tools }}-go-${{ inputs.go-version }}-buf-${{ inputs.buf-version }}-${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum', '.github/actions/setup-go-env/action.yaml') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-${{ inputs.tools }}-go-${{ inputs.go-version }}-buf-${{ startsWith(inputs.buf-version, 'v') && inputs.buf-version || format('v{0}', inputs.buf-version) }}-${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum', '.github/actions/setup-go-env/action.yaml') }}
 
     - name: Install requested tools
       shell: bash
@@ -112,7 +112,7 @@ runs:
         unset GO_BIN PROTOC_GEN_GO_VERSION PROTOC_GEN_GO_GRPC_VERSION
         unset MOCKGEN_VERSION GOLANGCI_LINT_VERSION
         unset GOOS GOARCH GOFLAGS GOPATH GOPROXY GOSUMDB
-        unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOVCS MAKEFLAGS MAKEOVERRIDES GOAMD64 GOEXPERIMENT
+        unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOVCS MAKEFLAGS MAKEOVERRIDES MAKEFILES GOAMD64 GOEXPERIMENT
         export GOTOOLCHAIN=local GOENV=off CGO_ENABLED=0 GO111MODULE=on GOWORK=off
         IFS=$' \t\n'
         # Accept buf-version with or without the leading v.
@@ -236,7 +236,7 @@ runs:
               ;;
             golangci-lint)
               case "$output" in
-                "golangci-lint has version $expected"|"golangci-lint has version $expected built with go$GO_VERSION"*) ;;
+                "golangci-lint has version $expected"|"golangci-lint has version $expected built with go$GO_VERSION"|"golangci-lint has version $expected built with go$GO_VERSION "*) ;;
                 *) matched=0 ;;
               esac
               ;;

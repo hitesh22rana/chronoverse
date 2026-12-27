@@ -38,40 +38,105 @@ func TestMain(m *testing.M) {
 	testkit.Run(m, testkit.WithPostgres(), testkit.WithRedis(), testkit.WithClickHouse(), testkit.WithMeilisearch(), testkit.WithKafka())
 }
 
-// Each build is removed before the next one, keeping the integration suite's
-// disk use bounded. Instrument main and its application dependencies, including os.Exit.
+// Each command is built once per test process and reused by every native
+// test: the same race and coverage instrumented binary previously relinked
+// for each test group. Binaries live in a PID-scoped directory under the
+// gitignored target directory, so concurrent test processes in one worktree
+// cannot overwrite each other; directories left by dead test processes are
+// pruned on first build, keeping disk use bounded. Instrument main and its
+// application dependencies, including
+// os.Exit. The coverage directory is stable per command so counters from
+// every launch accumulate; it is cleared on first use in this process so a
+// previous run cannot mask missing counters.
+type nativeBuild struct {
+	once   sync.Once
+	binary string
+	cover  string
+	err    error
+}
+
+var nativeBuilds sync.Map // command name -> *nativeBuild
+
 func build(t *testing.T, name string) (binary, coverage string) {
 	t.Helper()
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
 		t.Fatal("command name must be a single source directory")
 	}
-	bin := filepath.Join(t.TempDir(), name)
+	entry, _ := nativeBuilds.LoadOrStore(name, &nativeBuild{})
+	cached := entry.(*nativeBuild)
+	cached.once.Do(func() {
+		cached.binary, cached.cover, cached.err = buildNativeCommand(t.Context(), name)
+	})
+	if cached.err != nil {
+		t.Fatal(cached.err)
+	}
+	return cached.binary, cached.cover
+}
+
+var pruneNativeDirsOnce sync.Once
+
+// pruneStaleNativeDirs removes PID-scoped binary and coverage directories
+// left by test processes that no longer exist, plus any pre-PID layout.
+func pruneStaleNativeDirs(root string) {
+	for _, tree := range []string{"native-bin", "native-coverage"} {
+		base := filepath.Join(root, "target", tree)
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			pid, err := strconv.Atoi(entry.Name())
+			if err == nil && entry.IsDir() {
+				if pid == os.Getpid() || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+					continue
+				}
+			}
+			_ = os.RemoveAll(filepath.Join(base, entry.Name()))
+		}
+	}
+}
+
+func buildNativeCommand(ctx context.Context, name string) (string, string, error) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		return "", "", err
+	}
+	pruneNativeDirsOnce.Do(func() { pruneStaleNativeDirs(root) })
+	binDir := filepath.Join(root, "target", "native-bin", strconv.Itoa(os.Getpid()))
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		return "", "", err
+	}
+	bin := filepath.Join(binDir, name)
 	svc := module + "/internal/pkg/svc."
 	ld := "-X " + svc + "name=" + name + " -X " + svc + "authPrivateKeyPath=auth.ed -X " + svc + "authPublicKeyPath=auth.ed.pub"
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	//nolint:gosec // Fixed Go build of a validated in-repository command name.
 	cmd := exec.CommandContext(ctx, "go", "build", "-race", "-cover", "-covermode=atomic",
 		"-coverpkg="+module+"/cmd/...,"+module+"/internal/...,"+module+"/pkg/...", "-ldflags", ld, "-o", bin, "./cmd/"+name)
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build %s: %v\n%s", name, err, out)
+		return "", "", fmt.Errorf("build %s: %w\n%s", name, err, out)
 	}
-	cover := t.TempDir()
+	cover := filepath.Join(root, "target", "native-coverage", strconv.Itoa(os.Getpid()), name)
 	if base := os.Getenv("CHRONOVERSE_COMMAND_COVERAGE_DIR"); base != "" {
 		if !filepath.IsAbs(base) {
-			t.Fatal("native coverage directory must be absolute")
+			return "", "", errors.New("native coverage directory must be absolute")
 		}
 		cover = filepath.Join(base, name)
-		// #nosec G703 -- The runner explicitly selects the output directory; name is validated above.
-		if err := os.MkdirAll(cover, 0o700); err != nil {
-			t.Fatal(err)
-		}
 	}
-	return bin, cover
+	// The coverage directory is dedicated to this command: either the
+	// runner-selected CHRONOVERSE_COMMAND_COVERAGE_DIR or a PID-scoped
+	// target directory. Clearing it keeps stale counters out of this run.
+	// #nosec G703 -- Dedicated directory as described above; name is validated.
+	if err := os.RemoveAll(cover); err != nil {
+		return "", "", err
+	}
+	// #nosec G703 -- Same runner-selected directory as above.
+	if err := os.MkdirAll(cover, 0o700); err != nil {
+		return "", "", err
+	}
+	return bin, cover, nil
 }
 
 func environment(cover string, changes ...string) []string {
@@ -82,8 +147,8 @@ func environment(cover string, changes ...string) []string {
 		"USERS_SERVICE_HOST": "localhost", "USERS_SERVICE_PORT": "8081", "WORKFLOWS_SERVICE_HOST": "localhost", "WORKFLOWS_SERVICE_PORT": "8082",
 		"JOBS_SERVICE_HOST": "localhost", "JOBS_SERVICE_PORT": "8083", "NOTIFICATIONS_SERVICE_HOST": "localhost", "NOTIFICATIONS_SERVICE_PORT": "8084",
 		"ANALYTICS_SERVICE_HOST": "localhost", "ANALYTICS_SERVICE_PORT": "8085", "GOCOVERDIR": cover,
-		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1", "OTEL_EXPORTER_OTLP_TIMEOUT": "1", "OTEL_METRIC_EXPORT_INTERVAL": "3600000",
-		"RUNTIME_AGENT_ID": "startup-test", "RUNTIME_AGENT_NODE_NAME": "startup-test", "RUNTIME_AGENT_DOCKER_ENDPOINT": "tcp://127.0.0.1:2376",
+		"OTEL_SDK_DISABLED": "true",
+		"RUNTIME_AGENT_ID":  "startup-test", "RUNTIME_AGENT_NODE_NAME": "startup-test", "RUNTIME_AGENT_DOCKER_ENDPOINT": "tcp://127.0.0.1:2376",
 	}
 	for _, key := range []string{"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "GORACE", "GODEBUG"} {
 		if v, ok := os.LookupEnv(key); ok {
@@ -138,7 +203,7 @@ func keys(t *testing.T, name string) string {
 
 func reject(t *testing.T, bin, dir, cover, want string, changes ...string) {
 	t.Helper()
-	// Leave headroom over the ten-second bounded telemetry shutdown inside svc.Init.
+	// Bounded headroom for a native process that fails to terminate.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin)
@@ -170,6 +235,9 @@ func TestIntegrationNativeStartupFailures(t *testing.T) {
 	}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
+			// Independent commands, keys and coverage directories; the
+			// shared binary cache is synchronized per command.
+			t.Parallel()
 			bin, cover := build(t, name)
 			dir := keys(t, name)
 			configKey := "POSTGRES_PORT"
@@ -252,7 +320,7 @@ func assertCoverage(t *testing.T, cover, name string) {
 	if converted, convertErr := cmd.CombinedOutput(); convertErr != nil {
 		t.Fatalf("convert native profile: %v\n%s", convertErr, converted)
 	}
-	t.Logf("native command coverage: %s\n%s", profile, out)
+	t.Logf("native command coverage: %s", profile)
 }
 
 type outputBuffer struct {
@@ -284,6 +352,8 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 	pg := postgresEnv(t)
 	for _, name := range []string{"analytics-service", "notifications-service", "scheduling-worker", "users-service", "workflows-service", "server"} {
 		t.Run(name, func(t *testing.T) {
+			// Dynamic ports and per-command keys; shared stores only.
+			t.Parallel()
 			bin, cover := build(t, name)
 			dir := keys(t, name)
 			dependencies := append([]string{}, pg...)
@@ -294,7 +364,7 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 				// These services must start even with unusable Redis settings.
 				dependencies = append(dependencies, unavailableRedisTLS...)
 			}
-			port := availableCommandPort(t, name, bin, dir, cover, dependencies)
+			port, releasePort := availableCommandPort(t, name, bin, dir, cover, dependencies)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin)
@@ -315,6 +385,7 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 				}
 			}()
 			waitNativeReady(ctx, t, name, port, done, &output)
+			releasePort()
 			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatal(err)
 			}
@@ -331,10 +402,20 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 	}
 }
 
+// nativePortMu serializes port reservation through process readiness:
+// closing the reservation listener frees the port, and a parallel subtest
+// could otherwise be handed the same ephemeral port and race to bind it.
+var nativePortMu sync.Mutex
+
 // Holding the socket while the native process starts verifies a real bind
-// failure. Closing it then allows the same command to prove successful startup.
-func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []string) int {
+// failure. Closing it then allows the same command to prove successful
+// startup. The caller releases the reservation once the process is ready
+// (and therefore bound), or on failure paths via the returned func.
+func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []string) (int, func()) {
 	t.Helper()
+	nativePortMu.Lock()
+	release := sync.OnceFunc(nativePortMu.Unlock)
+	t.Cleanup(release)
 	listenAddress := ":0"
 	if name == "server" {
 		listenAddress = "127.0.0.1:0"
@@ -361,7 +442,7 @@ func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []strin
 		}
 		reject(t, bin, dir, cover, message, append(append([]string{}, pg...), commandPortSetting(name)+"="+strconv.Itoa(port))...)
 	}
-	return port
+	return port, release
 }
 
 var unavailableRedisTLS = []string{

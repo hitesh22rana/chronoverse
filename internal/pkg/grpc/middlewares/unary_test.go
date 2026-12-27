@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -18,6 +19,13 @@ import (
 	grpcmiddlewares "github.com/hitesh22rana/chronoverse/internal/pkg/grpc/middlewares"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 )
+
+type unaryTransport struct{ method string }
+
+func (s unaryTransport) Method() string             { return s.method }
+func (unaryTransport) SetHeader(metadata.MD) error  { return nil }
+func (unaryTransport) SendHeader(metadata.MD) error { return nil }
+func (unaryTransport) SetTrailer(metadata.MD) error { return nil }
 
 func TestUnaryLoggingInterceptorDoesNotLogAuthorizationToken(t *testing.T) {
 	const sensitiveToken = "sensitive-bearer-token"
@@ -33,6 +41,17 @@ func TestUnaryLoggingInterceptorDoesNotLogAuthorizationToken(t *testing.T) {
 	))
 	ctx = auth.WithAudience(ctx, "users-service")
 	ctx = auth.WithRole(ctx, string(auth.RoleUser))
+	// A valid span and transport method cover the trace and method log
+	// fields directly; disabled telemetry no longer creates a span in
+	// native fixtures for this branch to ride on.
+	span := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1},
+		SpanID:  trace.SpanID{2},
+	})
+	ctx = trace.ContextWithSpanContext(ctx, span)
+	ctx = grpc.NewContextWithServerTransportStream(
+		ctx, unaryTransport{method: "/test.Service/Test"},
+	)
 
 	_, err := interceptor(
 		ctx,
@@ -61,6 +80,13 @@ func TestUnaryLoggingInterceptorDoesNotLogAuthorizationToken(t *testing.T) {
 	}
 	if fields["role"] != "user" {
 		t.Fatalf("expected role field to remain available, got %#v", fields)
+	}
+	if fields["trace_id"] != span.TraceID().String() ||
+		fields["span_id"] != span.SpanID().String() {
+		t.Fatalf("expected trace fields to remain available, got %#v", fields)
+	}
+	if fields["method"] != "test.Service" {
+		t.Fatalf("expected method field to remain available, got %#v", fields)
 	}
 }
 

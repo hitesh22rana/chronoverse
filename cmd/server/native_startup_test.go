@@ -55,15 +55,23 @@ type nativeBuild struct {
 	err    error
 }
 
-var nativeBuilds sync.Map // command name -> *nativeBuild
+var (
+	nativeBuildsMu sync.Mutex
+	nativeBuilds   = map[string]*nativeBuild{}
+)
 
 func build(t *testing.T, name string) (binary, coverage string) {
 	t.Helper()
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
 		t.Fatal("command name must be a single source directory")
 	}
-	entry, _ := nativeBuilds.LoadOrStore(name, &nativeBuild{})
-	cached := entry.(*nativeBuild)
+	nativeBuildsMu.Lock()
+	cached, ok := nativeBuilds[name]
+	if !ok {
+		cached = &nativeBuild{}
+		nativeBuilds[name] = cached
+	}
+	nativeBuildsMu.Unlock()
 	cached.once.Do(func() {
 		cached.binary, cached.cover, cached.err = buildNativeCommand(t.Context(), name)
 	})
@@ -96,7 +104,7 @@ func pruneStaleNativeDirs(root string) {
 	}
 }
 
-func buildNativeCommand(ctx context.Context, name string) (string, string, error) {
+func buildNativeCommand(ctx context.Context, name string) (binary, coverage string, err error) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		return "", "", err
@@ -111,7 +119,6 @@ func buildNativeCommand(ctx context.Context, name string) (string, string, error
 	ld := "-X " + svc + "name=" + name + " -X " + svc + "authPrivateKeyPath=auth.ed -X " + svc + "authPublicKeyPath=auth.ed.pub"
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	//nolint:gosec // Fixed Go build of a validated in-repository command name.
 	cmd := exec.CommandContext(ctx, "go", "build", "-race", "-cover", "-covermode=atomic",
 		"-coverpkg="+module+"/cmd/...,"+module+"/internal/...,"+module+"/pkg/...", "-ldflags", ld, "-o", bin, "./cmd/"+name)
 	cmd.Dir = root
@@ -224,6 +231,8 @@ func reject(t *testing.T, bin, dir, cover, want string, changes ...string) {
 
 // Supported configuration errors must make it through main as a real nonzero
 // OS exit. Valid signing fixtures then reach actual dependency constructors.
+//
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativeStartupFailures(t *testing.T) {
 	if testing.Short() {
 		t.Skip("native binary startup integration")
@@ -345,6 +354,7 @@ func postgresEnv(t *testing.T) []string {
 	return []string{"POSTGRES_HOST=" + u.Hostname(), "POSTGRES_PORT=" + u.Port(), "POSTGRES_USER=" + u.User.Username(), "POSTGRES_PASSWORD=" + password, "POSTGRES_DB=" + strings.TrimPrefix(u.Path, "/")}
 }
 
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real PostgreSQL integration")
@@ -411,10 +421,10 @@ var nativePortMu sync.Mutex
 // failure. Closing it then allows the same command to prove successful
 // startup. The caller releases the reservation once the process is ready
 // (and therefore bound), or on failure paths via the returned func.
-func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []string) (int, func()) {
+func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []string) (port int, release func()) {
 	t.Helper()
 	nativePortMu.Lock()
-	release := sync.OnceFunc(nativePortMu.Unlock)
+	release = sync.OnceFunc(nativePortMu.Unlock)
 	t.Cleanup(release)
 	listenAddress := ":0"
 	if name == "server" {
@@ -434,7 +444,7 @@ func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []strin
 	if !ok {
 		t.Fatal("TCP listener returned a different address type")
 	}
-	port := address.Port
+	port = address.Port
 	if name != "scheduling-worker" {
 		message := "failed to create listener"
 		if name == "server" {

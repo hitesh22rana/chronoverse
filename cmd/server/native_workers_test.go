@@ -29,6 +29,8 @@ func searchStoreEnv(t *testing.T) []string {
 
 // Real stores let startup advance through acquisition and then reject the
 // next dependency's invalid certificate without replacing production clients.
+//
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativeSearchDependencies(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real store integration")
@@ -79,6 +81,8 @@ func TestIntegrationNativeSearchDependencies(t *testing.T) {
 
 // Broker-confirmed assignment proves the real worker entered its poll loop;
 // SIGTERM must unwind the consumer and all previously acquired resources.
+//
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativeKafkaWorkerLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real Kafka worker integration")

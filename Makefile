@@ -59,6 +59,10 @@ COVERAGE_INPUTS=target/coverage-inputs
 UNIT_COVERPROFILE=$(COVERAGE_INPUTS)/unit/coverage.out
 INTEGRATION_COVERPROFILE=$(COVERAGE_INPUTS)/integration/coverage.out
 INTEGRATION_PARALLELISM?=1
+# Optional space-separated package subset for CI shards. Empty runs every
+# discovered package; a shard entry outside the discovered set fails below
+# instead of silently testing nothing.
+INTEGRATION_PACKAGES?=
 COMMAND_COVERAGE_DIR=$(abspath $(COVERAGE_INPUTS)/command-native)
 DASHBOARD_LCOV=dashboard/coverage/lcov.info
 STATIC_LCOV=static/coverage/lcov.info
@@ -113,7 +117,21 @@ test/integration: export CHRONOVERSE_COMMAND_COVERAGE_DIR=$(if $(COVERPROFILE),$
 test/integration: dependencies
 	@$(call discover-go-packages)$(GO_PACKAGES_REQUIRED)
 	@if [ -n "$(COVERPROFILE)" ]; then mkdir -p $(dir $(COVERPROFILE)); rm -rf "$(COMMAND_COVERAGE_DIR)"; fi
-	@go test -p $(INTEGRATION_PARALLELISM) -race -v -count=1 -timeout=20m -exec '$(PYTHON) "$(abspath scripts/test/integration_exec.py)"' -run 'TestIntegration' $(strip $(COVERFLAGS)) $(GO_PACKAGES)
+	@packages='$(strip $(INTEGRATION_PACKAGES))'; \
+	if [ -n "$$packages" ]; then \
+		for package in $$packages; do \
+			found=; \
+			for discovered in $(GO_PACKAGES); do \
+				if [ "$$package" = "$$discovered" ]; then found=1; break; fi; \
+			done; \
+			if [ -z "$$found" ]; then \
+				printf 'make: INTEGRATION_PACKAGES entry %s is not a discovered package\n' "$$package" >&2; exit 1; \
+			fi; \
+		done; \
+	else \
+		packages='$(GO_PACKAGES)'; \
+	fi; \
+	go test -p $(INTEGRATION_PARALLELISM) -race -v -count=1 -timeout=20m -exec '$(PYTHON) "$(abspath scripts/test/integration_exec.py)"' -run 'TestIntegration' $(strip $(COVERFLAGS)) $$packages
 
 .PHONY: k8s/setup
 k8s/setup:

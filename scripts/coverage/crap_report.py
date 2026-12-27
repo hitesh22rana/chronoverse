@@ -519,9 +519,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--go-unit", type=Path, help="coverprofile from `make test/short COVERPROFILE=...`"
     )
     parser.add_argument(
-        "--go-integration",
-        type=Path,
-        help="coverprofile from `make test/integration COVERPROFILE=...`",
+        "--go-integration", type=Path, action="append", default=[],
+        help="coverprofile from `make test/integration COVERPROFILE=...`; "
+             "repeat for each CI integration shard",
     )
     parser.add_argument("--go-native", type=Path, action="append", default=[],
                         help="atomic coverprofile from a native command process; repeatable")
@@ -585,18 +585,19 @@ def main(argv: list[str] | None = None) -> int:
         metrics = root / metrics
 
     resolved = resolve_inputs(
-        root, [args.go_unit, args.go_integration, args.dashboard_lcov,
-               args.static_lcov, args.tooling_lcov, *args.go_native]
+        root, [args.go_unit, args.dashboard_lcov, args.static_lcov,
+               args.tooling_lcov, *args.go_integration, *args.go_native]
     )
-    go_unit, go_integration, dashboard_lcov, static_lcov, tooling_lcov = resolved[:5]
-    native_profiles = resolved[5:]
+    go_unit, dashboard_lcov, static_lcov, tooling_lcov = resolved[:4]
+    integration_profiles = [path for path in resolved[4:4 + len(args.go_integration)] if path]
+    native_profiles = resolved[4 + len(args.go_integration):]
     removed = clear_stale_reports(root)
     if removed:
         print(f"Removed stale reports: {', '.join(removed)}")
 
     tracked = tracked_files(root)
-    if go_unit or go_integration or native_profiles:
-        profiles = [path for path in (go_unit, go_integration, *native_profiles) if path]
+    if go_unit or integration_profiles or native_profiles:
+        profiles = [path for path in (go_unit, *integration_profiles, *native_profiles) if path]
         merged = merge_go_profiles(profiles, root / GO_PROFILE, module_paths(root, tracked))
         print(
             f"Merged {len(profiles)} Go profile(s) into {GO_PROFILE} "
@@ -624,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
         "sources": [file.relative_to(root).as_posix() for file in files],
         "unscored_tracked_files": sorted(set(tracked) - {file.relative_to(root).as_posix() for file in files}),
         "unmeasured_functions": [row for row in rows if row["coverage_recorded"] == "no"],
-        "inputs": {"go_unit": bool(go_unit), "go_integration": bool(go_integration),
+        "inputs": {"go_unit": bool(go_unit), "go_integration": bool(integration_profiles),
                    "dashboard": bool(dashboard_lcov), "static": bool(static_lcov),
                    "tooling": bool(tooling_lcov)},
     }, indent=2) + "\n")

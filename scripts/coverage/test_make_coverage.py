@@ -91,7 +91,7 @@ class MakeCoverageTests(unittest.TestCase):
         self.log.write_text("", encoding="utf-8")
         env = {**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
         # The defaults under test must come from the Makefile, not the caller's shell.
-        for name in ("INTEGRATION_PARALLELISM", "PYTHON", "MAKEFLAGS", "MAKEOVERRIDES"):
+        for name in ("INTEGRATION_PARALLELISM", "INTEGRATION_PACKAGES", "PYTHON", "MAKEFLAGS", "MAKEOVERRIDES"):
             env.pop(name, None)
         env.update(fake)
         return subprocess.run(
@@ -152,7 +152,13 @@ class MakeCoverageTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 command = self.go_test_command(result)
                 self.assertIn("-coverpkg=" + ",".join(self.PACKAGES), command)
-                self.assertTrue(command.endswith(" ".join(self.PACKAGES)))
+                if target == "test/integration":
+                    # Shard selection rides in a shell variable; the default
+                    # assignment carries every discovered package.
+                    self.assertTrue(command.endswith("$packages"))
+                    self.assertIn("packages='" + " ".join(self.PACKAGES) + "'", result.stdout)
+                else:
+                    self.assertTrue(command.endswith(" ".join(self.PACKAGES)))
                 self.assertNotIn(" ./...", command)
 
     def test_plain_tests_do_not_instrument_coverage(self):
@@ -180,9 +186,25 @@ class MakeCoverageTests(unittest.TestCase):
         for flag in ("-race", "-count=1", "-timeout=20m", "-covermode=atomic"):
             self.assertIn(flag, command)
         for package in self.PACKAGES:
-            self.assertIn(package, command)
+            self.assertIn(package, result.stdout)
         unit = self.run_make("test/short")
         self.assertNotIn("-p", self.go_test_command(unit).split())
+
+    def test_integration_shard_subset_and_unknown_package(self):
+        result = self.run_make(
+            "test/integration", INTEGRATION_PACKAGES="example/app/cmd/server"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("packages='example/app/cmd/server'", result.stdout)
+        # An undiscovered entry fails in the recipe before go test runs.
+        env = {**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
+        result = subprocess.run(
+            ["make", "-o", "dependencies", "test/integration",
+             "INTEGRATION_PACKAGES=example/app/nope"],
+            cwd=self.root, text=True, capture_output=True, env=env,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a discovered package", result.stderr)
 
     def test_integration_uses_the_selected_python_interpreter(self):
         result = self.run_make("test/integration", PYTHON="/opt/coverage/bin/python")

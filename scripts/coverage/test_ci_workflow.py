@@ -17,6 +17,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 PREREQUISITES = ("test", "integration", "dashboard", "static-site")
+MODULE = "github.com/hitesh22rana/chronoverse"
 
 
 def coverage_job() -> str:
@@ -100,6 +101,60 @@ class CoverageJobBoundaryTests(unittest.TestCase):
         )
         self.assertIn('test "$ABSOLUTE_OUTCOME" = success', self.job)
         self.assertIn('test "$COMPARISON_OUTCOME" = success', self.job)
+
+def integration_shards() -> dict[str, list[str]]:
+    """Parse the integration matrix include list from the workflow."""
+    lines = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8").splitlines()
+    shards: dict[str, list[str]] = {}
+    current = None
+    for line in lines:
+        match = re.fullmatch(r"          - shard: ([a-z]+)", line)
+        if match:
+            current = match.group(1)
+            shards[current] = []
+            continue
+        match = re.fullmatch(rf"              ({re.escape(MODULE)}/\S+)", line)
+        if match and current is not None:
+            shards[current].append(match.group(1))
+        elif line.strip() and not line.startswith("              ") and current is not None \
+                and line.strip() != "packages: >-" and not line.strip().startswith("images:"):
+            current = None
+    return shards
+
+
+class IntegrationShardTests(unittest.TestCase):
+    def test_every_integration_package_is_in_exactly_one_shard(self):
+        expected = set()
+        for path in ROOT.rglob("*_test.go"):
+            if "node_modules" in path.parts:
+                continue
+            if re.search(r"^func TestIntegration", path.read_text(encoding="utf-8"), re.MULTILINE):
+                expected.add(f"{MODULE}/{path.parent.relative_to(ROOT).as_posix()}")
+        shards = integration_shards()
+        assigned = [package for packages in shards.values() for package in packages]
+        self.assertEqual(len(assigned), len(set(assigned)), "package in two shards")
+        self.assertEqual(set(assigned), expected)
+
+    def test_native_shard_runs_cmd_server_alone(self):
+        self.assertEqual(integration_shards()["native"], [f"{MODULE}/cmd/server"])
+
+    def test_shard_artifacts_and_coverage_download(self):
+        workflow = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
+        self.assertIn("name: coverage-integration-${{ matrix.shard }}", workflow)
+        self.assertIn("pattern: coverage-integration-*", workflow)
+        self.assertIn("if: ${{ matrix.shard == 'native' }}", workflow)
+        # The aggregate job keeps the pre-sharding required check name.
+        self.assertIn("name: Integration tests (Docker)\n", workflow)
+        self.assertIn('test "$INTEGRATION_RESULT" = success', workflow)
+        # The score step refuses anything but the four shard profiles.
+        self.assertEqual(len(integration_shards()), 4)
+        self.assertIn('test "${#integration_args[@]}" -eq 8', workflow)
+
+    def test_superseded_pull_request_runs_are_cancelled(self):
+        workflow = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", workflow)
+        # Non-PR runs get a per-run group so main runs never queue or cancel.
+        self.assertIn("group: ci-${{ github.event.pull_request.number || github.run_id }}", workflow)
 
 
 if __name__ == "__main__":

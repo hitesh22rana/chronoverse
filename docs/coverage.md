@@ -19,7 +19,7 @@ read the output and decide what to do about it, see
 | Job | Command | Uploads |
 | --- | --- | --- |
 | `test` | `make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out` | `coverage-unit` |
-| `integration` | `make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out` | `coverage-integration`, `coverage-command-native` |
+| `integration` (4 shards) | `make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out INTEGRATION_PACKAGES=<shard packages>` | `coverage-integration-<shard>`, `coverage-command-native` (native shard) |
 | `dashboard` | `cd dashboard && npm run test:coverage` | `coverage-dashboard` |
 | `static-site` | `cd static && npm run test:coverage` when that script exists | `coverage-static` |
 | `coverage` | `make coverage/tooling`, then `python scripts/coverage/crap_report.py ...` | `crap-report`, including raw Python LCOV/JSON |
@@ -29,15 +29,23 @@ variable adds `-covermode=atomic -coverprofile=... -coverpkg=<application packag
 same `go test` invocation; there is no second run of any suite. `npm run test:coverage` is
 `vitest run --coverage` with the JSON, LCOV, and text-summary reporters, so it is the
 existing `npm test` gate plus the LCOV report. The `coverage` job needs `test`,
-`integration`, and `dashboard`; it runs the script's own tests, downloads their test-driver, native-command and dashboard
+`integration`, `dashboard`, and `static-site`; it runs the script's own tests, downloads their test-driver, native-command and dashboard
 artifacts, and scores the profiles without a Go or Node toolchain.
 
 The integration launcher gives each package binary its own Testcontainers/Ryuk
 session before the binary starts, so parallel packages do not reuse the same
-reaper. Local runs default to one package at a time; CI uses four. Override
-`INTEGRATION_PARALLELISM` to select a bound suitable for the available Docker
-CPU and memory. Python is required for the launcher. Every selected package still
-runs with race detection and fresh execution; unit package parallelism is unchanged.
+reaper. Local runs default to one package at a time and every package; CI runs
+four shards in parallel, each with four-way package parallelism, balanced by
+measured package times with `cmd/server` (every command's native-process tests)
+alone in its shard. `INTEGRATION_PACKAGES` selects a shard's package subset and
+the target refuses entries outside the discovered package set; a workflow test
+pins every package containing `TestIntegration` tests to exactly one shard.
+Override `INTEGRATION_PARALLELISM` to select a bound suitable for the available
+Docker CPU and memory. Python is required for the launcher. Every selected
+package still runs with race detection and fresh execution; unit package
+parallelism is unchanged. The coverage job downloads all four shard profiles
+and repeats `--go-integration` per shard; the merge sums their hits with the
+unit and native profiles, and the score step refuses a missing shard.
 
 Native command integration tests build instrumented real binaries and collect their
 `GOCOVERDIR` counters, including calls that terminate through `main` and `os.Exit`.
@@ -59,7 +67,7 @@ and mismatched modes fail the merge; a passing subprocess cannot silently discar
 its coverage. Without coverage collection the tests still verify their temporary
 native counters and discard them when they finish.
 
-Both Go jobs must use the same `-covermode`: the Makefile defaults `COVERMODE` to `atomic`
+Every Go job must use the same `-covermode`: the Makefile defaults `COVERMODE` to `atomic`
 because the race detector needs atomic counters, and summing atomic hit counts is what the
 merge step defines. Overriding it is possible, but the merge refuses profiles that disagree,
 and any two jobs must pass the same value.

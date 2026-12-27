@@ -10,6 +10,12 @@ on:
     tags:
       - "v*"
 
+# A new push to a pull request supersedes its previous run; main and tag
+# runs always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     permissions:
@@ -117,9 +123,51 @@ jobs:
           retention-days: 14
 
   integration:
-    name: Integration tests (Docker)
+    name: Integration tests (Docker, ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Shards are balanced by measured package times from recent runs.
+          # cmd/server houses every command's native-process tests, so it
+          # runs alone; every package with TestIntegration tests appears in
+          # exactly one shard, pinned by test_ci_workflow.py.
+          - shard: native
+            images: postgres:19.0-alpine3.25 clickhouse/clickhouse-server:26.12.2.9 redis:8.12.2-alpine3.23 getmeili/meilisearch:v1.60.2 confluentinc/cp-kafka:8.4.1
+            packages: >-
+              github.com/hitesh22rana/chronoverse/cmd/server
+          - shard: workflows
+            images: postgres:19.0-alpine3.25 clickhouse/clickhouse-server:26.12.2.9 redis:8.12.2-alpine3.23 getmeili/meilisearch:v1.60.2
+            packages: >-
+              github.com/hitesh22rana/chronoverse/internal/repository/workflows
+              github.com/hitesh22rana/chronoverse/internal/repository/workflow
+              github.com/hitesh22rana/chronoverse/internal/repository/analytics
+              github.com/hitesh22rana/chronoverse/internal/repository/notifications
+              github.com/hitesh22rana/chronoverse/internal/repository/scheduler
+              github.com/hitesh22rana/chronoverse/internal/pkg/postgres
+          - shard: jobs
+            images: postgres:19.0-alpine3.25 clickhouse/clickhouse-server:26.12.2.9 redis:8.12.2-alpine3.23 getmeili/meilisearch:v1.60.2 confluentinc/cp-kafka:8.4.1 alpine:3.25.1
+            packages: >-
+              github.com/hitesh22rana/chronoverse/internal/repository/jobs
+              github.com/hitesh22rana/chronoverse/internal/pkg/testkit
+              github.com/hitesh22rana/chronoverse/internal/repository/databasemigration
+              github.com/hitesh22rana/chronoverse/internal/repository/executor
+              github.com/hitesh22rana/chronoverse/internal/repository/runtime
+              github.com/hitesh22rana/chronoverse/internal/pkg/outbox
+          - shard: users
+            images: postgres:19.0-alpine3.25 clickhouse/clickhouse-server:26.12.2.9 redis:8.12.2-alpine3.23 getmeili/meilisearch:v1.60.2 confluentinc/cp-kafka:8.4.1 alpine:3.25.1
+            packages: >-
+              github.com/hitesh22rana/chronoverse/internal/repository/users
+              github.com/hitesh22rana/chronoverse/internal/repository/joblogs
+              github.com/hitesh22rana/chronoverse/internal/repository/outboxrelay
+              github.com/hitesh22rana/chronoverse/internal/server
+              github.com/hitesh22rana/chronoverse/internal/repository/analyticsprocessor
+              github.com/hitesh22rana/chronoverse/internal/pkg/commandidempotency
+              github.com/hitesh22rana/chronoverse/internal/pkg/redis
+              github.com/hitesh22rana/chronoverse/internal/pkg/kind/container
     env:
       INTEGRATION_PARALLELISM: "4"
+      INTEGRATION_PACKAGES: ${{ matrix.packages }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -132,17 +180,17 @@ jobs:
       - name: Setup Go Environment and Dependencies
         uses: ./.github/actions/setup-go-env
 
+      # Only the images this shard's packages provision. Pre-pulled for speed
+      # and determinism; Testcontainers and DockerWorkflow.Build pull anything
+      # missing themselves. The mq image used by the remote-pull test case is
+      # deliberately not pre-pulled.
       - name: Pull container images for integration tests
+        env:
+          SHARD_IMAGES: ${{ matrix.images }}
         run: |
-          docker pull postgres:19.0-alpine3.25
-          docker pull clickhouse/clickhouse-server:26.12.2.9
-          docker pull redis:8.12.2-alpine3.23
-          docker pull getmeili/meilisearch:v1.60.2
-          docker pull confluentinc/cp-kafka:8.4.1
-          # Pre-pulled for speed and determinism; DockerWorkflow.Build pulls
-          # the image itself when missing. The mq image used by the remote-pull
-          # test case is deliberately not pre-pulled.
-          docker pull alpine:3.25.1
+          for image in $SHARD_IMAGES; do
+            docker pull "$image"
+          done
 
       # Same -covermode=atomic as the unit job over the same package set, so the
       # two profiles merge instead of one masking the other.
@@ -154,10 +202,10 @@ jobs:
           started=$SECONDS
           mkdir -p target
           if make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out 2>&1 | tee target/integration-tests.log; then
-            echo "Integration tests: $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
+            echo "Integration tests (${{ matrix.shard }}): $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "Integration tests failed after $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
+          echo "Integration tests (${{ matrix.shard }}) failed after $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
           python - <<'PYTHON'
           import re
           from pathlib import Path
@@ -195,6 +243,7 @@ jobs:
           PYTHON
 
       - name: Upload native command coverage profiles
+        if: ${{ matrix.shard == 'native' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-command-native
@@ -205,10 +254,26 @@ jobs:
       - name: Upload integration coverage profile
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: coverage-integration
+          name: coverage-integration-${{ matrix.shard }}
           path: target/coverage-inputs/integration/coverage.out
           if-no-files-found: error
           retention-days: 14
+
+
+  # Keeps the pre-sharding required check name reporting once, green only
+  # when every integration shard succeeded.
+  integration-complete:
+    name: Integration tests (Docker)
+    needs: [integration]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every integration shard
+        env:
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+        run: test "$INTEGRATION_RESULT" = success
 
   dashboard:
     name: Dashboard checks
@@ -339,10 +404,10 @@ jobs:
           name: coverage-unit
           path: target/coverage-inputs/unit
 
-      - name: Download integration coverage profile
+      - name: Download integration coverage profiles
         uses: actions/download-artifact@v8.0.2
         with:
-          name: coverage-integration
+          pattern: coverage-integration-*
           path: target/coverage-inputs/integration
 
       - name: Download native command coverage profiles
@@ -378,10 +443,15 @@ jobs:
             test -s "$profile" || { echo "Missing native coverage for $command" >&2; exit 1; }
             native_args+=(--go-native "$profile")
           done
-          python scripts/coverage/crap_report.py "${args[@]}" "${native_args[@]}" \
+          integration_args=()
+          for profile in target/coverage-inputs/integration/*/coverage.out; do
+            test -s "$profile" || { echo "Missing integration shard profile: $profile" >&2; exit 1; }
+            integration_args+=(--go-integration "$profile")
+          done
+          test "${#integration_args[@]}" -eq 8 || { echo "Expected 4 integration shard profiles, found $((${#integration_args[@]} / 2))" >&2; exit 1; }
+          python scripts/coverage/crap_report.py "${args[@]}" "${native_args[@]}" "${integration_args[@]}" \
             --tooling-lcov target/coverage-inputs/tooling/lcov.info \
             --go-unit target/coverage-inputs/unit/coverage.out \
-            --go-integration target/coverage-inputs/integration/coverage.out \
             --dashboard-lcov dashboard/coverage/lcov.info > /tmp/crap.log
           {
             echo '::group::CRAP report (crap-report.txt is in the crap-report artifact)'

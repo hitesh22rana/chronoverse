@@ -108,9 +108,9 @@ func pruneStaleNativeDirs(root string) {
 }
 
 func buildNativeCommand(ctx context.Context, name string) (binary, coverage string, buildErr error) {
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		return "", "", err
+	root, rootErr := filepath.Abs("../..")
+	if rootErr != nil {
+		return "", "", rootErr
 	}
 	nativeBuildSlots <- struct{}{}
 	defer func() { <-nativeBuildSlots }()
@@ -153,8 +153,8 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 		name := entry.Name()
 		if name == "coverage.out" || strings.HasPrefix(name, "covmeta.") || strings.HasPrefix(name, "covcounters.") {
 			// #nosec G703 -- Only known coverage entry names inside the validated directory.
-			if err := os.RemoveAll(filepath.Join(cover, name)); err != nil {
-				return "", "", err
+			if removeErr := os.RemoveAll(filepath.Join(cover, name)); removeErr != nil {
+				return "", "", removeErr
 			}
 		}
 	}

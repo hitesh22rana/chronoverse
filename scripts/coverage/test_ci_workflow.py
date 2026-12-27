@@ -126,7 +126,7 @@ class IntegrationShardTests(unittest.TestCase):
     def test_every_integration_package_is_in_exactly_one_shard(self):
         expected = set()
         for path in ROOT.rglob("*_test.go"):
-            if "node_modules" in path.parts:
+            if {"node_modules", "target", ".git"} & set(path.parts):
                 continue
             if re.search(r"^func TestIntegration", path.read_text(encoding="utf-8"), re.MULTILINE):
                 expected.add(f"{MODULE}/{path.parent.relative_to(ROOT).as_posix()}")

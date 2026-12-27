@@ -212,9 +212,11 @@ func TestInitProvidersWithSDKDisabled(t *testing.T) {
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "invalid-attribute-without-equals")
 	previousTracer := apiotel.GetTracerProvider()
 	previousMeter := apiotel.GetMeterProvider()
+	previousPropagator := apiotel.GetTextMapPropagator()
 	t.Cleanup(func() {
 		apiotel.SetTracerProvider(previousTracer)
 		apiotel.SetMeterProvider(previousMeter)
+		apiotel.SetTextMapPropagator(previousPropagator)
 	})
 
 	res, err := InitResource(t.Context(), "service", "version")

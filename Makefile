@@ -10,10 +10,11 @@ APP_VERSION?=v0.0.1
 
 .PHONY: generate
 generate:
-	@command -v buf > /dev/null 2>&1 || (echo "buf is not installed. Run 'make tools' to install the pinned buf ${BUF_VERSION} into .bin/." && exit 1)
-	@version=$$(buf --version); \
-	if [ "v$$version" != "${BUF_VERSION}" ]; then \
-		echo "buf version mismatch: found v$$version, want ${BUF_VERSION}. Run 'make tools' to install the pinned buf into .bin/."; \
+	@command -v buf > /dev/null 2>&1 || (echo "buf is not installed. Run 'make tools/generate' to install the pinned buf ${BUF_VERSION} into .bin/." && exit 1)
+	@version=$$(buf --version) || exit 1; \
+	want='${BUF_VERSION}'; want=$${want#v}; \
+	if [ "$$version" != "$$want" ]; then \
+		echo "buf version mismatch: found v$$version, want ${BUF_VERSION}. Run 'make tools/generate' to install the pinned buf into .bin/."; \
 		exit 1; \
 	fi
 	@rm -rf pkg/proto && buf dep update && buf generate
@@ -158,12 +159,30 @@ k8s/dry-run/local:
 k8s/dry-run/production:
 	@kubectl apply --dry-run=client --validate=false -k infra/k8s/overlays/production
 
-# Tool subsets, so CI installs only what a job runs: every Go job needs
-# generation (its target regenerates stubs via dependencies), only the lint
-# job needs golangci-lint, and no CI job runs mockgen. `make tools` remains
-# the local all-tools install.
+# Tool subsets, so CI installs only what a job runs: Go job targets
+# regenerate stubs via dependencies (the proto job runs generate
+# directly), only the lint job needs golangci-lint, and no CI job runs
+# mockgen. `make tools` remains the local all-tools install.
 .PHONY: tools tools/generate tools/lint tools/mockgen
+.PHONY: tools/versions/generate tools/versions/lint tools/versions/mockgen
 tools: tools/generate tools/lint tools/mockgen
+
+# Expected tool versions per subset, one "name version" line each, so
+# setup can version-check restored binaries against the same pins it
+# installs, without expanding derivations for subsets nobody asked for.
+tools/versions/generate:
+	@protoc='${PROTOC_GEN_GO_VERSION}'; \
+	test -n '${BUF_VERSION}' -a -n "$$protoc" -a -n '${PROTOC_GEN_GO_GRPC_VERSION}' || { echo 'generate tool version derivation failed' >&2; exit 1; }; \
+	printf '%s\n' 'buf ${BUF_VERSION}' "protoc-gen-go $$protoc" 'protoc-gen-go-grpc ${PROTOC_GEN_GO_GRPC_VERSION}'
+
+tools/versions/lint:
+	@test -n '${GOLANGCI_LINT_VERSION}' || { echo 'golangci-lint version pin is empty' >&2; exit 1; }
+	@printf '%s\n' 'golangci-lint ${GOLANGCI_LINT_VERSION}'
+
+tools/versions/mockgen:
+	@mockgen='${MOCKGEN_VERSION}'; \
+	test -n "$$mockgen" || { echo 'mockgen version derivation failed' >&2; exit 1; }; \
+	printf '%s\n' "mockgen $$mockgen"
 
 tools/generate:
 	@mkdir -p ${GO_BIN}

@@ -382,7 +382,7 @@ make build/all
 
 Important notes:
 
-- `make generate` requires the pinned Buf version; run `make tools` to install it into `./.bin`. A mismatched Buf on `PATH` fails early.
+- `make generate` requires the pinned Buf version; run `make tools/generate` to install it into `./.bin`. A mismatched Buf on `PATH` fails early.
 - `make dependencies` regenerates protobuf stubs and runs `go mod tidy -v`.
 - `make mockgen` installs mockgen and runs every `//go:generate`
   directive.

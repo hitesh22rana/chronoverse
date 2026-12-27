@@ -16,6 +16,52 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # Exact pins only: a floating version would change what installs
+    # without changing the tools cache key below.
+    - name: Validate inputs
+      shell: bash
+      env:
+        GO_VERSION: ${{ inputs.go-version }}
+        BUF_VERSION: ${{ inputs.buf-version }}
+        TOOLS_INPUT: ${{ inputs.tools }}
+      run: |
+        set -euo pipefail
+        if [[ ! $GO_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "setup-go-env: go-version '$GO_VERSION' is not an exact pin (want X.Y.Z)" >&2
+          exit 1
+        fi
+        if [[ ! $BUF_VERSION =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "setup-go-env: buf-version '$BUF_VERSION' is not an exact pin (want vX.Y.Z)" >&2
+          exit 1
+        fi
+        # Subsets too, before the value is used in a cache key or a
+        # restore puts unverified binaries on disk.
+        set -f
+        IFS=$' \t\n'
+        # Canonical spelling only, so one subset set has one cache key:
+        # hyphen-separated, unique, in generate/lint/mockgen order.
+        if [[ ! $TOOLS_INPUT =~ ^(generate(-lint)?(-mockgen)?|lint(-mockgen)?|mockgen)$ ]]; then
+          echo "setup-go-env: tools input '$TOOLS_INPUT' is not canonical; expected hyphen-separated generate, lint, mockgen in that order" >&2
+          exit 1
+        fi
+        tools=${TOOLS_INPUT//-/ }
+        case "$tools" in
+          *[![:space:]]*) ;;
+          *)
+            echo "setup-go-env: tools input is empty; name at least one of: generate lint mockgen" >&2
+            exit 1
+            ;;
+        esac
+        for subset in $tools; do
+          case "$subset" in
+            generate|lint|mockgen) ;;
+            *)
+              echo "setup-go-env: unknown tool subset '$subset'; expected: generate lint mockgen" >&2
+              exit 1
+              ;;
+          esac
+        done
+
     - name: Set up Go
       uses: actions/setup-go@v7.1.0
       with:
@@ -35,39 +81,45 @@ runs:
 
     # Exact-key only, no restore-keys: a partial restore would carry stale
     # binaries that the install step then has to overwrite anyway. The key
-    # pins every input that decides a binary's version (Makefile pins,
+    # covers the inputs that decide a binary's version (Makefile pins,
     # tools.go, go.mod/go.sum for module-derived versions, buf and Go
-    # versions, OS/arch) plus the requested subsets, so an exact hit means
-    # the restored binaries are exactly the pinned ones and reinstalling
-    # them would only relink identical tools. Restore and save are split
-    # so the cache is written only after a successful install, never from
-    # a half-installed .bin. The go-version and buf-version inputs must
-    # stay exact pins: a floating value would change what installs
-    # without changing this key.
+    # versions, OS/arch, this action's own subset mapping) plus the
+    # requested subsets. Presence alone is not trusted: the install step
+    # version-checks every requested binary before the save step can
+    # cache it. Restore and save are split so the cache is written only
+    # after a successful install, never from a half-installed .bin.
     - name: Restore tools directory
       id: tools-cache
       uses: actions/cache/restore@v6.1.0
       with:
         path: ./.bin
-        key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-${{ inputs.tools }}-go-${{ inputs.go-version }}-buf-${{ inputs.buf-version }}-${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-${{ inputs.tools }}-go-${{ inputs.go-version }}-buf-${{ inputs.buf-version }}-${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum', '.github/actions/setup-go-env/action.yaml') }}
 
     - name: Install requested tools
       shell: bash
       env:
         TOOLS_INPUT: ${{ inputs.tools }}
         BUF_VERSION: ${{ inputs.buf-version }}
+        GO_VERSION: ${{ inputs.go-version }}
       run: |
         set -euo pipefail
+        # No pathname expansion: an input like 'generat?' must fail as
+        # unknown, not expand against checkout filenames.
+        set -f
         # The cache key covers the Makefile pins, not job env: drop any
         # inherited overrides so the pins are the only version source.
         # BUF_VERSION is forwarded from the input and is in the key.
         unset GO_BIN PROTOC_GEN_GO_VERSION PROTOC_GEN_GO_GRPC_VERSION
         unset MOCKGEN_VERSION GOLANGCI_LINT_VERSION
+        unset GOOS GOARCH GOFLAGS GOPATH GOPROXY GOSUMDB
+        unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOVCS MAKEFLAGS MAKEOVERRIDES GOAMD64 GOEXPERIMENT
+        export GOTOOLCHAIN=local GOENV=off CGO_ENABLED=0 GO111MODULE=on GOWORK=off
+        IFS=$' \t\n'
+        # Accept buf-version with or without the leading v.
+        BUF_VERSION="v${BUF_VERSION#v}"
         # Hyphen-separated so the value can sit in the cache key as-is;
         # GitHub expressions have no replace function to sanitize spaces.
         TOOLS_INPUT=${TOOLS_INPUT//-/ }
-        mkdir -p ./.bin
-        echo "$(pwd)/.bin" >> "$GITHUB_PATH"
         case "$TOOLS_INPUT" in
           *[![:space:]]*) ;;
           *)
@@ -75,17 +127,27 @@ runs:
             exit 1
             ;;
         esac
-        need_buf=0
+        # Validate before touching .bin or publishing it on PATH: a
+        # rejected request must leave no usable tool directory behind.
+        requested=""
+        subsets=""
         for subset in $TOOLS_INPUT; do
+          case " $subsets " in
+            *" $subset "*) continue ;;
+          esac
           case "$subset" in
-            generate) need_buf=1 ;;
-            lint|mockgen) ;;
+            generate) requested="$requested buf protoc-gen-go protoc-gen-go-grpc" ;;
+            lint) requested="$requested golangci-lint" ;;
+            mockgen) requested="$requested mockgen" ;;
             *)
               echo "setup-go-env: unknown tool subset '$subset'; expected: generate lint mockgen" >&2
               exit 1
               ;;
           esac
+          subsets="$subsets $subset"
         done
+        TOOLS_INPUT=$subsets
+        mkdir -p ./.bin
         for subset in $TOOLS_INPUT; do
           case "$subset" in
             generate) binaries="buf protoc-gen-go protoc-gen-go-grpc" ;;
@@ -99,6 +161,14 @@ runs:
             fi
           done
           if [ "$missing" -eq 1 ]; then
+            # Clear squatting entries (a directory on a binary name can
+            # never be overwritten by go install) so a bad cache entry
+            # self-heals instead of failing every run.
+            for binary in $binaries; do
+              if [ -e "./.bin/$binary" ] && { [ ! -f "./.bin/$binary" ] || [ ! -x "./.bin/$binary" ]; }; then
+                rm -rf "./.bin/$binary"
+              fi
+            done
             echo "Installing $subset tools (make tools/$subset)..."
             BUF_VERSION="$BUF_VERSION" make "tools/$subset"
             # Verify before the save step can cache this .bin: a subset
@@ -114,17 +184,114 @@ runs:
             echo "$subset tools restored from cache; skipping install."
           fi
         done
-        if [ "$need_buf" -eq 1 ]; then
-          # Capture, do not echo a substitution: echo would mask a
-          # broken buf, and the save step would cache it under the
-          # exact key where skip-on-present never self-heals.
-          buf_version="$(./.bin/buf --version)"
-          echo "buf version: $buf_version"
-          if [ "v$buf_version" != "$BUF_VERSION" ]; then
-            echo "setup-go-env: buf version mismatch: found v$buf_version, want $BUF_VERSION" >&2
-            exit 1
+        # Version-check every requested binary, restored or freshly
+        # installed, before the save step can cache it: presence alone
+        # would trust a wrong-version or truncated executable under the
+        # exact key. A mismatch reinstalls the subset once and rechecks,
+        # so a bad cache entry self-heals per run even though the
+        # immutable entry itself cannot be overwritten. Expected
+        # versions come from the Makefile pins, the single source, and
+        # are only queried for the requested subsets.
+        expected_versions=""
+        for subset in $TOOLS_INPUT; do
+          expected_versions="$expected_versions
+        $(BUF_VERSION="$BUF_VERSION" make -s "tools/versions/$subset")"
+        done
+        check_binary() {
+          local binary=$1 expected="" name version matched
+          while read -r name version; do
+            if [ "$name" = "$binary" ]; then
+              expected="${version#v}"
+            fi
+          done <<< "$expected_versions"
+          if [ -z "$expected" ]; then
+            echo "setup-go-env: no expected version for $binary" >&2
+            return 1
           fi
-        fi
+          # Capture, do not echo a substitution: echo would mask a
+          # broken binary that prints the right version then fails.
+          if ! output="$(./.bin/"$binary" --version 2>&1)"; then
+            echo "setup-go-env: .bin/$binary --version failed: $output" >&2
+            return 1
+          fi
+          # Anchored per tool, so a version-shaped token elsewhere in
+          # the output (the Go toolchain version golangci-lint prints,
+          # a prerelease suffix) cannot pass for the pinned release.
+          matched=1
+          case "$binary" in
+            buf)
+              [ "$output" = "$expected" ] || matched=0
+              ;;
+            protoc-gen-go)
+              case "$output" in
+                "protoc-gen-go v$expected"|"protoc-gen-go $expected") ;;
+                *) matched=0 ;;
+              esac
+              ;;
+            protoc-gen-go-grpc)
+              case "$output" in
+                "protoc-gen-go-grpc $expected"|"protoc-gen-go-grpc v$expected") ;;
+                *) matched=0 ;;
+              esac
+              ;;
+            golangci-lint)
+              case "$output" in
+                "golangci-lint has version $expected"|"golangci-lint has version $expected built with go$GO_VERSION"*) ;;
+                *) matched=0 ;;
+              esac
+              ;;
+            mockgen)
+              case "$output" in
+                "v$expected"|"$expected") ;;
+                *) matched=0 ;;
+              esac
+              ;;
+          esac
+          if [ "$matched" -eq 0 ]; then
+            echo "setup-go-env: $binary version mismatch: found '$output', want $expected" >&2
+            return 1
+          fi
+          echo "$binary version: $output"
+          return 0
+        }
+        # Recheck from the top after any reinstall: reinstalling a
+        # subset overwrites its other binaries too, including ones
+        # already verified in this pass. Each subset reinstalls at
+        # most once, so a producer that keeps emitting a wrong version
+        # fails instead of looping.
+        reinstalled=""
+        while true; do
+          failed=""
+          for binary in $requested; do
+            if ! check_binary "$binary"; then
+              failed=$binary
+              break
+            fi
+          done
+          if [ -z "$failed" ]; then
+            break
+          fi
+          case "$failed" in
+            buf|protoc-gen-go|protoc-gen-go-grpc) subset=generate ;;
+            golangci-lint) subset=lint ;;
+            mockgen) subset=mockgen ;;
+          esac
+          case " $reinstalled " in
+            *" $subset "*)
+              echo "setup-go-env: $failed still fails its version check after reinstalling $subset" >&2
+              exit 1
+              ;;
+          esac
+          reinstalled="$reinstalled $subset"
+          echo "Reinstalling $subset tools after version check failure..."
+          rm -rf "./.bin/$failed"
+          BUF_VERSION="$BUF_VERSION" make "tools/$subset"
+        done
+        # Publish only after successful verification, and pin GO_BIN so
+        # later make steps use the directory setup installed into.
+        echo "$(pwd)/.bin" >> "$GITHUB_PATH"
+        echo "GO_BIN=$(pwd)/.bin" >> "$GITHUB_ENV"
+        echo "BUF_VERSION=$BUF_VERSION" >> "$GITHUB_ENV"
 
     - name: Save tools directory
       if: steps.tools-cache.outputs.cache-hit != 'true'

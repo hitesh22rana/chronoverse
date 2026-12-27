@@ -233,7 +233,7 @@ def has_integration_test(source: str) -> bool:
             return True
     for name in re.findall(
         r"(?m)^[ \t]*func[ \t\r\n]+(?:\([^)]*\)[ \t\r\n]*)?"
-        r"([A-Za-z_][A-Za-z0-9_]*)[ \t\r\n]*\(",
+        r"([^\W\d]\w*)[ \t\r\n]*\(",
         code,
     ):
         if name.startswith("Test") and "TestIntegration" in name:
@@ -454,6 +454,7 @@ class IntegrationShardTests(unittest.TestCase):
             "indented spaces": "  func TestIntegrationFoo(t *testing.T) {}",
             "indented tab": "\tfunc TestIntegrationFoo(t *testing.T) {}",
             "substring name": "func TestFooTestIntegrationBar(t *testing.T) {}",
+            "unicode suffix": "func TestIntegration\u6771\u4eac(t *testing.T) {}",
             "name on next line": "func\nTestIntegrationFoo(t *testing.T) {}",
             "suite method": "func (s *Suite) TestIntegrationFoo() {}",
             "subtest": 'func TestFoo(t *testing.T) { t.Run("TestIntegrationSub", nil) }',

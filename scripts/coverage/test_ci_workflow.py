@@ -592,6 +592,278 @@ class IntegrationShardTests(unittest.TestCase):
             check_uploads_overwrite(workflow.replace("overwrite: true\n", "", 1))
 
 
+def setup_action_text() -> str:
+    path = ROOT / ".github/actions/setup-go-env/action.yaml"
+    return path.read_text(encoding="utf-8")
+
+
+def install_tools_script() -> str:
+    """The setup action's install step, as the workflow runs it."""
+    lines = setup_action_text().splitlines()
+    step = next(
+        index
+        for index, line in enumerate(lines)
+        if line.strip() == "- name: Install requested tools"
+    )
+    run = next(
+        index for index in range(step, len(lines)) if lines[index].strip() == "run: |"
+    )
+    script = []
+    for line in lines[run + 1 :]:
+        if line.strip() and not line.startswith("        "):
+            break
+        script.append(line[8:])
+    return "\n".join(script) + "\n"
+
+
+class SetupGoEnvTests(unittest.TestCase):
+    """Setup installs only the tools a job runs, and only on a cache miss.
+
+    Every Go job target already regenerates stubs through ``dependencies``,
+    so setup running it too paid generate plus tidy twice per job; the
+    proto job, whose check is regeneration itself, now runs ``make
+    generate`` explicitly. golangci-lint is lint-only and mockgen runs in
+    no CI job, so neither belongs in every job's setup.
+    """
+
+    def run_install(self, tools, present=(), produce=True, present_dirs=(), buf_output='1.76.0'):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        bindir = root / ".bin"
+        bindir.mkdir()
+        for binary in present:
+            path = bindir / binary
+            body = buf_output if binary == "buf" else "1.76.0"
+            path.write_text(f"#!/bin/sh\necho {body}\n", encoding="utf-8")
+            path.chmod(0o755)
+        for binary in present_dirs:
+            (bindir / binary).mkdir()
+        fakebin = root / "fakebin"
+        fakebin.mkdir()
+        log = root / "make.log"
+        fake_make = fakebin / "make"
+        fake_make.write_text(
+            "#!/bin/sh\n"
+            f'echo "$@ buf=$BUF_VERSION golangci=${{GOLANGCI_LINT_VERSION:-unset}}" >> "{log}"\n'
+            "case \"$1\" in\n"
+            "  tools/generate) binaries='buf protoc-gen-go protoc-gen-go-grpc' ;;\n"
+            "  tools/lint) binaries='golangci-lint' ;;\n"
+            "  tools/mockgen) binaries='mockgen' ;;\n"
+            "esac\n"
+            + (
+                "for binary in $binaries; do\n"
+                "  printf '#!/bin/sh\\necho 1.76.0\\n' > \".bin/$binary\"\n"
+                "  chmod +x \".bin/$binary\"\n"
+                "done\n"
+                if produce
+                else ""
+            ),
+            encoding="utf-8",
+        )
+        fake_make.chmod(0o755)
+        env = {
+            **os.environ,
+            "PATH": f"{fakebin}:{os.environ['PATH']}",
+            "TOOLS_INPUT": tools,
+            "BUF_VERSION": "v1.76.0",
+            "GOLANGCI_LINT_VERSION": "v9.9.9",
+            "GITHUB_PATH": str(root / "github_path"),
+        }
+        result = subprocess.run(
+            ["bash", "-c", install_tools_script()],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        github_path = root / "github_path"
+        path_entries = (
+            github_path.read_text(encoding="utf-8").splitlines()
+            if github_path.exists()
+            else []
+        )
+        return result, calls, path_entries
+
+    def test_installs_only_requested_subsets(self):
+        result, calls, path_entries = self.run_install("generate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset"])
+        self.assertIn("buf version: 1.76.0", result.stdout)
+        self.assertEqual(len(path_entries), 1)
+        self.assertTrue(path_entries[0].endswith("/.bin"))
+        result, calls, path_entries = self.run_install("generate lint")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset", "tools/lint buf=v1.76.0 golangci=unset"])
+        result, calls, path_entries = self.run_install("mockgen")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["tools/mockgen buf=v1.76.0 golangci=unset"])
+
+    def test_restored_binaries_skip_install(self):
+        present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc", "golangci-lint")
+        result, calls, path_entries = self.run_install("generate lint", present=present)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        # A partial restore installs the whole subset again rather than
+        # trusting the binaries that happen to be present, whichever
+        # binary is the missing one.
+        for missing in present[:3]:
+            with self.subTest(missing=missing):
+                partial = tuple(b for b in present[:3] if b != missing)
+                result, calls, path_entries = self.run_install(
+                    "generate", present=partial
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset"])
+        # A directory squatting on a binary name is not a restored tool.
+        result, calls, path_entries = self.run_install(
+            "generate",
+            present=("protoc-gen-go", "protoc-gen-go-grpc"),
+            present_dirs=("buf",),
+        )
+        self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not produce .bin/buf", result.stderr)
+
+    def test_broken_or_wrong_buf_fails_before_cache_save(self):
+        present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc")
+        for output in ("0.0.1", "not-a-version"):
+            with self.subTest(output=output):
+                result, calls, path_entries = self.run_install(
+                    "generate", present=present, buf_output=output
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("buf version mismatch", result.stderr)
+                self.assertEqual(calls, [])
+
+    def test_install_without_binaries_fails_before_cache_save(self):
+        result, calls, path_entries = self.run_install("generate", produce=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not produce .bin/buf", result.stderr)
+
+    def test_unknown_or_empty_subset_fails_loud(self):
+        for tools in ("", "   ", "\t", "generate bogus", "all"):
+            with self.subTest(tools):
+                result, calls, path_entries = self.run_install(tools)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("setup-go-env:", result.stderr)
+                self.assertEqual(calls, [])
+
+    def test_action_contract(self):
+        action = setup_action_text()
+        # Default is the subset every Go job needs; lint opts in.
+        self.assertIn("default: 'generate'", action)
+        # Setup neither regenerates stubs nor installs every tool.
+        self.assertNotIn("make dependencies", action)
+        self.assertNotIn("make tools\n", action)
+        # Only the module cache may partially restore; a partial tools
+        # restore plus skip-on-present would run stale binaries.
+        self.assertEqual(action.count("restore-keys: |"), 1)
+        # The harness supplies env itself, so pin the action's mapping.
+        self.assertIn("TOOLS_INPUT: ${{ inputs.tools }}", action)
+        self.assertIn("BUF_VERSION: ${{ inputs.buf-version }}", action)
+        # Exact key pins subset, Go and buf versions, OS/arch and every
+        # file that decides a binary version; save only after install.
+        for fragment in (
+            "actions/cache/restore@v6.1.0",
+            "actions/cache/save@v6.1.0",
+            "runner.arch",
+            "replace(inputs.tools, ' ', '-')",
+            "inputs.go-version",
+            "inputs.buf-version",
+            "hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum')",
+            "if: steps.tools-cache.outputs.cache-hit != 'true'",
+            "key: ${{ steps.tools-cache.outputs.cache-primary-key }}",
+        ):
+            self.assertIn(fragment, action)
+        self.assertLess(
+            action.index("Install requested tools"),
+            action.index("Save tools directory"),
+        )
+        self.assertEqual(action.count("path: ./.bin"), 2)
+        self.assertIn("id: tools-cache", action)
+        self.assertIn(
+            "key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-"
+            "${{ replace(inputs.tools, ' ', '-') }}-go-${{ inputs.go-version }}"
+            "-buf-${{ inputs.buf-version }}-"
+            "${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum') }}",
+            action,
+        )
+        self.assertIn("go-version: ${{ inputs.go-version }}", action)
+        self.assertIn("cache: false", action)
+        self.assertIn("default: '1.27.5'", action)
+        self.assertIn("default: 'v1.76.0'", action)
+        go_mod = (ROOT / "go.mod").read_text(encoding="utf-8")
+        self.assertIn("go 1.27.5", go_mod)
+
+    def test_workflow_requests(self):
+        workflow = workflow_text()
+        self.assertEqual(workflow.count("uses: ./.github/actions/setup-go-env"), 5)
+        # Only the lint job asks for golangci-lint; no job asks for mockgen.
+        self.assertEqual(workflow.count("tools: generate lint"), 1)
+        self.assertEqual(workflow.count("\n          tools:"), 1)
+        self.assertNotIn("mockgen", workflow)
+        lint_job = workflow.split("\n  lint:\n", 1)[1].split("\n  build:\n", 1)[0]
+        self.assertIn("tools: generate lint", lint_job)
+        for job, following in (
+            ("build", "proto-generated"),
+            ("test", "integration"),
+            ("integration", "integration-complete"),
+        ):
+            section = workflow.split(f"\n  {job}:\n", 1)[1].split(
+                f"\n  {following}:\n", 1
+            )[0]
+            self.assertIn("uses: ./.github/actions/setup-go-env", section)
+        # The proto job regenerates explicitly before checking freshness,
+        # since setup no longer does it as a side effect.
+        proto_job = workflow.split("\n  proto-generated:\n", 1)[1].split(
+            "\n  test:\n", 1
+        )[0]
+        self.assertLess(
+            proto_job.index("run: make generate"),
+            proto_job.index("Verify generated protobuf stubs are committed"),
+        )
+
+    def test_makefile_subsets(self):
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("tools: tools/generate tools/lint tools/mockgen", makefile)
+        self.assertIn("mockgen: tools/mockgen", makefile)
+        generate = makefile.split("\ntools/generate:\n", 1)[1].split(
+            "\ntools/lint:\n", 1
+        )[0]
+        for fragment in (
+            "buf/cmd/buf@${BUF_VERSION}",
+            "protoc-gen-go@${PROTOC_GEN_GO_VERSION}",
+            "protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}",
+        ):
+            self.assertIn(fragment, generate)
+        self.assertNotIn("golangci-lint", generate)
+        self.assertNotIn("mockgen", generate)
+        lint = makefile.split("\ntools/lint:\n", 1)[1].split(
+            "\ntools/mockgen:\n", 1
+        )[0]
+        self.assertIn("golangci-lint@${GOLANGCI_LINT_VERSION}", lint)
+        self.assertNotIn("buf@", lint)
+        self.assertNotIn("mockgen", lint)
+        self.assertIn("BUF_VERSION?=v1.76.0", makefile)
+        self.assertIn("GOLANGCI_LINT_VERSION?=v2.16.0", makefile)
+        self.assertIn("PROTOC_GEN_GO_GRPC_VERSION?=v1.6.2", makefile)
+        mockgen = makefile.split("\ntools/mockgen:\n", 1)[1].split(
+            "\n.PHONY: mockgen\n", 1
+        )[0]
+        self.assertIn("mock/mockgen@${MOCKGEN_VERSION}", mockgen)
+        self.assertNotIn("buf@", mockgen)
+        self.assertNotIn("golangci-lint", mockgen)
+        # Every tools.go import must be installed by some subset; the old
+        # grep loop picked new imports up automatically, explicit subsets
+        # would otherwise omit one silently.
+        tools_go = (ROOT / "tools.go").read_text(encoding="utf-8")
+        for imported in re.findall(r'_ "([^"]+)"', tools_go):
+            self.assertIn(f"go install {imported}@", makefile)
+
+
 class IntegrationProfileValidationTests(unittest.TestCase):
     """Execute the score step's validator against mutated profile trees."""
 

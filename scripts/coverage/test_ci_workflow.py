@@ -650,6 +650,10 @@ class SetupGoEnvTests(unittest.TestCase):
         present_symlinks=(),
         broken_symlinks=(),
         bin_mode=None,
+        extra_bin_dir_mode=None,
+        present_dir_mode=None,
+        fail_find=False,
+        produce_symlink=(),
         produce_extra=(),
         bin_symlink=False,
         version_output=None,
@@ -682,7 +686,11 @@ class SetupGoEnvTests(unittest.TestCase):
             )
             path.chmod(0o644 if binary in present_noexec else 0o755)
         for binary in present_dirs:
-            (bindir / binary).mkdir()
+            squat = bindir / binary
+            squat.mkdir()
+            (squat / "inner").write_text("", encoding="utf-8")
+            if present_dir_mode is not None:
+                squat.chmod(present_dir_mode)
         for name in extra_files:
             (root / name).write_text("", encoding="utf-8")
         for name in extra_bin_files:
@@ -700,6 +708,8 @@ class SetupGoEnvTests(unittest.TestCase):
             nested = bindir / name
             nested.mkdir()
             (nested / "go").write_text("#!/bin/sh\necho shadowed\n", encoding="utf-8")
+            if extra_bin_dir_mode is not None:
+                nested.chmod(extra_bin_dir_mode)
         for binary in present_symlinks:
             target = outside / binary
             target.write_text(
@@ -713,6 +723,13 @@ class SetupGoEnvTests(unittest.TestCase):
             bindir.chmod(bin_mode)
         fakebin = root / "fakebin"
         fakebin.mkdir()
+        if fail_find:
+            fake_find = fakebin / "find"
+            fake_find.write_text(
+                "#!/bin/sh\necho 'find: permission denied' >&2\nexit 1\n",
+                encoding="utf-8",
+            )
+            fake_find.chmod(0o755)
         log = root / "make.log"
         fake_make = fakebin / "make"
         fake_make.write_text(
@@ -770,6 +787,14 @@ class SetupGoEnvTests(unittest.TestCase):
                 "  printf '#!/bin/sh\\necho shadowed\\n' > \".bin/$binary\"\n"
                 "  chmod +x \".bin/$binary\"\n"
                 "done\n"
+                "for binary in $PRODUCE_SYMLINK; do\n"
+                "  case $binary in\n"
+                "    buf) out='1.76.0' ;; * ) out='wrong 0.0.1' ;;\n"
+                "  esac\n"
+                "  printf '#!/bin/sh\\necho \"%s\"\\n' \"$out\" > \"outside-$binary\"\n"
+                "  chmod +x \"outside-$binary\"\n"
+                "  ln -sf \"$(pwd)/outside-$binary\" \".bin/$binary\"\n"
+                "done\n"
                 if produce
                 else ""
             ),
@@ -785,6 +810,7 @@ class SetupGoEnvTests(unittest.TestCase):
             "GO_VERSION": "1.27.5",
             "PRODUCE_WRONG_ONCE": " ".join(produce_wrong_once),
             "PRODUCE_EXTRA": " ".join(produce_extra),
+            "PRODUCE_SYMLINK": " ".join(produce_symlink),
             "GO_BIN": "/tmp/nowhere",
             "PROTOC_GEN_GO_VERSION": "v9.9.9",
             "PROTOC_GEN_GO_GRPC_VERSION": "v9.9.9",
@@ -990,6 +1016,66 @@ class SetupGoEnvTests(unittest.TestCase):
             "generate", produce_extra=("go",)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            sorted(p.name for p in (self.last_root / ".bin").iterdir()),
+            sorted(present),
+        )
+        # Restrictive modes below the top level self-heal too: a
+        # read-only extra tree prunes and a read-only squatting tree
+        # clears, instead of failing every run on an immutable cache
+        # entry. Pinned textually as well, since root ignores modes.
+        self.assertIn("chmod -R u+rwx", action)
+        self.assertGreaterEqual(action.count('rm -f "$list"'), 3)
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=present,
+            extra_bin_dirs=("nested",),
+            extra_bin_dir_mode=0o555,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            sorted(p.name for p in (self.last_root / ".bin").iterdir()),
+            sorted(present),
+        )
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=("protoc-gen-go", "protoc-gen-go-grpc"),
+            present_dirs=("buf",),
+            present_dir_mode=0o555,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        # A find failure is fatal with nothing published, never a
+        # silent no-op prune that lets extras shadow later steps.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=present,
+            extra_bin_files=("go",),
+            fail_find=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(path_entries, [])
+        self.assertEqual(env_entries, [])
+        # A requested symlink produced by install fails closed before
+        # publishing: only real verified files enter the cache.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate", produce_symlink=("buf",)
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a regular file", result.stderr)
+        self.assertEqual(path_entries, [])
+        self.assertEqual(env_entries, [])
+        # An extra produced by a reinstall, not only the first
+        # install, is pruned: the second prune runs after the
+        # version-check loop, not before it.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=present,
+            version_output={"buf": "0.0.1"},
+            produce_extra=("go",),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
         self.assertEqual(
             sorted(p.name for p in (self.last_root / ".bin").iterdir()),
             sorted(present),

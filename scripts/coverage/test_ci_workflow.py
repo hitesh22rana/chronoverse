@@ -645,6 +645,11 @@ class SetupGoEnvTests(unittest.TestCase):
         present_noexec=(),
         extra_files=(),
         extra_bin_files=(),
+        extra_bin_symlinks=(),
+        extra_bin_dirs=(),
+        present_symlinks=(),
+        broken_symlinks=(),
+        bin_mode=None,
         produce_extra=(),
         bin_symlink=False,
         version_output=None,
@@ -684,12 +689,36 @@ class SetupGoEnvTests(unittest.TestCase):
             path = bindir / name
             path.write_text("#!/bin/sh\necho shadowed\n", encoding="utf-8")
             path.chmod(0o755)
+        outside = root / "outside"
+        outside.mkdir(exist_ok=True)
+        for name in extra_bin_symlinks:
+            target = outside / name
+            target.write_text("#!/bin/sh\necho shadowed\n", encoding="utf-8")
+            target.chmod(0o755)
+            (bindir / name).symlink_to(target)
+        for name in extra_bin_dirs:
+            nested = bindir / name
+            nested.mkdir()
+            (nested / "go").write_text("#!/bin/sh\necho shadowed\n", encoding="utf-8")
+        for binary in present_symlinks:
+            target = outside / binary
+            target.write_text(
+                f"#!/bin/sh\necho '{outputs[binary]}'\n", encoding="utf-8"
+            )
+            target.chmod(0o755)
+            (bindir / binary).symlink_to(target)
+        for binary in broken_symlinks:
+            (bindir / binary).symlink_to(outside / "nonexistent" / binary)
+        if bin_mode is not None:
+            bindir.chmod(bin_mode)
         fakebin = root / "fakebin"
         fakebin.mkdir()
         log = root / "make.log"
         fake_make = fakebin / "make"
         fake_make.write_text(
             "#!/bin/sh\n"
+            f"ls -A .bin 2>/dev/null | sort | tr '\\n' ' ' >> \"{root}/bin-at-make.log\"\n"
+            f"echo >> \"{root}/bin-at-make.log\"\n"
             "case \"$2\" in\n"
             f"  tools/versions/*) echo \"$2\" >> \"{root}/versions.log\" ;;\n"
             "esac\n"
@@ -875,7 +904,20 @@ class SetupGoEnvTests(unittest.TestCase):
         result, calls, path_entries, env_entries, version_calls = self.run_install(
             "generate",
             present=present,
-            extra_bin_files=("go", "make", ".hidden"),
+            # Unrequested subset binaries, space-spanning names that
+            # substring matching would keep, a symlink and a directory
+            # extra: every shape must prune, not only regular files.
+            extra_bin_files=(
+                "go",
+                "make",
+                ".hidden",
+                "golangci-lint",
+                "mockgen",
+                "buf protoc-gen-go",
+                " buf",
+            ),
+            extra_bin_symlinks=("tar",),
+            extra_bin_dirs=("nested",),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
@@ -884,6 +926,64 @@ class SetupGoEnvTests(unittest.TestCase):
             sorted(present),
         )
         self.assertEqual(len(path_entries), 1)
+        # Extras must already be gone when make first runs, not only
+        # by publish time: the Makefile puts GO_BIN first on PATH, so
+        # a restored .bin/go would execute during install itself.
+        at_make = (self.last_root / "bin-at-make.log").read_text(
+            encoding="utf-8"
+        ).splitlines()
+        self.assertTrue(at_make)
+        for line in at_make:
+            self.assertEqual(line, "buf protoc-gen-go protoc-gen-go-grpc ")
+        # A find failure must be fatal, never a silent no-op prune:
+        # the list goes through a file under set -e, and a restored
+        # execute-only .bin is made listable first. Pinned textually
+        # because the harness may run as root, where modes do not bite.
+        action = setup_action_text()
+        self.assertIn("chmod u+rwx ./.bin", action)
+        self.assertIn(
+            'find ./.bin -mindepth 1 -maxdepth 1 -print0 > "$list"', action
+        )
+        self.assertNotIn("< <(find", action)
+        # Execute-only restored .bin still prunes and publishes.
+        try:
+            result, calls, path_entries, env_entries, version_calls = (
+                self.run_install(
+                    "generate",
+                    present=present,
+                    extra_bin_files=("go",),
+                    bin_mode=0o111,
+                )
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                sorted(p.name for p in (self.last_root / ".bin").iterdir()),
+                sorted(present),
+            )
+        finally:
+            (self.last_root / ".bin").chmod(0o755)
+        # A requested name restored as a symlink, working or dangling,
+        # is replaced by a real installed file; the link target and
+        # its content are never what gets verified or cached.
+        for kwargs in (
+            {"present_symlinks": ("buf",)},
+            {"broken_symlinks": ("buf",)},
+        ):
+            with self.subTest(**kwargs):
+                result, calls, path_entries, env_entries, version_calls = (
+                    self.run_install(
+                        "generate",
+                        present=("protoc-gen-go", "protoc-gen-go-grpc"),
+                        **kwargs,
+                    )
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(calls), 1)
+                self.assertFalse((self.last_root / ".bin" / "buf").is_symlink())
+                self.assertEqual(
+                    sorted(p.name for p in (self.last_root / ".bin").iterdir()),
+                    sorted(present),
+                )
         # An extra produced during install is pruned before publishing
         # and caching as well.
         result, calls, path_entries, env_entries, version_calls = self.run_install(

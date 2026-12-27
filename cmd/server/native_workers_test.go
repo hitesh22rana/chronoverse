@@ -29,6 +29,8 @@ func searchStoreEnv(t *testing.T) []string {
 
 // Real stores let startup advance through acquisition and then reject the
 // next dependency's invalid certificate without replacing production clients.
+//
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativeSearchDependencies(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real store integration")
@@ -37,6 +39,7 @@ func TestIntegrationNativeSearchDependencies(t *testing.T) {
 	dependencies = append(dependencies, searchStoreEnv(t)...)
 	for _, name := range []string{"jobs-service", "joblogs-processor", "workflow-worker"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			bin, cover := build(t, name)
 			dir := keys(t, name)
 			if name == "joblogs-processor" {
@@ -64,10 +67,11 @@ func TestIntegrationNativeSearchDependencies(t *testing.T) {
 				}
 			}
 			if name == "jobs-service" {
-				port := availableCommandPort(t, name, bin, dir, cover, dependencies)
+				port, releasePort := availableCommandPort(t, name, bin, dir, cover, dependencies)
 				changes := append(append([]string{}, dependencies...), "GRPC_PORT="+strconv.Itoa(port))
 				runNativeLifecycle(t, bin, dir, cover, changes, func(ctx context.Context, done <-chan error, output *outputBuffer) {
 					waitNativeReady(ctx, t, name, port, done, output)
+					releasePort()
 				})
 			}
 			assertCoverage(t, cover, name)
@@ -77,6 +81,8 @@ func TestIntegrationNativeSearchDependencies(t *testing.T) {
 
 // Broker-confirmed assignment proves the real worker entered its poll loop;
 // SIGTERM must unwind the consumer and all previously acquired resources.
+//
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativeKafkaWorkerLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real Kafka worker integration")
@@ -90,6 +96,8 @@ func TestIntegrationNativeKafkaWorkerLifecycle(t *testing.T) {
 		{"workflow-worker", kafka.TopicWorkflows},
 	} {
 		t.Run(worker.name, func(t *testing.T) {
+			// Unique consumer groups per worker.
+			t.Parallel()
 			bin, cover := build(t, worker.name)
 			group := "native-" + worker.name + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 			changes := append(append([]string{}, dependencies...), "KAFKA_CONSUMER_GROUP="+group)

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,40 +39,388 @@ func TestMain(m *testing.M) {
 	testkit.Run(m, testkit.WithPostgres(), testkit.WithRedis(), testkit.WithClickHouse(), testkit.WithMeilisearch(), testkit.WithKafka())
 }
 
-// Each build is removed before the next one, keeping the integration suite's
-// disk use bounded. Instrument main and its application dependencies, including os.Exit.
+// Each command is built once per test process and reused by every native
+// test: the same race and coverage instrumented binary previously relinked
+// for each test group. Binaries live in a PID-scoped directory under the
+// gitignored target directory, so concurrent test processes in one worktree
+// cannot overwrite each other. Directories left by dead test processes are
+// pruned on first build, but only when their contents exactly match the
+// layout this file creates: unrelated entries, symlinks and directories
+// owned by live processes are always preserved, so a planted or accidental
+// entry under target can never turn pruning into a recursive delete of
+// someone else's files. Instrument main and its application dependencies,
+// including os.Exit. The coverage directory is stable per command so
+// counters from every launch accumulate; it is cleared on first use in this
+// process so a previous run cannot mask missing counters. When
+// CHRONOVERSE_COMMAND_COVERAGE_DIR is set, the shared base/name layout is
+// kept for the CI coverage artifact and only regular covdata files inside
+// it are cleared.
+var nativeCommandNames = []string{
+	"analytics-processor", "analytics-service", "database-migration", "execution-worker", "joblogs-processor",
+	"jobs-service", "notifications-service", "outbox-relay", "runtime-agent", "scheduling-worker",
+	"server", "users-service", "workflow-worker", "workflows-service",
+}
+
+func isNativeCommandName(name string) bool {
+	return slices.Contains(nativeCommandNames, name)
+}
+
+type nativeBuild struct {
+	mu     sync.Mutex
+	binary string
+	cover  string
+	built  bool
+}
+
+// load caches only a successful build. A failed attempt is returned to its
+// caller and the next caller retries, so one transient failure (or one
+// canceled test) cannot poison the command for the whole test process.
+func (b *nativeBuild) load(buildFn func() (binary, coverage string, err error)) (binary, coverage string, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.built {
+		return b.binary, b.cover, nil
+	}
+	binary, coverage, err = buildFn()
+	if err != nil {
+		return "", "", err
+	}
+	b.binary, b.cover, b.built = binary, coverage, true
+	return binary, coverage, nil
+}
+
+var (
+	nativeBuildsMu sync.Mutex
+	nativeBuilds   = map[string]*nativeBuild{}
+	// Bounds concurrent race/coverage links on many-core machines; the
+	// reject and lifecycle processes themselves stay parallel.
+	nativeBuildSlots = make(chan struct{}, 4)
+)
+
 func build(t *testing.T, name string) (binary, coverage string) {
 	t.Helper()
-	root, err := filepath.Abs("../..")
+	if !isNativeCommandName(name) {
+		t.Fatalf("unknown native command %q", name)
+	}
+	nativeBuildsMu.Lock()
+	cached, ok := nativeBuilds[name]
+	if !ok {
+		cached = &nativeBuild{}
+		nativeBuilds[name] = cached
+	}
+	nativeBuildsMu.Unlock()
+	binary, coverage, err := cached.load(func() (string, string, error) {
+		return buildNativeCommand(name)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
-		t.Fatal("command name must be a single source directory")
+	return binary, coverage
+}
+
+var pruneNativeDirsOnce sync.Once
+
+// isRealDir reports whether path is a directory itself, not a symlink to
+// one. Every directory this file creates, prunes or clears must pass it.
+func isRealDir(path string) bool {
+	// #nosec G703 -- Owned-tree or runner-selected path; this Lstat is the symlink check itself.
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir()
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// ensureNativeDir creates parent/name if needed and refuses to use it when
+// it already exists as a symlink or a non-directory, so builds and coverage
+// writes never follow a planted link out of the owned tree.
+func ensureNativeDir(parent, name string) (string, error) {
+	path := filepath.Join(parent, name)
+	// #nosec G703 -- Parent is the owned tree or runner-selected base; name is a validated component.
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
 	}
-	bin := filepath.Join(t.TempDir(), name)
+	if !isRealDir(path) {
+		return "", fmt.Errorf("refusing to use %s: not a real directory", path)
+	}
+	return path, nil
+}
+
+func ensureNativeDirChain(root string, names ...string) (string, error) {
+	dir := root
+	var err error
+	for _, name := range names {
+		dir, err = ensureNativeDir(dir, name)
+		if err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
+// pruneStaleNativeDirs removes PID-scoped binary and coverage directories
+// left by test processes that no longer exist. It removes a directory only
+// when every entry inside it matches the expected layout; anything else
+// (unrelated names, symlinks, live or own PID, non-canonical PID names,
+// pre-PID layout) is left untouched for a human to inspect.
+func pruneStaleNativeDirs(root string) {
+	target := filepath.Join(root, "target")
+	if !isRealDir(target) {
+		return
+	}
+	for _, tree := range []string{"native-bin", "native-coverage"} {
+		base := filepath.Join(target, tree)
+		if !isRealDir(base) {
+			continue
+		}
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			pid, ok := parseNativePID(entry.Name())
+			if !ok || pid == os.Getpid() || processExists(pid) {
+				continue
+			}
+			path := filepath.Join(base, entry.Name())
+			if !isRealDir(path) {
+				continue
+			}
+			if tree == "native-bin" {
+				removeStaleNativeBinDir(path)
+			} else {
+				removeStaleNativeCoverageDir(path)
+			}
+		}
+	}
+}
+
+// parseNativePID accepts only the canonical decimal form strconv.Itoa
+// produces for a real PID, rejecting names like "00123", "+123", "0" and
+// "-5" that this file would never create.
+func parseNativePID(name string) (int, bool) {
+	pid, err := strconv.Atoi(name)
+	if err != nil || pid <= 1 || strconv.Itoa(pid) != name {
+		return 0, false
+	}
+	return pid, true
+}
+
+func processExists(pid int) bool {
+	return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+// removeStaleNativeBinDir deletes path only when it contains nothing but
+// regular files named after known commands. Entries are removed one by
+// one with os.Remove, never recursively, so an unexpected entry appearing
+// mid-prune stops the removal instead of being swept up by it.
+func removeStaleNativeBinDir(path string) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !isNativeCommandName(entry.Name()) || !isRegularFile(filepath.Join(path, entry.Name())) {
+			return
+		}
+	}
+	for _, entry := range entries {
+		if err := os.Remove(filepath.Join(path, entry.Name())); err != nil {
+			return
+		}
+	}
+	_ = os.Remove(path)
+}
+
+// removeStaleNativeCoverageDir deletes path only when it contains nothing
+// but known-command directories holding regular covdata files.
+func removeStaleNativeCoverageDir(path string) {
+	commands, err := os.ReadDir(path)
+	if err != nil {
+		return
+	}
+	type coverageDir struct {
+		path  string
+		files []string
+	}
+	dirs := make([]coverageDir, 0, len(commands))
+	for _, command := range commands {
+		if !isNativeCommandName(command.Name()) {
+			return
+		}
+		dir := filepath.Join(path, command.Name())
+		if !isRealDir(dir) {
+			return
+		}
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			return
+		}
+		files := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			file := filepath.Join(dir, entry.Name())
+			if !isNativeCoverageFileName(entry.Name()) || !isRegularFile(file) {
+				return
+			}
+			files = append(files, file)
+		}
+		dirs = append(dirs, coverageDir{path: dir, files: files})
+	}
+	for _, dir := range dirs {
+		for _, file := range dir.files {
+			if err := os.Remove(file); err != nil {
+				return
+			}
+		}
+		if err := os.Remove(dir.path); err != nil {
+			return
+		}
+	}
+	_ = os.Remove(path)
+}
+
+// isNativeCoverageFileName matches exactly the files Go covdata emits
+// (covmeta.<32 hex>, covcounters.<32 hex>.<pid>.<unixnano>) plus the
+// converted profile, so lookalikes such as covmeta.backup are preserved.
+func isNativeCoverageFileName(name string) bool {
+	if name == "coverage.out" {
+		return true
+	}
+	if hash, ok := strings.CutPrefix(name, "covmeta."); ok {
+		return isLowerHex(hash, 32)
+	}
+	if rest, ok := strings.CutPrefix(name, "covcounters."); ok {
+		parts := strings.Split(rest, ".")
+		return len(parts) == 3 && isLowerHex(parts[0], 32) && isDecimal(parts[1]) && isDecimal(parts[2])
+	}
+	return false
+}
+
+func isLowerHex(value string, length int) bool {
+	if len(value) != length {
+		return false
+	}
+	for _, digit := range value {
+		if (digit < '0' || digit > '9') && (digit < 'a' || digit > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func isDecimal(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// clearNativeCoverage removes only regular covdata files from cover. An
+// expected name occupied by a symlink or directory is an error rather than
+// a silent skip, because later coverage writes would otherwise follow it.
+func clearNativeCoverage(cover string) error {
+	if !isRealDir(cover) {
+		return fmt.Errorf("refusing to clear %s: not a real directory", cover)
+	}
+	entries, err := os.ReadDir(cover)
+	if err != nil {
+		return err
+	}
+	var remove []string
+	for _, entry := range entries {
+		if !isNativeCoverageFileName(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(cover, entry.Name())
+		if !isRegularFile(path) {
+			return fmt.Errorf("refusing to clear non-regular native coverage entry %s", path)
+		}
+		remove = append(remove, path)
+	}
+	for _, path := range remove {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nativeCoverageDir resolves the per-command coverage directory, keeping
+// the shared CHRONOVERSE_COMMAND_COVERAGE_DIR base/name layout the CI
+// artifact expects while refusing symlinked base or command directories.
+func nativeCoverageDir(root, name string) (string, error) {
+	if base := os.Getenv("CHRONOVERSE_COMMAND_COVERAGE_DIR"); base != "" {
+		if !filepath.IsAbs(base) {
+			return "", errors.New("native coverage directory must be absolute")
+		}
+		// #nosec G703 -- Runner-selected shared base; symlinked base and command dirs are rejected below.
+		if err := os.MkdirAll(base, 0o700); err != nil {
+			return "", err
+		}
+		if !isRealDir(base) {
+			return "", fmt.Errorf("refusing to use native coverage directory %s: not a real directory", base)
+		}
+		return ensureNativeDir(base, name)
+	}
+	return ensureNativeDirChain(root, "target", "native-coverage", strconv.Itoa(os.Getpid()), name)
+}
+
+func buildNativeCommand(name string) (binary, coverage string, buildErr error) {
+	root, rootErr := filepath.Abs("../..")
+	if rootErr != nil {
+		return "", "", rootErr
+	}
+	nativeBuildSlots <- struct{}{}
+	defer func() { <-nativeBuildSlots }()
+	pruneNativeDirsOnce.Do(func() { pruneStaleNativeDirs(root) })
+	binDir, err := ensureNativeDirChain(root, "target", "native-bin", strconv.Itoa(os.Getpid()))
+	if err != nil {
+		return "", "", err
+	}
+	bin := filepath.Join(binDir, name)
+	// Never let the linker write through a planted symlink or hardlink at
+	// the output path: a stale regular binary is unlinked first, anything
+	// else is refused.
+	if info, statErr := os.Lstat(bin); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return "", "", fmt.Errorf("refusing to overwrite non-regular native binary path %s", bin)
+		}
+		if removeErr := os.Remove(bin); removeErr != nil {
+			return "", "", removeErr
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", "", statErr
+	}
 	svc := module + "/internal/pkg/svc."
 	ld := "-X " + svc + "name=" + name + " -X " + svc + "authPrivateKeyPath=auth.ed -X " + svc + "authPublicKeyPath=auth.ed.pub"
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	// The build is shared by every caller, so it must not inherit the first
+	// caller's test context: one canceled test would otherwise fail the
+	// build for all of them. A background context with its own timeout
+	// bounds the link without coupling it to any single test.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-race", "-cover", "-covermode=atomic",
 		"-coverpkg="+module+"/cmd/...,"+module+"/internal/...,"+module+"/pkg/...", "-ldflags", ld, "-o", bin, "./cmd/"+name)
 	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build %s: %v\n%s", name, err, out)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", "", fmt.Errorf("build %s: %w\n%s", name, err, out)
 	}
-	cover := t.TempDir()
-	if base := os.Getenv("CHRONOVERSE_COMMAND_COVERAGE_DIR"); base != "" {
-		if !filepath.IsAbs(base) {
-			t.Fatal("native coverage directory must be absolute")
-		}
-		cover = filepath.Join(base, name)
-		// #nosec G703 -- The runner explicitly selects the output directory; name is validated above.
-		if err := os.MkdirAll(cover, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	cover, err := nativeCoverageDir(root, name)
+	if err != nil {
+		return "", "", err
 	}
-	return bin, cover
+	if clearErr := clearNativeCoverage(cover); clearErr != nil {
+		return "", "", clearErr
+	}
+	return bin, cover, nil
 }
 
 func environment(cover string, changes ...string) []string {
@@ -82,8 +431,8 @@ func environment(cover string, changes ...string) []string {
 		"USERS_SERVICE_HOST": "localhost", "USERS_SERVICE_PORT": "8081", "WORKFLOWS_SERVICE_HOST": "localhost", "WORKFLOWS_SERVICE_PORT": "8082",
 		"JOBS_SERVICE_HOST": "localhost", "JOBS_SERVICE_PORT": "8083", "NOTIFICATIONS_SERVICE_HOST": "localhost", "NOTIFICATIONS_SERVICE_PORT": "8084",
 		"ANALYTICS_SERVICE_HOST": "localhost", "ANALYTICS_SERVICE_PORT": "8085", "GOCOVERDIR": cover,
-		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1", "OTEL_EXPORTER_OTLP_TIMEOUT": "1", "OTEL_METRIC_EXPORT_INTERVAL": "3600000",
-		"RUNTIME_AGENT_ID": "startup-test", "RUNTIME_AGENT_NODE_NAME": "startup-test", "RUNTIME_AGENT_DOCKER_ENDPOINT": "tcp://127.0.0.1:2376",
+		"OTEL_SDK_DISABLED": "true",
+		"RUNTIME_AGENT_ID":  "startup-test", "RUNTIME_AGENT_NODE_NAME": "startup-test", "RUNTIME_AGENT_DOCKER_ENDPOINT": "tcp://127.0.0.1:2376",
 	}
 	for _, key := range []string{"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "GORACE", "GODEBUG"} {
 		if v, ok := os.LookupEnv(key); ok {
@@ -138,7 +487,7 @@ func keys(t *testing.T, name string) string {
 
 func reject(t *testing.T, bin, dir, cover, want string, changes ...string) {
 	t.Helper()
-	// Leave headroom over the ten-second bounded telemetry shutdown inside svc.Init.
+	// Bounded headroom for a native process that fails to terminate.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin)
@@ -159,17 +508,17 @@ func reject(t *testing.T, bin, dir, cover, want string, changes ...string) {
 
 // Supported configuration errors must make it through main as a real nonzero
 // OS exit. Valid signing fixtures then reach actual dependency constructors.
+//
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativeStartupFailures(t *testing.T) {
 	if testing.Short() {
 		t.Skip("native binary startup integration")
 	}
-	names := []string{
-		"analytics-processor", "analytics-service", "database-migration", "execution-worker", "joblogs-processor",
-		"jobs-service", "notifications-service", "outbox-relay", "runtime-agent", "scheduling-worker",
-		"server", "users-service", "workflow-worker", "workflows-service",
-	}
-	for _, name := range names {
+	for _, name := range nativeCommandNames {
 		t.Run(name, func(t *testing.T) {
+			// Independent commands, keys and coverage directories; the
+			// shared binary cache is synchronized per command.
+			t.Parallel()
 			bin, cover := build(t, name)
 			dir := keys(t, name)
 			configKey := "POSTGRES_PORT"
@@ -252,7 +601,7 @@ func assertCoverage(t *testing.T, cover, name string) {
 	if converted, convertErr := cmd.CombinedOutput(); convertErr != nil {
 		t.Fatalf("convert native profile: %v\n%s", convertErr, converted)
 	}
-	t.Logf("native command coverage: %s\n%s", profile, out)
+	t.Logf("native command coverage: %s", profile)
 }
 
 type outputBuffer struct {
@@ -277,6 +626,7 @@ func postgresEnv(t *testing.T) []string {
 	return []string{"POSTGRES_HOST=" + u.Hostname(), "POSTGRES_PORT=" + u.Port(), "POSTGRES_USER=" + u.User.Username(), "POSTGRES_PASSWORD=" + password, "POSTGRES_DB=" + strings.TrimPrefix(u.Path, "/")}
 }
 
+//nolint:tparallel // Subtests parallelize; parents stay sequential over shared stores and coverage dirs.
 func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real PostgreSQL integration")
@@ -284,6 +634,8 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 	pg := postgresEnv(t)
 	for _, name := range []string{"analytics-service", "notifications-service", "scheduling-worker", "users-service", "workflows-service", "server"} {
 		t.Run(name, func(t *testing.T) {
+			// Dynamic ports and per-command keys; shared stores only.
+			t.Parallel()
 			bin, cover := build(t, name)
 			dir := keys(t, name)
 			dependencies := append([]string{}, pg...)
@@ -294,7 +646,7 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 				// These services must start even with unusable Redis settings.
 				dependencies = append(dependencies, unavailableRedisTLS...)
 			}
-			port := availableCommandPort(t, name, bin, dir, cover, dependencies)
+			port, releasePort := availableCommandPort(t, name, bin, dir, cover, dependencies)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin)
@@ -315,6 +667,7 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 				}
 			}()
 			waitNativeReady(ctx, t, name, port, done, &output)
+			releasePort()
 			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatal(err)
 			}
@@ -331,10 +684,20 @@ func TestIntegrationNativePostgresLifecycle(t *testing.T) {
 	}
 }
 
+// nativePortMu serializes port reservation through process readiness:
+// closing the reservation listener frees the port, and a parallel subtest
+// could otherwise be handed the same ephemeral port and race to bind it.
+var nativePortMu sync.Mutex
+
 // Holding the socket while the native process starts verifies a real bind
-// failure. Closing it then allows the same command to prove successful startup.
-func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []string) int {
+// failure. Closing it then allows the same command to prove successful
+// startup. The caller releases the reservation once the process is ready
+// (and therefore bound), or on failure paths via the returned func.
+func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []string) (port int, release func()) {
 	t.Helper()
+	nativePortMu.Lock()
+	release = sync.OnceFunc(nativePortMu.Unlock)
+	t.Cleanup(release)
 	listenAddress := ":0"
 	if name == "server" {
 		listenAddress = "127.0.0.1:0"
@@ -353,7 +716,7 @@ func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []strin
 	if !ok {
 		t.Fatal("TCP listener returned a different address type")
 	}
-	port := address.Port
+	port = address.Port
 	if name != "scheduling-worker" {
 		message := "failed to create listener"
 		if name == "server" {
@@ -361,7 +724,7 @@ func availableCommandPort(t *testing.T, name, bin, dir, cover string, pg []strin
 		}
 		reject(t, bin, dir, cover, message, append(append([]string{}, pg...), commandPortSetting(name)+"="+strconv.Itoa(port))...)
 	}
-	return port
+	return port, release
 }
 
 var unavailableRedisTLS = []string{

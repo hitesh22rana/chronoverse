@@ -51,9 +51,7 @@ func TestRunRejectsInvalidConfiguration(t *testing.T) {
 		"JOBS_SERVICE_HOST=localhost", "JOBS_SERVICE_PORT=8083",
 		"NOTIFICATIONS_SERVICE_HOST=localhost", "NOTIFICATIONS_SERVICE_PORT=8084",
 		"ANALYTICS_SERVICE_HOST=localhost", "ANALYTICS_SERVICE_PORT=8085",
-		"OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:1",
-		"OTEL_EXPORTER_OTLP_TIMEOUT=1",
-		"OTEL_METRIC_EXPORT_INTERVAL=3600000",
+		"OTEL_SDK_DISABLED=true",
 	)
 	output, err := child.CombinedOutput()
 	if err != nil {

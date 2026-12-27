@@ -19,7 +19,7 @@ read the output and decide what to do about it, see
 | Job | Command | Uploads |
 | --- | --- | --- |
 | `test` | `make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out` | `coverage-unit` |
-| `integration` | `make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out` | `coverage-integration`, `coverage-command-native` |
+| `integration` (4 shards) | `make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out INTEGRATION_PACKAGES=<shard packages>` | `coverage-integration-<shard>`, `coverage-command-native` (native shard) |
 | `dashboard` | `cd dashboard && npm run test:coverage` | `coverage-dashboard` |
 | `static-site` | `cd static && npm run test:coverage` when that script exists | `coverage-static` |
 | `coverage` | `make coverage/tooling`, then `python scripts/coverage/crap_report.py ...` | `crap-report`, including raw Python LCOV/JSON |
@@ -29,15 +29,41 @@ variable adds `-covermode=atomic -coverprofile=... -coverpkg=<application packag
 same `go test` invocation; there is no second run of any suite. `npm run test:coverage` is
 `vitest run --coverage` with the JSON, LCOV, and text-summary reporters, so it is the
 existing `npm test` gate plus the LCOV report. The `coverage` job needs `test`,
-`integration`, and `dashboard`; it runs the script's own tests, downloads their test-driver, native-command and dashboard
+`integration`, `dashboard`, and `static-site`; it runs the script's own tests, downloads their test-driver, native-command and dashboard
 artifacts, and scores the profiles without a Go or Node toolchain.
 
 The integration launcher gives each package binary its own Testcontainers/Ryuk
 session before the binary starts, so parallel packages do not reuse the same
-reaper. Local runs default to one package at a time; CI uses four. Override
-`INTEGRATION_PARALLELISM` to select a bound suitable for the available Docker
-CPU and memory. Python is required for the launcher. Every selected package still
-runs with race detection and fresh execution; unit package parallelism is unchanged.
+reaper. Local runs default to one package at a time and every package; CI runs
+four shards in parallel, each with four-way package parallelism, balanced by
+measured package times with `cmd/server` (every command's native-process tests)
+alone in its shard. `INTEGRATION_PACKAGES` selects a shard's package subset and
+the target refuses entries outside the discovered package set; a workflow test
+pins every package the selector can reach to exactly one of the four named
+shards, each with a non-empty package list and a non-empty pre-pull image list.
+The selector is the Makefile's unanchored `-run TestIntegration`, so the guard
+counts any `Test` function whose name contains `TestIntegration` anywhere,
+however the declaration is indented, and any string literal containing it,
+since subtest names reach `t.Run` through tables, variables and formatting a
+scanner cannot follow exactly. That over-includes on purpose: a package in a
+shard unnecessarily costs a slot, while a package in no shard loses its
+integration tests silently. An empty shard package list would be worse than
+useless, because the Makefile treats empty `INTEGRATION_PACKAGES` as every
+discovered package, so the guard rejects it outright.
+Override `INTEGRATION_PARALLELISM` to select a bound suitable for the available
+Docker CPU and memory. Python is required for the launcher. Every selected
+package still runs with race detection and fresh execution; unit package
+parallelism is unchanged. The coverage job downloads all four shard profiles
+and repeats `--go-integration` per shard; the merge sums their hits with the
+unit and native profiles. Before scoring, the score step validates the
+downloaded tree by shard name: exactly the four expected
+`coverage-integration-<shard>` directories, each holding only `coverage.out`,
+with a mode line, at least one coverage block with statements, and no
+duplicate profile path. Repeated block locations and zero-statement blocks
+are legitimate coverprofile output and pass; the merge sums repeats and
+rejects contradictory statement counts. A missing shard beside an unexpected one, or a
+mode-only profile the merge would score as nothing, fails there instead of
+passing a count and size check.
 
 Native command integration tests build instrumented real binaries and collect their
 `GOCOVERDIR` counters, including calls that terminate through `main` and `os.Exit`.
@@ -56,10 +82,11 @@ Repeat `--go-native <profile>` when invoking the scorer directly; `make coverage
 includes available native profiles automatically. Native hits supplement, rather than
 replace, the unit and integration profiles. Missing files, incompatible block shapes
 and mismatched modes fail the merge; a passing subprocess cannot silently discard
-its coverage. Without coverage collection the tests still verify their temporary
-native counters and discard them when they finish.
+its coverage. Without coverage collection the tests still verify their
+native counters under `target/native-coverage/<pid>/<command>`, cleared on
+first use in each test process.
 
-Both Go jobs must use the same `-covermode`: the Makefile defaults `COVERMODE` to `atomic`
+Every Go job must use the same `-covermode`: the Makefile defaults `COVERMODE` to `atomic`
 because the race detector needs atomic counters, and summing atomic hit counts is what the
 merge step defines. Overriding it is possible, but the merge refuses profiles that disagree,
 and any two jobs must pass the same value.
@@ -234,7 +261,7 @@ Limits worth stating plainly:
   scored from a function's branch records when its span has any and from line hits otherwise.
   A matched Go record can hold zero hits, and a file that matched a report can still contain a
   function with no statements in its span, which reads as 0%.
-- Both Go jobs test and instrument the same package set: `cmd/`, `internal/`, and `pkg/`. A
+- Every Go job tests and instruments the same package set: `cmd/`, `internal/`, and `pkg/`. A
   call made from another package's tests is recorded. Broader instrumentation corrects
   measurement rather than adding tests, so a percentage that rises here is not new coverage
   evidence. Discovery stops the build when `go list ./...` reports a package no required tree
@@ -314,6 +341,11 @@ Comment publication is best-effort: GitHub API failures cannot turn a successful
 comparison into a failed gate. The job summary and artifact retain the results.
 New PR runs cancel older runs for that PR; main-branch reports use separate
 concurrency groups per commit so later pushes do not cancel baseline collection.
+A rerun (attempt 2 or later) gets its own workflow and report concurrency
+groups, keyed by run id and attempt, so a new push neither replaces it while
+pending nor is cancelled by it. Every artifact upload sets `overwrite: true`,
+so a rerun replaces the previous attempt's artifact instead of failing on the
+immutable name after its tests passed.
 
 Whole-scope debt tables list high-CRAP, partially covered and unmeasured functions,
 including unchanged code. The PR comment and job summary show bounded tables with total

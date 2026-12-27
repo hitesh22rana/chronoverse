@@ -91,7 +91,7 @@ class MakeCoverageTests(unittest.TestCase):
         self.log.write_text("", encoding="utf-8")
         env = {**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
         # The defaults under test must come from the Makefile, not the caller's shell.
-        for name in ("INTEGRATION_PARALLELISM", "PYTHON", "MAKEFLAGS", "MAKEOVERRIDES"):
+        for name in ("INTEGRATION_PARALLELISM", "INTEGRATION_PACKAGES", "PYTHON", "MAKEFLAGS", "MAKEOVERRIDES"):
             env.pop(name, None)
         env.update(fake)
         return subprocess.run(
@@ -99,7 +99,16 @@ class MakeCoverageTests(unittest.TestCase):
         )
 
     def go_test_command(self, result) -> str:
-        return next(line for line in result.stdout.splitlines() if line.startswith("go test "))
+        # Make 3.81 (the macOS system make) echoes dry-run recipes with
+        # their leading tab intact, where newer GNU make strips it. Strip
+        # leading whitespace so the parser reads the command either way;
+        # the returned line is the command itself, without the tab, so
+        # token and suffix assertions see the same text on both.
+        return next(
+            stripped
+            for line in result.stdout.splitlines()
+            if (stripped := line.strip()).startswith("go test ")
+        )
 
     def discoveries(self) -> list[str]:
         """Every `go list` the last make run made, in order."""
@@ -152,8 +161,31 @@ class MakeCoverageTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 command = self.go_test_command(result)
                 self.assertIn("-coverpkg=" + ",".join(self.PACKAGES), command)
-                self.assertTrue(command.endswith(" ".join(self.PACKAGES)))
+                if target == "test/integration":
+                    # Shard selection rides in a shell variable; the default
+                    # assignment carries every discovered package.
+                    self.assertTrue(command.endswith("$packages"))
+                    self.assertIn("packages='" + " ".join(self.PACKAGES) + "'", result.stdout)
+                else:
+                    self.assertTrue(command.endswith(" ".join(self.PACKAGES)))
                 self.assertNotIn(" ./...", command)
+
+    def test_go_test_command_parser_tolerates_make_381_tab_echo(self):
+        # Regression: make 3.81 dry-run output prefixes the recipe with a
+        # tab, which used to make this parser raise StopIteration instead
+        # of returning the command every other assertion reads.
+        class Result:
+            stdout = (
+                "packages='example/app/cmd/server'; \\\n"
+                "\tgo test -race -run 'TestIntegration' $packages\n"
+            )
+
+        self.assertEqual(
+            self.go_test_command(Result()),
+            "go test -race -run 'TestIntegration' $packages",
+        )
+        Result.stdout = "  go test -race ./...\n"
+        self.assertEqual(self.go_test_command(Result()), "go test -race ./...")
 
     def test_plain_tests_do_not_instrument_coverage(self):
         result = self.run_make("test/short", coverage=False)
@@ -180,9 +212,25 @@ class MakeCoverageTests(unittest.TestCase):
         for flag in ("-race", "-count=1", "-timeout=20m", "-covermode=atomic"):
             self.assertIn(flag, command)
         for package in self.PACKAGES:
-            self.assertIn(package, command)
+            self.assertIn(package, result.stdout)
         unit = self.run_make("test/short")
         self.assertNotIn("-p", self.go_test_command(unit).split())
+
+    def test_integration_shard_subset_and_unknown_package(self):
+        result = self.run_make(
+            "test/integration", INTEGRATION_PACKAGES="example/app/cmd/server"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("packages='example/app/cmd/server'", result.stdout)
+        # An undiscovered entry fails in the recipe before go test runs.
+        env = {**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
+        result = subprocess.run(
+            ["make", "-o", "dependencies", "test/integration",
+             "INTEGRATION_PACKAGES=example/app/nope"],
+            cwd=self.root, text=True, capture_output=True, env=env,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not a discovered package", result.stderr)
 
     def test_integration_uses_the_selected_python_interpreter(self):
         result = self.run_make("test/integration", PYTHON="/opt/coverage/bin/python")

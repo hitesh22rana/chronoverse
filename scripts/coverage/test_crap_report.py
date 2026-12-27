@@ -727,6 +727,18 @@ class MainTest(unittest.TestCase):
         self.assertEqual(rows["Audit"]["coverage"], "100.0")
         self.assertEqual(rows["Chosen"]["coverage"], "100.0")
 
+    def test_integration_shard_profiles_merge(self):
+        # A second shard profile repeats the flag; its hits must land in the
+        # merged profile alongside the first shard's.
+        shard = self.write(f"{crap_report.INPUT_DIR}/integration-2/coverage.out",
+                           "mode: atomic\n" +
+                           "github.com/acme/app/service/audit.go:3.1,5.2 1 3\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_main("--go-integration", str(shard)), 0)
+        profile = (self.root / crap_report.GO_PROFILE).read_text()
+        self.assertIn("service/audit.go:3.1,5.2 1 3", profile)
+        self.assertIn("service/order.go:9.1,10.2 1 1", profile)
+
     def test_missing_native_profile_does_not_clear_existing_reports(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.run_main()

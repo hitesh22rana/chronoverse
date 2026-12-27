@@ -5,7 +5,7 @@ import (
 	"os"
 
 	"go.opentelemetry.io/contrib/bridges/otelzap"
-	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.opentelemetry.io/otel/log"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -28,8 +28,9 @@ func FromContext(ctx context.Context) *zap.Logger {
 	return logger
 }
 
-// Init initializes a new logger with the OTLP gRPC exporter and sets it in the context.
-func Init(ctx context.Context, serviceName string, lp *sdklog.LoggerProvider) (context.Context, *zap.Logger) {
+// Init initializes a new logger bridging to the given OTEL logger provider
+// (SDK or no-op) and sets it in the context.
+func Init(ctx context.Context, serviceName string, lp log.LoggerProvider) (context.Context, *zap.Logger) {
 	logger := zap.New(
 		zapcore.NewTee(
 			zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(os.Stdout), zapcore.InfoLevel),

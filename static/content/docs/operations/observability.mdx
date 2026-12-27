@@ -4,7 +4,12 @@ Chronoverse emits OpenTelemetry traces, metrics, and structured logs to the bund
 
 ## Collection
 
-Services and workers export over OTLP gRPC to `lgtm:4317`. The Grafana UI is
+Services and workers export over OTLP gRPC to `lgtm:4317`. Setting
+`OTEL_SDK_DISABLED=true` disables telemetry entirely: no-op providers replace
+the SDK, so no exporter is created, malformed telemetry configuration cannot
+fail startup, and host and runtime instrumentation does not start. Incoming
+trace context still propagates unchanged. Any other value than `true` or
+`false` logs a warning and leaves telemetry enabled. The Grafana UI is
 available inside the `lgtm` container on port `3000`, but is not host-published
 by default. Anonymous access is disabled (`GF_AUTH_ANONYMOUS_ENABLED=false`);
 authenticate with `GF_SECURITY_ADMIN_USER` / `GF_SECURITY_ADMIN_PASSWORD`.

@@ -5,22 +5,41 @@ skipped required check as satisfying branch protection. The coverage job
 therefore has to run, and fail itself, when a prerequisite job fails or is
 skipped, instead of being skipped along with it. These tests pin that
 structure and execute the prerequisite gate script the workflow carries.
+
+They also pin the integration shard matrix. The Makefile selects tests with
+an unanchored ``-run TestIntegration``, so the shard guard has to cover
+every package that selector can reach: a ``Test`` function whose name
+contains ``TestIntegration`` anywhere (not only as a prefix), however it is
+indented, and subtests whose name contains it. The guard is deliberately
+conservative: any string literal containing ``TestIntegration`` counts,
+because subtest names reach ``t.Run`` through table entries, variables,
+concatenation and formatting that a scanner cannot follow exactly.
+Over-including a package costs one shard slot; under-including one drops
+its integration tests from CI silently, so the guard errs that way.
+Comments are stripped first, so a mention in prose does not count.
 """
 
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
 PREREQUISITES = ("test", "integration", "dashboard", "static-site")
+MODULE = "github.com/hitesh22rana/chronoverse"
+EXPECTED_SHARDS = ("native", "workflows", "jobs", "users")
+
+
+def workflow_text() -> str:
+    return (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
 
 
 def coverage_job() -> str:
-    lines = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8").splitlines()
+    lines = workflow_text().splitlines()
     start = lines.index("  coverage:")
     end = next(
         index
@@ -100,6 +119,617 @@ class CoverageJobBoundaryTests(unittest.TestCase):
         )
         self.assertIn('test "$ABSOLUTE_OUTCOME" = success', self.job)
         self.assertIn('test "$COMPARISON_OUTCOME" = success', self.job)
+
+
+def _decode_go_string(raw: str) -> str:
+    """Decode the escapes that could hide an ASCII name in a Go string.
+
+    Anything unrecognised is left as written; the caller only searches the
+    result for a plain substring, so an imperfect decode can only miss an
+    exotic spelling, never invent one.
+    """
+    escapes = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r",
+               "t": "\t", "v": "\v", "\\": "\\", '"': '"', "'": "'"}
+    out = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char != "\\" or index + 1 >= len(raw):
+            out.append(char)
+            index += 1
+            continue
+        marker = raw[index + 1]
+        widths = {"x": 2, "u": 4, "U": 8}
+        if marker in widths:
+            digits = raw[index + 2 : index + 2 + widths[marker]]
+            try:
+                out.append(chr(int(digits, 16)))
+                index += 2 + widths[marker]
+                continue
+            except (ValueError, OverflowError):
+                pass
+        if marker in "01234567":
+            digits = raw[index + 1 : index + 4]
+            try:
+                out.append(chr(int(digits, 8)))
+                index += 1 + len(digits)
+                continue
+            except (ValueError, OverflowError):
+                pass
+        out.append(escapes.get(marker, marker))
+        index += 2
+    return "".join(out)
+
+
+_GO_TOKEN = re.compile(
+    r"//[^\n]*"  # line comment
+    r"|/\*.*?\*/"  # block comment
+    r'|"(?:\\.|[^"\\\n])*"'  # interpreted string
+    r"|`[^`]*`"  # raw string
+    r"|'(?:\\.|[^'\\\n])*'",  # rune literal
+    re.DOTALL,
+)
+
+
+def _go_code_and_strings(source: str) -> tuple[str, list[str]]:
+    """Return Go source with comments and literals blanked, plus literals.
+
+    String literals are replaced in the code by a numbered placeholder so
+    literal concatenation (``"Test" + "Integration"``) stays visible as a
+    chain the caller can join. Rune literals are blanked without being
+    collected: one rune cannot contain the selector text, but a quote rune
+    must not start a phantom string. One left-to-right token scan keeps a
+    comment marker inside a string, and a quote inside a comment, from
+    being read as the other.
+    """
+    code: list[str] = []
+    strings: list[str] = []
+    cursor = 0
+    for token in _GO_TOKEN.finditer(source):
+        code.append(source[cursor : token.start()])
+        text = token.group(0)
+        if text.startswith("/"):
+            code.append("".join("\n" if char == "\n" else " " for char in text))
+        elif text.startswith("'"):
+            code.append("''")
+        else:
+            inner = text[1:-1]
+            strings.append(_decode_go_string(inner) if text[0] == '"' else inner)
+            code.append(f'"{len(strings) - 1}"' + "\n" * inner.count("\n"))
+        cursor = token.end()
+    code.append(source[cursor:])
+    return "".join(code), strings
+
+
+def has_integration_test(source: str) -> bool:
+    """Whether a Go test file can hold a test the selector reaches.
+
+    The Makefile runs ``-run TestIntegration`` unanchored, so any ``Test``
+    function whose name contains that text runs, including
+    ``TestFooTestIntegration`` and a declaration indented with spaces or a
+    tab (legal Go, however gofmt feels about it). A method with such a name
+    counts too: a suite runner can reach it, and including its package is
+    the safe direction. Any string literal containing the text counts as a
+    possible subtest name, alone or joined by literal concatenation,
+    because table-driven names are indistinguishable from other strings
+    without type information. A single-element ``-run`` pattern does not
+    in fact select a subtest under a non-matching parent, so this
+    over-includes; that is deliberate, since the package then still runs
+    in a shard instead of nowhere if the selector ever grows a slash.
+    """
+    # Fast path: without the plain text, only an escaped or concatenated
+    # spelling can still name such a test, and both need the fragments.
+    if "TestIntegration" not in source and not (
+        "Test" in source
+        and ("Integration" in source or "\\" in source)
+    ):
+        return False
+    code, strings = _go_code_and_strings(source)
+    if any("TestIntegration" in text for text in strings):
+        return True
+    for chain in re.finditer(r'"(\d+)"(?:\s*\+\s*"(\d+)")+', code):
+        joined = "".join(strings[int(part)] for part in re.findall(r'"(\d+)"', chain.group(0)))
+        if "TestIntegration" in joined:
+            return True
+    for name in re.findall(
+        r"(?m)^[ \t]*func[ \t\r\n]+(?:\([^)]*\)[ \t\r\n]*)?"
+        r"([^\W\d]\w*)[ \t\r\n]*\(",
+        code,
+    ):
+        if name.startswith("Test") and "TestIntegration" in name:
+            return True
+    return False
+
+
+def integration_test_packages(root: Path = ROOT) -> set[str]:
+    """Every package under root holding a test the selector can reach."""
+    packages = set()
+    # Prune during the walk rather than filtering afterwards: descending
+    # into node_modules to discard it costs more than the scan itself.
+    for directory, subdirectories, files in os.walk(root):
+        # Dot and underscore directories are ignored by the go tool too,
+        # so no package the selector runs can hide in one.
+        subdirectories[:] = [
+            name for name in subdirectories
+            if name not in {"node_modules", "target", "vendor"}
+            and not name.startswith((".", "_"))
+        ]
+        for name in files:
+            if not name.endswith("_test.go"):
+                continue
+            path = Path(directory) / name
+            if has_integration_test(path.read_text(encoding="utf-8", errors="replace")):
+                relative = path.parent.relative_to(root).as_posix()
+                packages.add(MODULE if relative == "." else f"{MODULE}/{relative}")
+    return packages
+
+
+def integration_matrix(text: str | None = None) -> dict[str, dict[str, list[str]]]:
+    """Parse the integration matrix include list from the workflow.
+
+    Strict on shape: a duplicate shard, a shard without an images or
+    packages key, or a malformed package entry raises instead of being
+    silently dropped, because a dropped entry is a shard that tests less
+    than the matrix claims. Empty package and image lists parse fine and
+    are rejected by check_shards, so the failure names the shard.
+    """
+    lines = (workflow_text() if text is None else text).splitlines()
+    shards: dict[str, dict[str, list[str]]] = {}
+    current: str | None = None
+    in_packages = False
+
+    def close() -> None:
+        if current is not None:
+            for key in ("images", "packages"):
+                if key not in shards[current]:
+                    raise ValueError(f"shard {current} has no {key} key")
+
+    for line in lines:
+        match = re.fullmatch(r"          - shard: ([a-z][a-z0-9-]*)", line)
+        if match:
+            close()
+            current = match.group(1)
+            if current in shards:
+                raise ValueError(f"duplicate shard {current}")
+            shards[current] = {}
+            in_packages = False
+            continue
+        if current is None or not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent < 12:
+            close()
+            current = None
+            in_packages = False
+            continue
+        match = re.fullmatch(r"            images:(?: (.*))?", line)
+        if match:
+            if "images" in shards[current]:
+                raise ValueError(f"shard {current} has two images keys")
+            shards[current]["images"] = (match.group(1) or "").split()
+            in_packages = False
+            continue
+        if line == "            packages: >-":
+            if "packages" in shards[current]:
+                raise ValueError(f"shard {current} has two packages keys")
+            shards[current]["packages"] = []
+            in_packages = True
+            continue
+        match = re.fullmatch(rf"              ({re.escape(MODULE)}/\S+)", line)
+        if match and in_packages:
+            shards[current]["packages"].append(match.group(1))
+            continue
+        raise ValueError(f"unrecognised line in shard {current}: {line!r}")
+    close()
+    return shards
+
+
+def integration_shards(text: str | None = None) -> dict[str, list[str]]:
+    return {shard: entry["packages"] for shard, entry in integration_matrix(text).items()}
+
+
+def check_shards(matrix: dict[str, dict[str, list[str]]]) -> None:
+    """Reject a matrix that would run a shard with nothing to do.
+
+    An empty packages list is the dangerous case: the Makefile treats an
+    empty INTEGRATION_PACKAGES as every discovered package, so an emptied
+    shard would silently rerun the whole suite in parallel with the other
+    shards instead of failing. An empty images list would still pass,
+    because Testcontainers pulls what it needs; it just loses the
+    pre-pull the matrix exists to pin.
+    """
+    if tuple(matrix) != EXPECTED_SHARDS:
+        raise ValueError(
+            f"shards are {sorted(matrix)}, want exactly {list(EXPECTED_SHARDS)}"
+        )
+    assigned: list[str] = []
+    for shard in EXPECTED_SHARDS:
+        packages = matrix[shard]["packages"]
+        images = matrix[shard]["images"]
+        if not packages:
+            raise ValueError(f"shard {shard} has no packages")
+        if not images:
+            raise ValueError(f"shard {shard} has no images")
+        if len(images) != len(set(images)):
+            raise ValueError(f"shard {shard} lists an image twice")
+        for image in images:
+            if ":" not in image.rsplit("/", 1)[-1]:
+                raise ValueError(f"shard {shard} image {image} has no tag")
+        assigned.extend(packages)
+    if len(assigned) != len(set(assigned)):
+        raise ValueError("a package is in two shards")
+
+
+def upload_artifact_blocks(text: str) -> list[tuple[str, str]]:
+    """The (name, step text) of every upload-artifact step in the workflow."""
+    blocks = []
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if "uses: actions/upload-artifact@" not in line:
+            continue
+        block = []
+        for following in lines[index + 1 :]:
+            if re.match(r"      - name: ", following) or re.fullmatch(
+                r"  [a-z][a-z-]*:", following
+            ):
+                break
+            block.append(following)
+        name = next(
+            (entry.strip()[len("name: "):] for entry in block
+             if entry.strip().startswith("name: ")),
+            "",
+        )
+        blocks.append((name, "\n".join(block)))
+    return blocks
+
+
+def check_uploads_overwrite(text: str) -> None:
+    """Every upload must replace its artifact on a rerun.
+
+    Artifacts are immutable within a run attempt, so re-running a failed
+    job re-uploads the same name and fails at the upload step, after the
+    tests passed, unless the step opts into overwriting the previous
+    attempt's artifact.
+    """
+    blocks = upload_artifact_blocks(text)
+    if not blocks:
+        raise ValueError("no upload-artifact steps found")
+    for name, block in blocks:
+        if not re.search(r"(?m)^          overwrite: true$", block):
+            raise ValueError(f"upload {name or '(unnamed)'} has no overwrite: true")
+
+
+def check_rerun_isolated(text: str) -> None:
+    """A rerun gets its own concurrency groups, at workflow and job level.
+
+    Attempt 1 of a pull request run shares a group with the next push, so
+    the newer run cancels or replaces the superseded one. A rerun
+    (attempt 2 or later) in that same group would be replaced while
+    pending by a new push, or cancel the newer run, depending on order;
+    isolating it by run id and attempt keeps both alive. The coverage
+    job's group needs the same treatment or a rerun's report job is the
+    one that disappears.
+    """
+    groups = re.findall(r"(?m)^\s+group: (.+)$", text)
+    if len(groups) != 2:
+        raise ValueError(f"expected 2 concurrency groups, found {groups}")
+    for group in groups:
+        if "github.run_attempt > 1" not in group or "github.run_id" not in group:
+            raise ValueError(f"concurrency group is not rerun-isolated: {group}")
+    cancels = re.findall(r"(?m)^\s+cancel-in-progress: (.+)$", text)
+    expected = "${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}"
+    if cancels != [expected, expected]:
+        raise ValueError(f"cancel-in-progress expressions changed: {cancels}")
+
+
+def profile_validator_script(text: str | None = None) -> str:
+    """The score step's integration profile validator, as the workflow runs it."""
+    lines = (workflow_text() if text is None else text).splitlines()
+    marker = next(
+        index for index, line in enumerate(lines)
+        if "validate-integration-profiles" in line
+    )
+    start = next(
+        index for index in range(marker, -1, -1) if "<<'PYTHON'" in lines[index]
+    )
+    end = next(
+        index for index in range(marker, len(lines)) if lines[index].strip() == "PYTHON"
+    )
+    return "\n".join(line[10:] for line in lines[start + 1 : end]) + "\n"
+
+
+class IntegrationShardTests(unittest.TestCase):
+    def test_every_integration_package_is_in_exactly_one_shard(self):
+        matrix = integration_matrix()
+        check_shards(matrix)
+        assigned = [package for entry in matrix.values() for package in entry["packages"]]
+        self.assertEqual(set(assigned), integration_test_packages())
+
+    def test_native_shard_runs_cmd_server_alone(self):
+        self.assertEqual(integration_shards()["native"], [f"{MODULE}/cmd/server"])
+
+    def test_guard_matches_the_unanchored_selector(self):
+        positives = {
+            "plain": "func TestIntegrationFoo(t *testing.T) {}",
+            "indented spaces": "  func TestIntegrationFoo(t *testing.T) {}",
+            "indented tab": "\tfunc TestIntegrationFoo(t *testing.T) {}",
+            "substring name": "func TestFooTestIntegrationBar(t *testing.T) {}",
+            "unicode suffix": "func TestIntegration\u6771\u4eac(t *testing.T) {}",
+            "name on next line": "func\nTestIntegrationFoo(t *testing.T) {}",
+            "suite method": "func (s *Suite) TestIntegrationFoo() {}",
+            "subtest": 'func TestFoo(t *testing.T) { t.Run("TestIntegrationSub", nil) }',
+            "raw subtest": "func TestFoo(t *testing.T) { t.Run(`TestIntegrationSub`, nil) }",
+            "table name": 'var cases = []struct{ name string }{{name: "TestIntegrationSub"}}',
+            "concatenated name": 'func TestFoo(t *testing.T) { t.Run("Test" + "IntegrationSub", nil) }',
+            "escaped name": r'func TestFoo(t *testing.T) { t.Run("Test\x49ntegrationSub", nil) }',
+            "string before code": 'var u = "https://example.test//x"\nfunc TestIntegrationFoo(t *testing.T) {}',
+            "quote rune before code": "var q = '\"'\nfunc TestIntegrationFoo(t *testing.T) {}",
+        }
+        for label, source in positives.items():
+            with self.subTest(label):
+                self.assertTrue(has_integration_test(source), source)
+        negatives = {
+            "unit only": "func TestFoo(t *testing.T) { t.Run(\"plain\", nil) }",
+            "line comment": "// func TestIntegrationFoo(t *testing.T) {}\nfunc TestFoo(t *testing.T) {}",
+            "block comment": "/* t.Run(\"TestIntegrationSub\", nil) */\nfunc TestFoo(t *testing.T) {}",
+            "benchmark": "func BenchmarkTestIntegrationFoo(b *testing.B) {}",
+            "lowercase": "func TestintegrationFoo(t *testing.T) {}",
+            "helper": "func integrationTestFoo(t *testing.T) {}",
+        }
+        for label, source in negatives.items():
+            with self.subTest(label):
+                self.assertFalse(has_integration_test(source), source)
+
+    def test_shard_matrix_rejects_empty_and_duplicate_entries(self):
+        matrix = integration_matrix()
+        mutations = {}
+        empty_packages = {shard: dict(entry) for shard, entry in matrix.items()}
+        empty_packages["jobs"] = {"packages": [], "images": matrix["jobs"]["images"]}
+        mutations["empty packages"] = empty_packages
+        empty_images = {shard: dict(entry) for shard, entry in matrix.items()}
+        empty_images["users"] = {"packages": matrix["users"]["packages"], "images": []}
+        mutations["empty images"] = empty_images
+        duplicate = {shard: dict(entry) for shard, entry in matrix.items()}
+        duplicate["jobs"] = {
+            "packages": matrix["jobs"]["packages"] + matrix["native"]["packages"],
+            "images": matrix["jobs"]["images"],
+        }
+        mutations["package in two shards"] = duplicate
+        mutations["missing shard"] = {
+            shard: entry for shard, entry in matrix.items() if shard != "users"
+        }
+        mutations["extra shard"] = {
+            **matrix, "extra": {"packages": [f"{MODULE}/cmd/server"], "images": ["alpine:3"]}
+        }
+        untagged = {shard: dict(entry) for shard, entry in matrix.items()}
+        untagged["native"] = {"packages": matrix["native"]["packages"], "images": ["postgres"]}
+        mutations["untagged image"] = untagged
+        for label, mutated in mutations.items():
+            with self.subTest(label):
+                with self.assertRaises(ValueError):
+                    check_shards(mutated)
+
+    def test_shard_parser_rejects_malformed_matrix(self):
+        shard = (
+            "          - shard: {name}\n"
+            "            images: postgres:1\n"
+            "            packages: >-\n"
+            f"              {MODULE}/cmd/server\n"
+        )
+        with self.assertRaises(ValueError):
+            integration_matrix(shard.format(name="native") + shard.format(name="native"))
+        with self.assertRaises(ValueError):
+            integration_matrix(
+                "          - shard: native\n"
+                "            packages: >-\n"
+                f"              {MODULE}/cmd/server\n"
+            )
+        with self.assertRaises(ValueError):
+            integration_matrix(
+                "          - shard: native\n"
+                "            images: postgres:1\n"
+                "            packages: >-\n"
+                "              not-a-package\n"
+            )
+
+    def test_shard_artifacts_and_coverage_download(self):
+        workflow = workflow_text()
+        self.assertIn("name: coverage-integration-${{ matrix.shard }}", workflow)
+        self.assertIn("pattern: coverage-integration-*", workflow)
+        self.assertIn("if: ${{ matrix.shard == 'native' }}", workflow)
+        # The aggregate job keeps the pre-sharding required check name.
+        self.assertIn("name: Integration tests (Docker)\n", workflow)
+        self.assertIn('test "$INTEGRATION_RESULT" = success', workflow)
+        aggregate = workflow.split("integration-complete:", 1)[1].split("\n  dashboard:", 1)[0]
+        self.assertIn("needs: [integration]", aggregate)
+        self.assertIn("if: ${{ !cancelled() }}", aggregate)
+        self.assertIn("INTEGRATION_PACKAGES: ${{ matrix.packages }}", workflow)
+        self.assertIn("SHARD_IMAGES: ${{ matrix.images }}", workflow)
+        self.assertIn('docker pull "$image"', workflow)
+        self.assertIn("fail-fast: false", workflow)
+        # The score step validates the four named shard profiles instead of
+        # globbing whatever downloaded.
+        self.assertEqual(len(integration_shards()), 4)
+        self.assertIn('test "${#integration_args[@]}" -eq 8', workflow)
+        self.assertNotIn("integration/*/coverage.out", workflow)
+
+    def test_superseded_pull_request_runs_are_cancelled(self):
+        workflow = workflow_text()
+        check_rerun_isolated(workflow)
+        # Attempt 1 keeps the shared per-PR group so a new push supersedes
+        # it; non-PR runs fall back to a per-run group.
+        self.assertIn("github.event.pull_request.number || github.run_id", workflow)
+        self.assertIn("github.event.pull_request.number || github.sha", workflow)
+        # Pin the exact threshold the isolation depends on, not only the
+        # helper's substring check: attempt 2 is the first rerun.
+        self.assertEqual(workflow.count("github.run_attempt > 1"), 2)
+        with self.assertRaises(ValueError):
+            check_rerun_isolated(
+                workflow.replace(
+                    "group: ci-${{ github.run_attempt > 1 && "
+                    "format('rerun-{0}-{1}', github.run_id, github.run_attempt) || "
+                    "github.event.pull_request.number || github.run_id }}",
+                    "group: ci-${{ github.event.pull_request.number || github.run_id }}",
+                )
+            )
+
+    def test_every_upload_overwrites_on_rerun(self):
+        workflow = workflow_text()
+        check_uploads_overwrite(workflow)
+        names = {name for name, _ in upload_artifact_blocks(workflow)}
+        self.assertEqual(
+            names,
+            {
+                "coverage-unit",
+                "coverage-command-native",
+                "coverage-integration-${{ matrix.shard }}",
+                "coverage-dashboard",
+                "coverage-static",
+                "crap-report",
+            },
+        )
+        with self.assertRaises(ValueError):
+            check_uploads_overwrite(workflow.replace("overwrite: true\n", "", 1))
+
+
+class IntegrationProfileValidationTests(unittest.TestCase):
+    """Execute the score step's validator against mutated profile trees."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "integration"
+        for shard in EXPECTED_SHARDS:
+            directory = self.root / f"coverage-integration-{shard}"
+            directory.mkdir(parents=True)
+            (directory / "coverage.out").write_text(
+                "mode: atomic\n"
+                f"{MODULE}/internal/pkg/{shard}/thing.go:10.20,12.2 3 1\n",
+                encoding="utf-8",
+            )
+        self.script = profile_validator_script()
+
+    def validate(self):
+        return subprocess.run(
+            [sys.executable, "-", str(self.root)],
+            input=self.script,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+
+    def profile(self, shard: str) -> Path:
+        return self.root / f"coverage-integration-{shard}" / "coverage.out"
+
+    def test_named_shards_validate_in_order(self):
+        result = self.validate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [str(self.profile(shard)) for shard in EXPECTED_SHARDS],
+        )
+
+    def test_validator_accepts_real_go_coverprofile_shapes(self):
+        # Multi-package -coverpkg runs repeat block locations across test
+        # binaries, and Go emits zero-statement blocks. Both are valid;
+        # the merge step sums repeats and rejects contradictions.
+        block = f"{MODULE}/internal/pkg/workflows/thing.go:10.20,12.2"
+        self.profile("workflows").write_text(
+            "mode: atomic\n"
+            f"{block} 3 1\n"
+            f"{block} 3 0\n"
+            f"{MODULE}/internal/pkg/workflows/empty.go:72.31,72.31 0 0\n",
+            encoding="utf-8",
+        )
+        result = self.validate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_validator_rejects_bad_profile_trees(self):
+        def missing():
+            self.profile("jobs").unlink()
+            self.profile("jobs").parent.rmdir()
+
+        def unexpected_shard():
+            extra = self.root / "coverage-integration-extra"
+            extra.mkdir()
+            (extra / "coverage.out").write_text(
+                self.profile("jobs").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+        def stray_file():
+            (self.root / "notes.txt").write_text("stray", encoding="utf-8")
+
+        def extra_file_in_shard():
+            (self.profile("users").parent / "extra.out").write_text(
+                "mode: atomic\n", encoding="utf-8"
+            )
+
+        def mode_only():
+            self.profile("native").write_text("mode: atomic\n", encoding="utf-8")
+
+        def empty():
+            self.profile("native").write_text("", encoding="utf-8")
+
+        def only_zero_statement_blocks():
+            self.profile("native").write_text(
+                "mode: atomic\n"
+                f"{MODULE}/internal/pkg/native/empty.go:72.31,72.31 0 0\n",
+                encoding="utf-8",
+            )
+
+        def malformed_block():
+            self.profile("jobs").write_text(
+                "mode: atomic\nnot a block\n", encoding="utf-8"
+            )
+
+        def second_mode():
+            text = self.profile("users").read_text(encoding="utf-8")
+            self.profile("users").write_text(text + "mode: atomic\n", encoding="utf-8")
+
+        def symlinked_shard():
+            target = self.profile("jobs").parent
+            moved = self.root / "moved-jobs"
+            target.rename(moved)
+            try:
+                target.symlink_to(self.profile("native").parent, target_is_directory=True)
+            except OSError:
+                moved.rename(target)
+                self.skipTest("symlinks unavailable")
+            # The moved directory is itself unexpected, so remove it: the
+            # symlink alone must be what the validator refuses, since it
+            # would score the native profile twice under two shard names.
+            (moved / "coverage.out").unlink()
+            moved.rmdir()
+
+        def hardlinked_shard():
+            # Two shard names, one file: scoring it twice would double
+            # count one shard and lose the other.
+            self.profile("jobs").unlink()
+            try:
+                self.profile("jobs").hardlink_to(self.profile("native"))
+            except OSError:
+                self.skipTest("hardlinks unavailable")
+
+        mutations = {
+            "missing shard": missing,
+            "hardlinked shard": hardlinked_shard,
+            "unexpected shard": unexpected_shard,
+            "stray file": stray_file,
+            "extra file in shard": extra_file_in_shard,
+            "mode only, no blocks": mode_only,
+            "empty profile": empty,
+            "only zero-statement blocks": only_zero_statement_blocks,
+            "malformed block": malformed_block,
+            "second mode line": second_mode,
+            "symlinked shard": symlinked_shard,
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                self.setUp()
+                mutate()
+                result = self.validate()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("validation failed", result.stderr)
 
 
 if __name__ == "__main__":

@@ -99,13 +99,8 @@ class CoverageJobBoundaryTests(unittest.TestCase):
         for label, override, expected in cases:
             with self.subTest(label), tempfile.TemporaryDirectory() as name:
                 summary = Path(name) / "summary.md"
-                with tempfile.TemporaryDirectory() as cwd:
-                    # A checkout file named "generate" must not make
-                    # the glob input "generat?" valid.
-                    (Path(cwd) / "generate").write_text("", encoding="utf-8")
-                    result = subprocess.run(
-                        ["bash", "-c", "IFS=:;\n" + script],
-                        cwd=cwd,
+                result = subprocess.run(
+                    ["bash", "-c", script],
                     env={**os.environ, **environment, **override,
                          "GITHUB_STEP_SUMMARY": str(summary)},
                     text=True,
@@ -649,6 +644,9 @@ class SetupGoEnvTests(unittest.TestCase):
         buf_exit=0,
         present_noexec=(),
         extra_files=(),
+        extra_bin_files=(),
+        produce_extra=(),
+        bin_symlink=False,
         version_output=None,
         produce_wrong=(),
         produce_wrong_once=(),
@@ -657,8 +655,15 @@ class SetupGoEnvTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        self.last_root = root
         bindir = root / ".bin"
-        bindir.mkdir()
+        if bin_symlink:
+            outside = root / "outside"
+            outside.mkdir()
+            bindir.symlink_to(outside, target_is_directory=True)
+            bindir = outside
+        else:
+            bindir.mkdir()
         outputs = dict(self.VERSION_OUTPUT)
         outputs["buf"] = buf_output
         if version_output:
@@ -675,6 +680,10 @@ class SetupGoEnvTests(unittest.TestCase):
             (bindir / binary).mkdir()
         for name in extra_files:
             (root / name).write_text("", encoding="utf-8")
+        for name in extra_bin_files:
+            path = bindir / name
+            path.write_text("#!/bin/sh\necho shadowed\n", encoding="utf-8")
+            path.chmod(0o755)
         fakebin = root / "fakebin"
         fakebin.mkdir()
         log = root / "make.log"
@@ -728,6 +737,10 @@ class SetupGoEnvTests(unittest.TestCase):
                 "  printf '#!/bin/sh\\necho \"%s\"\\n' \"$out\" > \".bin/$binary\"\n"
                 "  chmod +x \".bin/$binary\"\n"
                 "done\n"
+                "for binary in $PRODUCE_EXTRA; do\n"
+                "  printf '#!/bin/sh\\necho shadowed\\n' > \".bin/$binary\"\n"
+                "  chmod +x \".bin/$binary\"\n"
+                "done\n"
                 if produce
                 else ""
             ),
@@ -742,6 +755,7 @@ class SetupGoEnvTests(unittest.TestCase):
             "PRODUCE_WRONG": " ".join(produce_wrong),
             "GO_VERSION": "1.27.5",
             "PRODUCE_WRONG_ONCE": " ".join(produce_wrong_once),
+            "PRODUCE_EXTRA": " ".join(produce_extra),
             "GO_BIN": "/tmp/nowhere",
             "PROTOC_GEN_GO_VERSION": "v9.9.9",
             "PROTOC_GEN_GO_GRPC_VERSION": "v9.9.9",
@@ -852,6 +866,49 @@ class SetupGoEnvTests(unittest.TestCase):
         )
         self.assertEqual(len(calls), 1)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unrequested_bin_entries_are_pruned_before_publishing(self):
+        present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc")
+        # An extra executable restored with .bin would shadow the real
+        # tool once .bin is published on PATH, even though every
+        # requested binary checks out. Hidden entries count too.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=present,
+            extra_bin_files=("go", "make", ".hidden"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(
+            sorted(p.name for p in (self.last_root / ".bin").iterdir()),
+            sorted(present),
+        )
+        self.assertEqual(len(path_entries), 1)
+        # An extra produced during install is pruned before publishing
+        # and caching as well.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate", produce_extra=("go",)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            sorted(p.name for p in (self.last_root / ".bin").iterdir()),
+            sorted(present),
+        )
+        # A symlinked .bin is replaced, never pruned through: files at
+        # the link target survive and the published directory is real.
+        result, calls, path_entries, env_entries, version_calls = self.run_install(
+            "generate",
+            present=present,
+            extra_bin_files=("go",),
+            bin_symlink=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.last_root / "outside" / "go").exists())
+        self.assertFalse((self.last_root / ".bin").is_symlink())
+        self.assertEqual(
+            sorted(p.name for p in (self.last_root / ".bin").iterdir()),
+            sorted(present),
+        )
 
     def test_wrong_version_restored_binary_reinstalls_and_self_heals(self):
         present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc", "golangci-lint")

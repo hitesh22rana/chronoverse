@@ -139,8 +139,8 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 		cover = filepath.Join(base, name)
 	}
 	// #nosec G703 -- Runner-selected or PID-scoped directory; name is validated.
-	if err := os.MkdirAll(cover, 0o700); err != nil {
-		return "", "", err
+	if coverErr := os.MkdirAll(cover, 0o700); coverErr != nil {
+		return "", "", coverErr
 	}
 	// Clear only known coverage entries, never the directory itself: the
 	// base comes from the environment, so a mis-set value must not turn

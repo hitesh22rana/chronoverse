@@ -85,9 +85,10 @@ runs:
     # tools.go, go.mod/go.sum for module-derived versions, buf and Go
     # versions, OS/arch, this action's own subset mapping) plus the
     # requested subsets. Presence alone is not trusted: the install step
-    # version-checks every requested binary before the save step can
-    # cache it. Restore and save are split so the cache is written only
-    # after a successful install, never from a half-installed .bin.
+    # prunes unrequested entries and version-checks every requested
+    # binary before the save step can cache it. Restore and save are
+    # split so the cache is written only after a successful install,
+    # never from a half-installed .bin.
     - name: Restore tools directory
       id: tools-cache
       uses: actions/cache/restore@v6.1.0
@@ -147,7 +148,29 @@ runs:
           subsets="$subsets $subset"
         done
         TOOLS_INPUT=$subsets
+        # A symlinked or non-directory .bin is never trusted: pruning
+        # below must only ever remove entries inside a real directory
+        # this step owns, not files at a link target.
+        if [ -L ./.bin ] || { [ -e ./.bin ] && [ ! -d ./.bin ]; }; then
+          rm -rf ./.bin
+        fi
         mkdir -p ./.bin
+        # Prune anything not requested before any make invocation and
+        # again before publishing: .bin goes on PATH and into the
+        # cache, so an extra executable restored with it (a stray go
+        # or make) would shadow the real tools in later steps even
+        # though every requested binary checks out.
+        prune_unrequested() {
+          local entry name
+          while IFS= read -r -d '' entry; do
+            name=${entry##*/}
+            case " $requested " in
+              *" $name "*) ;;
+              *) rm -rf -- "$entry" ;;
+            esac
+          done < <(find ./.bin -mindepth 1 -maxdepth 1 -print0)
+        }
+        prune_unrequested
         for subset in $TOOLS_INPUT; do
           case "$subset" in
             generate) binaries="buf protoc-gen-go protoc-gen-go-grpc" ;;
@@ -287,6 +310,7 @@ runs:
           rm -rf "./.bin/$failed"
           BUF_VERSION="$BUF_VERSION" make "tools/$subset"
         done
+        prune_unrequested
         # Publish only after successful verification, and pin GO_BIN so
         # later make steps use the directory setup installed into.
         echo "$(pwd)/.bin" >> "$GITHUB_PATH"

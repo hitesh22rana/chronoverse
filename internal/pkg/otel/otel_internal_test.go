@@ -203,3 +203,48 @@ func TestInitResourceAttributesAndDetectorFailure(t *testing.T) {
 		t.Fatalf("detector failure: resource=%v error=%v", res, err)
 	}
 }
+
+// OTEL_SDK_DISABLED must create no exporter: an endpoint that would fail
+// exporter construction is ignored, and shutdown returns immediately.
+func TestInitProvidersWithSDKDisabled(t *testing.T) {
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://[invalid")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "invalid-attribute-without-equals")
+	previousTracer := apiotel.GetTracerProvider()
+	previousMeter := apiotel.GetMeterProvider()
+	t.Cleanup(func() {
+		apiotel.SetTracerProvider(previousTracer)
+		apiotel.SetMeterProvider(previousMeter)
+	})
+
+	res, err := InitResource(t.Context(), "service", "version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp, err := InitTracerProvider(t.Context(), res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, err := InitMeterProvider(t.Context(), res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lp, err := InitLogProvider(t.Context(), res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := tp.Tracer("test").Start(t.Context(), "disabled")
+	if span.IsRecording() {
+		t.Fatal("disabled SDK span is recording")
+	}
+	span.End()
+	started := time.Now()
+	for _, shutdown := range []func(context.Context) error{tp.Shutdown, mp.Shutdown, lp.Shutdown} {
+		if err := shutdown(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("disabled provider shutdown took %v", elapsed)
+	}
+}

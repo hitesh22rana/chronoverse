@@ -10,7 +10,7 @@ inputs:
     required: false
     default: 'v1.76.0'
   tools:
-    description: 'Space-separated tool subsets to install: generate, lint, mockgen'
+    description: 'Hyphen-separated tool subsets to install: generate, lint, mockgen'
     required: false
     default: 'generate'
 runs:
@@ -49,7 +49,7 @@ runs:
       uses: actions/cache/restore@v6.1.0
       with:
         path: ./.bin
-        key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-${{ replace(inputs.tools, ' ', '-') }}-go-${{ inputs.go-version }}-buf-${{ inputs.buf-version }}-${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-${{ inputs.tools }}-go-${{ inputs.go-version }}-buf-${{ inputs.buf-version }}-${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum') }}
 
     - name: Install requested tools
       shell: bash
@@ -63,6 +63,9 @@ runs:
         # BUF_VERSION is forwarded from the input and is in the key.
         unset GO_BIN PROTOC_GEN_GO_VERSION PROTOC_GEN_GO_GRPC_VERSION
         unset MOCKGEN_VERSION GOLANGCI_LINT_VERSION
+        # Hyphen-separated so the value can sit in the cache key as-is;
+        # GitHub expressions have no replace function to sanitize spaces.
+        TOOLS_INPUT=${TOOLS_INPUT//-/ }
         mkdir -p ./.bin
         echo "$(pwd)/.bin" >> "$GITHUB_PATH"
         case "$TOOLS_INPUT" in

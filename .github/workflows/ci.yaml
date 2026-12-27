@@ -36,7 +36,7 @@ jobs:
       - name: Setup Go Environment
         uses: ./.github/actions/setup-go-env
         with:
-          tools: generate lint
+          tools: generate-lint
 
       - name: Run linters
         run: make lint

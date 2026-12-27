@@ -694,7 +694,7 @@ class SetupGoEnvTests(unittest.TestCase):
         self.assertIn("buf version: 1.76.0", result.stdout)
         self.assertEqual(len(path_entries), 1)
         self.assertTrue(path_entries[0].endswith("/.bin"))
-        result, calls, path_entries = self.run_install("generate lint")
+        result, calls, path_entries = self.run_install("generate-lint")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["tools/generate buf=v1.76.0 golangci=unset", "tools/lint buf=v1.76.0 golangci=unset"])
         result, calls, path_entries = self.run_install("mockgen")
@@ -703,7 +703,7 @@ class SetupGoEnvTests(unittest.TestCase):
 
     def test_restored_binaries_skip_install(self):
         present = ("buf", "protoc-gen-go", "protoc-gen-go-grpc", "golangci-lint")
-        result, calls, path_entries = self.run_install("generate lint", present=present)
+        result, calls, path_entries = self.run_install("generate-lint", present=present)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
         # A partial restore installs the whole subset again rather than
@@ -770,7 +770,6 @@ class SetupGoEnvTests(unittest.TestCase):
             "actions/cache/restore@v6.1.0",
             "actions/cache/save@v6.1.0",
             "runner.arch",
-            "replace(inputs.tools, ' ', '-')",
             "inputs.go-version",
             "inputs.buf-version",
             "hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum')",
@@ -784,9 +783,10 @@ class SetupGoEnvTests(unittest.TestCase):
         )
         self.assertEqual(action.count("path: ./.bin"), 2)
         self.assertIn("id: tools-cache", action)
+        self.assertNotIn("replace(", action)
         self.assertIn(
             "key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-"
-            "${{ replace(inputs.tools, ' ', '-') }}-go-${{ inputs.go-version }}"
+            "${{ inputs.tools }}-go-${{ inputs.go-version }}"
             "-buf-${{ inputs.buf-version }}-"
             "${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum') }}",
             action,
@@ -802,11 +802,11 @@ class SetupGoEnvTests(unittest.TestCase):
         workflow = workflow_text()
         self.assertEqual(workflow.count("uses: ./.github/actions/setup-go-env"), 5)
         # Only the lint job asks for golangci-lint; no job asks for mockgen.
-        self.assertEqual(workflow.count("tools: generate lint"), 1)
+        self.assertEqual(workflow.count("tools: generate-lint"), 1)
         self.assertEqual(workflow.count("\n          tools:"), 1)
         self.assertNotIn("mockgen", workflow)
         lint_job = workflow.split("\n  lint:\n", 1)[1].split("\n  build:\n", 1)[0]
-        self.assertIn("tools: generate lint", lint_job)
+        self.assertIn("tools: generate-lint", lint_job)
         for job, following in (
             ("build", "proto-generated"),
             ("test", "integration"),

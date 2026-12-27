@@ -116,7 +116,7 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 	defer func() { <-nativeBuildSlots }()
 	pruneNativeDirsOnce.Do(func() { pruneStaleNativeDirs(root) })
 	binDir := filepath.Join(root, "target", "native-bin", strconv.Itoa(os.Getpid()))
-	if err := os.MkdirAll(binDir, 0o700); err != nil {
+	if err = os.MkdirAll(binDir, 0o700); err != nil {
 		return "", "", err
 	}
 	bin := filepath.Join(binDir, name)
@@ -127,7 +127,8 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 	cmd := exec.CommandContext(ctx, "go", "build", "-race", "-cover", "-covermode=atomic",
 		"-coverpkg="+module+"/cmd/...,"+module+"/internal/...,"+module+"/pkg/...", "-ldflags", ld, "-o", bin, "./cmd/"+name)
 	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		return "", "", fmt.Errorf("build %s: %w\n%s", name, err, out)
 	}
 	cover := filepath.Join(root, "target", "native-coverage", strconv.Itoa(os.Getpid()), name)
@@ -138,7 +139,7 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 		cover = filepath.Join(base, name)
 	}
 	// #nosec G703 -- Runner-selected or PID-scoped directory; name is validated.
-	if err := os.MkdirAll(cover, 0o700); err != nil {
+	if err = os.MkdirAll(cover, 0o700); err != nil {
 		return "", "", err
 	}
 	// Clear only known coverage entries, never the directory itself: the
@@ -151,7 +152,8 @@ func buildNativeCommand(ctx context.Context, name string) (binary, coverage stri
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == "coverage.out" || strings.HasPrefix(name, "covmeta.") || strings.HasPrefix(name, "covcounters.") {
-			if err := os.RemoveAll(filepath.Join(cover, name)); err != nil {
+			// #nosec G703 -- Only known coverage entry names inside the validated directory.
+			if err = os.RemoveAll(filepath.Join(cover, name)); err != nil {
 				return "", "", err
 			}
 		}

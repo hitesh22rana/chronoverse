@@ -3,6 +3,7 @@ PROTOC_GEN_GO_VERSION?=$(shell go list -m -f '{{.Version}}' google.golang.org/pr
 PROTOC_GEN_GO_GRPC_VERSION?=v1.6.2
 MOCKGEN_VERSION?=$(shell go list -m -f '{{.Version}}' go.uber.org/mock)
 BUF_VERSION?=v1.76.0
+GOLANGCI_LINT_VERSION?=v2.16.0
 export PATH := $(GO_BIN):$(PATH)
 PKG_PATH=github.com/hitesh22rana/chronoverse/internal/pkg/svc
 APP_VERSION?=v0.0.1
@@ -157,21 +158,29 @@ k8s/dry-run/local:
 k8s/dry-run/production:
 	@kubectl apply --dry-run=client --validate=false -k infra/k8s/overlays/production
 
-.PHONY: tools
-tools:
+# Tool subsets, so CI installs only what a job runs: every Go job needs
+# generation (its target regenerates stubs via dependencies), only the lint
+# job needs golangci-lint, and no CI job runs mockgen. `make tools` remains
+# the local all-tools install.
+.PHONY: tools tools/generate tools/lint tools/mockgen
+tools: tools/generate tools/lint tools/mockgen
+
+tools/generate:
 	@mkdir -p ${GO_BIN}
 	@GOBIN=${GO_BIN} go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
-	@GOBIN=${GO_BIN} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
-	@grep _ tools.go | awk -F'"' '{print $$2}' | while read tool; do \
-		version=latest; \
-		if [ "$$tool" = "google.golang.org/protobuf/cmd/protoc-gen-go" ]; then version=${PROTOC_GEN_GO_VERSION}; fi; \
-		if [ "$$tool" = "google.golang.org/grpc/cmd/protoc-gen-go-grpc" ]; then version=${PROTOC_GEN_GO_GRPC_VERSION}; fi; \
-		if [ "$$tool" = "go.uber.org/mock/mockgen" ]; then version=${MOCKGEN_VERSION}; fi; \
-		GOBIN=${GO_BIN} go install "$$tool@$$version"; \
-	done
+	@GOBIN=${GO_BIN} go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
+	@GOBIN=${GO_BIN} go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+
+tools/lint:
+	@mkdir -p ${GO_BIN}
+	@GOBIN=${GO_BIN} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}
+
+tools/mockgen:
+	@mkdir -p ${GO_BIN}
+	@GOBIN=${GO_BIN} go install go.uber.org/mock/mockgen@${MOCKGEN_VERSION}
 
 .PHONY: mockgen
-mockgen: tools
+mockgen: tools/mockgen
 	@go generate -v ./...
 
 SERVICES := users-service workflows-service jobs-service notifications-service analytics-service scheduling-worker workflow-worker execution-worker runtime-agent joblogs-processor analytics-processor outbox-relay database-migration server

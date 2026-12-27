@@ -1,5 +1,5 @@
 name: 'Setup Go Environment'
-description: 'Sets up Go, caches modules and tools, and installs dependencies'
+description: 'Sets up Go, caches modules, and installs only the requested tool subsets'
 inputs:
   go-version:
     description: 'Go version to use'
@@ -9,6 +9,10 @@ inputs:
     description: 'Buf version to install'
     required: false
     default: 'v1.76.0'
+  tools:
+    description: 'Space-separated tool subsets to install: generate, lint, mockgen'
+    required: false
+    default: 'generate'
 runs:
   using: "composite"
   steps:
@@ -29,25 +33,99 @@ runs:
         restore-keys: |
           ${{ runner.os }}-go-
 
-    - name: Cache tools directory
-      uses: actions/cache@v6.1.0
+    # Exact-key only, no restore-keys: a partial restore would carry stale
+    # binaries that the install step then has to overwrite anyway. The key
+    # pins every input that decides a binary's version (Makefile pins,
+    # tools.go, go.mod/go.sum for module-derived versions, buf and Go
+    # versions, OS/arch) plus the requested subsets, so an exact hit means
+    # the restored binaries are exactly the pinned ones and reinstalling
+    # them would only relink identical tools. Restore and save are split
+    # so the cache is written only after a successful install, never from
+    # a half-installed .bin. The go-version and buf-version inputs must
+    # stay exact pins: a floating value would change what installs
+    # without changing this key.
+    - name: Restore tools directory
+      id: tools-cache
+      uses: actions/cache/restore@v6.1.0
       with:
         path: ./.bin
-        key: ${{ runner.os }}-bindir-${{ hashFiles('Makefile', 'tools.go') }}-buf-${{ inputs.buf-version }}
-        restore-keys: |
-          ${{ runner.os }}-bindir-
+        key: ${{ runner.os }}-${{ runner.arch }}-bindir-v2-${{ replace(inputs.tools, ' ', '-') }}-go-${{ inputs.go-version }}-buf-${{ inputs.buf-version }}-${{ hashFiles('Makefile', 'tools.go', 'go.mod', 'go.sum') }}
 
-    - name: Install tools and buf
+    - name: Install requested tools
       shell: bash
+      env:
+        TOOLS_INPUT: ${{ inputs.tools }}
+        BUF_VERSION: ${{ inputs.buf-version }}
       run: |
+        set -euo pipefail
+        # The cache key covers the Makefile pins, not job env: drop any
+        # inherited overrides so the pins are the only version source.
+        # BUF_VERSION is forwarded from the input and is in the key.
+        unset GO_BIN PROTOC_GEN_GO_VERSION PROTOC_GEN_GO_GRPC_VERSION
+        unset MOCKGEN_VERSION GOLANGCI_LINT_VERSION
         mkdir -p ./.bin
-        echo "Installing tools (make tools)..."
-        BUF_VERSION=${{ inputs.buf-version }} make tools
-        echo "Tools installed."
+        echo "$(pwd)/.bin" >> "$GITHUB_PATH"
+        case "$TOOLS_INPUT" in
+          *[![:space:]]*) ;;
+          *)
+            echo "setup-go-env: tools input is empty; name at least one of: generate lint mockgen" >&2
+            exit 1
+            ;;
+        esac
+        need_buf=0
+        for subset in $TOOLS_INPUT; do
+          case "$subset" in
+            generate) need_buf=1 ;;
+            lint|mockgen) ;;
+            *)
+              echo "setup-go-env: unknown tool subset '$subset'; expected: generate lint mockgen" >&2
+              exit 1
+              ;;
+          esac
+        done
+        for subset in $TOOLS_INPUT; do
+          case "$subset" in
+            generate) binaries="buf protoc-gen-go protoc-gen-go-grpc" ;;
+            lint) binaries="golangci-lint" ;;
+            mockgen) binaries="mockgen" ;;
+          esac
+          missing=0
+          for binary in $binaries; do
+            if [ ! -f "./.bin/$binary" ] || [ ! -x "./.bin/$binary" ]; then
+              missing=1
+            fi
+          done
+          if [ "$missing" -eq 1 ]; then
+            echo "Installing $subset tools (make tools/$subset)..."
+            BUF_VERSION="$BUF_VERSION" make "tools/$subset"
+            # Verify before the save step can cache this .bin: a subset
+            # target that exits 0 without producing its binaries must
+            # fail here, not poison the exact-key cache.
+            for binary in $binaries; do
+              if [ ! -f "./.bin/$binary" ] || [ ! -x "./.bin/$binary" ]; then
+                echo "setup-go-env: make tools/$subset did not produce .bin/$binary" >&2
+                exit 1
+              fi
+            done
+          else
+            echo "$subset tools restored from cache; skipping install."
+          fi
+        done
+        if [ "$need_buf" -eq 1 ]; then
+          # Capture, do not echo a substitution: echo would mask a
+          # broken buf, and the save step would cache it under the
+          # exact key where skip-on-present never self-heals.
+          buf_version="$(./.bin/buf --version)"
+          echo "buf version: $buf_version"
+          if [ "v$buf_version" != "$BUF_VERSION" ]; then
+            echo "setup-go-env: buf version mismatch: found v$buf_version, want $BUF_VERSION" >&2
+            exit 1
+          fi
+        fi
 
-        echo "$(pwd)/.bin" >> $GITHUB_PATH
-        echo "buf version: $(buf --version)"
-
-    - name: Install project dependencies
-      shell: bash
-      run: make dependencies
+    - name: Save tools directory
+      if: steps.tools-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ./.bin
+        key: ${{ steps.tools-cache.outputs.cache-primary-key }}

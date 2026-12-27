@@ -99,7 +99,16 @@ class MakeCoverageTests(unittest.TestCase):
         )
 
     def go_test_command(self, result) -> str:
-        return next(line for line in result.stdout.splitlines() if line.startswith("go test "))
+        # Make 3.81 (the macOS system make) echoes dry-run recipes with
+        # their leading tab intact, where newer GNU make strips it. Strip
+        # leading whitespace so the parser reads the command either way;
+        # the returned line is the command itself, without the tab, so
+        # token and suffix assertions see the same text on both.
+        return next(
+            stripped
+            for line in result.stdout.splitlines()
+            if (stripped := line.strip()).startswith("go test ")
+        )
 
     def discoveries(self) -> list[str]:
         """Every `go list` the last make run made, in order."""
@@ -160,6 +169,23 @@ class MakeCoverageTests(unittest.TestCase):
                 else:
                     self.assertTrue(command.endswith(" ".join(self.PACKAGES)))
                 self.assertNotIn(" ./...", command)
+
+    def test_go_test_command_parser_tolerates_make_381_tab_echo(self):
+        # Regression: make 3.81 dry-run output prefixes the recipe with a
+        # tab, which used to make this parser raise StopIteration instead
+        # of returning the command every other assertion reads.
+        class Result:
+            stdout = (
+                "packages='example/app/cmd/server'; \\\n"
+                "\tgo test -race -run 'TestIntegration' $packages\n"
+            )
+
+        self.assertEqual(
+            self.go_test_command(Result()),
+            "go test -race -run 'TestIntegration' $packages",
+        )
+        Result.stdout = "  go test -race ./...\n"
+        self.assertEqual(self.go_test_command(Result()), "go test -race ./...")
 
     def test_plain_tests_do_not_instrument_coverage(self):
         result = self.run_make("test/short", coverage=False)

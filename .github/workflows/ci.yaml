@@ -11,9 +11,11 @@ on:
       - "v*"
 
 # A new push to a pull request supersedes its previous run; main and tag
-# runs always finish.
+# runs always finish. A rerun (attempt 2 or later) gets a group of its own:
+# in the shared group it would be replaced while pending by a new push, or
+# cancel the newer run, depending on which arrived second.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.run_attempt > 1 && format('rerun-{0}-{1}', github.run_id, github.run_attempt) || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
@@ -120,6 +122,7 @@ jobs:
           name: coverage-unit
           path: target/coverage-inputs/unit/coverage.out
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
   integration:
@@ -249,6 +252,7 @@ jobs:
           name: coverage-command-native
           path: target/coverage-inputs/command-native/*/coverage.out
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
       - name: Upload integration coverage profile
@@ -257,6 +261,7 @@ jobs:
           name: coverage-integration-${{ matrix.shard }}
           path: target/coverage-inputs/integration/coverage.out
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
 
@@ -329,6 +334,7 @@ jobs:
           name: coverage-dashboard
           path: dashboard/coverage/lcov.info
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
       - name: Build
@@ -345,8 +351,12 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
+    # Same rerun isolation as the workflow group: a rerun's report job must
+    # not be replaced by, or cancel, a newer run's report job. The stale
+    # comment guard in ci_report.py keeps an older rerun from replacing a
+    # newer head's comment.
     concurrency:
-      group: crap-report-${{ github.event.pull_request.number || github.sha }}
+      group: crap-report-${{ github.run_attempt > 1 && format('rerun-{0}-{1}', github.run_id, github.run_attempt) || github.event.pull_request.number || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     steps:
@@ -443,11 +453,97 @@ jobs:
             test -s "$profile" || { echo "Missing native coverage for $command" >&2; exit 1; }
             native_args+=(--go-native "$profile")
           done
+          # Validate the four named shard profiles before scoring. Counting
+          # globbed files would accept a missing shard beside an unexpected
+          # one, and a size check would accept a mode-only profile with no
+          # coverage blocks, which the merge would silently score as
+          # nothing. Duplicate block locations within one shard profile
+          # mean the file was concatenated or spliced: a single go test
+          # coverprofile already merges its packages into unique blocks,
+          # and the merge step summing a duplicate would hide that.
+          python - target/coverage-inputs/integration > /tmp/integration-profiles.txt <<'PYTHON'
+          # validate-integration-profiles
+          import re
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          shards = ("native", "workflows", "jobs", "users")
+          expected = {f"coverage-integration-{shard}" for shard in shards}
+
+
+          def fail(message):
+              print(f"Integration coverage profile validation failed: {message}",
+                    file=sys.stderr)
+              raise SystemExit(1)
+
+
+          if not root.is_dir():
+              fail(f"{root} is not a directory")
+          entries = {entry.name for entry in root.iterdir()}
+          unexpected = sorted(entries - expected)
+          if unexpected:
+              fail(f"unexpected entries under {root}: {', '.join(unexpected)}")
+          missing = sorted(expected - entries)
+          if missing:
+              fail(f"missing shard profiles: {', '.join(missing)}")
+
+          seen_paths = set()
+          seen_files = set()
+          for shard in shards:
+              directory = root / f"coverage-integration-{shard}"
+              if directory.is_symlink() or not directory.is_dir():
+                  fail(f"{shard}: {directory} is not a plain directory")
+              contents = sorted(entry.name for entry in directory.iterdir())
+              if contents != ["coverage.out"]:
+                  fail(f"{shard}: expected only coverage.out, found {contents}")
+              profile = directory / "coverage.out"
+              if profile.is_symlink() or not profile.is_file():
+                  fail(f"{shard}: {profile} is not a plain file")
+              resolved = profile.resolve()
+              stat = profile.stat()
+              if resolved in seen_paths or (stat.st_dev, stat.st_ino) in seen_files:
+                  fail(f"{shard}: duplicate profile path {resolved}")
+              seen_paths.add(resolved)
+              seen_files.add((stat.st_dev, stat.st_ino))
+              mode = None
+              locations = set()
+              try:
+                  text = profile.read_text(encoding="utf-8")
+              except (OSError, UnicodeDecodeError) as error:
+                  fail(f"{shard}: cannot read profile: {error}")
+              for number, raw in enumerate(text.splitlines(), 1):
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  if line.startswith("mode:"):
+                      if mode is not None or locations:
+                          fail(f"{shard}:{number}: misplaced or second mode line")
+                      mode = line[len("mode:"):].strip()
+                      if mode not in ("set", "count", "atomic"):
+                          fail(f"{shard}:{number}: unknown covermode {mode!r}")
+                      continue
+                  match = re.fullmatch(r"(\S+:\d+\.\d+,\d+\.\d+) (\d+) (\d+)", line)
+                  if match is None:
+                      fail(f"{shard}:{number}: malformed coverage block {raw!r}")
+                  if mode is None:
+                      fail(f"{shard}:{number}: coverage block before mode line")
+                  if int(match.group(2)) == 0:
+                      fail(f"{shard}:{number}: coverage block with no statements")
+                  location = match.group(1)
+                  if location in locations:
+                      fail(f"{shard}:{number}: duplicate block path {location}")
+                  locations.add(location)
+              if mode is None:
+                  fail(f"{shard}: no mode line, so this is not a Go coverprofile")
+              if not locations:
+                  fail(f"{shard}: no coverage blocks")
+              print(profile)
+          PYTHON
           integration_args=()
-          for profile in target/coverage-inputs/integration/*/coverage.out; do
-            test -s "$profile" || { echo "Missing integration shard profile: $profile" >&2; exit 1; }
+          while IFS= read -r profile; do
             integration_args+=(--go-integration "$profile")
-          done
+          done < /tmp/integration-profiles.txt
           test "${#integration_args[@]}" -eq 8 || { echo "Expected 4 integration shard profiles, found $((${#integration_args[@]} / 2))" >&2; exit 1; }
           python scripts/coverage/crap_report.py "${args[@]}" "${native_args[@]}" "${integration_args[@]}" \
             --tooling-lcov target/coverage-inputs/tooling/lcov.info \
@@ -576,6 +672,7 @@ jobs:
             target/coverage
             target/coverage-inputs/tooling
           if-no-files-found: error
+          overwrite: true
           retention-days: 90
 
       # Either gate having run is enough to enforce both: the absolute gate
@@ -639,6 +736,7 @@ jobs:
           name: coverage-static
           path: static/coverage/lcov.info
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
 
       - name: Run checks

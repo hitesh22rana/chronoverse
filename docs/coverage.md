@@ -39,13 +39,29 @@ four shards in parallel, each with four-way package parallelism, balanced by
 measured package times with `cmd/server` (every command's native-process tests)
 alone in its shard. `INTEGRATION_PACKAGES` selects a shard's package subset and
 the target refuses entries outside the discovered package set; a workflow test
-pins every package containing `TestIntegration` tests to exactly one shard.
+pins every package the selector can reach to exactly one of the four named
+shards, each with a non-empty package list and a non-empty pre-pull image list.
+The selector is the Makefile's unanchored `-run TestIntegration`, so the guard
+counts any `Test` function whose name contains `TestIntegration` anywhere,
+however the declaration is indented, and any string literal containing it,
+since subtest names reach `t.Run` through tables, variables and formatting a
+scanner cannot follow exactly. That over-includes on purpose: a package in a
+shard unnecessarily costs a slot, while a package in no shard loses its
+integration tests silently. An empty shard package list would be worse than
+useless, because the Makefile treats empty `INTEGRATION_PACKAGES` as every
+discovered package, so the guard rejects it outright.
 Override `INTEGRATION_PARALLELISM` to select a bound suitable for the available
 Docker CPU and memory. Python is required for the launcher. Every selected
 package still runs with race detection and fresh execution; unit package
 parallelism is unchanged. The coverage job downloads all four shard profiles
 and repeats `--go-integration` per shard; the merge sums their hits with the
-unit and native profiles, and the score step refuses a missing shard.
+unit and native profiles. Before scoring, the score step validates the
+downloaded tree by shard name: exactly the four expected
+`coverage-integration-<shard>` directories, each holding only `coverage.out`,
+with a mode line, at least one coverage block, and no duplicate block
+location or profile path. A missing shard beside an unexpected one, or a
+mode-only profile the merge would score as nothing, fails there instead of
+passing a count and size check.
 
 Native command integration tests build instrumented real binaries and collect their
 `GOCOVERDIR` counters, including calls that terminate through `main` and `os.Exit`.
@@ -323,6 +339,11 @@ Comment publication is best-effort: GitHub API failures cannot turn a successful
 comparison into a failed gate. The job summary and artifact retain the results.
 New PR runs cancel older runs for that PR; main-branch reports use separate
 concurrency groups per commit so later pushes do not cancel baseline collection.
+A rerun (attempt 2 or later) gets its own workflow and report concurrency
+groups, keyed by run id and attempt, so a new push neither replaces it while
+pending nor is cancelled by it. Every artifact upload sets `overwrite: true`,
+so a rerun replaces the previous attempt's artifact instead of failing on the
+immutable name after its tests passed.
 
 Whole-scope debt tables list high-CRAP, partially covered and unmeasured functions,
 including unchanged code. The PR comment and job summary show bounded tables with total

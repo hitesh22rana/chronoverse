@@ -193,22 +193,27 @@ export function createSchedulePreviewMessageHandler(
 ): SchedulePreviewMessageHandler {
     let previewPromise: Promise<SchedulePreviewFunction> | null = null
     let loadedPreview: SchedulePreviewFunction | null = null
+    let currentLoad: object | null = null
     const load = (): Promise<SchedulePreviewFunction> => {
         if (previewPromise) return previewPromise
         // Concurrent requests share this one load. Every clear below
-        // is identity-guarded: a request failing against an older
-        // load must not clear a newer load another request already
-        // started, or concurrent failures would clobber each other's
-        // retries and leak the instances they started.
+        // is identity-guarded by the load token: a request failing
+        // against an older load must not clear a newer load another
+        // request already started, or concurrent failures would
+        // clobber each other's retries and leak the instances they
+        // started.
+        const loadToken = {}
+        currentLoad = loadToken
         const promise = (async () => {
             const manifest = await dependencies.fetchManifest()
             const preview = await dependencies.loadPreview(manifest)
-            if (previewPromise === promise) loadedPreview = preview
+            if (currentLoad === loadToken) loadedPreview = preview
             return preview
         })()
         previewPromise = promise
         promise.catch(() => {
-            if (previewPromise === promise) {
+            if (currentLoad === loadToken) {
+                currentLoad = null
                 previewPromise = null
                 loadedPreview = null
             }
@@ -239,6 +244,7 @@ export function createSchedulePreviewMessageHandler(
             if (previewUsed && loadedPreview === previewUsed) {
                 loadedPreview = null
                 previewPromise = null
+                currentLoad = null
             }
             dependencies.postMessage({
                 id: request.id,

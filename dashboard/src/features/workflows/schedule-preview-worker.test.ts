@@ -286,7 +286,7 @@ it("retries after the bundle import itself rejects", async () => {
 })
 
 it("shares one load across concurrent requests", async () => {
-    let releaseLoad: (preview: () => string) => void = () => {}
+    let releaseLoad: (_preview: () => string) => void = () => {}
     const deps = dependencies({
         loadPreview: vi.fn(() => new Promise<() => string>((resolve) => {
             releaseLoad = resolve
@@ -314,7 +314,6 @@ it("concurrent failures do not clear a newer load", async () => {
     // fourth request would start yet another instance.
     let loads = 0
     const posted: unknown[] = []
-    let handler: ReturnType<typeof createSchedulePreviewMessageHandler>
     let third: Promise<void> | null = null
     const deps = dependencies({
         loadPreview: vi.fn(async () => {
@@ -328,7 +327,7 @@ it("concurrent failures do not clear a newer load", async () => {
             if (!third) third = handler({ data: { ...request, id: 9 } })
         },
     })
-    handler = createSchedulePreviewMessageHandler(deps)
+    const handler = createSchedulePreviewMessageHandler(deps)
     await Promise.all([
         handler({ data: request }),
         handler({ data: { ...request, id: 8 } }),

@@ -81,9 +81,17 @@ export function schedulePreviewText(
                 ? `Schedule: ${schedule}. Loading schedule preview...${dayRuleText}`
                 : `Configured schedule: ${schedule}.${dayRuleText} Loading schedule preview...`
         case "error":
-            return state.errorKind === "no_occurrence"
-                ? cronScheduleOccurrenceWarningMessage(zone)
-                : cronSchedulePreviewUnavailableMessage(zone)
+            // The bridge's own wording for a classified failure
+            // (invalid expression or timezone, unavailable timezone
+            // data) is more specific than the generic unavailable
+            // note, so render it; only a preview that could not be
+            // computed at all gets the generic advisory.
+            if (state.errorKind === "no_occurrence") {
+                return cronScheduleOccurrenceWarningMessage(zone)
+            }
+            return state.errorKind === "unavailable"
+                ? cronSchedulePreviewUnavailableMessage(zone)
+                : state.message
         case "success": {
             if (!runnable) return `Configured schedule: ${schedule}.${dayRuleText}`
             const next = formatCronOccurrence(state.next, zone)

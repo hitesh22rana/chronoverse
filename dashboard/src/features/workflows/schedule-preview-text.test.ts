@@ -66,6 +66,22 @@ describe("schedulePreviewText", () => {
         )).toBe(cronSchedulePreviewUnavailableMessage("UTC"))
     })
 
+    it("renders the bridge message for classified invalid failures", () => {
+        for (const errorKind of [
+            "invalid_request",
+            "invalid_expression",
+            "invalid_timezone",
+            "timezone_unavailable",
+            "invalid",
+        ] as const) {
+            expect(schedulePreviewText(
+                request,
+                { status: "error", errorKind, message: `bridge wording for ${errorKind}` },
+                "0 9 * * *", "UTC", true,
+            )).toBe(`bridge wording for ${errorKind}`)
+        }
+    })
+
     it("shows the next occurrence only for a runnable schedule", () => {
         const runnable = schedulePreviewText(request, success, "0 9 * * *", "UTC", true)
         expect(runnable).toContain("Next cron occurrence:")

@@ -22,7 +22,8 @@ export type SchedulePreviewState =
 const previewDebounceMs = 150
 
 type SettledPreview = {
-    key: string
+    expression: string
+    timezone: string
     state: SchedulePreviewState
 }
 
@@ -30,11 +31,15 @@ type SettledPreview = {
  * The next-occurrence preview for a schedule, computed in the
  * wallcron WebAssembly worker. A null expression is idle (the form
  * has a synchronous syntax or timezone error to show instead, or the
- * schedule is not previewable). The settled result is keyed by its
- * inputs, so a response for superseded inputs never overwrites a
- * newer preview: until the current inputs settle, the state is
- * loading. A worker failure is an error state the form renders as an
- * advisory preview-unavailable note; it never blocks saving.
+ * schedule is not previewable). A response for superseded inputs
+ * never overwrites a newer preview. Changing the expression or
+ * timezone shows loading until the new inputs settle, but a refresh
+ * for the same expression and timezone (the form re-previews on
+ * each minute tick so the next occurrence does not go stale) keeps
+ * showing the previous settled result until the refresh lands,
+ * instead of flashing the loading line every minute. A worker
+ * failure is an error state the form renders as an advisory
+ * preview-unavailable note; it never blocks saving.
  */
 export function useSchedulePreview(
     expression: string | null,
@@ -54,7 +59,8 @@ export function useSchedulePreview(
                 (result) => {
                     if (cancelled) return
                     setSettled({
-                        key,
+                        expression,
+                        timezone,
                         state: result.ok
                             ? { status: "success", next: result.next, timezone: result.timezone }
                             : { status: "error", errorKind: result.errorKind, message: result.message },
@@ -63,7 +69,8 @@ export function useSchedulePreview(
                 () => {
                     if (cancelled) return
                     setSettled({
-                        key,
+                        expression,
+                        timezone,
                         state: {
                             status: "error",
                             errorKind: "unavailable",
@@ -79,6 +86,8 @@ export function useSchedulePreview(
         }
     }, [key, expression, timezone, afterMs, client])
 
-    if (!key) return { status: "idle" }
-    return settled?.key === key ? settled.state : { status: "loading" }
+    if (!key || !expression) return { status: "idle" }
+    return settled?.expression === expression && settled.timezone === timezone
+        ? settled.state
+        : { status: "loading" }
 }

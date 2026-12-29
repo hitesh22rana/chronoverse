@@ -163,3 +163,46 @@ it("discards a stale failure and clears the debounce on unmount", async () => {
     // The debounced second request was cleared by unmount.
     expect(client.preview).toHaveBeenCalledOnce()
 })
+
+it("keeps the settled preview across a minute tick for the same inputs", async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const client = fakeClient(async () => {
+        calls++
+        return {
+            ok: true as const,
+            next: new Date(calls === 1 ? "2026-01-01T09:00:00Z" : "2026-01-01T10:00:00Z"),
+            timezone: "UTC",
+        }
+    })
+    const { result, rerender } = renderHook(
+        ({ after: tick, expression }: { after: Date; expression: string }) =>
+            useSchedulePreview(expression, "UTC", tick, client),
+        { initialProps: { after, expression: "0 9 * * *" } },
+    )
+    await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(result.current).toMatchObject({
+        status: "success", next: new Date("2026-01-01T09:00:00Z"),
+    })
+
+    // The minute tick refreshes the same expression and timezone:
+    // the settled result stays on screen instead of flashing the
+    // loading state, then the refreshed result replaces it.
+    rerender({ after: new Date("2026-01-01T00:01:00Z"), expression: "0 9 * * *" })
+    expect(result.current).toMatchObject({
+        status: "success", next: new Date("2026-01-01T09:00:00Z"),
+    })
+    await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(result.current).toMatchObject({
+        status: "success", next: new Date("2026-01-01T10:00:00Z"),
+    })
+    expect(client.preview).toHaveBeenCalledTimes(2)
+
+    // A changed expression is a different preview: loading again.
+    rerender({ after: new Date("2026-01-01T00:01:00Z"), expression: "0 10 * * *" })
+    expect(result.current).toEqual({ status: "loading" })
+})

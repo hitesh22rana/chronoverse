@@ -896,7 +896,7 @@ func TestAlertSuppressedWhenTerminatedOrDeletedBeforeDispatch(t *testing.T) {
 
 // TestNextCronOccurrencePinsWallcronSeam pins the occurrence instants
 // Chronoverse depends on at the wallcron seam, so a dependency bump
-// that changes fold, gap or calendar behaviour fails here even though
+// that changes fold, gap or calendar behavior fails here even though
 // wallcron's own tests do not run in this repository.
 func TestNextCronOccurrencePinsWallcronSeam(t *testing.T) {
 	t.Parallel()
@@ -922,7 +922,8 @@ func TestNextCronOccurrencePinsWallcronSeam(t *testing.T) {
 				t.Fatalf("parse after: %v", err)
 			}
 			got, err := nextCronOccurrence(
-				&workflowspb.Schedule{CronExpression: tc.expression, Timezone: tc.timezone}, after)
+				&workflowspb.Schedule{CronExpression: tc.expression, Timezone: tc.timezone}, after,
+			)
 			if err != nil || got != tc.want {
 				t.Fatalf("nextCronOccurrence(%q, %q, %s) = %q, %v; want %q",
 					tc.expression, tc.timezone, tc.after, got, err, tc.want)

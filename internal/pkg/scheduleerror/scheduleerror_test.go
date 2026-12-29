@@ -1,4 +1,4 @@
-package scheduleerror
+package scheduleerror_test
 
 import (
 	"errors"
@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/hitesh22rana/wallcron"
+
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 )
 
 func TestMessageTranslatesWallcronVocabulary(t *testing.T) {
@@ -26,22 +28,30 @@ func TestMessageTranslatesWallcronVocabulary(t *testing.T) {
 	}{
 		{"nil", nil, ""},
 		{"sentinel only", wallcron.ErrInvalidExpression, "invalid expression"},
-		{"unknown timezone", mustErr(wallcron.Parse("0 9 * * *", "America/New_Zone")),
-			`timezone "America/New_Zone" is not a supported timezone`},
-		{"seconds field", mustErr(wallcron.Parse("0 0 9 * * *", "UTC")),
-			"cron expression must have exactly five fields (minute hour day-of-month month day-of-week); seconds fields are not supported"},
-		{"every descriptor", mustErr(wallcron.Parse("@every 1h", "UTC")),
-			"@every is not supported; use a five-field cron expression, or a descriptor such as @daily"},
+		{
+			"unknown timezone", mustErr(wallcron.Parse("0 9 * * *", "America/New_Zone")),
+			`timezone "America/New_Zone" is not a supported timezone`,
+		},
+		{
+			"seconds field", mustErr(wallcron.Parse("0 0 9 * * *", "UTC")),
+			"cron expression must have exactly five fields (minute hour day-of-month month day-of-week); seconds fields are not supported",
+		},
+		{
+			"every descriptor", mustErr(wallcron.Parse("@every 1h", "UTC")),
+			"@every is not supported; use a five-field cron expression, or a descriptor such as @daily",
+		},
 		{"no occurrence", noOccurrence, "has no occurrence after"},
-		{"unavailable", fmt.Errorf("%w: timezone %q: open zoneinfo: no such file",
-			wallcron.ErrTimezoneUnavailable, "UTC"),
-			"timezone data is unavailable on the server"},
+		{
+			"unavailable", fmt.Errorf("%w: timezone %q: open zoneinfo: no such file",
+				wallcron.ErrTimezoneUnavailable, "UTC"),
+			"timezone data is unavailable on the server",
+		},
 		{"other wallcron wording", errors.New("wallcron: something else"), "something else"},
 		{"unrelated", errors.New("plain failure"), "plain failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := Message(tc.err)
+			got := scheduleerror.Message(tc.err)
 			if tc.name == "no occurrence" {
 				if !strings.Contains(got, tc.want) {
 					t.Fatalf("Message(%v) = %q, want containing %q", tc.err, got, tc.want)

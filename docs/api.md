@@ -287,10 +287,11 @@ and loads the newer version, while Keep editing dismisses the notice.
 Saving never overwrites the newer version automatically: the server
 refuses the stale save with `409 Conflict` (see Update Workflow) and the
 dialog then shows the latest version against the refused edits for an
-explicit Overwrite latest, Reload latest, or Keep editing choice. If the browser's
-timezone data shows no occurrence in the chosen zone for a
+explicit Overwrite latest, Reload latest, or Keep editing choice. If the
+schedule preview shows no occurrence in the chosen zone for a
 calendar-possible schedule (for example, every occurrence falls in a
-spring-forward gap as far as that data knows), the form shows an
+spring-forward gap as far as the preview's embedded timezone data
+knows), the form shows an
 advisory, non-blocking warning and still allows saving, because the preview's embedded timezone data can differ from the server's. Server validation on create and
 update is authoritative and rejects the schedule on save if it never
 runs in its zone.

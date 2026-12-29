@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the dashboard schedule preview WebAssembly bundle into
-# dashboard/public/wasm/ (or the directory given as $1, for the
-# dashboard Docker build stage).
+# dashboard/public/wasm/ (or the directory given as $1, resolved
+# relative to the caller's working directory, for the dashboard
+# Docker build stage).
 #
 # The bundle is the wallcron library compiled to WebAssembly through
 # cmd/wallcron-wasm, so the dashboard preview runs the same schedule
@@ -16,8 +17,19 @@
 # the dashboard Docker image and CI run the same script.
 set -eu
 
+# Resolve a relative output directory against the caller's working
+# directory before changing to the repository root, so the script
+# writes where the caller named, not where it happens to live.
+if [ $# -ge 1 ]; then
+    case "$1" in
+        /*) out_dir=$1 ;;
+        *) out_dir=$PWD/$1 ;;
+    esac
+else
+    out_dir=
+fi
 cd "$(dirname "$0")/../.."
-out_dir=${1:-dashboard/public/wasm}
+out_dir=${out_dir:-dashboard/public/wasm}
 mkdir -p "$out_dir"
 
 command -v go > /dev/null 2>&1 || {
@@ -41,7 +53,9 @@ hash_file() {
 }
 
 tmp_wasm="$out_dir/.wallcron.wasm.tmp.$$"
-trap 'rm -f "$tmp_wasm"' EXIT INT TERM
+tmp_exec="$out_dir/.wasm_exec.js.tmp.$$"
+tmp_manifest="$out_dir/.manifest.json.tmp.$$"
+trap 'rm -f "$tmp_wasm" "$tmp_exec" "$tmp_manifest"' EXIT INT TERM
 # -s -w keeps the download as small as a Go WebAssembly binary with
 # embedded timezone data gets; it is lazy-loaded in a worker, off the
 # main thread, only when a schedule form first previews.
@@ -49,17 +63,31 @@ CGO_ENABLED=0 GOOS=js GOARCH=wasm go build -trimpath -ldflags "-s -w" \
     -o "$tmp_wasm" ./cmd/wallcron-wasm
 wasm_name="wallcron.$(hash_file "$tmp_wasm").wasm"
 mv "$tmp_wasm" "$out_dir/$wasm_name"
-trap - EXIT INT TERM
 
 # wasm_exec.js must match the Go toolchain that built the binary, so
 # it is copied from GOROOT at build time, never committed or pinned.
+# Copied to a temporary name and renamed, like the binary, so the
+# manifest never names a partially written asset.
 goroot=$(go env GOROOT)
 exec_src="$goroot/lib/wasm/wasm_exec.js"
 exec_name="wasm_exec.$(hash_file "$exec_src").js"
-cp "$exec_src" "$out_dir/$exec_name"
+cp "$exec_src" "$tmp_exec"
+mv "$tmp_exec" "$out_dir/$exec_name"
 
-# Drop hashed assets from earlier builds so the served directory
-# holds exactly what the manifest names.
+# The manifest is written to a temporary file in the same directory
+# and renamed over manifest.json, so a reader never sees a partial
+# manifest and a failed build leaves the previous manifest naming
+# the previous, still present assets. Paths are site-root absolute:
+# the worker fetches the manifest from /wasm/manifest.json.
+printf '{\n  "wallcronVersion": "%s",\n  "wasm": "/wasm/%s",\n  "wasmExec": "/wasm/%s"\n}\n' \
+    "$version" "$wasm_name" "$exec_name" > "$tmp_manifest"
+mv "$tmp_manifest" "$out_dir/manifest.json"
+trap - EXIT INT TERM
+
+# Drop hashed assets from earlier builds only after the new manifest
+# is in place, so the served directory holds exactly what the
+# manifest names and a failed build never deletes the assets the
+# surviving manifest still points at.
 for stale in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     [ -e "$stale" ] || continue
     case "$stale" in
@@ -67,11 +95,5 @@ for stale in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
         *) rm -f "$stale" ;;
     esac
 done
-
-# Written last, so a manifest never names assets a failed build did
-# not produce. Paths are site-root absolute: the worker fetches the
-# manifest from /wasm/manifest.json.
-printf '{\n  "wallcronVersion": "%s",\n  "wasm": "/wasm/%s",\n  "wasmExec": "/wasm/%s"\n}\n' \
-    "$version" "$wasm_name" "$exec_name" > "$out_dir/manifest.json"
 
 echo "build-wallcron-wasm: wallcron $version -> $out_dir/$wasm_name, $out_dir/$exec_name, $out_dir/manifest.json"

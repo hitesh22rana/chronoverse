@@ -19,6 +19,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/heartbeat"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/outbox"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 )
 
 const (
@@ -236,10 +237,10 @@ func schedulesEquivalent(currentSchedule, newSchedule workflowsmodel.Schedule) b
 func validateScheduleOccurrence(schedule workflowsmodel.Schedule) error {
 	parsed, err := wallcron.Parse(schedule.CronExpression, schedule.Timezone)
 	if err != nil {
-		return status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
+		return status.Errorf(codes.InvalidArgument, "invalid schedule: %s", scheduleerror.Message(err))
 	}
 	if err := parsed.ValidateAt(time.Now()); err != nil {
-		return status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
+		return status.Errorf(codes.InvalidArgument, "invalid schedule: %s", scheduleerror.Message(err))
 	}
 	return nil
 }
@@ -298,7 +299,7 @@ func canonicalWorkflowSchedule(fields map[string]any) (canonicalSchedule string,
 	}
 	canonicalSchedule, err = wallcron.Canonical(cronExpression, timezone)
 	if err != nil {
-		return "", false, status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %v", err)
+		return "", false, status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %s", scheduleerror.Message(err))
 	}
 	return canonicalSchedule, true, nil
 }

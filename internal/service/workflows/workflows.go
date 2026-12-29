@@ -19,6 +19,7 @@ import (
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/heartbeat"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
@@ -716,7 +717,7 @@ func decodeCursor(token string) (string, error) {
 func normalizeSchedule(schedule workflowsmodel.Schedule) (workflowsmodel.Schedule, error) {
 	parsed, err := wallcron.Parse(schedule.CronExpression, schedule.Timezone)
 	if err != nil {
-		return workflowsmodel.Schedule{}, status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
+		return workflowsmodel.Schedule{}, status.Errorf(codes.InvalidArgument, "invalid schedule: %s", scheduleerror.Message(err))
 	}
 	return workflowsmodel.Schedule{CronExpression: parsed.Expression(), Timezone: parsed.Timezone()}, nil
 }

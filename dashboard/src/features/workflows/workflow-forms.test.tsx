@@ -280,6 +280,7 @@ it("keeps a stored zone the browser Intl data cannot resolve editable, with an a
             .toContain("America/Coyhaique")
         // ...and the preview is advisory, never a never-runs claim.
         expect(screen.getByText(/cannot preview this schedule/)).toBeTruthy()
+        expect(screen.queryByText(/server may reject/)).toBeNull()
         expect(screen.queryByText(/never runs/)).toBeNull()
         expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
     } finally {

@@ -5,6 +5,7 @@ import {
     cronPresets,
     cronScheduleOccurrenceWarningMessage,
     cronSchedulePreviewUnavailableMessage,
+    cronScheduleRetainedTimezoneMessage,
     cronDayRuleExplanation,
     describeCronExpression,
     hasCronCalendarOccurrence,
@@ -268,6 +269,10 @@ it("validates IANA timezones, treating empty as UTC and rejecting Local", () => 
     expect(canBrowserPreviewTimezone("UTC")).toBe(true)
     expect(cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
         .toContain("does not know America/Coyhaique")
+    expect(cronScheduleRetainedTimezoneMessage("America/New_Zone"))
+        .toContain("server may reject")
+    expect(cronScheduleRetainedTimezoneMessage("America/New_Zone"))
+        .toContain("Select a listed timezone")
     for (const timezone of ["", "UTC", "America/New_York", "Europe/London", "Asia/Kolkata", "America/Coyhaique"]) {
         expect(isValidTimezone(timezone), timezone).toBe(true)
         expect(validateTimezone(timezone), timezone).toBeNull()
@@ -293,8 +298,8 @@ it("canonicalizes timezone case for submission", () => {
 })
 
 it("canonicalizes lowercase aliases the supported list omits, preserving stored names", () => {
-    // The server rejects these exact-case mismatches even though Intl
-    // validation accepts them, so submission must canonicalize them.
+    // Submission canonicalizes any-case names and aliases to the
+    // stored spelling, matching the server's canonicalization.
     for (const [input, expected] of [
         ["asia/kolkata", "Asia/Kolkata"],
         ["europe/kyiv", "Europe/Kyiv"],

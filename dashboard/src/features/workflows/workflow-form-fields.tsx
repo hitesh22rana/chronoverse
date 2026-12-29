@@ -21,9 +21,11 @@ import {
     cronScheduleNeverOccursMessage,
     cronScheduleOccurrenceWarningMessage,
     cronSchedulePreviewUnavailableMessage,
+    cronScheduleRetainedTimezoneMessage,
     cronDayRuleExplanation,
     describeCronExpression,
     hasCronCalendarOccurrence,
+    isValidTimezone,
     presetForCronExpression,
     timezoneOptions,
     validateCronExpressionSyntax,
@@ -124,6 +126,12 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
         // server confirms or rejects the schedule on save.
         if (!hasCronCalendarOccurrence(cronExpression)) {
             return cronScheduleNeverOccursMessage(zone)
+        }
+        // A retained stored zone outside the catalog may be rejected
+        // by the server, so it gets its own advisory before the
+        // browser-preview check below.
+        if (!isValidTimezone(timezone)) {
+            return cronScheduleRetainedTimezoneMessage(zone)
         }
         // A catalog zone this browser's Intl data cannot resolve (added
         // in a newer tzdata than the browser's) cannot be previewed,

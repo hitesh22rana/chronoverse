@@ -389,6 +389,16 @@ export function cronSchedulePreviewUnavailableMessage(timezone: string): string 
 }
 
 /**
+ * The advisory message for a retained stored timezone outside the
+ * catalog: submission stays allowed in case a newer server knows it,
+ * but this server may reject it, unlike a catalog zone the browser
+ * merely cannot preview.
+ */
+export function cronScheduleRetainedTimezoneMessage(timezone: string): string {
+    return `${timezone} is not in the supported timezone list, so the server may reject this schedule on save. Select a listed timezone to resolve this.`
+}
+
+/**
  * Whether some calendar date matches the schedule's month and day rule,
  * ignoring timezone transitions. This is the timezone-independent half
  * of occurrence: February 30 and April 31 under the AND rule match no
@@ -449,8 +459,9 @@ export function validateCronExpression(expression: string, timezone = "UTC", ret
 
 /**
  * Lowercase name -> canonical name the server stores, for every catalog
- * zone and alias. Any-case input folds through this map; the server
- * itself only accepts exact-case names.
+ * zone and alias. Any-case input folds through this map so display and
+ * submission use one consistent spelling; the server also accepts
+ * any-case catalog names and stores the canonical spelling.
  */
 const canonicalTimezoneByLowerCase = new Map<string, string>([
     ...canonicalTimezones.map((zone) => [zone.toLowerCase(), zone] as const),
@@ -548,8 +559,8 @@ export function timezoneOptions(current?: string, retainedTimezone?: string): st
 
 /**
  * Canonical-case timezone name for submission: the form accepts any
- * case, but the server only accepts exact-case names, so the value
- * sent must be canonicalized through the catalog, e.g.
+ * case and canonicalizes through the catalog for consistent display
+ * and submission spelling, e.g.
  * "america/new_york" becomes "America/New_York", the alias
  * "us/eastern" becomes "America/New_York", and "utc"/"etc/utc"/"zulu"
  * become "UTC". Empty means UTC. Unrecognized names are returned as
@@ -561,7 +572,7 @@ export function canonicalizeTimezone(timezone: string, retainedTimezone?: string
     const canonical = canonicalTimezoneByLowerCase.get(trimmed.toLowerCase())
     if (canonical) return canonical
     // A case variant of the retained stored zone folds back to its
-    // exact stored spelling: the server only accepts exact-case names.
+    // exact stored spelling, keeping the retained value stable.
     if (retainedTimezone && trimmed.toLowerCase() === retainedTimezone.trim().toLowerCase()) {
         return retainedTimezone.trim()
     }

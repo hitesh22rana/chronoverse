@@ -211,7 +211,9 @@ func workflowUpdateOtherFieldsChanged(
 // reschedules, and the pending automatic job is preserved; with
 // nothing else changed it also keeps the consecutive failure count.
 // An invalid schedule is never equivalent, not even to itself
-// verbatim, so it always takes the update path.
+// verbatim, so it always takes the update path. Like
+// canonicalWorkflowSchedule, this canonicalization is catalog-only
+// and does not load runtime timezone rules.
 func schedulesEquivalent(currentSchedule, newSchedule workflowsmodel.Schedule) bool {
 	current, currentErr := wallcron.Canonical(currentSchedule.CronExpression, currentSchedule.Timezone)
 	next, nextErr := wallcron.Canonical(newSchedule.CronExpression, newSchedule.Timezone)

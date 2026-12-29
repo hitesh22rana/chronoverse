@@ -4,8 +4,13 @@
 names the server stores (canonical) and the alias names it accepts.
 The server resolves names through the wallcron library catalog
 (`github.com/hitesh22rana/wallcron`, pinned in `go.mod`), and the Go
-alignment test pins that catalog to this manifest exactly: same
-version, same canonical names, and every alias resolving as claimed.
+alignment test pins that catalog to this manifest: exact canonical-name
+equality, and every manifest name and alias resolving as claimed. It
+also pins the dashboard catalog to the manifest and the manifest
+version to the Dockerfile timezone floor. wallcron's own catalog
+identifier is opaque (it may carry a deviation suffix) and is not
+compared; a wallcron upgrade is required only when its existing
+catalog no longer satisfies those checks.
 The dashboard catalog derives from the manifest:
 
 - Dashboard: `dashboard/src/features/workflows/timezone-catalog.ts`
@@ -55,17 +60,22 @@ build-time version check to the new version, then:
    and extract it. Do not use a host `tzdata.zi`.
 2. Run `python3 scripts/timezone/generate_timezone_tables.py <extracted-dir>`.
    This rewrites the manifest. The server catalog comes from wallcron,
-   so moving to a new tzdata release also needs a wallcron release
-   whose catalog matches the regenerated manifest; the alignment test
-   fails until both sides agree.
+   so if the new release changed catalog identifiers, moving also
+   needs a wallcron release whose catalog matches the regenerated
+   manifest. A release that only changes transition rules may be
+   skipped by wallcron entirely, leaving its existing catalog correct;
+   either way the alignment test fails until the canonical names and
+   every name resolution agree.
 3. Regenerate the dashboard catalog from the manifest:
    `node dashboard/scripts/generate-timezone-catalog.mjs`.
 4. Update the count pins in the Go alignment test
    (`TestTimezoneManifestAndDashboardCatalogAlignment`) if the counts
    changed. That test verifies, offline, that the manifest version
-   matches the Dockerfile floor, that the server stores every manifest
-   canonical name as itself and every alias as claimed, and that the
-   dashboard catalog equals the manifest exactly.
+   matches the Dockerfile floor, that wallcron's canonical names equal
+   the manifest canonical names exactly, that the server stores every
+   manifest canonical name as itself and every alias as claimed, and
+   that the dashboard catalog equals the manifest exactly. It does not
+   compare wallcron's opaque catalog identifier.
 
 `generate_timezone_tables.py --check <extracted-dir>` verifies the
 committed manifest against a release directory without writing. Generator tests:

@@ -20,7 +20,7 @@ set -eu
 # Resolve a relative output directory against the caller's working
 # directory before changing to the repository root, so the script
 # writes where the caller named, not where it happens to live.
-if [ $# -ge 1 ]; then
+if [ $# -ge 1 ] && [ -n "$1" ]; then
     case "$1" in
         /*) out_dir=$1 ;;
         *) out_dir=$PWD/$1 ;;

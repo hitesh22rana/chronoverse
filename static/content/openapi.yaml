@@ -740,10 +740,12 @@ components:
         does not (such as America/Coyhaique, added in tzdata 2025b) remains
         selectable and submittable, and only its preview is unavailable,
         with an advisory saying so. A stored zone from a server on tzdata
-        newer than the catalog is likewise retained through editing (the
-        server revalidates on save); unknown names that were never stored
-        still reject in the form. The dashboard preview uses browser
-        timezone data and may differ around a timezone-rule change;
+        newer than the catalog is retained in the form so it stays
+        visible, but saving with it is rejected (InvalidArgument, HTTP
+        400) while the server's wallcron catalog does not know it; it
+        becomes savable again once wallcron and the catalog catch up.
+        Unknown names that were never stored still reject in the form.
+        The dashboard preview uses browser timezone data and may differ around a timezone-rule change;
         server validation on create and update is authoritative.
       example: America/New_York
     TimezoneUpdateRequest:
@@ -779,10 +781,12 @@ components:
         does not (such as America/Coyhaique, added in tzdata 2025b) remains
         selectable and submittable, and only its preview is unavailable,
         with an advisory saying so. A stored zone from a server on tzdata
-        newer than the catalog is likewise retained through editing (the
-        server revalidates on save); unknown names that were never stored
-        still reject in the form. The dashboard preview uses browser
-        timezone data and may differ around a timezone-rule change;
+        newer than the catalog is retained in the form so it stays
+        visible, but saving with it is rejected (InvalidArgument, HTTP
+        400) while the server's wallcron catalog does not know it; it
+        becomes savable again once wallcron and the catalog catch up.
+        Unknown names that were never stored still reject in the form.
+        The dashboard preview uses browser timezone data and may differ around a timezone-rule change;
         server validation on create and update is authoritative.
       example: America/New_York
     CronExpressionResponse:

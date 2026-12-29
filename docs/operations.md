@@ -504,8 +504,8 @@ processed promptly does not by itself skip later occurrences. Size the poll
 interval and batch for dispatch promptness, not for replaying missed
 occurrences.
 
-The schedule-computing services — `workflows-service`, `workflow-worker`,
-and `execution-worker` — compute occurrences with the deployment image's
+The schedule-computing services (`workflows-service`, `workflow-worker`,
+and `execution-worker`) compute occurrences with the deployment image's
 `tzdata` package (exactly `2026f`, verified at image-build time; embedded Go tzdata is only a fallback
 if system zoneinfo is absent). Roll those three together so they share the
 same tzdata. The dashboard validates and offers timezone names from a

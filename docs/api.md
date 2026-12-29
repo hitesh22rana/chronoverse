@@ -252,7 +252,7 @@ scheduling stops instead of retrying forever: the server records
 scheduling work for an older generation cannot quiesce a newer
 definition, and a redelivered scheduling attempt whose automatic job
 was already accepted cannot quiesce the workflow either. That server
-field is the durable, authoritative signal — the dashboard's explicit
+field is the durable, authoritative signal: the dashboard's explicit
 **No upcoming occurrence** warning is driven by its presence, not by
 anything the browser computes. When quiescence is actually recorded,
 the worker also attempts one warning notification asynchronously; a
@@ -266,7 +266,7 @@ workflow revalidates the schedule: saving a schedule that now has an
 occurrence resumes automatic runs, and the generation bump fences the
 stale quiescence record so `schedule_quiesced_at` no longer shows on
 reads or affects the new generation. That includes an equivalent
-save — resubmitting the same schedule unchanged — on a quiesced
+save (resubmitting the same schedule unchanged) on a quiesced
 workflow, which requeues automatic
 scheduling if the schedule now validates instead of being treated as
 the usual pure-respelling no-op. Form validation hard-blocks only
@@ -280,9 +280,11 @@ browser's Intl data: a zone the server knows but an older browser does not
 (such as `America/Coyhaique`, added in
 tzdata 2025b) remains selectable and submittable, and only its preview is
 unavailable, with an advisory saying so. A stored zone from a server on
-tzdata newer than the catalog is likewise retained through editing (the
-server revalidates on save); unknown names that were never stored still
-reject in the form. If the workflow changes elsewhere while the update
+tzdata newer than the catalog is retained in the form so it stays
+visible, but saving with it is rejected (`InvalidArgument`, HTTP `400`)
+while the server's wallcron catalog does not know it; it becomes savable
+again once wallcron and the catalog catch up. Unknown names that were
+never stored still reject in the form. If the workflow changes elsewhere while the update
 dialog holds unsaved edits, the dialog keeps the edits and the zone they
 were loaded with, and shows a notice: Reload latest discards the edits
 and loads the newer version, while Keep editing dismisses the notice.
@@ -291,8 +293,8 @@ refuses the stale save with `409 Conflict` (see Update Workflow) and the
 dialog then shows the latest version against the refused edits for an
 explicit Overwrite latest, Reload latest, or Keep editing choice. If the browser's
 timezone data shows no occurrence in the chosen zone for a
-calendar-possible schedule — for example, every occurrence falls in a
-spring-forward gap as far as that data knows — the form shows an
+calendar-possible schedule (for example, every occurrence falls in a
+spring-forward gap as far as that data knows), the form shows an
 advisory, non-blocking warning and still allows saving, because the
 browser's data can lag the server's. Server validation on create and
 update is authoritative and rejects the schedule on save if it never

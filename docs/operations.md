@@ -511,7 +511,7 @@ if system zoneinfo is absent). Roll those three together so they share the
 same tzdata. The dashboard validates and offers timezone names from a
 server-aligned catalog generated from the shared timezone manifest for
 tzdata `2026f` under the image's tzdata build profile (regenerate the
-manifest, the Go alias table, and the catalog together when the image
+manifest and the catalog and upgrade wallcron together when the image
 tzdata version moves; see `scripts/timezone/README.md`); only its preview
 uses browser timezone data and may differ from the server around a
 timezone-rule change, and a zone the browser does not know yet still

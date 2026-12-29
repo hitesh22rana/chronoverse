@@ -464,6 +464,9 @@ validate_auth_bundle() {
   # Check expanded recipes so shared Make rules retain each binary's issuer.
   for cmd_dir in "$root_dir"/cmd/*; do
     svc=${cmd_dir##*/}
+    # wallcron-wasm is the dashboard schedule preview bundle, not a
+    # service binary: it has no issuer keys and no build target.
+    [ "$svc" != wallcron-wasm ] || continue
     issuer=$svc
     [ "$svc" != database-migration ] || issuer=server
     recipe=$(make -s -n -C "$root_dir" -o dependencies "build/$svc")

@@ -15,7 +15,44 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var catalogVersion = regexp.MustCompile(` is not in the wallcron catalog \(catalog [^)]+\)`)
+// Translations are anchored to the library-generated parts of each
+// diagnostic (exact fixed sentences, or a terminal suffix), never
+// applied as blanket replacements over the whole message: quoted
+// offending input can contain the same phrases and must be reported
+// back unchanged.
+var (
+	catalogSuffix = regexp.MustCompile(
+		`^(timezone "(?:\\.|[^"\\])*") is not in the wallcron ` +
+			`catalog \(catalog [^)]+\)$`,
+	)
+	noOccurrence = regexp.MustCompile(
+		`(" has no occurrence) within the search horizon (after|before)` +
+			`( \S+ in timezone \S+; check the scheduled time as well as ` +
+			`the day-of-month and month fields)$`,
+	)
+)
+
+// fixedMessages rewrites wallcron diagnostics that carry no quoted
+// input, matched as whole messages after the sentinel prefix is
+// stripped.
+var fixedMessages = map[string]string{
+	"cron expression must not contain a TZ= or CRON_TZ= prefix; " +
+		"use the timezone argument": "cron expression must not contain " +
+		"a TZ= or CRON_TZ= prefix; set the timezone field instead",
+	"@every is not supported; use a five-field cron expression, " +
+		"a six-field one with Options.Seconds, or a descriptor " +
+		"such as @daily": "@every is not supported; use a five-field " +
+		"cron expression, or a descriptor such as @daily",
+	"cron expression must have exactly five fields (minute hour " +
+		"day-of-month month day-of-week); a seconds field needs " +
+		"Options.Seconds": "cron expression must have exactly five " +
+		"fields (minute hour day-of-month month day-of-week); " +
+		"seconds fields are not supported",
+	"cron expression with Options.Seconds must have exactly six " +
+		"fields (second minute hour day-of-month month " +
+		"day-of-week)": "cron expression must have exactly six " +
+		"fields (second minute hour day-of-month month day-of-week)",
+}
 
 // Message returns the Chronoverse wording for a wallcron schedule
 // error. It returns an empty string for a nil error.
@@ -40,14 +77,13 @@ func Message(err error) string {
 		}
 	}
 	message = strings.TrimPrefix(message, "wallcron: ")
-	message = catalogVersion.ReplaceAllString(message, " is not a supported timezone")
-	message = strings.ReplaceAll(message,
-		"a seconds field needs Options.Seconds", "seconds fields are not supported")
-	message = strings.ReplaceAll(message, "a six-field one with Options.Seconds, ", "")
-	message = strings.ReplaceAll(message, "cron expression with Options.Seconds must", "cron expression must")
-	message = strings.ReplaceAll(message, "within the search horizon after", "after")
-	message = strings.ReplaceAll(message, "within the search horizon before", "before")
-	message = strings.ReplaceAll(message, "use the timezone argument", "set the timezone field instead")
+	if fixed, ok := fixedMessages[message]; ok {
+		return fixed
+	}
+	message = catalogSuffix.ReplaceAllString(
+		message, "$1 is not a supported timezone",
+	)
+	message = noOccurrence.ReplaceAllString(message, "$1 $2$3")
 	return strings.TrimSpace(message)
 }
 

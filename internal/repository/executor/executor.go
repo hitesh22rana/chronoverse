@@ -28,6 +28,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/redis"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
@@ -542,7 +543,7 @@ func (r *Repository) scheduleNextAutomaticJob(
 			// the current job.
 			return r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow, workflowGeneration)
 		}
-		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %s", scheduleerror.Message(err))
 	}
 	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 		WorkflowId:         claim.GetWorkflowId(),

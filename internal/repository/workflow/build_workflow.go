@@ -23,6 +23,7 @@ import (
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	retrypkg "github.com/hitesh22rana/chronoverse/internal/pkg/retry"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
@@ -658,7 +659,7 @@ func nextCronOccurrence(schedule *workflowspb.Schedule, after time.Time) (string
 		if errors.Is(err, wallcron.ErrNoOccurrence) {
 			return "", err
 		}
-		return "", status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+		return "", status.Errorf(codes.Internal, "invalid stored workflow schedule: %s", scheduleerror.Message(err))
 	}
 	return next.Format(time.RFC3339Nano), nil
 }

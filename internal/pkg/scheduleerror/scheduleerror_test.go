@@ -42,7 +42,32 @@ func TestMessageTranslatesWallcronVocabulary(t *testing.T) {
 			"every descriptor", mustErr(wallcron.Parse("@every 1h", "UTC")),
 			"@every is not supported; use a five-field cron expression, or a descriptor such as @daily",
 		},
-		{"no occurrence", noOccurrence, "has no occurrence after"},
+		{
+			"no occurrence", noOccurrence,
+			`cron expression "0 0 30 2 *" has no occurrence after ` +
+				`2026-01-01T00:00:00Z in timezone UTC; check the ` +
+				`scheduled time as well as the day-of-month and month fields`,
+		},
+		{
+			"no occurrence before",
+			fmt.Errorf("%w: cron expression %q has no occurrence within "+
+				"the search horizon before 2026-01-01T00:00:00Z in "+
+				"timezone UTC; check the scheduled time as well as the "+
+				"day-of-month and month fields",
+				wallcron.ErrNoOccurrence, "0 0 30 2 *"),
+			`cron expression "0 0 30 2 *" has no occurrence before ` +
+				`2026-01-01T00:00:00Z in timezone UTC; check the ` +
+				`scheduled time as well as the day-of-month and month fields`,
+		},
+		{
+			"six fields with seconds option",
+			fmt.Errorf("%w: cron expression with Options.Seconds must "+
+				"have exactly six fields (second minute hour "+
+				"day-of-month month day-of-week)",
+				wallcron.ErrInvalidExpression),
+			"cron expression must have exactly six fields (second " +
+				"minute hour day-of-month month day-of-week)",
+		},
 		{
 			"unavailable", fmt.Errorf("%w: timezone %q: open zoneinfo: no such file",
 				wallcron.ErrTimezoneUnavailable, "UTC"),
@@ -58,11 +83,7 @@ func TestMessageTranslatesWallcronVocabulary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := scheduleerror.Message(tc.err)
-			if tc.name == "no occurrence" {
-				if !strings.Contains(got, tc.want) {
-					t.Fatalf("Message(%v) = %q, want containing %q", tc.err, got, tc.want)
-				}
-			} else if got != tc.want {
+			if got != tc.want {
 				t.Fatalf("Message(%v) = %q, want %q", tc.err, got, tc.want)
 			}
 			for _, leaked := range []string{"wallcron", "Options.Seconds", "search horizon", "catalog ("} {
@@ -96,5 +117,52 @@ func TestStatusMapsUnavailableToUnavailableCode(t *testing.T) {
 	err = scheduleerror.Status("invalid schedule", mustErr(wallcron.Parse("0 9 * * *", "America/New_Zone")))
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("Status(invalid) code = %s, want InvalidArgument: %v", status.Code(err), err)
+	}
+}
+
+func TestMessagePreservesQuotedOffendingInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			"timezone named like the guidance",
+			mustErr(wallcron.Parse("0 9 * * *", "use the timezone argument")),
+			`timezone "use the timezone argument" is not a supported timezone`,
+		},
+		{
+			"descriptor named like the guidance",
+			mustErr(wallcron.Parse("@use the timezone argument", "UTC")),
+			`invalid cron expression "@use the timezone argument": unrecognized descriptor`,
+		},
+		{
+			"timezone named like the catalog suffix",
+			mustErr(wallcron.Parse("0 9 * * *",
+				"x is not in the wallcron catalog (catalog 2026f)")),
+			`timezone "x is not in the wallcron catalog (catalog 2026f)" ` +
+				`is not a supported timezone`,
+		},
+		{
+			"timezone named like an unclosed catalog suffix",
+			mustErr(wallcron.Parse("0 9 * * *",
+				"x is not in the wallcron catalog (catalog foo")),
+			`timezone "x is not in the wallcron catalog (catalog foo" ` +
+				`is not a supported timezone`,
+		},
+		{
+			"descriptor named like the seconds guidance",
+			mustErr(wallcron.Parse("@a seconds field needs Options.Seconds", "UTC")),
+			`invalid cron expression "@a seconds field needs Options.Seconds": ` +
+				`unrecognized descriptor`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := scheduleerror.Message(tc.err); got != tc.want {
+				t.Fatalf("Message(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
 	}
 }

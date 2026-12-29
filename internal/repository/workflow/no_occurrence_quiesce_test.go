@@ -4,6 +4,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -106,6 +107,15 @@ func TestNextCronOccurrencePropagatesNoOccurrenceSentinel(t *testing.T) {
 	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "not a cron expression", Timezone: "UTC"},
 		after); status.Code(err) != codes.Internal || errors.Is(err, wallcron.ErrNoOccurrence) {
 		t.Fatalf("nextCronOccurrence(invalid) error = %v, want non-sentinel Internal", err)
+	}
+	// A catalog-unknown stored timezone must surface in Chronoverse
+	// wording, without library vocabulary.
+	_, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "0 9 * * *", Timezone: "America/New_Zone"}, after)
+	if status.Code(err) != codes.Internal ||
+		!strings.Contains(err.Error(), `timezone "America/New_Zone" is not a supported timezone`) ||
+		strings.Contains(err.Error(), "wallcron") ||
+		strings.Contains(err.Error(), "catalog (") {
+		t.Fatalf("nextCronOccurrence(unknown timezone) error = %v, want translated Internal", err)
 	}
 	got, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "0 9 * * *", Timezone: "UTC"}, after)
 	if err != nil || got != "2026-01-01T09:00:00Z" {
@@ -910,7 +920,7 @@ func TestNextCronOccurrencePinsWallcronSeam(t *testing.T) {
 		{"fixed time in fold runs once", "30 1 * * *", "America/New_York", "2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"},
 		{"cadence in fold runs in both passes", "*/5 1 * * *", "America/New_York", "2026-11-01T05:59:00Z", "2026-11-01T06:00:00Z"},
 		{"gap time is skipped", "30 2 * * *", "Australia/Sydney", "2026-10-03T15:00:00Z", "2026-10-04T15:30:00Z"},
-		{"skipped day is skipped", "0 0 * * *", "Pacific/Apia", "2011-12-29T11:00:00Z", "2011-12-30T10:00:00Z"},
+		{"skipped calendar date is omitted", "0 0 30 12 *", "Pacific/Apia", "2011-12-29T11:00:00Z", "2012-12-29T10:00:00Z"},
 		{"fixed time in half-hour fold runs once", "45 1 * * *", "Australia/Lord_Howe", "2026-04-04T14:45:00Z", "2026-04-05T15:15:00Z"},
 		{"cadence in half-hour fold runs in both passes", "*/15 1 * * *", "Australia/Lord_Howe", "2026-04-04T14:59:00Z", "2026-04-04T15:00:00Z"},
 		{"leap day crosses non-leap century", "0 0 29 2 *", "UTC", "2096-03-01T00:00:00Z", "2104-02-29T00:00:00Z"},

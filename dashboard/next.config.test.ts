@@ -22,8 +22,11 @@ it.each(["production", "development", "test"] as const)("applies security header
     expect(directives).toContain("base-uri 'self'")
     expect(directives).toContain("form-action 'self'")
     expect(directives).toContain("connect-src 'self' http: https:")
+    expect(directives).toContain("worker-src 'self'")
     expect(directives.find((directive) => directive.startsWith("script-src "))).toBe(
-        mode === "production" ? "script-src 'self' 'unsafe-inline'" : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+        mode === "production"
+            ? "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'"
+            : "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' 'unsafe-eval'",
     )
     expect(config.output).toBe("standalone")
     expect(config.reactCompiler).toBe(true)

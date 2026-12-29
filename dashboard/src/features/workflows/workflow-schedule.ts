@@ -1,14 +1,15 @@
-import { nextCronRun } from "@/features/workflows/cron-schedule"
-
 const displayFormatters = new Map<string, Intl.DateTimeFormat>()
 
 /**
- * Next cron occurrence formatted as wall-clock time in the workflow
- * timezone. This is the schedule's next occurrence, not a queued job.
+ * A cron occurrence formatted as wall-clock time in the workflow
+ * timezone. The occurrence itself comes from the wallcron preview
+ * worker; this only renders it. This is the schedule's next
+ * occurrence, not a queued job. A timezone the browser's Intl data
+ * cannot resolve (added in a newer tzdata than the browser's) falls
+ * back to the UTC instant, which is still the correct occurrence,
+ * just not rendered in local wall time.
  */
-export function formatNextCronOccurrence(cronExpression: string, timezone: string, from: Date = new Date()) {
-    const next = nextCronRun(cronExpression, timezone, from)
-    if (!next) return null
+export function formatCronOccurrence(next: Date, timezone: string) {
     try {
         let formatter = displayFormatters.get(timezone)
         if (!formatter) {

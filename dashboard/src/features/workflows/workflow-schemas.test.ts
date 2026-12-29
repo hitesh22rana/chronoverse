@@ -47,14 +47,15 @@ it.each([createWorkflowSchema, updateWorkflowSchema])("defaults an empty or omit
     }
 })
 
-it.each([createWorkflowSchema, updateWorkflowSchema])("accepts a schedule that never occurs in its timezone per browser data %#", schema => {
+it.each([createWorkflowSchema, updateWorkflowSchema])("accepts a schedule that never occurs in its timezone per preview data %#", schema => {
     const input = { ...base, kind: "HEARTBEAT", heartbeatPayload: heartbeat }
     // 02:30 on October 1 when it is a Sunday always falls in the
     // Australia/Sydney spring-forward gap, so the server rejects this
     // combination even though the expression occurs in UTC. The schema
-    // must not: that judgement rests on timezone data, and a browser
-    // whose data lags the server's would otherwise block a schedule the
-    // server accepts. The preview warns and the server decides on save.
+    // must not: that judgement rests on timezone data, and the
+    // preview's embedded data differing from the server's would
+    // otherwise block a schedule the server accepts. The preview
+    // warns and the server decides on save.
     for (const timezone of ["Australia/Sydney", "australia/sydney"]) {
         const result = schema.safeParse({ ...input, cronExpression: "30 2 */100 10 */7", timezone })
         expect(result.success).toBe(true)

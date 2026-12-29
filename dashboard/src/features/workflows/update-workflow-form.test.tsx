@@ -16,6 +16,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { Workflow } from "./types"
 import { UpdateWorkflowDialog } from "./update-workflow-dialog"
 
+// The schedule preview hook is the WebAssembly worker boundary; the
+// hook, client and worker have their own tests, so dialog tests
+// answer previews synchronously as a successful next occurrence.
+vi.mock("./use-schedule-preview", () => ({
+    useSchedulePreview: (expression: string | null, timezone: string, after: Date) =>
+        !expression
+            ? { status: "idle" }
+            : expression.includes("*/100")
+                ? { status: "error", errorKind: "no_occurrence", message: "never" }
+                : { status: "success", next: new Date(after.getTime() + 86_400_000), timezone },
+}))
+
 const mocks = vi.hoisted(() => ({
     fetchApi: vi.fn(),
     fetchApiJson: vi.fn(),
@@ -592,10 +604,11 @@ it("keeps the dialog open and reports a rejected save", async () => {
     expect(screen.getByRole("button", { name: /Save changes/ })).toHaveProperty("disabled", false)
 })
 
-it("submits a schedule browser data shows never occurring and reports the server rejection", async () => {
+it("submits a schedule the preview shows never occurring and reports the server rejection", async () => {
     // 02:30 on October 1 when it is a Sunday always falls in the
-    // Australia/Sydney spring-forward gap. Browser timezone data can lag
-    // the server's, so the form warns advisedly but must let the save
+    // Australia/Sydney spring-forward gap. The preview's embedded
+    // timezone data can differ from the server's, so the form warns
+    // advisedly but must let the save
     // through for the server to decide; when the server rejects it as
     // never occurring, its message reaches the user and the dialog stays
     // open with the edit intact.

@@ -3,11 +3,40 @@
 import { useForm, useFormState, useWatch } from "react-hook-form"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { Form } from "@/components/ui/form"
 import { WorkflowActionDialog } from "./workflow-action-dialog"
 import type { Workflow } from "./types"
 import { ContainerListField, WorkflowNumberField, WorkflowScheduleFields } from "./workflow-form-fields"
+
+// The preview hook is the WebAssembly worker boundary: form tests
+// drive its states directly, and the hook, client and worker have
+// their own tests. The default mock answers like a successful
+// preview, with a no-occurrence error for the all-gap Sydney case.
+const previewMock = vi.hoisted(() => vi.fn())
+vi.mock("./use-schedule-preview", () => ({ useSchedulePreview: previewMock }))
+
+function mockPreview(expression: string | null, timezone: string, after: Date) {
+    if (!expression) return { status: "idle" }
+    if (expression.includes("*/100")) {
+        return { status: "error", errorKind: "no_occurrence", message: "never" }
+    }
+    const next = new Date(after)
+    if (expression === "*/15 * * * *") {
+        next.setUTCSeconds(0, 0)
+        do {
+            next.setUTCMinutes(next.getUTCMinutes() + 1)
+        } while (next.getUTCMinutes() % 15 !== 0)
+    } else {
+        next.setUTCDate(next.getUTCDate() + 1)
+    }
+    return { status: "success", next, timezone }
+}
+
+beforeEach(() => {
+    previewMock.mockReset()
+    previewMock.mockImplementation(mockPreview)
+})
 
 afterEach(() => {
     cleanup()
@@ -195,19 +224,19 @@ it("refreshes the next-run preview on the minute tick", () => {
     expect(screen.getByText(/Next cron occurrence:/).textContent).toContain("00:30")
 })
 
-it("warns advisedly, without blocking, when browser data shows no occurrence in the timezone", () => {
+it("warns advisedly, without blocking, when the preview shows no occurrence in the timezone", () => {
     installSelectStubs()
     // October 1 is a Sunday only in years when it is the first Sunday of
     // October, which is exactly when Australia/Sydney springs forward
     // 02:00 -> 03:00, so 02:30 that day never occurs in that zone and
     // the server rejects the combination. The preview must not claim it
     // runs or name a next occurrence, but also must not claim
-    // definitively that it never runs: browser timezone data can lag
-    // the server's, so the warning is advisory and saving stays allowed
-    // for the server to decide.
+    // definitively that it never runs: the preview's embedded timezone
+    // data can differ from the server's, so the warning is advisory
+    // and saving stays allowed for the server to decide.
     render(<ScheduleHarness cronExpression="30 2 */100 10 */7" timezone="Australia/Sydney" />)
     expect(screen.getByText(
-        "Your browser's timezone data shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
+        "The schedule preview shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
     )).toBeTruthy()
     expect(screen.queryByText(/This schedule never runs/)).toBeNull()
     expect(screen.queryByText(/Runs /)).toBeNull()
@@ -244,48 +273,52 @@ it("shows an empty timezone as UTC in the select and preview", () => {
     render(<ScheduleHarness timezone="" />)
     expect(screen.getByRole("combobox", { name: "Timezone" }).textContent).toContain("UTC")
     expect(screen.getByText(/Runs daily at 00:00 \(UTC\)\. Next cron occurrence:/).textContent)
-        .toContain("Preview uses your browser's timezone data; the server confirms the schedule on save.")
+        .toContain("Preview is advisory; the server confirms the schedule on save.")
 })
 
-it("keeps a stored zone the browser Intl data cannot resolve editable, with an advisory preview", async () => {
+it("previews a stored zone the browser Intl data cannot resolve", () => {
     installSelectStubs()
-    const original = Intl.DateTimeFormat
-    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
-        locales?: string | string[],
-        options?: Intl.DateTimeFormatOptions,
-    ) {
-        if (options?.timeZone === "America/Coyhaique") {
-            throw new RangeError("Invalid time zone specified: America/Coyhaique")
-        }
-        return new original(locales, options)
-    }
-    vi.resetModules()
-    try {
-        // Fresh modules, so the preview-capability cache starts empty
-        // and the Intl failure is what the field actually sees.
-        const { useForm: useFreshForm } = await import("react-hook-form")
-        const { Form: FreshForm } = await import("@/components/ui/form")
-        const { WorkflowScheduleFields: FreshScheduleFields } = await import("./workflow-form-fields")
-        function FreshHarness() {
-            const form = useFreshForm({ defaultValues: { cronExpression: "0 0 * * *", timezone: "America/Coyhaique" } })
-            return (
-                <FreshForm {...form}>
-                    <form><FreshScheduleFields /></form>
-                </FreshForm>
-            )
-        }
-        render(<FreshHarness />)
-        // The picker retains the stored zone as the selected value...
-        expect(screen.getByRole("combobox", { name: "Timezone" }).textContent)
-            .toContain("America/Coyhaique")
-        // ...and the preview is advisory, never a never-runs claim.
-        expect(screen.getByText(/cannot preview this schedule/)).toBeTruthy()
-        expect(screen.queryByText(/server may reject/)).toBeNull()
-        expect(screen.queryByText(/never runs/)).toBeNull()
-        expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
-    } finally {
-        cleanup()
-        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
-        vi.resetModules()
-    }
+    // America/Coyhaique is in the catalog but a browser on older
+    // timezone data cannot resolve it in Intl. The preview worker
+    // resolves it from embedded timezone data, so the form previews
+    // the next occurrence instead of reporting the preview
+    // unavailable; only rendering that occurrence in local wall time
+    // can fall back to the UTC instant.
+    render(<ScheduleHarness timezone="America/Coyhaique" />)
+    expect(screen.getByRole("combobox", { name: "Timezone" }).textContent)
+        .toContain("America/Coyhaique")
+    expect(screen.getByText(/Runs daily at 00:00 \(America\/Coyhaique\)\. Next cron occurrence:/))
+        .toBeTruthy()
+    expect(screen.queryByText(/server may reject/)).toBeNull()
+    expect(screen.queryByText(/preview is unavailable/)).toBeNull()
+})
+
+it("shows a loading preview without claiming the schedule runs", () => {
+    installSelectStubs()
+    previewMock.mockReturnValue({ status: "loading" })
+    render(<ScheduleHarness />)
+    expect(screen.getByText(/Loading schedule preview\.\.\./)).toBeTruthy()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("shows an advisory unavailable preview when the worker fails", () => {
+    installSelectStubs()
+    previewMock.mockReturnValue({
+        status: "error", errorKind: "unavailable", message: "Schedule preview is unavailable",
+    })
+    render(<ScheduleHarness />)
+    expect(screen.getByText(
+        "The schedule preview is unavailable for UTC. You can still save; the server confirms the schedule on save.",
+    )).toBeTruthy()
+    expect(screen.queryByText(/Runs /)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("does not request a preview for a synchronously invalid schedule", () => {
+    installSelectStubs()
+    render(<ScheduleHarness cronExpression="60 * * * *" />)
+    expect(previewMock).toHaveBeenCalledWith(null, "UTC", expect.any(Date))
+    expect(screen.queryByText(/Loading schedule preview/)).toBeNull()
+    expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
 })

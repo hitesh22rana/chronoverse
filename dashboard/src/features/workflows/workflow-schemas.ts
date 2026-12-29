@@ -39,8 +39,9 @@ const baseWorkflowSchema = baseWorkflowSchemaWith()
  * never runs in any timezone, so it blocks here. A schedule that occurs
  * on the calendar but never in its own timezone (every occurrence
  * inside a spring-forward gap) does not block: that judgement depends
- * on timezone data, the browser's can lag the server's, and blocking on
- * it would refuse schedules the server accepts. The form preview warns
+ * on timezone data, the preview's embedded data can differ from the
+ * server's, and blocking on it would refuse schedules the server
+ * accepts. The form preview warns
  * instead, and the server, which is authoritative, rejects a schedule
  * that genuinely never occurs in its timezone on save. Runs on the
  * parsed values, so the timezone is already canonicalized. Syntax and

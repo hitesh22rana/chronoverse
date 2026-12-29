@@ -278,7 +278,11 @@ func workflowRequestHash(fields map[string]any) (string, error) {
 // canonicalWorkflowSchedule returns the canonical form of the nested
 // schedule request field, reporting false when the field is absent or
 // its cron expression is not a string (the hash then covers it as-is).
-// A missing timezone hashes as the default timezone.
+// A missing timezone hashes as the default timezone. Canonicalization
+// is catalog-only and does not load runtime timezone rules, unlike
+// Parse, so replay identity does not depend on one node's zoneinfo;
+// the service Parse still rejects a catalog zone the runtime cannot
+// load before a new command reaches the hash.
 func canonicalWorkflowSchedule(fields map[string]any) (canonicalSchedule string, hasSchedule bool, err error) {
 	scheduleFields, ok := fields[workflowRequestScheduleField].(map[string]any)
 	if !ok {

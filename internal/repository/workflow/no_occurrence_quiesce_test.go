@@ -893,3 +893,40 @@ func TestAlertSuppressedWhenTerminatedOrDeletedBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+// TestNextCronOccurrencePinsWallcronSeam pins the occurrence instants
+// Chronoverse depends on at the wallcron seam, so a dependency bump
+// that changes fold, gap or calendar behaviour fails here even though
+// wallcron's own tests do not run in this repository.
+func TestNextCronOccurrencePinsWallcronSeam(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		expression string
+		timezone   string
+		after      string
+		want       string
+	}{
+		{"fixed time in fold runs once", "30 1 * * *", "America/New_York", "2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"},
+		{"cadence in fold runs in both passes", "*/5 1 * * *", "America/New_York", "2026-11-01T05:59:00Z", "2026-11-01T06:00:00Z"},
+		{"gap time is skipped", "30 2 * * *", "Australia/Sydney", "2026-10-03T15:00:00Z", "2026-10-04T15:30:00Z"},
+		{"skipped day is skipped", "0 0 * * *", "Pacific/Apia", "2011-12-29T11:00:00Z", "2011-12-30T10:00:00Z"},
+		{"fixed time in half-hour fold runs once", "45 1 * * *", "Australia/Lord_Howe", "2026-04-04T14:45:00Z", "2026-04-05T15:15:00Z"},
+		{"cadence in half-hour fold runs in both passes", "*/15 1 * * *", "Australia/Lord_Howe", "2026-04-04T14:59:00Z", "2026-04-04T15:00:00Z"},
+		{"leap day crosses non-leap century", "0 0 29 2 *", "UTC", "2096-03-01T00:00:00Z", "2104-02-29T00:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			after, err := time.Parse(time.RFC3339, tc.after)
+			if err != nil {
+				t.Fatalf("parse after: %v", err)
+			}
+			got, err := nextCronOccurrence(
+				&workflowspb.Schedule{CronExpression: tc.expression, Timezone: tc.timezone}, after)
+			if err != nil || got != tc.want {
+				t.Fatalf("nextCronOccurrence(%q, %q, %s) = %q, %v; want %q",
+					tc.expression, tc.timezone, tc.after, got, err, tc.want)
+			}
+		})
+	}
+}

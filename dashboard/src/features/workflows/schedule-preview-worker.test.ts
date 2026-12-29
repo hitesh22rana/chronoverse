@@ -404,6 +404,19 @@ it("fails fast when go.run rejects or exits before registering", async () => {
     })).rejects.toThrow("go run exploded")
     expect(globalThis.chronoverseSchedulePreview).toBeUndefined()
 
+    class RejectingValueGo {
+        importObject = {}
+        run() {
+            return Promise.reject("go run exploded as a string")
+        }
+    }
+    ;(globalThis as Record<string, unknown>).__fakeGo = RejectingValueGo
+    fakeExecModules++
+    await expect(loadWallcronPreview({
+        ...manifest,
+        wasmExec: `data:text/javascript,globalThis.Go=globalThis.__fakeGo;//${fakeExecModules}`,
+    })).rejects.toThrow("failed to run")
+
     class ExitingGo {
         importObject = {}
         run() {

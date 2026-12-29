@@ -154,10 +154,10 @@ async function loadWallcronPreviewAttempt(
     let runFailure: Error | null = null
     void go.run(instance).then(
         () => {
-            runFailure ??= new Error("Schedule preview bundle exited before registering its entrypoint")
+            runFailure = new Error("Schedule preview bundle exited before registering its entrypoint")
         },
         (error: unknown) => {
-            runFailure ??= error instanceof Error
+            runFailure = error instanceof Error
                 ? error
                 : new Error("Schedule preview bundle failed to run")
         },
@@ -193,32 +193,27 @@ export function createSchedulePreviewMessageHandler(
 ): SchedulePreviewMessageHandler {
     let previewPromise: Promise<SchedulePreviewFunction> | null = null
     let loadedPreview: SchedulePreviewFunction | null = null
-    let currentLoad: object | null = null
     const load = (): Promise<SchedulePreviewFunction> => {
         if (previewPromise) return previewPromise
-        // Concurrent requests share this one load. Every clear below
-        // is identity-guarded by the load token: a request failing
-        // against an older load must not clear a newer load another
-        // request already started, or concurrent failures would
-        // clobber each other's retries and leak the instances they
-        // started.
-        const loadToken = {}
-        currentLoad = loadToken
-        const promise = (async () => {
-            const manifest = await dependencies.fetchManifest()
-            const preview = await dependencies.loadPreview(manifest)
-            if (currentLoad === loadToken) loadedPreview = preview
-            return preview
-        })()
-        previewPromise = promise
-        promise.catch(() => {
-            if (currentLoad === loadToken) {
-                currentLoad = null
+        // Concurrent requests share this one load, so only one load
+        // is ever in flight: a new load can start only after this
+        // one fails (cleared here, in a reaction registered before
+        // any waiting handler resumes) or after its preview fails
+        // (identity-guarded in the handler below, so concurrent
+        // failures cannot clear a newer load another request
+        // already started and leak the instance it is loading).
+        previewPromise = dependencies.fetchManifest()
+            .then((manifest) => dependencies.loadPreview(manifest))
+            .then((preview) => {
+                loadedPreview = preview
+                return preview
+            })
+            .catch((error: unknown) => {
                 previewPromise = null
                 loadedPreview = null
-            }
-        })
-        return promise
+                throw error
+            })
+        return previewPromise
     }
     return async (event) => {
         const request = parseWorkerRequest(event.data)
@@ -244,7 +239,6 @@ export function createSchedulePreviewMessageHandler(
             if (previewUsed && loadedPreview === previewUsed) {
                 loadedPreview = null
                 previewPromise = null
-                currentLoad = null
             }
             dependencies.postMessage({
                 id: request.id,

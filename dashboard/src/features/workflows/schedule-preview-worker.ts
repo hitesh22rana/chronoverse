@@ -60,20 +60,22 @@ declare global {
 }
 
 /**
- * A manifest asset path as the build script generates it: a
- * site-root absolute path, exactly as written. A relative path
- * would resolve against the worker script URL, a protocol-relative
- * or absolute URL would load the bundle from another origin, and
- * padding, whitespace, a backslash, a query or a fragment would
- * change which asset the immutable cache policy and the import
- * cache-bust see, so all of those are malformed rather than
- * repaired by trimming.
+ * The manifest exactly as the build script generates it: a
+ * wallcron module version and the two content-hashed asset names
+ * under /wasm/, each hash the first 16 hex digits of the asset's
+ * SHA-256. Anything else is malformed rather than repaired: a
+ * relative path would resolve against the worker script URL, a
+ * protocol-relative or absolute URL would load the bundle from
+ * another origin, and padding, a query, a fragment or an
+ * unhashed or differently hashed name would change which asset
+ * the immutable cache policy and the import cache-bust see.
  */
-function isSiteRootAssetPath(value: unknown): value is string {
-    return typeof value === "string"
-        && value.startsWith("/")
-        && !value.startsWith("//")
-        && !/[\\\s?#]/.test(value)
+const manifestWasmPath = /^\/wasm\/wallcron\.[0-9a-f]{16}\.wasm$/
+const manifestWasmExecPath = /^\/wasm\/wasm_exec\.[0-9a-f]{16}\.js$/
+const manifestVersion = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+
+function isManifestAssetPath(value: unknown, shape: RegExp): value is string {
+    return typeof value === "string" && shape.test(value)
 }
 
 export async function fetchWallcronManifest(): Promise<WallcronManifest> {
@@ -85,9 +87,10 @@ export async function fetchWallcronManifest(): Promise<WallcronManifest> {
         throw new Error(`Schedule preview manifest failed to load (${response.status})`)
     }
     const manifest = await response.json() as Partial<WallcronManifest>
-    if (typeof manifest.wallcronVersion !== "string" || !manifest.wallcronVersion.trim()
-        || !isSiteRootAssetPath(manifest.wasm)
-        || !isSiteRootAssetPath(manifest.wasmExec)) {
+    if (typeof manifest.wallcronVersion !== "string"
+        || !manifestVersion.test(manifest.wallcronVersion)
+        || !isManifestAssetPath(manifest.wasm, manifestWasmPath)
+        || !isManifestAssetPath(manifest.wasmExec, manifestWasmExecPath)) {
         throw new Error("Schedule preview manifest is malformed")
     }
     return manifest as WallcronManifest
@@ -256,8 +259,17 @@ export function createSchedulePreviewMessageHandler(
         // (identity-guarded in the handler below, so concurrent
         // failures cannot clear a newer load another request
         // already started and leak the instance it is loading).
-        previewPromise = dependencies.fetchManifest()
+        const attempt = () => dependencies.fetchManifest()
             .then((manifest) => dependencies.loadPreview(manifest))
+        previewPromise = attempt()
+            // One retry with a freshly fetched manifest, for the
+            // rolling-deploy window where the manifest and its
+            // assets come from different dashboard generations
+            // (see the header). A load that already started a Go
+            // instance fails the retry at once in the real loader,
+            // and the client terminating this worker on the
+            // unavailable answer is what reclaims that instance.
+            .catch(() => attempt())
             .then((preview) => {
                 loadedPreview = preview
                 return preview
@@ -284,7 +296,10 @@ export function createSchedulePreviewMessageHandler(
             if (typeof response.ok !== "boolean") {
                 throw new Error("Schedule preview returned a malformed response")
             }
-            dependencies.postMessage({ id: request.id, ...response })
+            // The id is assigned after the spread: a bridge
+            // response carrying its own id must not reroute the
+            // answer to a different pending request.
+            dependencies.postMessage({ ...response, id: request.id })
         } catch {
             // Do not cache a failed load or a trapped bundle: the
             // next request retries the load, so one failure does

@@ -10,8 +10,8 @@ import {
 
 const manifest: WallcronManifest = {
     wallcronVersion: "v1.0.0",
-    wasm: "/wasm/wallcron.abc.wasm",
-    wasmExec: "/wasm/wasm_exec.def.js",
+    wasm: "/wasm/wallcron.0123456789abcdef.wasm",
+    wasmExec: "/wasm/wasm_exec.fedcba9876543210.js",
 }
 const request = {
     id: 7,
@@ -88,11 +88,15 @@ it("ignores malformed requests", async () => {
 })
 
 it("answers unavailable on load failure and retries the next request", async () => {
+    // The load itself retries once with a fresh manifest (the
+    // rolling-deploy window), so the manifest must fail twice
+    // before the request answers unavailable; the next request
+    // then loads again rather than replaying a cached failure.
     let attempts = 0
     const deps = dependencies({
         fetchManifest: vi.fn(async () => {
             attempts++
-            if (attempts === 1) throw new Error("manifest 404")
+            if (attempts <= 2) throw new Error("manifest 404")
             return manifest
         }),
     })
@@ -175,6 +179,21 @@ it("fetches and validates the manifest without caching it", async () => {
         { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "/wasm/x.js " },
         { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "/wasm\\x.js" },
         { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "/wasm/x.js#fragment" },
+        // Out-of-contract shapes the build script never generates:
+        // empty, short or uppercase hashes, unhashed names, the
+        // right names under another directory, swapped asset
+        // kinds, and a version that is not a module version.
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/wallcron..wasm", wasmExec: manifest.wasmExec },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/wallcron.abc.wasm", wasmExec: manifest.wasmExec },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/wallcron.0123456789ABCDEF.wasm", wasmExec: manifest.wasmExec },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/wallcron.wasm", wasmExec: manifest.wasmExec },
+        { wallcronVersion: "v1.0.0", wasm: "/other/wallcron.0123456789abcdef.wasm", wasmExec: manifest.wasmExec },
+        { wallcronVersion: "v1.0.0", wasm: manifest.wasm, wasmExec: "/other.js" },
+        { wallcronVersion: "v1.0.0", wasm: manifest.wasm, wasmExec: "/wasm/wasm_exec..js" },
+        { wallcronVersion: "v1.0.0", wasm: manifest.wasmExec, wasmExec: manifest.wasm },
+        { wallcronVersion: " v1 ", wasm: manifest.wasm, wasmExec: manifest.wasmExec },
+        { wallcronVersion: "v1.0", wasm: manifest.wasm, wasmExec: manifest.wasmExec },
+        { wallcronVersion: "1.0.0", wasm: manifest.wasm, wasmExec: manifest.wasmExec },
     ]) {
         vi.stubGlobal("fetch", vi.fn(async () => ({
             ok: true, status: 200, json: async () => body,
@@ -297,10 +316,11 @@ it("fails when the runtime, bundle or entrypoint is missing", async () => {
     })).rejects.toThrow("did not register its entrypoint")
 })
 
-it("retries after the bundle import itself rejects", async () => {
+it("retries the load once after the bundle import itself rejects", async () => {
     // A rejected dynamic import is cached in the worker module map
-    // under its URL; the handler must not cache the failure either,
-    // and the next request loads again.
+    // under its URL, so the retry loads through a freshly fetched
+    // manifest and a cache-busted import URL; the same request
+    // then succeeds instead of answering unavailable.
     let attempts = 0
     const deps = dependencies({
         loadPreview: vi.fn(async () => {
@@ -311,10 +331,51 @@ it("retries after the bundle import itself rejects", async () => {
     })
     const handler = createSchedulePreviewMessageHandler(deps)
     await handler({ data: request })
-    expect(deps.posted[0]).toMatchObject({ ok: false, errorKind: "unavailable" })
-    await handler({ data: request })
-    expect(deps.posted[1]).toMatchObject({ id: 7, ok: true })
+    expect(deps.posted).toEqual([
+        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 },
+    ])
+    expect(deps.fetchManifest).toHaveBeenCalledTimes(2)
     expect(deps.loadPreview).toHaveBeenCalledTimes(2)
+})
+
+it("retries with the new manifest when a rolling deploy splits generations", async () => {
+    // The first manifest names assets the answering replica does
+    // not have (the other dashboard generation); refetching the
+    // manifest lands on the new generation and the load succeeds.
+    const nextManifest: WallcronManifest = {
+        wallcronVersion: "v1.1.0",
+        wasm: "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm",
+        wasmExec: "/wasm/wasm_exec.bbbbbbbbbbbbbbbb.js",
+    }
+    let manifests = 0
+    const deps = dependencies({
+        fetchManifest: vi.fn(async () => (++manifests === 1 ? manifest : nextManifest)),
+        loadPreview: vi.fn(async (loaded: WallcronManifest) => {
+            if (loaded !== nextManifest) throw new Error("bundle failed to load (404)")
+            return () => JSON.stringify({
+                ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0,
+            })
+        }),
+    })
+    await createSchedulePreviewMessageHandler(deps)({ data: request })
+    expect(deps.posted).toEqual([
+        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 },
+    ])
+    expect(deps.loadPreview).toHaveBeenNthCalledWith(1, manifest)
+    expect(deps.loadPreview).toHaveBeenNthCalledWith(2, nextManifest)
+})
+
+it("keeps the request id when the bridge response carries its own", async () => {
+    const deps = dependencies({
+        loadPreview: vi.fn(async () => () => JSON.stringify({
+            id: 999, ok: true, next: "2026-01-01T09:00:00Z",
+            timezone: "UTC", nextOffsetSeconds: 0,
+        })),
+    })
+    await createSchedulePreviewMessageHandler(deps)({ data: request })
+    expect(deps.posted).toEqual([
+        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 },
+    ])
 })
 
 it("shares one load across concurrent requests", async () => {
@@ -399,7 +460,7 @@ it("cache-busts path wasm_exec imports per attempt", async () => {
     await expect(loadWallcronPreview(manifest)).rejects.toThrow()
     await expect(loadWallcronPreview({
         ...manifest,
-        wasmExec: "/wasm/wasm_exec.def.js?already=1",
+        wasmExec: "/wasm/wasm_exec.fedcba9876543210.js?already=1",
     })).rejects.toThrow()
     expect(globalThis.Go).toBeUndefined()
     expect(globalThis.chronoverseSchedulePreview).toBeUndefined()

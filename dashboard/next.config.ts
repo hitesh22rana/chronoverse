@@ -61,14 +61,14 @@ const wasmCacheHeaders = [
         headers: [{ key: "Cache-Control", value: "no-cache" }],
     },
     {
-        source: "/wasm/:file(wallcron\\.[0-9a-f]+\\.wasm)",
+        source: "/wasm/:file(wallcron\\.[0-9a-f]{16}\\.wasm)",
         headers: [{
             key: "Cache-Control",
             value: "public, max-age=31536000, immutable",
         }],
     },
     {
-        source: "/wasm/:file(wasm_exec\\.[0-9a-f]+\\.js)",
+        source: "/wasm/:file(wasm_exec\\.[0-9a-f]{16}\\.js)",
         headers: [{
             key: "Cache-Control",
             value: "public, max-age=31536000, immutable",

@@ -40,9 +40,9 @@ it("caches hashed wasm assets immutably and revalidates the manifest", async () 
         Object.fromEntries(rule.headers.map(({ key, value }) => [key, value]))["Cache-Control"],
     ]))
     expect(cacheBySource.get("/wasm/manifest.json")).toBe("no-cache")
-    expect(cacheBySource.get("/wasm/:file(wallcron\\.[0-9a-f]+\\.wasm)"))
+    expect(cacheBySource.get("/wasm/:file(wallcron\\.[0-9a-f]{16}\\.wasm)"))
         .toBe("public, max-age=31536000, immutable")
-    expect(cacheBySource.get("/wasm/:file(wasm_exec\\.[0-9a-f]+\\.js)"))
+    expect(cacheBySource.get("/wasm/:file(wasm_exec\\.[0-9a-f]{16}\\.js)"))
         .toBe("public, max-age=31536000, immutable")
     // The catch-all security rule sets no cache policy, so it cannot
     // override the wasm rules for those paths.

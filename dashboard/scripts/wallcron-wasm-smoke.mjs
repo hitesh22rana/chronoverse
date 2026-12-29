@@ -17,9 +17,14 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), "..", "public")
 const manifest = JSON.parse(readFileSync(join(publicDir, "wasm", "manifest.json"), "utf8"))
-for (const key of ["wallcronVersion", "wasm", "wasmExec"]) {
-    if (typeof manifest[key] !== "string" || !manifest[key]) {
-        throw new Error(`manifest.json: missing ${key}; run make dashboard/wasm`)
+const manifestShapes = {
+    wallcronVersion: /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/,
+    wasm: /^\/wasm\/wallcron\.[0-9a-f]{16}\.wasm$/,
+    wasmExec: /^\/wasm\/wasm_exec\.[0-9a-f]{16}\.js$/,
+}
+for (const [key, shape] of Object.entries(manifestShapes)) {
+    if (typeof manifest[key] !== "string" || !shape.test(manifest[key])) {
+        throw new Error(`manifest.json: malformed ${key}; run make dashboard/wasm`)
     }
 }
 

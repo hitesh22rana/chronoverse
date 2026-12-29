@@ -11,7 +11,16 @@
  * terminates the worker on an unavailable answer, so a retry starts
  * in a fresh worker: a failed module import stays in the old
  * worker's module map, and a started Go instance cannot be stopped
- * from inside the worker, so neither is reused.
+ * from inside the worker, so neither is reused. For the same
+ * reason this worker starts at most one Go instance in its life:
+ * registration is a bare global with no instance identity, so a
+ * superseded instance registering late, during a retry's poll,
+ * would be indistinguishable from the retry's own entrypoint and
+ * could be cached while the retry's instance leaks. A load after
+ * an instance has started therefore fails at once, and the retry
+ * happens in the fresh worker the client starts after terminating
+ * this one. A load that fails before any instance starts (manifest,
+ * import, fetch or instantiation) may still retry here.
  */
 
 export type WallcronManifest = {
@@ -76,6 +85,15 @@ export async function fetchWallcronManifest(): Promise<WallcronManifest> {
 // module identity, not the bytes served.
 let loadAttempts = 0
 
+// One Go instance per worker, ever (see the header): once an
+// attempt reaches go.run, no later load in this worker may start
+// another, and no load may run concurrently with one in flight,
+// since either could register into the other's poll. The handler
+// already shares one load across concurrent requests; these guards
+// make the loader itself safe to call again after a failure.
+let instanceStarted = false
+let loadInFlight = false
+
 function wasmExecImportUrl(wasmExec: string): string {
     loadAttempts++
     // Only path and http(s) URLs take a query; anything else (a data
@@ -90,23 +108,38 @@ function wasmExecImportUrl(wasmExec: string): string {
 export async function loadWallcronPreview(
     manifest: WallcronManifest,
 ): Promise<SchedulePreviewFunction> {
+    if (instanceStarted) {
+        throw new Error(
+            "Schedule preview bundle already started in this worker; "
+            + "the worker must be terminated before retrying",
+        )
+    }
+    if (loadInFlight) {
+        throw new Error("Schedule preview bundle load already in flight in this worker")
+    }
+    loadInFlight = true
     // Drop registrations from an earlier attempt first: a stale
     // globalThis.Go could belong to a different toolchain than the
     // binary being loaded, and a stale preview function would let
     // the registration poll below return an entrypoint from a dead
-    // or superseded instance instead of this load's.
+    // or superseded instance instead of this load's. No instance
+    // has started yet at this point, so nothing can register late
+    // into this attempt's poll.
     delete globalThis.Go
     delete globalThis.chronoverseSchedulePreview
     try {
         return await loadWallcronPreviewAttempt(manifest)
     } catch (error) {
         // A failed attempt may have registered globals before
-        // failing; do not leave them for the next attempt to pick
-        // up. The started instance, if any, is reclaimed by the
-        // client terminating this worker on the unavailable answer.
+        // failing; do not leave them behind. A started instance, if
+        // any, may still register after this cleanup, which is why
+        // instanceStarted stays set: the client terminating this
+        // worker on the unavailable answer is what reclaims it.
         delete globalThis.Go
         delete globalThis.chronoverseSchedulePreview
         throw error
+    } finally {
+        loadInFlight = false
     }
 }
 
@@ -152,6 +185,10 @@ async function loadWallcronPreviewAttempt(
     // then fails, answers unavailable, and the client terminates
     // the worker).
     let runFailure: Error | null = null
+    // From here the instance may register at any later moment, even
+    // after this attempt fails or times out, so this worker never
+    // starts another one (see instanceStarted).
+    instanceStarted = true
     void go.run(instance).then(
         () => {
             runFailure = new Error("Schedule preview bundle exited before registering its entrypoint")
@@ -233,9 +270,13 @@ export function createSchedulePreviewMessageHandler(
             dependencies.postMessage({ id: request.id, ...response })
         } catch {
             // Do not cache a failed load or a trapped bundle: the
-            // next request reloads, so one failure does not make the
-            // preview unavailable for the rest of the page session.
-            // Only the load this request actually used is dropped.
+            // next request retries the load, so one failure does
+            // not make the preview unavailable for the rest of the
+            // page session. With the real loader a retry after an
+            // instance has started answers unavailable again until
+            // the client terminates this worker, and the retry that
+            // can succeed runs in its replacement. Only the load
+            // this request actually used is dropped.
             if (previewUsed && loadedPreview === previewUsed) {
                 loadedPreview = null
                 previewPromise = null

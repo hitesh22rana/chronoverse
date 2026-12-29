@@ -3,7 +3,6 @@ import {
     createSchedulePreviewMessageHandler,
     fetchWallcronManifest,
     installSchedulePreviewWorker,
-    loadWallcronPreview,
     type SchedulePreviewWorkerDependencies,
     type SchedulePreviewWorkerScope,
     type WallcronManifest,
@@ -189,7 +188,19 @@ function stubGoRuntime(register: () => void): string {
     return `data:text/javascript,globalThis.Go=globalThis.__fakeGo;//${fakeExecModules}`
 }
 
+/**
+ * The real loader starts at most one Go instance per worker, so
+ * each direct load test imports a fresh module, as a fresh worker
+ * would. Tests that load again after an instance has started use
+ * one module on purpose and say so.
+ */
+async function freshLoadWallcronPreview() {
+    vi.resetModules()
+    return (await import("./schedule-preview-worker")).loadWallcronPreview
+}
+
 it("imports wasm_exec, streams the bundle and returns the registered preview", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     const preview = () => "{}"
     const wasmExec = stubGoRuntime(() => {
         globalThis.chronoverseSchedulePreview = preview
@@ -203,6 +214,7 @@ it("imports wasm_exec, streams the bundle and returns the registered preview", a
 })
 
 it("falls back to buffered instantiation when streaming fails", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     const preview = () => "{}"
     const wasmExec = stubGoRuntime(() => {
         globalThis.chronoverseSchedulePreview = preview
@@ -220,6 +232,7 @@ it("falls back to buffered instantiation when streaming fails", async () => {
 })
 
 it("fails when the buffered fallback fetch also fails", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     const wasmExec = stubGoRuntime(() => {})
     let fetches = 0
     vi.stubGlobal("fetch", vi.fn(async () => {
@@ -233,6 +246,7 @@ it("fails when the buffered fallback fetch also fails", async () => {
 })
 
 it("waits for the preview to register", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     const preview = () => "{}"
     const wasmExec = stubGoRuntime(() => {
         setTimeout(() => {
@@ -246,6 +260,7 @@ it("waits for the preview to register", async () => {
 })
 
 it("fails when the runtime, bundle or entrypoint is missing", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     await expect(loadWallcronPreview({
         ...manifest,
         wasmExec: "data:text/javascript,export default 4",
@@ -340,6 +355,7 @@ it("concurrent failures do not clear a newer load", async () => {
 })
 
 it("retries loadWallcronPreview after a rejected wasm_exec import", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     const preview = () => "{}"
     await expect(loadWallcronPreview({
         ...manifest,
@@ -358,6 +374,7 @@ it("retries loadWallcronPreview after a rejected wasm_exec import", async () => 
 })
 
 it("cache-busts path wasm_exec imports per attempt", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     // A path import gets a per-attempt query so a failed import in
     // the module map is not replayed on retry. In this test runtime
     // the path does not resolve, so both attempts reject and leave
@@ -372,6 +389,7 @@ it("cache-busts path wasm_exec imports per attempt", async () => {
 })
 
 it("never returns a stale preview global from an earlier instance", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
     const stale = () => "stale"
     globalThis.chronoverseSchedulePreview = stale
     globalThis.Go = class {} as unknown as typeof globalThis.Go
@@ -386,6 +404,7 @@ it("never returns a stale preview global from an earlier instance", async () => 
 })
 
 it("fails fast when go.run rejects or exits before registering", async () => {
+    let loadWallcronPreview = await freshLoadWallcronPreview()
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })))
     vi.spyOn(WebAssembly, "instantiateStreaming")
         .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
@@ -410,6 +429,7 @@ it("fails fast when go.run rejects or exits before registering", async () => {
             return Promise.reject("go run exploded as a string")
         }
     }
+    loadWallcronPreview = await freshLoadWallcronPreview()
     ;(globalThis as Record<string, unknown>).__fakeGo = RejectingValueGo
     fakeExecModules++
     await expect(loadWallcronPreview({
@@ -423,12 +443,89 @@ it("fails fast when go.run rejects or exits before registering", async () => {
             return Promise.resolve()
         }
     }
+    loadWallcronPreview = await freshLoadWallcronPreview()
     ;(globalThis as Record<string, unknown>).__fakeGo = ExitingGo
     fakeExecModules++
     await expect(loadWallcronPreview({
         ...manifest,
         wasmExec: `data:text/javascript,globalThis.Go=globalThis.__fakeGo;//${fakeExecModules}`,
     })).rejects.toThrow("exited before registering")
+})
+
+it("never returns a late registration from a superseded instance", async () => {
+    // The first instance registers only after the poll has timed
+    // out. A retry in this worker must not start a second instance
+    // whose poll the late registration could satisfy, caching the
+    // superseded entrypoint while the retry's instance leaks: the
+    // retry fails at once and the client terminates the worker.
+    const loadWallcronPreview = await freshLoadWallcronPreview()
+    const stale = () => "stale"
+    let runs = 0
+    let registerLate = () => {}
+    const wasmExec = stubGoRuntime(() => {
+        runs++
+        // The late registration is triggered manually below rather
+        // than by a timer racing the poll timeout, which load on
+        // the test machine could invert.
+        registerLate = () => {
+            globalThis.chronoverseSchedulePreview = stale
+        }
+    })
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    vi.spyOn(WebAssembly, "instantiateStreaming")
+        .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
+    await expect(loadWallcronPreview({ ...manifest, wasmExec }))
+        .rejects.toThrow("did not register its entrypoint")
+    await expect(loadWallcronPreview({ ...manifest, wasmExec }))
+        .rejects.toThrow("already started in this worker")
+    expect(runs).toBe(1)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    // The superseded instance does register late, as feared; it was
+    // still never handed out as a load result.
+    registerLate()
+    expect(globalThis.chronoverseSchedulePreview).toBe(stale)
+})
+
+it("refuses a second load after a successful one in the same worker", async () => {
+    // After a trapped preview the handler drops its cached load and
+    // retries; the real loader must refuse a second instance here
+    // so the retry happens in the fresh worker the client starts.
+    const loadWallcronPreview = await freshLoadWallcronPreview()
+    const preview = () => "{}"
+    let runs = 0
+    const wasmExec = stubGoRuntime(() => {
+        runs++
+        globalThis.chronoverseSchedulePreview = preview
+    })
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })))
+    vi.spyOn(WebAssembly, "instantiateStreaming")
+        .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
+    await expect(loadWallcronPreview({ ...manifest, wasmExec })).resolves.toBe(preview)
+    await expect(loadWallcronPreview({ ...manifest, wasmExec }))
+        .rejects.toThrow("already started in this worker")
+    expect(runs).toBe(1)
+})
+
+it("refuses a concurrent load while one is in flight", async () => {
+    const loadWallcronPreview = await freshLoadWallcronPreview()
+    const preview = () => "{}"
+    const wasmExec = stubGoRuntime(() => {
+        globalThis.chronoverseSchedulePreview = preview
+    })
+    let releaseFetch: (_response: { ok: boolean; status: number }) => void = () => {}
+    const fetchMock = vi.fn(() => new Promise<{ ok: boolean; status: number }>((resolve) => {
+        releaseFetch = resolve
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+    vi.spyOn(WebAssembly, "instantiateStreaming")
+        .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
+    const first = loadWallcronPreview({ ...manifest, wasmExec })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    await expect(loadWallcronPreview({ ...manifest, wasmExec }))
+        .rejects.toThrow("already in flight")
+    releaseFetch({ ok: true, status: 200 })
+    await expect(first).resolves.toBe(preview)
 })
 
 it("installs the message handler on the worker scope", async () => {

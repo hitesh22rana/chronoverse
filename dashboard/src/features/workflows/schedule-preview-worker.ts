@@ -59,6 +59,23 @@ declare global {
     var chronoverseSchedulePreview: SchedulePreviewFunction | undefined
 }
 
+/**
+ * A manifest asset path as the build script generates it: a
+ * site-root absolute path, exactly as written. A relative path
+ * would resolve against the worker script URL, a protocol-relative
+ * or absolute URL would load the bundle from another origin, and
+ * padding, whitespace, a backslash, a query or a fragment would
+ * change which asset the immutable cache policy and the import
+ * cache-bust see, so all of those are malformed rather than
+ * repaired by trimming.
+ */
+function isSiteRootAssetPath(value: unknown): value is string {
+    return typeof value === "string"
+        && value.startsWith("/")
+        && !value.startsWith("//")
+        && !/[\\\s?#]/.test(value)
+}
+
 export async function fetchWallcronManifest(): Promise<WallcronManifest> {
     // The manifest name is stable while the assets it names are
     // content-hashed, so it must revalidate: a cached manifest from
@@ -69,8 +86,8 @@ export async function fetchWallcronManifest(): Promise<WallcronManifest> {
     }
     const manifest = await response.json() as Partial<WallcronManifest>
     if (typeof manifest.wallcronVersion !== "string" || !manifest.wallcronVersion.trim()
-        || typeof manifest.wasm !== "string" || !manifest.wasm.trim()
-        || typeof manifest.wasmExec !== "string" || !manifest.wasmExec.trim()) {
+        || !isSiteRootAssetPath(manifest.wasm)
+        || !isSiteRootAssetPath(manifest.wasmExec)) {
         throw new Error("Schedule preview manifest is malformed")
     }
     return manifest as WallcronManifest

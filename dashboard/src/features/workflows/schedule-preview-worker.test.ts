@@ -158,6 +158,23 @@ it("fetches and validates the manifest without caching it", async () => {
         { wallcronVersion: "", wasm: "/wasm/x.wasm", wasmExec: "/wasm/x.js" },
         { wallcronVersion: "v1.0.0", wasm: "", wasmExec: "/wasm/x.js" },
         { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "  " },
+        // Asset paths must be site-root absolute exactly as
+        // generated: relative, protocol-relative and cross-origin
+        // paths, and padded or otherwise decorated spellings, are
+        // malformed rather than trimmed or resolved.
+        { wallcronVersion: "v1.0.0", wasm: "wasm/x.wasm", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "./wasm/x.wasm", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "../wasm/x.wasm", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "//cdn.example.com/x.wasm", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "https://cdn.example.com/x.wasm", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: " /wasm/x.wasm", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm ", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm?v=1", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "//cdn.example.com/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "/wasm/x.js " },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "/wasm\\x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "/wasm/x.js#fragment" },
     ]) {
         vi.stubGlobal("fetch", vi.fn(async () => ({
             ok: true, status: 200, json: async () => body,

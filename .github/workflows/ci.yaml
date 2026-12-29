@@ -336,6 +336,9 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
+      - name: Test schedule preview bundle scripts
+        run: make -C .. dashboard/wasm-scripts-test
+
       - name: Build schedule preview bundle
         run: make -C .. dashboard/wasm
 

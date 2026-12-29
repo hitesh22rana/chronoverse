@@ -38,18 +38,50 @@ command -v go > /dev/null 2>&1 || {
 }
 
 version=$(go list -m -f '{{.Version}}' github.com/hitesh22rana/wallcron)
-if [ -z "$version" ]; then
-    echo "build-wallcron-wasm: could not read the wallcron version from go.mod" >&2
-    exit 1
-fi
+case "$version" in
+    v[0-9]*.[0-9]*.[0-9]*)
+        case "$version" in
+            *[!0-9A-Za-z.+-]*)
+                echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    *)
+        echo "build-wallcron-wasm: could not read the wallcron version from go.mod" >&2
+        exit 1
+        ;;
+esac
 
-# sha256sum on Linux, shasum on macOS.
+# The first 16 hex digits of the file's SHA-256. The file is hashed
+# through stdin, never by name: on Windows under Git Bash,
+# sha256sum escapes backslashes in the paths it prints, which
+# corrupts a name-based parse. The digest is captured whole and
+# validated before truncating, with no pipeline whose last stage
+# could mask a hashing failure: a failed or malformed hash fails
+# the build instead of publishing an asset with an empty or
+# truncated name. sha256sum on Linux and Git Bash, shasum on macOS.
 hash_file() {
     if command -v sha256sum > /dev/null 2>&1; then
-        sha256sum "$1" | cut -c1-16
+        digest=$(sha256sum < "$1") || return 1
+    elif command -v shasum > /dev/null 2>&1; then
+        digest=$(shasum -a 256 < "$1") || return 1
     else
-        shasum -a 256 "$1" | cut -c1-16
+        echo "build-wallcron-wasm: neither sha256sum nor shasum is installed" >&2
+        return 1
     fi
+    digest=${digest%% *}
+    case "$digest" in
+        *[!0-9a-f]* | "")
+            echo "build-wallcron-wasm: malformed SHA-256 digest for $1" >&2
+            return 1
+            ;;
+    esac
+    if [ "${#digest}" -ne 64 ]; then
+        echo "build-wallcron-wasm: malformed SHA-256 digest for $1" >&2
+        return 1
+    fi
+    printf '%.16s' "$digest"
 }
 
 tmp_wasm="$out_dir/.wallcron.wasm.tmp.$$"
@@ -84,16 +116,12 @@ printf '{\n  "wallcronVersion": "%s",\n  "wasm": "/wasm/%s",\n  "wasmExec": "/wa
 mv "$tmp_manifest" "$out_dir/manifest.json"
 trap - EXIT INT TERM
 
-# Drop hashed assets from earlier builds only after the new manifest
-# is in place, so the served directory holds exactly what the
-# manifest names and a failed build never deletes the assets the
-# surviving manifest still points at.
-for stale in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
-    [ -e "$stale" ] || continue
-    case "$stale" in
-        "$out_dir/$wasm_name" | "$out_dir/$exec_name") ;;
-        *) rm -f "$stale" ;;
-    esac
-done
+# Hashed assets from earlier builds are retained, never deleted
+# here. They are content-addressed and immutably cached, a reader
+# may still hold the previous manifest (or a concurrent build may
+# have just published one naming its own assets), and deleting
+# them could leave that manifest pointing at a missing binary.
+# Reclaiming them is a separate, explicit step with its own
+# retention window: make dashboard/wasm-clean.
 
 echo "build-wallcron-wasm: wallcron $version -> $out_dir/$wasm_name, $out_dir/$exec_name, $out_dir/manifest.json"

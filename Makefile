@@ -108,6 +108,22 @@ coverage/tooling:
 dashboard/wasm:
 	@./scripts/dashboard/build-wallcron-wasm.sh
 
+# The build retains every content-addressed asset it publishes,
+# so a reader holding an earlier manifest never finds its binary
+# deleted; this separate cleanup reclaims assets the current
+# manifest does not name once they are older than the retention
+# window (7 days).
+.PHONY: dashboard/wasm-clean
+dashboard/wasm-clean:
+	@./scripts/dashboard/clean-wallcron-wasm.sh
+
+# Tests the bundle build and cleanup scripts with a fake Go
+# toolchain: hashing failures fail closed, published assets are
+# retained, and cleanup respects the manifest and retention.
+.PHONY: dashboard/wasm-scripts-test
+dashboard/wasm-scripts-test:
+	@sh ./scripts/dashboard/build-wallcron-wasm.test.sh
+
 # Runs the built bundle in Node against fold, gap, skipped-day,
 # no-occurrence and invalid cases. Needs dashboard/wasm first.
 .PHONY: dashboard/wasm-smoke

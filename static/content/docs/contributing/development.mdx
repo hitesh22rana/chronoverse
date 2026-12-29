@@ -74,12 +74,21 @@ cd ../static && npm run check
 `make dashboard/wasm` builds the schedule preview bundle: the wallcron
 library (version read from `go.mod`) compiled to WebAssembly into the
 gitignored `dashboard/public/wasm/`, with content-hashed asset names and
-a manifest. The dashboard Docker image and CI build it the same way, so
-only local dashboard development runs it by hand; without it the form
-preview reports itself unavailable and saving still works, and the
-dashboard unit tests mock the preview worker and never need it.
+a manifest. It needs the Go version in `go.mod`, a POSIX shell, and
+`sha256sum` (Linux, or Git Bash on Windows) or `shasum` (macOS); the
+repository `.gitattributes` keeps shell scripts at LF line endings so a
+Windows checkout does not break their shebangs in Docker. The dashboard
+Docker image and CI build it the same way, so only local dashboard
+development runs it by hand; without it the form preview reports itself
+unavailable and saving still works, and the dashboard unit tests mock
+the preview worker and never need it. The build retains every hashed
+asset it has published, so a reader holding an earlier manifest never
+finds its binary deleted; `make dashboard/wasm-clean` reclaims assets
+the current manifest does not name once they are older than seven days.
 `make dashboard/wasm-smoke` runs the built bundle in Node against fold,
-gap, skipped-day, no-occurrence and invalid cases.
+gap, skipped-day, no-occurrence and invalid cases, and
+`make dashboard/wasm-scripts-test` tests the build and cleanup scripts
+with a fake Go toolchain.
 
 Use `npm ci` in both frontend workspaces when reproducing CI from their committed lockfiles. `npm run check` in `static/` validates the MDX/OpenAPI registry, lints, type-checks, and performs the static Next.js export.
 

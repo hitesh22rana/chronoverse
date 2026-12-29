@@ -1,0 +1,96 @@
+#!/bin/sh
+# Tests the schedule preview bundle build and cleanup scripts
+# with a fake Go toolchain, so the failure modes that only show
+# up off the happy path stay covered: a hashing failure must
+# fail the build closed, previously published assets must be
+# retained, and cleanup must respect the manifest and the
+# retention window. Run directly or via CI; needs no Go.
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT INT TERM
+out="$work/wasm"
+mkdir -p "$out" "$work/bin" "$work/goroot/lib/wasm"
+printf 'fake wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
+
+cat > "$work/bin/go" <<'FAKE_GO'
+#!/bin/sh
+case "$1" in
+    list) echo "v1.0.0" ;;
+    env) echo "$FAKE_GOROOT" ;;
+    build)
+        while [ $# -gt 0 ]; do
+            if [ "$1" = "-o" ]; then printf 'fake wasm %s\n' "$FAKE_WASM" > "$2"; fi
+            shift
+        done
+        ;;
+    *) echo "fake go: unexpected $*" >&2; exit 1 ;;
+esac
+FAKE_GO
+chmod +x "$work/bin/go"
+export FAKE_GOROOT="$work/goroot" FAKE_WASM=one
+PATH="$work/bin:$PATH"
+export PATH
+
+fail() {
+    echo "build-wallcron-wasm.test: FAIL: $1" >&2
+    exit 1
+}
+
+# A previously published asset, as a concurrent or earlier build
+# would have left it, must survive this build.
+printf 'earlier build\n' > "$out/wallcron.aaaaaaaaaaaaaaaa.wasm"
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null
+[ -f "$out/wallcron.aaaaaaaaaaaaaaaa.wasm" ] \
+    || fail "build deleted a previously published asset"
+grep -Eq '"wasm": "/wasm/wallcron\.[0-9a-f]{16}\.wasm"' "$out/manifest.json" \
+    || fail "manifest does not name a 16-hex hashed wasm asset"
+grep -Eq '"wasmExec": "/wasm/wasm_exec\.[0-9a-f]{16}\.js"' "$out/manifest.json" \
+    || fail "manifest does not name a 16-hex hashed wasm_exec asset"
+cp "$out/manifest.json" "$work/manifest.before"
+
+# A hashing failure fails the build and leaves the manifest, and
+# the assets it names, untouched.
+mkdir -p "$work/failbin"
+printf '#!/bin/sh\nexit 1\n' > "$work/failbin/sha256sum"
+chmod +x "$work/failbin/sha256sum"
+FAKE_WASM=two
+export FAKE_WASM
+if PATH="$work/failbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "build succeeded when sha256sum failed"
+fi
+cmp -s "$out/manifest.json" "$work/manifest.before" \
+    || fail "failed build replaced the manifest"
+
+# A malformed digest fails closed too, never an empty hash name.
+printf '#!/bin/sh\necho not-a-digest\n' > "$work/failbin/sha256sum"
+chmod +x "$work/failbin/sha256sum"
+if PATH="$work/failbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "build succeeded with a malformed digest"
+fi
+cmp -s "$out/manifest.json" "$work/manifest.before" \
+    || fail "malformed-digest build replaced the manifest"
+ls "$out" | grep -q 'wallcron\.\.wasm' && fail "build published an empty-hash asset"
+
+# Cleanup removes only unreferenced assets older than the
+# retention window; the manifest's own assets and fresh
+# unreferenced assets (a concurrent build's) stay.
+touch -t 202001010000 "$out/wallcron.aaaaaaaaaaaaaaaa.wasm"
+printf 'fresh\n' > "$out/wallcron.bbbbbbbbbbbbbbbb.wasm"
+current=$(grep -o 'wallcron\.[0-9a-f]*\.wasm' "$out/manifest.json")
+touch -t 202001010000 "$out/$current"
+"$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null
+[ ! -e "$out/wallcron.aaaaaaaaaaaaaaaa.wasm" ] \
+    || fail "cleanup kept an old unreferenced asset"
+[ -f "$out/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+    || fail "cleanup removed a fresh unreferenced asset"
+[ -f "$out/$current" ] || fail "cleanup removed the manifest's asset"
+
+# Cleanup without a manifest refuses rather than guessing.
+mkdir -p "$work/empty"
+if "$script_dir/clean-wallcron-wasm.sh" "$work/empty" > /dev/null 2>&1; then
+    fail "cleanup succeeded without a manifest"
+fi
+
+echo "build-wallcron-wasm.test: all cases passed"

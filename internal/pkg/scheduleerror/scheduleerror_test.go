@@ -50,8 +50,10 @@ func TestMessageTranslatesWallcronVocabulary(t *testing.T) {
 		},
 		{"other wallcron wording", errors.New("wallcron: something else"), "something else"},
 		{"unrelated", errors.New("plain failure"), "plain failure"},
-		{"tz prefix", mustErr(wallcron.Parse("TZ=UTC 0 9 * * *", "UTC")),
-			"cron expression must not contain a TZ= or CRON_TZ= prefix; set the timezone field instead"},
+		{
+			"tz prefix", mustErr(wallcron.Parse("TZ=UTC 0 9 * * *", "UTC")),
+			"cron expression must not contain a TZ= or CRON_TZ= prefix; set the timezone field instead",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

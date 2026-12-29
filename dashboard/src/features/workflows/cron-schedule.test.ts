@@ -554,8 +554,10 @@ it("falls back to UTC when the browser reports no or an unknown timezone", async
 
 it("formats cron occurrences as wall-clock time in the workflow timezone", () => {
     expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC")).toContain("09:00")
-    expect(formatCronOccurrence(new Date("2026-01-01T14:00:00Z"), "America/New_York"))
-        .toContain("09:00")
+    expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC")).toContain("(UTC)")
+    const newYork = formatCronOccurrence(new Date("2026-01-01T14:00:00Z"), "America/New_York")
+    expect(newYork).toContain("09:00")
+    expect(newYork).toContain("(America/New_York)")
     // A sparse schedule's occurrence decades out formats the same way.
     expect(formatCronOccurrence(new Date("2060-02-29T00:00:00Z"), "UTC")).toContain("2060")
 })
@@ -563,14 +565,15 @@ it("formats cron occurrences as wall-clock time in the workflow timezone", () =>
 it("falls back to an ISO timestamp when the display formatter cannot be built", () => {
     // A timezone the browser's Intl data cannot resolve still has a
     // correct occurrence from the preview worker; only rendering it
-    // in local wall time falls back, to the UTC instant.
+    // in local wall time falls back, to the UTC instant, labelled
+    // UTC and not with the schedule zone.
     const original = Intl.DateTimeFormat
     ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function () {
         throw new Error("missing locale data")
     }
     try {
         expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "Australia/Sydney"))
-            .toBe("2026-01-01T09:00:00.000Z")
+            .toBe("2026-01-01T09:00:00.000Z (UTC)")
     } finally {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
     }

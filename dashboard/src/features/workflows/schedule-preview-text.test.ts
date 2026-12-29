@@ -91,6 +91,16 @@ describe("schedulePreviewText", () => {
         expect(configured).not.toContain("Next cron occurrence")
     })
 
+    it("labels a UTC fallback occurrence as UTC, not the schedule zone", () => {
+        // A zone the browser Intl data cannot resolve renders as
+        // the UTC instant; the occurrence must carry the UTC label,
+        // while the schedule text still names its own zone.
+        const text = schedulePreviewText(request, success, "0 9 * * *", "Custom/Zone", true)
+        expect(text).toContain("(Custom/Zone)")
+        expect(text).toContain("Next cron occurrence: 2026-01-01T09:00:00.000Z (UTC).")
+        expect(text).not.toContain(".000Z (Custom/Zone)")
+    })
+
     it("keeps the day-rule explanation in the preview line", () => {
         expect(schedulePreviewText(request, success, "0 9 1 * 1", "UTC", true))
             .toContain("Day rule:")

@@ -584,6 +584,7 @@ class IntegrationShardTests(unittest.TestCase):
                 "coverage-command-native",
                 "coverage-integration-${{ matrix.shard }}",
                 "coverage-dashboard",
+                "coverage-wasm",
                 "coverage-static",
                 "crap-report",
             },

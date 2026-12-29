@@ -99,6 +99,43 @@ coverage/tooling:
 	@$(PYTHON) -m coverage lcov
 	@$(PYTHON) -m coverage json
 
+# Builds the dashboard schedule preview WebAssembly bundle (wallcron,
+# version from go.mod) into dashboard/public/wasm/. Generated and
+# gitignored; the dashboard Docker image and CI run the same script,
+# so local dashboard development is the only place this is manual.
+# Unit tests mock the worker and do not need it.
+.PHONY: dashboard/wasm
+dashboard/wasm:
+	@./scripts/dashboard/build-wallcron-wasm.sh
+
+# Runs the built bundle in Node against fold, gap, skipped-day,
+# no-occurrence and invalid cases. Needs dashboard/wasm first.
+.PHONY: dashboard/wasm-smoke
+dashboard/wasm-smoke:
+	@node dashboard/scripts/wallcron-wasm-smoke.mjs
+
+# Runs the js/wasm command tests under Node and writes their atomic
+# coverage profile where coverage/crap already looks for native
+# command profiles. Native package discovery cannot see the
+# js/wasm-only command, so without this its functions would be
+# unmeasured in the whole-scope gate; CI produces the same profile
+# in the dashboard job and the coverage job scores it. The test runs
+# with a stripped environment because the Go WebAssembly runtime
+# rejects a large inherited environment outright.
+.PHONY: dashboard/wasm-coverage
+dashboard/wasm-coverage:
+	@mkdir -p $(COMMAND_COVERAGE_DIR)/wallcron-wasm
+	@env -i PATH="$$PATH" HOME="$$HOME" TMPDIR="$$TMPDIR" \
+		GOCACHE="$$(go env GOCACHE)" GOMODCACHE="$$(go env GOMODCACHE)" \
+		GOTMPDIR="$$(go env GOTMPDIR)" GOPROXY="$$(go env GOPROXY)" \
+		GOSUMDB="$$(go env GOSUMDB)" HTTP_PROXY="$$HTTP_PROXY" \
+		HTTPS_PROXY="$$HTTPS_PROXY" NO_PROXY="$$NO_PROXY" \
+		GOOS=js GOARCH=wasm go test -covermode=$(COVERMODE) \
+		-exec "$$(go env GOROOT)/lib/wasm/go_js_wasm_exec" \
+		-coverprofile=$(COMMAND_COVERAGE_DIR)/wallcron-wasm/coverage.out \
+		-coverpkg=./cmd/wallcron-wasm \
+		./cmd/wallcron-wasm -count=1
+
 # Runs every unit suite with the race detector. Docker-backed integration
 # tests self-skip under -short and are covered by test/integration.
 .PHONY: test/short

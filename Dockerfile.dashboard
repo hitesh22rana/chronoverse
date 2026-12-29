@@ -8,6 +8,24 @@ ENV NODE_OPTIONS=--use-openssl-ca
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 ENV SSL_CERT_DIR=/etc/ssl/certs
 
+# The schedule preview bundle: wallcron (version from go.mod) compiled
+# to WebAssembly, with the matching wasm_exec.js and a manifest naming
+# the content-hashed assets. Only the bridge sources are copied, so
+# this stage rebuilds when they or go.mod change, not on every
+# dashboard change. The Go version matches go.mod and the service
+# image; wasm_exec.js must come from the same toolchain.
+FROM golang:1.27.5-alpine3.25 AS wasm
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY cmd/wallcron-wasm ./cmd/wallcron-wasm
+COPY internal/pkg/schedulepreview ./internal/pkg/schedulepreview
+COPY internal/pkg/schedulemessage ./internal/pkg/schedulemessage
+COPY scripts/dashboard/build-wallcron-wasm.sh ./scripts/dashboard/build-wallcron-wasm.sh
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    ./scripts/dashboard/build-wallcron-wasm.sh /out/wasm
+
 FROM base AS deps
 WORKDIR /app
 
@@ -21,6 +39,7 @@ ARG NEXT_PUBLIC_API_URL
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY dashboard .
+COPY --from=wasm /out/wasm ./public/wasm
 
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production

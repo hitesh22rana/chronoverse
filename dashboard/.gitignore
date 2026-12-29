@@ -13,6 +13,9 @@
 # testing
 /coverage
 
+# generated schedule preview WebAssembly bundle (make dashboard/wasm)
+/public/wasm/
+
 # next.js
 /.next/
 /out/

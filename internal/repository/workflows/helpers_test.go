@@ -881,6 +881,12 @@ func TestValidateScheduleOccurrence(t *testing.T) {
 			t.Errorf("validateScheduleOccurrence(%q, %q): %v, want success", tc.expression, tc.timezone, err)
 		}
 	}
+	// A malformed schedule is the same InvalidArgument shape, even
+	// though normalization normally rejects it before this gate.
+	if err := validateScheduleOccurrence(workflowsmodel.Schedule{CronExpression: "not a cron expression", Timezone: "UTC"}); status.Code(err) != codes.InvalidArgument ||
+		!strings.HasPrefix(status.Convert(err).Message(), "invalid schedule: ") {
+		t.Errorf("validateScheduleOccurrence(malformed) = %v, want InvalidArgument invalid-schedule", err)
+	}
 	for _, tc := range []struct{ expression, timezone string }{
 		{"0 0 30 2 *", "UTC"},
 		{"0 0 31 4 *", "UTC"},

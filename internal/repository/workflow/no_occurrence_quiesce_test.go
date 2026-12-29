@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/hitesh22rana/wallcron"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -18,7 +19,6 @@ import (
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/nooccurrencealert"
@@ -100,11 +100,11 @@ func TestNextCronOccurrencePropagatesNoOccurrenceSentinel(t *testing.T) {
 	t.Parallel()
 	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: noOccurrenceExpression, Timezone: "UTC"}, after); !errors.Is(err, cronschedule.ErrNoOccurrence) {
+	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: noOccurrenceExpression, Timezone: "UTC"}, after); !errors.Is(err, wallcron.ErrNoOccurrence) {
 		t.Fatalf("nextCronOccurrence(never) error = %v, want errors.Is ErrNoOccurrence", err)
 	}
 	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "not a cron expression", Timezone: "UTC"},
-		after); status.Code(err) != codes.Internal || errors.Is(err, cronschedule.ErrNoOccurrence) {
+		after); status.Code(err) != codes.Internal || errors.Is(err, wallcron.ErrNoOccurrence) {
 		t.Fatalf("nextCronOccurrence(invalid) error = %v, want non-sentinel Internal", err)
 	}
 	got, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "0 9 * * *", Timezone: "UTC"}, after)
@@ -574,7 +574,7 @@ func TestAlertNoOccurrenceScheduleWithoutNotificationsClient(t *testing.T) {
 		workflow := buildContractWorkflow()
 		workflow.Schedule.CronExpression = noOccurrenceExpression
 		ctx, entries := observedLoggerContext(t)
-		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 			t.Fatalf("alertNoOccurrenceSchedule() error = %v, want nil (best-effort alert, recorded state)", err)
 		}
 		logged := entries.All()
@@ -662,7 +662,7 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s, want FailedPrecondition", status.Code(err))
 	}
-	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.test", "event-key", cronschedule.ErrNoOccurrence); status.Code(err) != codes.FailedPrecondition {
+	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.test", "event-key", wallcron.ErrNoOccurrence); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured alert code = %s, want FailedPrecondition", status.Code(err))
 	}
 	client := &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")}
@@ -741,7 +741,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 			}},
 		}}
 		ctx, _ := observedLoggerContext(t)
-		err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence)
+		err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence)
 		if status.Code(err) != codes.Unavailable {
 			t.Fatalf("code = %s, want Unavailable propagated", status.Code(err))
 		}
@@ -764,7 +764,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 			}},
 		}}
 		ctx, entries := observedLoggerContext(t)
-		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 			t.Fatalf("alertNoOccurrenceSchedule: %v", err)
 		}
 		repo.alertDispatcherFor().Wait()
@@ -797,7 +797,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 		repo.alertDispatcher = alertdispatch.New(0, time.Second)
 		repo.alertDispatcherOnce.Do(func() {})
 		ctx, entries := observedLoggerContext(t)
-		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 			t.Fatalf("alertNoOccurrenceSchedule: %v", err)
 		}
 		if alerts != 0 {
@@ -832,7 +832,7 @@ func TestAlertSuppressedWhenSchedulingRecoveredBeforeDispatch(t *testing.T) {
 		}},
 	}}
 	ctx, _ := observedLoggerContext(t)
-	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 		t.Fatalf("alertNoOccurrenceSchedule: %v", err)
 	}
 	repo.alertDispatcherFor().Wait()
@@ -881,7 +881,7 @@ func TestAlertSuppressedWhenTerminatedOrDeletedBeforeDispatch(t *testing.T) {
 			repo := alertCountingRepo(tc.client, &alerts)
 			ctx, _ := observedLoggerContext(t)
 			err := repo.alertNoOccurrenceSchedule(
-				ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence,
+				ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence,
 			)
 			if err != nil {
 				t.Fatalf("alertNoOccurrenceSchedule: %v", err)

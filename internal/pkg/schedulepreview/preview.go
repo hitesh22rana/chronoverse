@@ -100,15 +100,16 @@ func Evaluate(request Request) Response {
 func HandleJSON(payload string) string {
 	var request Request
 	if err := json.Unmarshal([]byte(payload), &request); err != nil {
-		return marshal(Response{
+		return marshal(&Response{
 			ErrorKind: KindInvalidRequest,
 			Message:   "preview request must be a JSON object",
 		})
 	}
-	return marshal(Evaluate(request))
+	response := Evaluate(request)
+	return marshal(&response)
 }
 
-func marshal(response Response) string {
+func marshal(response *Response) string {
 	//nolint:errcheck // json.Marshal of a struct of strings and a bool cannot fail.
 	data, _ := json.Marshal(response)
 	return string(data)

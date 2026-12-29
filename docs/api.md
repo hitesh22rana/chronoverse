@@ -258,10 +258,7 @@ anything the browser computes. When quiescence is actually recorded,
 the worker also attempts one warning notification asynchronously; a
 fenced or already-scheduled attempt sends no alert. Notifications are
 best-effort, so a failed attempt is logged and not retried and neither
-the alert nor its absence changes the quiesced state. The dashboard
-preview instead uses the browser's timezone data and is advisory
-only: around a timezone-rule change it may differ from the server's
-result, and it neither sets nor clears the warning. Editing the
+the alert nor its absence changes the quiesced state. The dashboard preview instead runs the same wallcron schedule engine as the server, compiled to WebAssembly and loaded lazily in a web worker, and is advisory only: the bundle embeds Go timezone data while the server reads its deployment image's tzdata package, so around a timezone-rule change it may differ from the server's result, and it neither sets nor clears the warning. If the preview bundle cannot load, the form shows the preview as unavailable and saving stays allowed. Editing the
 workflow revalidates the schedule: saving a schedule that now has an
 occurrence resumes automatic runs, and the generation bump fences the
 stale quiescence record so `schedule_quiesced_at` no longer shows on
@@ -278,8 +275,7 @@ from the shared timezone manifest for tzdata `2026f` under the deployment
 image's tzdata build profile (see `scripts/timezone/`), not from the
 browser's Intl data: a zone the server knows but an older browser does not
 (such as `America/Coyhaique`, added in
-tzdata 2025b) remains selectable and submittable, and only its preview is
-unavailable, with an advisory saying so. A stored zone from a server on
+tzdata 2025b) remains selectable and submittable, and its preview resolves from the preview bundle's embedded timezone data even when the browser's Intl data cannot. A stored zone from a server on
 tzdata newer than the catalog is retained in the form so it stays
 visible, but saving with it is rejected (`InvalidArgument`, HTTP `400`)
 while the server's wallcron catalog does not know it; it becomes savable
@@ -295,8 +291,7 @@ explicit Overwrite latest, Reload latest, or Keep editing choice. If the browser
 timezone data shows no occurrence in the chosen zone for a
 calendar-possible schedule (for example, every occurrence falls in a
 spring-forward gap as far as that data knows), the form shows an
-advisory, non-blocking warning and still allows saving, because the
-browser's data can lag the server's. Server validation on create and
+advisory, non-blocking warning and still allows saving, because the preview's embedded timezone data can differ from the server's. Server validation on create and
 update is authoritative and rejects the schedule on save if it never
 runs in its zone.
 
@@ -333,9 +328,7 @@ form preview are prospective: both describe the typed expression and
 timezone rather than the stored schedule, and neither changes the stored
 schedule or any queued job until the form is saved. Form validation
 hard-blocks only syntax errors, an invalid timezone, and
-timezone-independent impossible calendar dates; a calendar-possible
-schedule that the browser's timezone data shows never occurring in the
-chosen zone (for example, every occurrence in a spring-forward gap)
+timezone-independent impossible calendar dates; a calendar-possible schedule that the schedule preview shows never occurring in the chosen zone (for example, every occurrence in a spring-forward gap)
 draws only an advisory, non-blocking warning, saving stays allowed, and
 the server — authoritative on save — rejects it if it never runs there.
 See the [scheduling guide](../static/content/docs/concepts/scheduling.mdx) for the
@@ -428,7 +421,7 @@ Returns workflow fields including:
   has no future occurrence; recorded by the server, generation-fenced,
   so a record for an older generation is not shown. The dashboard
   **No upcoming occurrence** warning is authoritative from this field,
-  and the browser preview is advisory only.
+  and the dashboard preview is advisory only.
 - `log_retention`
 - `generation`
 - `config_revision`: the optimistic-concurrency revision of the editable

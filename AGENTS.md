@@ -33,17 +33,30 @@ controls them, and test non-canonical spellings (for example uppercase UUIDs)
 through the real producer path, since an exact-string comparison can silently
 skip legitimate work.
 
-Schedule semantics live in two engines that must agree: the Go engine is
-the wallcron library (`github.com/hitesh22rana/wallcron`, pinned in
-`go.mod`) and the dashboard preview is in
-`dashboard/src/features/workflows/cron-schedule.ts`. Changing schedule
-semantics means upgrading wallcron and changing the dashboard preview to
-match, keeping each engine's equivalence tests honest with same-case
-coverage on both sides, and auditing the timezone catalog and tzdata
-manifest pins that feed them: the manifest and dashboard catalog must stay
-aligned with wallcron's built-in catalog and the Dockerfile tzdata floor,
-which the timezone alignment test pins. The server result is
-authoritative and the browser preview is advisory only.
+Schedule occurrence semantics live in one engine: the wallcron library
+(`github.com/hitesh22rana/wallcron`, pinned in `go.mod`). The server
+calls it directly; the dashboard preview runs the same library compiled
+to WebAssembly (`cmd/wallcron-wasm` over `internal/pkg/schedulepreview`,
+built by `make dashboard/wasm` into the gitignored
+`dashboard/public/wasm/`, with the version read from `go.mod` at build
+time, never pinned separately) in a web worker, loaded lazily off the
+main thread. Changing schedule semantics means upgrading wallcron in
+`go.mod` and rebuilding the bundle; there is no second occurrence
+engine to keep in agreement. What remains in TypeScript
+(`dashboard/src/features/workflows/cron-schedule.ts`) is presentation
+parsing only: syntax validation with field messages, preset and
+cadence labels, the day-rule explanation, timezone catalog membership,
+and the timezone-independent calendar-occurrence check the form schema
+blocks on synchronously; a wallcron upgrade that changes the grammar
+or descriptor set still needs that presentation parser audited against
+it. Audit the timezone catalog and tzdata manifest
+pins that feed them: the manifest and dashboard catalog must stay
+aligned with wallcron's built-in catalog and the Dockerfile tzdata
+floor, which the timezone alignment test pins. The preview is advisory
+only, because the bundle embeds Go timezone data while the server
+reads its deployment image's tzdata package, so around a timezone-rule
+change they can disagree; the server result on save is authoritative,
+and a preview failure or no-occurrence warning never blocks saving.
 
 Before implementing nontrivial domain logic, check dependencies already
 present and maintained libraries on each side of the stack against the exact
@@ -136,7 +149,7 @@ the pinned binary and direct Go commands below.
 | --- | --- |
 | Go | Root: `go build ./...`, `go vet ./...`, `make test/short`, `./.bin/golangci-lint run ./...` |
 | Database/concurrency | Root: e.g. `TESTKIT_STRICT=1 go test -race ./internal/repository/jobs -count=1`; full infrastructure gate: `make test/integration` |
-| Dashboard | `dashboard/`: `npm test`, `npm run lint`, `npm run build`, `npx react-doctor@latest` |
+| Dashboard | `dashboard/`: `npm test`, `npm run lint`, `npm run build`, `npx react-doctor@latest`; schedule preview changes also `make dashboard/wasm`, `make dashboard/wasm-smoke` and `make dashboard/wasm-coverage` from the root |
 | Docs/HTTP reference | `static/`: `npm run generate:llms`, `npm run validate:docs`, `npm run validate:llms`; site changes also warrant `npm test`, `npm run build`, and `npx react-doctor@latest` |
 | Deployment | Root: `make compose/validate`, both `make k8s/render/local` and `make k8s/render/production`; follow the development guide for cluster-dependent dry runs |
 

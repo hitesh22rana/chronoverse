@@ -48,6 +48,34 @@ const securityHeaders = [
     },
 ];
 
+// The schedule preview bundle under /wasm/ is content-hashed
+// (wallcron.<hash>.wasm, wasm_exec.<hash>.js), so those assets can
+// be cached immutably: a new bundle is a new URL. The manifest that
+// names them has a stable URL and must revalidate, or a cached
+// manifest from an earlier deploy would name assets that no longer
+// exist. The hashed rules match only the generated asset shapes, so
+// the manifest never inherits the immutable policy.
+const wasmCacheHeaders = [
+    {
+        source: "/wasm/manifest.json",
+        headers: [{ key: "Cache-Control", value: "no-cache" }],
+    },
+    {
+        source: "/wasm/:file(wallcron\\.[0-9a-f]+\\.wasm)",
+        headers: [{
+            key: "Cache-Control",
+            value: "public, max-age=31536000, immutable",
+        }],
+    },
+    {
+        source: "/wasm/:file(wasm_exec\\.[0-9a-f]+\\.js)",
+        headers: [{
+            key: "Cache-Control",
+            value: "public, max-age=31536000, immutable",
+        }],
+    },
+];
+
 const nextConfig: NextConfig = {
   reactCompiler: true,
   typescript: {
@@ -60,6 +88,7 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         headers: securityHeaders,
       },
+      ...wasmCacheHeaders,
     ];
   },
 };

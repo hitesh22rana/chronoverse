@@ -10,7 +10,7 @@ it.each(["production", "development", "test"] as const)("applies security header
     vi.resetModules()
     const { default: config } = await import("./next.config")
     const rules = await config.headers!()
-    expect(rules).toHaveLength(1)
+    expect(rules).toHaveLength(4)
     expect(rules[0].source).toBe("/:path*")
     const headers = Object.fromEntries(rules[0].headers.map(({ key, value }) => [key, value]))
     expect(headers["Strict-Transport-Security"]).toBe("max-age=63072000; includeSubDomains")
@@ -30,4 +30,21 @@ it.each(["production", "development", "test"] as const)("applies security header
     )
     expect(config.output).toBe("standalone")
     expect(config.reactCompiler).toBe(true)
+})
+
+it("caches hashed wasm assets immutably and revalidates the manifest", async () => {
+    const { default: config } = await import("./next.config")
+    const rules = await config.headers!()
+    const cacheBySource = new Map(rules.map((rule) => [
+        rule.source,
+        Object.fromEntries(rule.headers.map(({ key, value }) => [key, value]))["Cache-Control"],
+    ]))
+    expect(cacheBySource.get("/wasm/manifest.json")).toBe("no-cache")
+    expect(cacheBySource.get("/wasm/:file(wallcron\\.[0-9a-f]+\\.wasm)"))
+        .toBe("public, max-age=31536000, immutable")
+    expect(cacheBySource.get("/wasm/:file(wasm_exec\\.[0-9a-f]+\\.js)"))
+        .toBe("public, max-age=31536000, immutable")
+    // The catch-all security rule sets no cache policy, so it cannot
+    // override the wasm rules for those paths.
+    expect(cacheBySource.get("/:path*")).toBeUndefined()
 })

@@ -89,12 +89,12 @@ export class SchedulePreviewClient {
         // worker through the timeout path.
         let message: unknown
         try {
-            message = JSON.parse(JSON.stringify({
+            message = structuredClone({
                 id,
                 expression: request.expression,
                 timezone: request.timezone,
                 after: request.after.toISOString(),
-            })) as unknown
+            })
         } catch (error) {
             return Promise.reject(
                 error instanceof Error ? error : new Error("Schedule preview request could not be serialized"),

@@ -276,3 +276,28 @@ it("cleans up when sending a request throws synchronously", async () => {
     expect(worker.terminated).toBe(false)
     client.dispose()
 })
+
+it("wraps non-Error serialization and send failures", async () => {
+    vi.useFakeTimers()
+    const worker = new FakeWorker()
+    const client = new SchedulePreviewClient(() => worker, 1000)
+
+    vi.stubGlobal("structuredClone", () => {
+        throw "nope"
+    })
+    await expect(client.preview(request))
+        .rejects.toThrow("could not be serialized")
+    expect(worker.messages).toHaveLength(0)
+    expect(worker.terminated).toBe(false)
+    vi.unstubAllGlobals()
+
+    worker.postMessage = () => {
+        throw "nope"
+    }
+    await expect(client.preview(request))
+        .rejects.toThrow("could not be sent")
+    expect(worker.terminated).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(worker.terminated).toBe(false)
+    client.dispose()
+})

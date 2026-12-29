@@ -26,6 +26,7 @@ afterEach(() => {
     vi.restoreAllMocks()
     delete globalThis.Go
     delete globalThis.chronoverseSchedulePreview
+    delete (globalThis as Record<string, unknown>).__fakeGo
 })
 
 function dependencies(
@@ -155,6 +156,9 @@ it("fetches and validates the manifest without caching it", async () => {
         { wallcronVersion: 1, wasm: "/wasm/x.wasm", wasmExec: "/wasm/x.js" },
         { wallcronVersion: "v1.0.0", wasm: 2, wasmExec: "/wasm/x.js" },
         { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: null },
+        { wallcronVersion: "", wasm: "/wasm/x.wasm", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "", wasmExec: "/wasm/x.js" },
+        { wallcronVersion: "v1.0.0", wasm: "/wasm/x.wasm", wasmExec: "  " },
     ]) {
         vi.stubGlobal("fetch", vi.fn(async () => ({
             ok: true, status: 200, json: async () => body,
@@ -163,35 +167,44 @@ it("fetches and validates the manifest without caching it", async () => {
     }
 })
 
-function stubGoRuntime(register: () => void) {
+let fakeExecModules = 0
+
+/**
+ * A fake wasm_exec.js module URL: importing it registers the fake Go
+ * runtime, as the real script registers globalThis.Go. Each call is
+ * a distinct module URL so the import side effect runs again, and
+ * run() registers the preview and then blocks forever, as the real
+ * Go program does.
+ */
+function stubGoRuntime(register: () => void): string {
     class FakeGo {
         importObject = {}
-        async run() {
+        run() {
             register()
+            return new Promise<void>(() => {})
         }
     }
-    globalThis.Go = FakeGo as unknown as typeof globalThis.Go
+    ;(globalThis as Record<string, unknown>).__fakeGo = FakeGo
+    fakeExecModules++
+    return `data:text/javascript,globalThis.Go=globalThis.__fakeGo;//${fakeExecModules}`
 }
 
 it("imports wasm_exec, streams the bundle and returns the registered preview", async () => {
     const preview = () => "{}"
-    stubGoRuntime(() => {
+    const wasmExec = stubGoRuntime(() => {
         globalThis.chronoverseSchedulePreview = preview
     })
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })))
     const instantiateStreaming = vi.spyOn(WebAssembly, "instantiateStreaming")
         .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
-    const loaded = await loadWallcronPreview({
-        ...manifest,
-        wasmExec: "data:text/javascript,export default 1",
-    })
+    const loaded = await loadWallcronPreview({ ...manifest, wasmExec })
     expect(loaded).toBe(preview)
     expect(instantiateStreaming).toHaveBeenCalledOnce()
 })
 
 it("falls back to buffered instantiation when streaming fails", async () => {
     const preview = () => "{}"
-    stubGoRuntime(() => {
+    const wasmExec = stubGoRuntime(() => {
         globalThis.chronoverseSchedulePreview = preview
     })
     const fetchMock = vi.fn(async () => ({
@@ -201,16 +214,13 @@ it("falls back to buffered instantiation when streaming fails", async () => {
     vi.spyOn(WebAssembly, "instantiateStreaming").mockRejectedValue(new Error("bad MIME"))
     const instantiate = vi.spyOn(WebAssembly, "instantiate")
         .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as never)
-    await expect(loadWallcronPreview({
-        ...manifest,
-        wasmExec: "data:text/javascript,export default 2",
-    })).resolves.toBe(preview)
+    await expect(loadWallcronPreview({ ...manifest, wasmExec })).resolves.toBe(preview)
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(instantiate).toHaveBeenCalledOnce()
 })
 
 it("fails when the buffered fallback fetch also fails", async () => {
-    stubGoRuntime(() => {})
+    const wasmExec = stubGoRuntime(() => {})
     let fetches = 0
     vi.stubGlobal("fetch", vi.fn(async () => {
         fetches++
@@ -219,15 +229,12 @@ it("fails when the buffered fallback fetch also fails", async () => {
             : { ok: false, status: 503 }
     }))
     vi.spyOn(WebAssembly, "instantiateStreaming").mockRejectedValue(new Error("bad MIME"))
-    await expect(loadWallcronPreview({
-        ...manifest,
-        wasmExec: "data:text/javascript,export default 7",
-    })).rejects.toThrow("503")
+    await expect(loadWallcronPreview({ ...manifest, wasmExec })).rejects.toThrow("503")
 })
 
 it("waits for the preview to register", async () => {
     const preview = () => "{}"
-    stubGoRuntime(() => {
+    const wasmExec = stubGoRuntime(() => {
         setTimeout(() => {
             globalThis.chronoverseSchedulePreview = preview
         }, 25)
@@ -235,10 +242,7 @@ it("waits for the preview to register", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })))
     vi.spyOn(WebAssembly, "instantiateStreaming")
         .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
-    await expect(loadWallcronPreview({
-        ...manifest,
-        wasmExec: "data:text/javascript,export default 3",
-    })).resolves.toBe(preview)
+    await expect(loadWallcronPreview({ ...manifest, wasmExec })).resolves.toBe(preview)
 })
 
 it("fails when the runtime, bundle or entrypoint is missing", async () => {
@@ -247,20 +251,158 @@ it("fails when the runtime, bundle or entrypoint is missing", async () => {
         wasmExec: "data:text/javascript,export default 4",
     })).rejects.toThrow("runtime did not register")
 
-    stubGoRuntime(() => {})
+    const wasmExec = stubGoRuntime(() => {})
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503 })))
-    await expect(loadWallcronPreview({
-        ...manifest,
-        wasmExec: "data:text/javascript,export default 5",
-    })).rejects.toThrow("503")
+    await expect(loadWallcronPreview({ ...manifest, wasmExec })).rejects.toThrow("503")
 
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })))
     vi.spyOn(WebAssembly, "instantiateStreaming")
         .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
+    const silentExec = stubGoRuntime(() => {})
     await expect(loadWallcronPreview({
         ...manifest,
-        wasmExec: "data:text/javascript,export default 6",
+        wasmExec: silentExec,
     })).rejects.toThrow("did not register its entrypoint")
+})
+
+it("retries after the bundle import itself rejects", async () => {
+    // A rejected dynamic import is cached in the worker module map
+    // under its URL; the handler must not cache the failure either,
+    // and the next request loads again.
+    let attempts = 0
+    const deps = dependencies({
+        loadPreview: vi.fn(async () => {
+            attempts++
+            if (attempts === 1) throw new Error("import failed")
+            return () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+        }),
+    })
+    const handler = createSchedulePreviewMessageHandler(deps)
+    await handler({ data: request })
+    expect(deps.posted[0]).toMatchObject({ ok: false, errorKind: "unavailable" })
+    await handler({ data: request })
+    expect(deps.posted[1]).toMatchObject({ id: 7, ok: true })
+    expect(deps.loadPreview).toHaveBeenCalledTimes(2)
+})
+
+it("shares one load across concurrent requests", async () => {
+    let releaseLoad: (preview: () => string) => void = () => {}
+    const deps = dependencies({
+        loadPreview: vi.fn(() => new Promise<() => string>((resolve) => {
+            releaseLoad = resolve
+        })),
+    })
+    const handler = createSchedulePreviewMessageHandler(deps)
+    const first = handler({ data: request })
+    const second = handler({ data: { ...request, id: 8 } })
+    await vi.waitFor(() => expect(deps.loadPreview).toHaveBeenCalledOnce())
+    releaseLoad(() => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" }))
+    await Promise.all([first, second])
+    expect(deps.fetchManifest).toHaveBeenCalledOnce()
+    expect(deps.posted).toEqual([
+        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" },
+        { id: 8, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" },
+    ])
+})
+
+it("concurrent failures do not clear a newer load", async () => {
+    // Two requests share a preview that throws. The first failure
+    // answers unavailable and a third request immediately starts a
+    // fresh load (modelled reentrantly from postMessage, the only
+    // interleaving that can start one between the two failures);
+    // the second failure must not clear that newer load, or a
+    // fourth request would start yet another instance.
+    let loads = 0
+    const posted: unknown[] = []
+    let handler: ReturnType<typeof createSchedulePreviewMessageHandler>
+    let third: Promise<void> | null = null
+    const deps = dependencies({
+        loadPreview: vi.fn(async () => {
+            loads++
+            return loads === 1
+                ? () => { throw new Error("wasm trap") }
+                : () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+        }),
+        postMessage: (message) => {
+            posted.push(message)
+            if (!third) third = handler({ data: { ...request, id: 9 } })
+        },
+    })
+    handler = createSchedulePreviewMessageHandler(deps)
+    await Promise.all([
+        handler({ data: request }),
+        handler({ data: { ...request, id: 8 } }),
+    ])
+    await third
+    await handler({ data: { ...request, id: 10 } })
+    expect(loads).toBe(2)
+    expect(posted).toContainEqual({ id: 9, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    expect(posted).toContainEqual({ id: 10, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+})
+
+it("retries loadWallcronPreview after a rejected wasm_exec import", async () => {
+    const preview = () => "{}"
+    await expect(loadWallcronPreview({
+        ...manifest,
+        wasmExec: "data:text/javascript,throw new Error('exec boom')",
+    })).rejects.toThrow("exec boom")
+    expect(globalThis.Go).toBeUndefined()
+    expect(globalThis.chronoverseSchedulePreview).toBeUndefined()
+
+    const wasmExec = stubGoRuntime(() => {
+        globalThis.chronoverseSchedulePreview = preview
+    })
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })))
+    vi.spyOn(WebAssembly, "instantiateStreaming")
+        .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
+    await expect(loadWallcronPreview({ ...manifest, wasmExec })).resolves.toBe(preview)
+})
+
+it("never returns a stale preview global from an earlier instance", async () => {
+    const stale = () => "stale"
+    globalThis.chronoverseSchedulePreview = stale
+    globalThis.Go = class {} as unknown as typeof globalThis.Go
+    // This wasm_exec registers nothing: the stale Go and preview
+    // globals must not satisfy the load.
+    await expect(loadWallcronPreview({
+        ...manifest,
+        wasmExec: "data:text/javascript,export default 'registers nothing'",
+    })).rejects.toThrow("runtime did not register")
+    expect(globalThis.Go).toBeUndefined()
+    expect(globalThis.chronoverseSchedulePreview).toBeUndefined()
+})
+
+it("fails fast when go.run rejects or exits before registering", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })))
+    vi.spyOn(WebAssembly, "instantiateStreaming")
+        .mockResolvedValue({ instance: {} as WebAssembly.Instance, module: {} as WebAssembly.Module } as WebAssembly.WebAssemblyInstantiatedSource)
+
+    class RejectingGo {
+        importObject = {}
+        run() {
+            return Promise.reject(new Error("go run exploded"))
+        }
+    }
+    ;(globalThis as Record<string, unknown>).__fakeGo = RejectingGo
+    fakeExecModules++
+    await expect(loadWallcronPreview({
+        ...manifest,
+        wasmExec: `data:text/javascript,globalThis.Go=globalThis.__fakeGo;//${fakeExecModules}`,
+    })).rejects.toThrow("go run exploded")
+    expect(globalThis.chronoverseSchedulePreview).toBeUndefined()
+
+    class ExitingGo {
+        importObject = {}
+        run() {
+            return Promise.resolve()
+        }
+    }
+    ;(globalThis as Record<string, unknown>).__fakeGo = ExitingGo
+    fakeExecModules++
+    await expect(loadWallcronPreview({
+        ...manifest,
+        wasmExec: `data:text/javascript,globalThis.Go=globalThis.__fakeGo;//${fakeExecModules}`,
+    })).rejects.toThrow("exited before registering")
 })
 
 it("installs the message handler on the worker scope", async () => {

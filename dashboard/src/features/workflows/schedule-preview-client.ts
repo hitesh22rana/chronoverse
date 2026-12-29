@@ -4,10 +4,15 @@
  * the server runs, compiled from go.mod) on first use, so the
  * download and instantiation happen off the main thread and only
  * when a schedule form first previews. Requests are matched to
- * responses by id; a worker error or a timeout terminates the worker
- * and rejects every pending request, and the next preview starts a
- * fresh worker, so a failed load is retried rather than cached as a
- * permanent failure. Preview failure is advisory: callers show the
+ * responses by id; a worker error, a timeout, a malformed response
+ * or an unavailable answer terminates the worker, and the next
+ * preview starts a fresh worker, so a failed load is retried rather
+ * than cached as a permanent failure. Terminating on unavailable is
+ * what reclaims a failed load: a rejected module import stays in
+ * that worker's module map and a started Go instance cannot be
+ * stopped from inside the worker, so reusing the worker would
+ * replay the failure or leak instances on every retry. Preview
+ * failure is advisory: callers show the
  * preview as unavailable and saving stays allowed, with the server
  * authoritative on save.
  */
@@ -79,7 +84,7 @@ export class SchedulePreviewClient {
         const id = this.nextId++
         return new Promise<SchedulePreviewResult>((resolve, reject) => {
             const timer = setTimeout(() => {
-                this.failAll(new Error("Schedule preview timed out"))
+                this.failAll(new Error("Schedule preview timed out"), worker)
             }, this.timeoutMs)
             this.pending.set(id, { resolve, reject, timer })
             worker.postMessage({
@@ -99,14 +104,22 @@ export class SchedulePreviewClient {
     private ensureWorker(): SchedulePreviewWorker {
         if (!this.worker) {
             const worker = this.createWorker()
-            worker.onmessage = (event) => this.handleMessage(event.data)
-            worker.onerror = () => this.failAll(new Error("Schedule preview worker failed"))
+            // The closures capture this worker and every handler
+            // checks identity: a terminated worker can still deliver
+            // a queued message or error, and it must not resolve,
+            // reject or terminate requests its replacement is
+            // serving.
+            worker.onmessage = (event) => this.handleMessage(worker, event.data)
+            worker.onerror = () => this.failAll(
+                new Error("Schedule preview worker failed"), worker,
+            )
             this.worker = worker
         }
         return this.worker
     }
 
-    private handleMessage(data: unknown): void {
+    private handleMessage(worker: SchedulePreviewWorker, data: unknown): void {
+        if (this.worker !== worker) return
         if (!data || typeof data !== "object") return
         const response = data as Record<string, unknown>
         if (typeof response.id !== "number") return
@@ -115,17 +128,46 @@ export class SchedulePreviewClient {
         this.pending.delete(response.id)
         clearTimeout(pending.timer)
         const result = parsePreviewResult(response)
-        if (result) {
-            pending.resolve(result)
-        } else {
+        if (!result) {
             pending.reject(new Error("Schedule preview returned a malformed response"))
+            // A malformed answer means the bundle behind this worker
+            // cannot be trusted; retire it like an unavailable one.
+            this.retireWorker(worker)
+            return
+        }
+        pending.resolve(result)
+        if (!result.ok && result.errorKind === "unavailable") {
+            // The load or bundle behind this worker failed. Retire
+            // the worker so the next preview retries in a fresh one
+            // instead of replaying a cached failed import or piling
+            // up leaked Go instances; other pending requests are
+            // rejected and their callers show the same advisory.
+            this.retireWorker(worker)
         }
     }
 
-    private failAll(error: Error): void {
-        const worker = this.worker
+    /**
+     * Terminates `worker` if it is still the current one and rejects
+     * every request still pending on it.
+     */
+    private retireWorker(worker: SchedulePreviewWorker): void {
+        if (this.worker !== worker) return
         this.worker = null
-        worker?.terminate()
+        worker.terminate()
+        for (const pending of this.pending.values()) {
+            clearTimeout(pending.timer)
+            pending.reject(new Error("Schedule preview is unavailable"))
+        }
+        this.pending.clear()
+    }
+
+    private failAll(error: Error, worker?: SchedulePreviewWorker): void {
+        // A stale worker's error or timeout must not fail requests
+        // its replacement is serving.
+        if (worker && this.worker !== worker) return
+        const current = this.worker
+        this.worker = null
+        current?.terminate()
         for (const pending of this.pending.values()) {
             clearTimeout(pending.timer)
             pending.reject(error)
@@ -134,10 +176,21 @@ export class SchedulePreviewClient {
     }
 }
 
+const previewErrorKinds: ReadonlySet<string> = new Set([
+    "invalid_request",
+    "invalid_expression",
+    "invalid_timezone",
+    "timezone_unavailable",
+    "no_occurrence",
+    "invalid",
+    "unavailable",
+])
+
 function parsePreviewResult(response: Record<string, unknown>): SchedulePreviewResult | null {
     if (response.ok === true
         && typeof response.next === "string"
-        && typeof response.timezone === "string") {
+        && typeof response.timezone === "string"
+        && response.timezone.trim()) {
         const next = new Date(response.next)
         return Number.isNaN(next.getTime())
             ? null
@@ -145,7 +198,9 @@ function parsePreviewResult(response: Record<string, unknown>): SchedulePreviewR
     }
     if (response.ok === false
         && typeof response.errorKind === "string"
-        && typeof response.message === "string") {
+        && previewErrorKinds.has(response.errorKind)
+        && typeof response.message === "string"
+        && response.message.trim()) {
         return {
             ok: false,
             errorKind: response.errorKind as SchedulePreviewErrorKind,

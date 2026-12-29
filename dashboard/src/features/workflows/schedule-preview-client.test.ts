@@ -87,6 +87,88 @@ it("ignores malformed and unknown-id messages, rejects malformed results", async
     client.dispose()
 })
 
+it("terminates the worker on unavailable and retries in a fresh worker", async () => {
+    const workers: FakeWorker[] = []
+    const client = new SchedulePreviewClient(() => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+    })
+    const failed = client.preview(request)
+    const concurrent = client.preview(request)
+    const concurrentAssertion = expect(concurrent).rejects.toThrow("unavailable")
+    workers[0].respond({
+        id: 1, ok: false, errorKind: "unavailable",
+        message: "Schedule preview is unavailable",
+    })
+    await expect(failed).resolves.toEqual({
+        ok: false, errorKind: "unavailable",
+        message: "Schedule preview is unavailable",
+    })
+    // The broken worker is retired, not reused: its module map holds
+    // the failed import and its Go instance cannot be stopped. The
+    // concurrent request pending on it is rejected rather than left
+    // waiting for a terminated worker.
+    expect(workers[0].terminated).toBe(true)
+    await concurrentAssertion
+
+    const retried = client.preview(request)
+    expect(workers).toHaveLength(2)
+    workers[1].respond({ id: 3, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    await expect(retried).resolves.toMatchObject({ ok: true })
+    expect(workers[1].terminated).toBe(false)
+    client.dispose()
+})
+
+it("ignores messages and errors from a stale worker", async () => {
+    const workers: FakeWorker[] = []
+    const client = new SchedulePreviewClient(() => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+    })
+    const failed = client.preview(request)
+    workers[0].respond({
+        id: 1, ok: false, errorKind: "unavailable",
+        message: "Schedule preview is unavailable",
+    })
+    await expect(failed).resolves.toMatchObject({ ok: false })
+
+    const current = client.preview(request)
+    expect(workers).toHaveLength(2)
+    // The terminated worker delivers a queued success for the new
+    // request's id and then an error: neither may touch the
+    // replacement worker's pending request.
+    workers[0].respond({ id: 2, ok: true, next: "2026-01-01T10:00:00Z", timezone: "UTC" })
+    workers[0].fail()
+    expect(workers[1].terminated).toBe(false)
+    workers[1].respond({ id: 2, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    await expect(current).resolves.toEqual({
+        ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC",
+    })
+    client.dispose()
+})
+
+it("terminates the worker on a malformed or unclassified response", async () => {
+    const workers: FakeWorker[] = []
+    const client = new SchedulePreviewClient(() => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+    })
+    const malformed = client.preview(request)
+    workers[0].respond({ id: 1, ok: false, errorKind: "mystery", message: "?" })
+    await expect(malformed).rejects.toThrow("malformed response")
+    expect(workers[0].terminated).toBe(true)
+
+    const emptyMessage = client.preview(request)
+    expect(workers).toHaveLength(2)
+    workers[1].respond({ id: 2, ok: false, errorKind: "invalid_expression", message: " " })
+    await expect(emptyMessage).rejects.toThrow("malformed response")
+    expect(workers[1].terminated).toBe(true)
+    client.dispose()
+})
+
 it("rejects when the worker cannot start", async () => {
     const throwing = new SchedulePreviewClient(() => {
         throw new Error("no workers here")

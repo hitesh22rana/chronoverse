@@ -7,7 +7,11 @@
  * time from the wallcron version in go.mod. A failed load is not
  * cached, so the next request retries; every failure answers as a
  * classified unavailable response instead of leaving the form
- * waiting, and the form treats it as advisory.
+ * waiting, and the form treats it as advisory. The client
+ * terminates the worker on an unavailable answer, so a retry starts
+ * in a fresh worker: a failed module import stays in the old
+ * worker's module map, and a started Go instance cannot be stopped
+ * from inside the worker, so neither is reused.
  */
 
 export type WallcronManifest = {
@@ -55,15 +59,58 @@ export async function fetchWallcronManifest(): Promise<WallcronManifest> {
         throw new Error(`Schedule preview manifest failed to load (${response.status})`)
     }
     const manifest = await response.json() as Partial<WallcronManifest>
-    if (typeof manifest.wallcronVersion !== "string"
-        || typeof manifest.wasm !== "string"
-        || typeof manifest.wasmExec !== "string") {
+    if (typeof manifest.wallcronVersion !== "string" || !manifest.wallcronVersion.trim()
+        || typeof manifest.wasm !== "string" || !manifest.wasm.trim()
+        || typeof manifest.wasmExec !== "string" || !manifest.wasmExec.trim()) {
         throw new Error("Schedule preview manifest is malformed")
     }
     return manifest as WallcronManifest
 }
 
+// Counts load attempts in this worker so each wasm_exec.js import
+// gets a distinct URL. A module map caches a failed import under its
+// URL, so re-importing the same URL after a transient failure would
+// replay the failure without touching the network; the query makes
+// every attempt a fresh module. The asset itself stays
+// content-hashed and immutably cached: the query only changes the
+// module identity, not the bytes served.
+let loadAttempts = 0
+
+function wasmExecImportUrl(wasmExec: string): string {
+    loadAttempts++
+    // Only path and http(s) URLs take a query; anything else (a data
+    // URL in tests) is imported as given.
+    if (!wasmExec.startsWith("/") && !/^https?:\/\//.test(wasmExec)) {
+        return wasmExec
+    }
+    const separator = wasmExec.includes("?") ? "&" : "?"
+    return `${wasmExec}${separator}attempt=${loadAttempts}`
+}
+
 export async function loadWallcronPreview(
+    manifest: WallcronManifest,
+): Promise<SchedulePreviewFunction> {
+    // Drop registrations from an earlier attempt first: a stale
+    // globalThis.Go could belong to a different toolchain than the
+    // binary being loaded, and a stale preview function would let
+    // the registration poll below return an entrypoint from a dead
+    // or superseded instance instead of this load's.
+    delete globalThis.Go
+    delete globalThis.chronoverseSchedulePreview
+    try {
+        return await loadWallcronPreviewAttempt(manifest)
+    } catch (error) {
+        // A failed attempt may have registered globals before
+        // failing; do not leave them for the next attempt to pick
+        // up. The started instance, if any, is reclaimed by the
+        // client terminating this worker on the unavailable answer.
+        delete globalThis.Go
+        delete globalThis.chronoverseSchedulePreview
+        throw error
+    }
+}
+
+async function loadWallcronPreviewAttempt(
     manifest: WallcronManifest,
 ): Promise<SchedulePreviewFunction> {
     // wasm_exec.js is a classic script that registers globalThis.Go;
@@ -71,7 +118,7 @@ export async function loadWallcronPreview(
     // effect. It is served same-origin and hashed, and the ignore
     // comments keep the bundler from trying to resolve the runtime
     // URL at build time.
-    await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ manifest.wasmExec)
+    await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ wasmExecImportUrl(manifest.wasmExec))
     if (!globalThis.Go) {
         throw new Error("Schedule preview runtime did not register")
     }
@@ -97,12 +144,29 @@ export async function loadWallcronPreview(
     }
     // The Go program registers chronoverseSchedulePreview and then
     // blocks forever, as it must to keep the callback alive; its
-    // exit promise is deliberately not awaited.
-    void go.run(instance)
+    // exit promise is deliberately not awaited. It is still
+    // observed: an exit or rejection before registration fails this
+    // load at once instead of polling to the timeout, and an exit
+    // after registration is handled here rather than surfacing as
+    // an unhandled rejection in the worker (the next preview call
+    // then fails, answers unavailable, and the client terminates
+    // the worker).
+    let runFailure: Error | null = null
+    void go.run(instance).then(
+        () => {
+            runFailure ??= new Error("Schedule preview bundle exited before registering its entrypoint")
+        },
+        (error: unknown) => {
+            runFailure ??= error instanceof Error
+                ? error
+                : new Error("Schedule preview bundle failed to run")
+        },
+    )
     for (let attempt = 0; attempt < 50; attempt++) {
         if (typeof globalThis.chronoverseSchedulePreview === "function") {
             return globalThis.chronoverseSchedulePreview
         }
+        if (runFailure) throw runFailure
         await new Promise((resolve) => setTimeout(resolve, 10))
     }
     throw new Error("Schedule preview bundle did not register its entrypoint")
@@ -128,20 +192,36 @@ export function createSchedulePreviewMessageHandler(
     dependencies: SchedulePreviewWorkerDependencies,
 ): SchedulePreviewMessageHandler {
     let previewPromise: Promise<SchedulePreviewFunction> | null = null
+    let loadedPreview: SchedulePreviewFunction | null = null
     const load = (): Promise<SchedulePreviewFunction> => {
-        previewPromise ??= dependencies.fetchManifest()
-            .then((manifest) => dependencies.loadPreview(manifest))
-            .catch((error: unknown) => {
+        if (previewPromise) return previewPromise
+        // Concurrent requests share this one load. Every clear below
+        // is identity-guarded: a request failing against an older
+        // load must not clear a newer load another request already
+        // started, or concurrent failures would clobber each other's
+        // retries and leak the instances they started.
+        const promise = (async () => {
+            const manifest = await dependencies.fetchManifest()
+            const preview = await dependencies.loadPreview(manifest)
+            if (previewPromise === promise) loadedPreview = preview
+            return preview
+        })()
+        previewPromise = promise
+        promise.catch(() => {
+            if (previewPromise === promise) {
                 previewPromise = null
-                throw error
-            })
-        return previewPromise
+                loadedPreview = null
+            }
+        })
+        return promise
     }
     return async (event) => {
         const request = parseWorkerRequest(event.data)
         if (!request) return
+        let previewUsed: SchedulePreviewFunction | null = null
         try {
             const preview = await load()
+            previewUsed = preview
             const response = JSON.parse(preview(JSON.stringify({
                 expression: request.expression,
                 timezone: request.timezone,
@@ -155,7 +235,11 @@ export function createSchedulePreviewMessageHandler(
             // Do not cache a failed load or a trapped bundle: the
             // next request reloads, so one failure does not make the
             // preview unavailable for the rest of the page session.
-            previewPromise = null
+            // Only the load this request actually used is dropped.
+            if (previewUsed && loadedPreview === previewUsed) {
+                loadedPreview = null
+                previewPromise = null
+            }
             dependencies.postMessage({
                 id: request.id,
                 ok: false,

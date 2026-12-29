@@ -37,9 +37,16 @@ type SettledPreview = {
  * for the same expression and timezone (the form re-previews on
  * each minute tick so the next occurrence does not go stale) keeps
  * showing the previous settled result until the refresh lands,
- * instead of flashing the loading line every minute. A worker
- * failure is an error state the form renders as an advisory
- * preview-unavailable note; it never blocks saving.
+ * instead of flashing the loading line every minute. That courtesy
+ * ends at an idle gap and at the occurrence itself: going idle
+ * (the expression became invalid or unpreviewable) clears the
+ * settled result, so re-entering the same expression later loads
+ * afresh instead of resurrecting a preview from before the gap,
+ * and a settled success whose next occurrence is no longer after
+ * the requested instant is stale and shows loading until the
+ * refresh lands. A worker failure is an error state the form
+ * renders as an advisory preview-unavailable note; it never blocks
+ * saving.
  */
 export function useSchedulePreview(
     expression: string | null,
@@ -50,6 +57,16 @@ export function useSchedulePreview(
     const afterMs = after.getTime()
     const key = expression ? `${expression}\0${timezone}\0${afterMs}` : null
     const [settled, setSettled] = useState<SettledPreview | null>(null)
+    // Idle ends the settled preview's life: the same expression
+    // re-entered after an idle gap must load afresh, not resurrect
+    // the pre-gap result. Adjusted during render, as React
+    // prescribes for state that resets when an input changes, so
+    // no render ever pairs the new inputs with the cleared result.
+    const [previousKey, setPreviousKey] = useState(key)
+    if (key !== previousKey) {
+        setPreviousKey(key)
+        if (!key) setSettled(null)
+    }
 
     useEffect(() => {
         if (!key || !expression) return
@@ -87,7 +104,16 @@ export function useSchedulePreview(
     }, [key, expression, timezone, afterMs, client])
 
     if (!key || !expression) return { status: "idle" }
-    return settled?.expression === expression && settled.timezone === timezone
+    const settledState = settled?.expression === expression && settled.timezone === timezone
         ? settled.state
-        : { status: "loading" }
+        : null
+    if (!settledState) return { status: "loading" }
+    // A settled success at or before the requested instant is no
+    // longer the next occurrence (a suspended tab waking past it,
+    // for example); the refresh for the new instant is already in
+    // flight, so show loading rather than the passed occurrence.
+    if (settledState.status === "success" && settledState.next.getTime() <= afterMs) {
+        return { status: "loading" }
+    }
+    return settledState
 }

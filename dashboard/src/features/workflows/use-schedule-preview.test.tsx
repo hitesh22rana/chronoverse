@@ -206,3 +206,80 @@ it("keeps the settled preview across a minute tick for the same inputs", async (
     rerender({ after: new Date("2026-01-01T00:01:00Z"), expression: "0 10 * * *" })
     expect(result.current).toEqual({ status: "loading" })
 })
+
+it("clears the settled preview across an idle gap", async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const client = fakeClient(async () => {
+        calls++
+        return {
+            ok: true as const,
+            next: new Date(calls === 1 ? "2026-01-01T09:00:00Z" : "2026-01-01T10:00:00Z"),
+            timezone: "UTC",
+        }
+    })
+    const { result, rerender } = renderHook(
+        ({ after: tick, expression }: { after: Date; expression: string | null }) =>
+            useSchedulePreview(expression, "UTC", tick, client),
+        { initialProps: { after, expression: "0 9 * * *" as string | null } },
+    )
+    await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(result.current).toMatchObject({
+        status: "success", next: new Date("2026-01-01T09:00:00Z"),
+    })
+
+    // The expression goes invalid (idle), then the same expression
+    // is re-entered later: the pre-gap settled result must not
+    // come back while the fresh preview loads, even though its
+    // occurrence is still in the future.
+    rerender({ after: new Date("2026-01-01T02:00:00Z"), expression: null })
+    expect(result.current).toEqual({ status: "idle" })
+    rerender({ after: new Date("2026-01-01T02:00:00Z"), expression: "0 9 * * *" })
+    expect(result.current).toEqual({ status: "loading" })
+    await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(result.current).toMatchObject({
+        status: "success", next: new Date("2026-01-01T10:00:00Z"),
+    })
+    expect(client.preview).toHaveBeenCalledTimes(2)
+})
+
+it("expires a settled success once its occurrence is no longer next", async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const client = fakeClient(async () => {
+        calls++
+        return {
+            ok: true as const,
+            next: new Date(calls === 1 ? "2026-01-01T09:00:00Z" : "2026-01-02T09:00:00Z"),
+            timezone: "UTC",
+        }
+    })
+    const { result, rerender } = renderHook(
+        ({ after: tick }: { after: Date }) =>
+            useSchedulePreview("0 9 * * *", "UTC", tick, client),
+        { initialProps: { after } },
+    )
+    await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(result.current).toMatchObject({
+        status: "success", next: new Date("2026-01-01T09:00:00Z"),
+    })
+
+    // The requested instant reaches the settled occurrence (a
+    // suspended tab waking up, for example): it is not the next
+    // occurrence any more, so loading shows until the refresh
+    // lands instead of the passed occurrence.
+    rerender({ after: new Date("2026-01-01T09:00:00Z") })
+    expect(result.current).toEqual({ status: "loading" })
+    await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(result.current).toMatchObject({
+        status: "success", next: new Date("2026-01-02T09:00:00Z"),
+    })
+})

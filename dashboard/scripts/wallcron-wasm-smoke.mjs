@@ -48,6 +48,10 @@ const cases = [
     // Pacific/Apia skipped 2011-12-30 entirely.
     [{ expression: "0 0 30 12 *", timezone: "Pacific/Apia", after: "2011-12-29T11:00:00Z" },
         { ok: true, next: "2012-12-29T10:00:00Z" }],
+    // Permanent daylight time: the offset lets the dashboard
+    // render 09:00 local without the browser's Intl rules.
+    [{ expression: "0 9 * * *", timezone: "America/Asuncion", after: "2027-07-01T00:00:00Z" },
+        { ok: true, next: "2027-07-01T12:00:00Z", nextOffsetSeconds: -10800 }],
     // A zone only embedded timezone data can resolve in a browser.
     [{ expression: "0 9 * * *", timezone: "America/Coyhaique", after: "2026-01-01T00:00:00Z" },
         { ok: true, timezone: "America/Coyhaique" }],

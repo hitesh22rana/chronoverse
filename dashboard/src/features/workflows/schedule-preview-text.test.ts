@@ -37,6 +37,7 @@ describe("schedulePreviewText", () => {
         status: "success",
         next: new Date("2026-01-01T09:00:00Z"),
         timezone: "UTC",
+        nextOffsetSeconds: 0,
     }
 
     it("passes through the synchronous outcomes", () => {
@@ -91,14 +92,16 @@ describe("schedulePreviewText", () => {
         expect(configured).not.toContain("Next cron occurrence")
     })
 
-    it("labels a UTC fallback occurrence as UTC, not the schedule zone", () => {
-        // A zone the browser Intl data cannot resolve renders as
-        // the UTC instant; the occurrence must carry the UTC label,
-        // while the schedule text still names its own zone.
-        const text = schedulePreviewText(request, success, "0 9 * * *", "Custom/Zone", true)
+    it("renders the occurrence from the preview offset in the schedule zone", () => {
+        // Rendering uses the offset the preview returned, not the
+        // browser's Intl rules for the zone, so even a zone Intl
+        // cannot resolve renders its wall time with its own label.
+        const text = schedulePreviewText(request, {
+            ...success,
+            nextOffsetSeconds: 5 * 3600 + 30 * 60,
+        }, "0 9 * * *", "Custom/Zone", true)
+        expect(text).toContain("14:30")
         expect(text).toContain("(Custom/Zone)")
-        expect(text).toContain("Next cron occurrence: 2026-01-01T09:00:00.000Z (UTC).")
-        expect(text).not.toContain(".000Z (Custom/Zone)")
     })
 
     it("keeps the day-rule explanation in the preview line", () => {

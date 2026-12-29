@@ -27,7 +27,7 @@ export type SchedulePreviewErrorKind =
     | "unavailable"
 
 export type SchedulePreviewResult =
-    | { ok: true; next: Date; timezone: string }
+    | { ok: true; next: Date; nextOffsetSeconds: number; timezone: string }
     | { ok: false; errorKind: SchedulePreviewErrorKind; message: string }
 
 export type SchedulePreviewRequest = {
@@ -190,11 +190,25 @@ function parsePreviewResult(response: Record<string, unknown>): SchedulePreviewR
     if (response.ok === true
         && typeof response.next === "string"
         && typeof response.timezone === "string"
-        && response.timezone.trim()) {
+        && response.timezone.trim()
+        // The offset is the schedule zone's UTC offset at the
+        // occurrence, from the preview's embedded timezone data.
+        // Rendering from it keeps a browser with stale Intl rules
+        // for a recognized zone from showing a different local
+        // time, so a success without a plausible offset is
+        // malformed, never rendered through Intl instead.
+        && typeof response.nextOffsetSeconds === "number"
+        && Number.isInteger(response.nextOffsetSeconds)
+        && Math.abs(response.nextOffsetSeconds) <= 24 * 60 * 60) {
         const next = new Date(response.next)
         return Number.isNaN(next.getTime())
             ? null
-            : { ok: true, next, timezone: response.timezone }
+            : {
+                ok: true,
+                next,
+                nextOffsetSeconds: response.nextOffsetSeconds,
+                timezone: response.timezone,
+            }
     }
     if (response.ok === false
         && typeof response.errorKind === "string"

@@ -94,10 +94,7 @@ export function schedulePreviewText(
                 : state.message
         case "success": {
             if (!runnable) return `Configured schedule: ${schedule}.${dayRuleText}`
-            // formatCronOccurrence labels the zone it rendered
-            // in, which is UTC on its fallback, not necessarily
-            // the schedule zone in the schedule text above.
-            const next = formatCronOccurrence(state.next, zone)
+            const next = formatCronOccurrence(state.next, zone, state.nextOffsetSeconds)
             return `Runs ${schedule}. Next cron occurrence: ${next}.${dayRuleText} Preview is advisory; the server confirms the schedule on save.`
         }
     }

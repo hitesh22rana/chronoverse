@@ -490,8 +490,8 @@ it("validates and canonicalizes catalog zones Intl cannot resolve", async () => 
     // America/Coyhaique was added in tzdata 2025b; a browser on older
     // data throws for it in Intl. It is in the server-aligned catalog,
     // so validation, canonicalization and the picker must not consult
-    // Intl. The preview resolves it from embedded timezone data, so
-    // only rendering the occurrence in local wall time can fall back.
+    // Intl. The preview resolves it from embedded timezone data and
+    // returns its UTC offset, so rendering needs no Intl rules.
     const original = Intl.DateTimeFormat
     ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
         locales?: string | string[],
@@ -553,29 +553,67 @@ it("falls back to UTC when the browser reports no or an unknown timezone", async
 })
 
 it("formats cron occurrences as wall-clock time in the workflow timezone", () => {
-    expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC")).toContain("09:00")
-    expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC")).toContain("(UTC)")
-    const newYork = formatCronOccurrence(new Date("2026-01-01T14:00:00Z"), "America/New_York")
+    expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC", 0)).toContain("09:00")
+    expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC", 0)).toContain("(UTC)")
+    const newYork = formatCronOccurrence(
+        new Date("2026-01-01T14:00:00Z"), "America/New_York", -5 * 3600,
+    )
     expect(newYork).toContain("09:00")
     expect(newYork).toContain("(America/New_York)")
     // A sparse schedule's occurrence decades out formats the same way.
-    expect(formatCronOccurrence(new Date("2060-02-29T00:00:00Z"), "UTC")).toContain("2060")
+    expect(formatCronOccurrence(new Date("2060-02-29T00:00:00Z"), "UTC", 0)).toContain("2060")
 })
 
-it("falls back to an ISO timestamp when the display formatter cannot be built", () => {
-    // A timezone the browser's Intl data cannot resolve still has a
-    // correct occurrence from the preview worker; only rendering it
-    // in local wall time falls back, to the UTC instant, labelled
-    // UTC and not with the schedule zone.
+it("renders from the preview offset when Intl rules for the zone are stale", async () => {
+    // America/Asuncion stayed on permanent daylight time from
+    // tzdata 2024b, so the preview computes 09:00 there as
+    // 12:00 UTC with a -03:00 offset. A browser whose Intl data
+    // predates that change recognizes the zone but renders the
+    // instant as 08:00. The stub reproduces that stale rendering
+    // for any non-UTC zone; the offset must win.
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        if (options?.timeZone && options.timeZone !== "UTC") {
+            const stale = new original(locales, { ...options, timeZone: "UTC" })
+            return {
+                format: (date: Date) => stale.format(new Date(date.getTime() - 4 * 3600_000)),
+            }
+        }
+        return new original(locales, options)
+    }
+    vi.resetModules()
+    try {
+        const fresh = await import("./workflow-schedule")
+        const rendered = fresh.formatCronOccurrence(
+            new Date("2027-07-01T12:00:00Z"), "America/Asuncion", -3 * 3600,
+        )
+        expect(rendered).toContain("09:00")
+        expect(rendered).toContain("(America/Asuncion)")
+    } finally {
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+        vi.resetModules()
+    }
+})
+
+it("falls back to an ISO wall time when the display formatter cannot be built", async () => {
+    // With no locale data at all, the shifted instant's ISO form
+    // is still the schedule zone's wall time and keeps its label.
     const original = Intl.DateTimeFormat
     ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function () {
         throw new Error("missing locale data")
     }
+    vi.resetModules()
     try {
-        expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "Australia/Sydney"))
-            .toBe("2026-01-01T09:00:00.000Z (UTC)")
+        const fresh = await import("./workflow-schedule")
+        expect(fresh.formatCronOccurrence(
+            new Date("2026-01-01T00:00:00Z"), "Australia/Sydney", 11 * 3600,
+        )).toBe("2026-01-01T11:00:00 (Australia/Sydney)")
     } finally {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+        vi.resetModules()
     }
 })
 

@@ -11,8 +11,10 @@
 // tzdata is unknown to an older browser), so Intl decides neither
 // whether a schedule may be saved nor whether it can be previewed:
 // the preview runs the wallcron engine compiled to WebAssembly with
-// embedded timezone data. Intl only suggests the browser's own zone
-// as the form default, canonicalized through this catalog.
+// embedded timezone data and returns the occurrence's UTC offset,
+// so rendering the local time needs no Intl rules either. Intl
+// only suggests the browser's own zone as the form default,
+// canonicalized through this catalog, and supplies locale names.
 
 /** tzdata version this catalog was generated from. */
 export const timezoneCatalogVersion = "2026f"

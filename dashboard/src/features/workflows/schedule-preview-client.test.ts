@@ -59,9 +59,9 @@ it("creates the module worker lazily and matches responses by id", async () => {
 
     // Responses may arrive out of order; each resolves its own request.
     workers[0].respond({ id: 2, ok: false, errorKind: "no_occurrence", message: "never" })
-    workers[0].respond({ id: 1, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    workers[0].respond({ id: 1, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
     await expect(first).resolves.toEqual({
-        ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC",
+        ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC", nextOffsetSeconds: 0,
     })
     await expect(second).resolves.toEqual({
         ok: false, errorKind: "no_occurrence", message: "never",
@@ -77,13 +77,26 @@ it("ignores malformed and unknown-id messages, rejects malformed results", async
     worker.respond(null)
     worker.respond("noise")
     worker.respond({ id: "1", ok: true })
-    worker.respond({ id: 99, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
-    worker.respond({ id: 1, ok: true, next: "not a date", timezone: "UTC" })
+    worker.respond({ id: 99, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
+    worker.respond({ id: 1, ok: true, next: "not a date", timezone: "UTC", nextOffsetSeconds: 0 })
     await expect(malformedDate).rejects.toThrow("malformed response")
 
     const malformedShape = client.preview(request)
     worker.respond({ id: 2, ok: "yes" })
     await expect(malformedShape).rejects.toThrow("malformed response")
+
+    // A success without a plausible UTC offset cannot be rendered
+    // without falling back to the browser's Intl rules, so it is
+    // malformed like any other out-of-contract success.
+    let id = 3
+    for (const nextOffsetSeconds of [undefined, "0", 1.5, 25 * 3600, Number.NaN]) {
+        const malformedOffset = client.preview(request)
+        worker.respond({
+            id: id++, ok: true, next: "2026-01-01T09:00:00Z",
+            timezone: "UTC", nextOffsetSeconds,
+        })
+        await expect(malformedOffset).rejects.toThrow("malformed response")
+    }
     client.dispose()
 })
 
@@ -114,7 +127,7 @@ it("terminates the worker on unavailable and retries in a fresh worker", async (
 
     const retried = client.preview(request)
     expect(workers).toHaveLength(2)
-    workers[1].respond({ id: 3, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    workers[1].respond({ id: 3, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
     await expect(retried).resolves.toMatchObject({ ok: true })
     expect(workers[1].terminated).toBe(false)
     client.dispose()
@@ -139,12 +152,12 @@ it("ignores messages and errors from a stale worker", async () => {
     // The terminated worker delivers a queued success for the new
     // request's id and then an error: neither may touch the
     // replacement worker's pending request.
-    workers[0].respond({ id: 2, ok: true, next: "2026-01-01T10:00:00Z", timezone: "UTC" })
+    workers[0].respond({ id: 2, ok: true, next: "2026-01-01T10:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
     workers[0].fail()
     expect(workers[1].terminated).toBe(false)
-    workers[1].respond({ id: 2, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    workers[1].respond({ id: 2, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
     await expect(current).resolves.toEqual({
-        ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC",
+        ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC", nextOffsetSeconds: 0,
     })
     client.dispose()
 })
@@ -195,7 +208,7 @@ it("terminates and retries with a fresh worker after a worker error", async () =
 
     const retried = client.preview(request)
     expect(workers).toHaveLength(2)
-    workers[1].respond({ id: 2, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    workers[1].respond({ id: 2, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
     await expect(retried).resolves.toMatchObject({ ok: true })
     client.dispose()
 })

@@ -36,7 +36,7 @@ function dependencies(
         posted,
         fetchManifest: vi.fn(async () => manifest),
         loadPreview: vi.fn(async () => () => JSON.stringify({
-            ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC",
+            ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0,
         })),
         postMessage: (message) => posted.push(message),
         ...overrides,
@@ -51,8 +51,8 @@ it("loads the bundle once and answers requests by id", async () => {
     expect(deps.fetchManifest).toHaveBeenCalledOnce()
     expect(deps.loadPreview).toHaveBeenCalledOnce()
     expect(deps.posted).toEqual([
-        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" },
-        { id: 8, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" },
+        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 },
+        { id: 8, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 },
     ])
 })
 
@@ -127,7 +127,7 @@ it("reloads the bundle after the preview itself fails", async () => {
             loads++
             return loads === 1
                 ? () => { throw new Error("wasm trap") }
-                : () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+                : () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
         }),
     })
     const handler = createSchedulePreviewMessageHandler(deps)
@@ -306,7 +306,7 @@ it("retries after the bundle import itself rejects", async () => {
         loadPreview: vi.fn(async () => {
             attempts++
             if (attempts === 1) throw new Error("import failed")
-            return () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+            return () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
         }),
     })
     const handler = createSchedulePreviewMessageHandler(deps)
@@ -328,12 +328,12 @@ it("shares one load across concurrent requests", async () => {
     const first = handler({ data: request })
     const second = handler({ data: { ...request, id: 8 } })
     await vi.waitFor(() => expect(deps.loadPreview).toHaveBeenCalledOnce())
-    releaseLoad(() => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" }))
+    releaseLoad(() => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 }))
     await Promise.all([first, second])
     expect(deps.fetchManifest).toHaveBeenCalledOnce()
     expect(deps.posted).toEqual([
-        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" },
-        { id: 8, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" },
+        { id: 7, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 },
+        { id: 8, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 },
     ])
 })
 
@@ -352,7 +352,7 @@ it("concurrent failures do not clear a newer load", async () => {
             loads++
             return loads === 1
                 ? () => { throw new Error("wasm trap") }
-                : () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+                : () => JSON.stringify({ ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
         }),
         postMessage: (message) => {
             posted.push(message)
@@ -367,8 +367,8 @@ it("concurrent failures do not clear a newer load", async () => {
     await third
     await handler({ data: { ...request, id: 10 } })
     expect(loads).toBe(2)
-    expect(posted).toContainEqual({ id: 9, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
-    expect(posted).toContainEqual({ id: 10, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC" })
+    expect(posted).toContainEqual({ id: 9, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
+    expect(posted).toContainEqual({ id: 10, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
 })
 
 it("retries loadWallcronPreview after a rejected wasm_exec import", async () => {

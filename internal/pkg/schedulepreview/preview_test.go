@@ -19,41 +19,42 @@ func TestEvaluateNextOccurrence(t *testing.T) {
 		timezone   string
 		after      string
 		wantNext   string
+		wantOffset int
 		wantZone   string
 	}{
 		{
 			name: "daily in a named zone", expression: "0 9 * * MON-FRI",
 			timezone: "America/New_York", after: "2026-03-06T15:00:00Z",
-			wantNext: "2026-03-09T13:00:00Z", wantZone: "America/New_York",
+			wantNext: "2026-03-09T13:00:00Z", wantOffset: -14400, wantZone: "America/New_York",
 		},
 		{
 			name: "empty timezone means UTC", expression: "@daily",
 			timezone: "", after: "2026-01-01T00:00:00Z",
-			wantNext: "2026-01-02T00:00:00Z", wantZone: "UTC",
+			wantNext: "2026-01-02T00:00:00Z", wantOffset: 0, wantZone: "UTC",
 		},
 		{
 			name: "alias canonicalizes", expression: "0 0 * * *",
 			timezone: "us/eastern", after: "2026-01-01T00:00:00Z",
-			wantNext: "2026-01-01T05:00:00Z", wantZone: "America/New_York",
+			wantNext: "2026-01-01T05:00:00Z", wantOffset: -18000, wantZone: "America/New_York",
 		},
 		{
 			// A star schedule fires at both instants of the repeated
 			// fall-back wall time, so the second 01:00 is next.
 			name: "fall-back fold repeats for a star schedule", expression: "0 * * * *",
 			timezone: "America/New_York", after: "2026-11-01T05:30:00Z",
-			wantNext: "2026-11-01T06:00:00Z", wantZone: "America/New_York",
+			wantNext: "2026-11-01T06:00:00Z", wantOffset: -18000, wantZone: "America/New_York",
 		},
 		{
 			// A fixed-time schedule fires once, at the first instant,
 			// so from inside the second fold the next run is tomorrow.
 			name: "fall-back fold fires once for a fixed schedule", expression: "30 1 * * *",
 			timezone: "America/New_York", after: "2026-11-01T06:15:00Z",
-			wantNext: "2026-11-02T06:30:00Z", wantZone: "America/New_York",
+			wantNext: "2026-11-02T06:30:00Z", wantOffset: -18000, wantZone: "America/New_York",
 		},
 		{
 			name: "spring-forward gap is skipped", expression: "30 2 * * *",
 			timezone: "America/New_York", after: "2026-03-08T05:00:00Z",
-			wantNext: "2026-03-09T06:30:00Z", wantZone: "America/New_York",
+			wantNext: "2026-03-09T06:30:00Z", wantOffset: -14400, wantZone: "America/New_York",
 		},
 		{
 			// Pacific/Apia skipped 2011-12-30 entirely when it moved
@@ -61,20 +62,32 @@ func TestEvaluateNextOccurrence(t *testing.T) {
 			// and the next yearly occurrence is a year later.
 			name: "skipped calendar day", expression: "0 0 30 12 *",
 			timezone: "Pacific/Apia", after: "2011-12-29T11:00:00Z",
-			wantNext: "2012-12-29T10:00:00Z", wantZone: "Pacific/Apia",
+			wantNext: "2012-12-29T10:00:00Z", wantOffset: 50400, wantZone: "Pacific/Apia",
+		},
+		{
+			// Paraguay stayed on permanent daylight time from
+			// tzdata 2024b, so 09:00 in Asuncion is 12:00 UTC. A
+			// browser with stale Intl rules renders that instant
+			// as 08:00; the offset in the response is what lets
+			// the dashboard render 09:00 from the preview's own
+			// timezone data instead.
+			name: "permanent daylight time offset", expression: "0 9 * * *",
+			timezone: "America/Asuncion", after: "2027-07-01T00:00:00Z",
+			wantNext: "2027-07-01T12:00:00Z", wantOffset: -10800, wantZone: "America/Asuncion",
 		},
 		{
 			name: "sparse leap-day Sunday", expression: "0 0 29 2 */7",
 			timezone: "UTC", after: "2032-03-01T00:00:00Z",
-			wantNext: "2060-02-29T00:00:00Z", wantZone: "UTC",
+			wantNext: "2060-02-29T00:00:00Z", wantOffset: 0, wantZone: "UTC",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := Evaluate(Request{Expression: tc.expression, Timezone: tc.timezone, After: tc.after})
-			if !got.OK || got.Next != tc.wantNext || got.Timezone != tc.wantZone {
-				t.Errorf("Evaluate(%q, %q, %q) = %+v, want next %q in %q",
-					tc.expression, tc.timezone, tc.after, got, tc.wantNext, tc.wantZone)
+			if !got.OK || got.Next != tc.wantNext || got.Timezone != tc.wantZone ||
+				got.NextOffsetSeconds == nil || *got.NextOffsetSeconds != tc.wantOffset {
+				t.Errorf("Evaluate(%q, %q, %q) = %+v, want next %q offset %d in %q",
+					tc.expression, tc.timezone, tc.after, got, tc.wantNext, tc.wantOffset, tc.wantZone)
 			}
 		})
 	}
@@ -175,7 +188,8 @@ func TestHandleJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &ok); err != nil {
 		t.Fatalf("HandleJSON success payload %q does not decode: %v", payload, err)
 	}
-	if !ok.OK || ok.Next != "2026-01-01T00:15:00Z" || ok.Timezone != "UTC" {
+	if !ok.OK || ok.Next != "2026-01-01T00:15:00Z" || ok.Timezone != "UTC" ||
+		ok.NextOffsetSeconds == nil || *ok.NextOffsetSeconds != 0 {
 		t.Errorf("HandleJSON success = %+v", ok)
 	}
 

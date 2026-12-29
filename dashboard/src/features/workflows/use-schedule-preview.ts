@@ -10,7 +10,7 @@ import {
 export type SchedulePreviewState =
     | { status: "idle" }
     | { status: "loading" }
-    | { status: "success"; next: Date; timezone: string }
+    | { status: "success"; next: Date; nextOffsetSeconds: number; timezone: string }
     | { status: "error"; errorKind: SchedulePreviewErrorKind; message: string }
 
 /**
@@ -79,7 +79,12 @@ export function useSchedulePreview(
                         expression,
                         timezone,
                         state: result.ok
-                            ? { status: "success", next: result.next, timezone: result.timezone }
+                            ? {
+                                status: "success",
+                                next: result.next,
+                                nextOffsetSeconds: result.nextOffsetSeconds,
+                                timezone: result.timezone,
+                            }
                             : { status: "error", errorKind: result.errorKind, message: result.message },
                     })
                 },

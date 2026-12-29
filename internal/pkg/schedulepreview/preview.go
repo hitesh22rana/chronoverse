@@ -46,16 +46,22 @@ type Request struct {
 }
 
 // Response is the preview result. On success Next is the next
-// occurrence as an RFC 3339 timestamp in UTC and Timezone is the
-// canonical timezone name. On failure ErrorKind classifies the
-// failure and Message carries Chronoverse wording, never library
-// vocabulary.
+// occurrence as an RFC 3339 timestamp in UTC, NextOffsetSeconds is
+// the schedule timezone's UTC offset at that instant, and Timezone
+// is the canonical timezone name. The offset travels with the
+// instant so the dashboard renders wall-clock time from the
+// preview's embedded timezone data, never from the browser's Intl
+// rules, which can be stale for a recognized zone after a rule
+// change and would render a different local time for the same
+// instant. On failure ErrorKind classifies the failure and Message
+// carries Chronoverse wording, never library vocabulary.
 type Response struct {
-	OK        bool   `json:"ok"`
-	Next      string `json:"next,omitempty"`
-	Timezone  string `json:"timezone,omitempty"`
-	ErrorKind Kind   `json:"errorKind,omitempty"`
-	Message   string `json:"message,omitempty"`
+	OK                bool   `json:"ok"`
+	Next              string `json:"next,omitempty"`
+	NextOffsetSeconds *int   `json:"nextOffsetSeconds,omitempty"`
+	Timezone          string `json:"timezone,omitempty"`
+	ErrorKind         Kind   `json:"errorKind,omitempty"`
+	Message           string `json:"message,omitempty"`
 }
 
 // Evaluate computes the preview for one request.
@@ -71,14 +77,19 @@ func Evaluate(request Request) Response {
 	if err != nil {
 		return errorResponse(err)
 	}
-	next, err := wallcron.NextAfter(request.Expression, request.Timezone, after)
-	if err != nil {
+	// ValidateAt carries the no-occurrence error Next alone cannot
+	// express (it returns the zero time), so the classified error
+	// survives parsing once instead of re-parsing through NextAfter.
+	if err := parsed.ValidateAt(after); err != nil {
 		return errorResponse(err)
 	}
+	next := parsed.Next(after)
+	_, offsetSeconds := next.In(parsed.Location()).Zone()
 	return Response{
-		OK:       true,
-		Next:     next.UTC().Format(time.RFC3339Nano),
-		Timezone: parsed.Timezone(),
+		OK:                true,
+		Next:              next.UTC().Format(time.RFC3339Nano),
+		NextOffsetSeconds: &offsetSeconds,
+		Timezone:          parsed.Timezone(),
 	}
 }
 

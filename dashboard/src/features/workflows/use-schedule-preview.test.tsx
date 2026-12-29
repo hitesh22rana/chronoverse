@@ -34,7 +34,7 @@ afterEach(() => {
 
 it("is idle without an expression and never calls the client", async () => {
     vi.useFakeTimers()
-    const client = fakeClient(async () => ({ ok: true, next: after, timezone: "UTC" }))
+    const client = fakeClient(async () => ({ ok: true, next: after, timezone: "UTC", nextOffsetSeconds: 0 }))
     const { result, rerender } = renderHook(
         ({ expression }: { expression: string | null }) =>
             useSchedulePreview(expression, "UTC", after, client),
@@ -56,7 +56,7 @@ it("is idle without an expression and never calls the client", async () => {
 it("debounces, then reports the next occurrence", async () => {
     vi.useFakeTimers()
     const client = fakeClient(async () => ({
-        ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC",
+        ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC", nextOffsetSeconds: 0,
     }))
     const { result } = renderHook(() => useSchedulePreview("0 9 * * *", "UTC", after, client))
     expect(result.current).toEqual({ status: "loading" })
@@ -71,7 +71,7 @@ it("debounces, then reports the next occurrence", async () => {
         expression: "0 9 * * *", timezone: "UTC", after,
     })
     expect(result.current).toEqual({
-        status: "success", next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC",
+        status: "success", next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC", nextOffsetSeconds: 0,
     })
 })
 
@@ -128,11 +128,11 @@ it("discards a stale response for superseded inputs", async () => {
     // The newer answer lands first, then the stale one: it must not
     // overwrite the current preview.
     await act(async () => {
-        resolvers[1]({ ok: true, next: new Date("2026-01-01T10:00:00Z"), timezone: "UTC" })
+        resolvers[1]({ ok: true, next: new Date("2026-01-01T10:00:00Z"), timezone: "UTC", nextOffsetSeconds: 0 })
     })
     expect(result.current).toMatchObject({ status: "success", next: new Date("2026-01-01T10:00:00Z") })
     await act(async () => {
-        resolvers[0]({ ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC" })
+        resolvers[0]({ ok: true, next: new Date("2026-01-01T09:00:00Z"), timezone: "UTC", nextOffsetSeconds: 0 })
     })
     expect(result.current).toMatchObject({ status: "success", next: new Date("2026-01-01T10:00:00Z") })
 })
@@ -173,6 +173,7 @@ it("keeps the settled preview across a minute tick for the same inputs", async (
             ok: true as const,
             next: new Date(calls === 1 ? "2026-01-01T09:00:00Z" : "2026-01-01T10:00:00Z"),
             timezone: "UTC",
+            nextOffsetSeconds: 0,
         }
     })
     const { result, rerender } = renderHook(
@@ -216,6 +217,7 @@ it("clears the settled preview across an idle gap", async () => {
             ok: true as const,
             next: new Date(calls === 1 ? "2026-01-01T09:00:00Z" : "2026-01-01T10:00:00Z"),
             timezone: "UTC",
+            nextOffsetSeconds: 0,
         }
     })
     const { result, rerender } = renderHook(
@@ -256,6 +258,7 @@ it("expires a settled success once its occurrence is no longer next", async () =
             ok: true as const,
             next: new Date(calls === 1 ? "2026-01-01T09:00:00Z" : "2026-01-02T09:00:00Z"),
             timezone: "UTC",
+            nextOffsetSeconds: 0,
         }
     })
     const { result, rerender } = renderHook(

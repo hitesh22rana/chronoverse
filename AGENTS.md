@@ -49,7 +49,10 @@ cadence labels, the day-rule explanation, timezone catalog membership,
 and the timezone-independent calendar-occurrence check the form schema
 blocks on synchronously; a wallcron upgrade that changes the grammar
 or descriptor set still needs that presentation parser audited against
-it. Audit the timezone catalog and tzdata manifest
+it, and the shared differential fixture
+(`cron-expression-cases.json`, pinned to wallcron by a Go test and to
+the presentation parser by a dashboard test) extended with the new
+spellings. Audit the timezone catalog and tzdata manifest
 pins that feed them: the manifest and dashboard catalog must stay
 aligned with wallcron's built-in catalog and the Dockerfile tzdata
 floor, which the timezone alignment test pins. The preview is advisory

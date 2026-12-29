@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -200,5 +201,41 @@ func TestHandleJSON(t *testing.T) {
 	}
 	if bad.OK || bad.ErrorKind != KindInvalidRequest {
 		t.Errorf("HandleJSON malformed = %+v, want kind %q", bad, KindInvalidRequest)
+	}
+}
+
+// TestCronExpressionCasesMatchWallcron pins the shared
+// differential fixture the dashboard presentation parser is
+// tested against (cron-expression-cases.json) to the wallcron
+// grammar, so a wallcron upgrade that changes the grammar fails
+// here until the TypeScript parser and the fixture catch up,
+// instead of the form and the server silently disagreeing.
+func TestCronExpressionCasesMatchWallcron(t *testing.T) {
+	t.Parallel()
+	contents, err := os.ReadFile(
+		"../../../dashboard/src/features/workflows/cron-expression-cases.json",
+	)
+	if err != nil {
+		t.Fatalf("read cron expression cases: %v", err)
+	}
+	var cases struct {
+		Valid   []string `json:"valid"`
+		Invalid []string `json:"invalid"`
+	}
+	if err := json.Unmarshal(contents, &cases); err != nil {
+		t.Fatalf("parse cron expression cases: %v", err)
+	}
+	if len(cases.Valid) == 0 || len(cases.Invalid) == 0 {
+		t.Fatal("cron expression cases must cover valid and invalid expressions")
+	}
+	for _, expression := range cases.Valid {
+		if _, err := wallcron.Parse(expression, "UTC"); err != nil {
+			t.Errorf("wallcron.Parse(%q) = %v, fixture says valid", expression, err)
+		}
+	}
+	for _, expression := range cases.Invalid {
+		if _, err := wallcron.Parse(expression, "UTC"); err == nil {
+			t.Errorf("wallcron.Parse(%q) succeeded, fixture says invalid", expression)
+		}
 	}
 }

@@ -17,6 +17,7 @@ import {
     validateTimezone,
 } from "./cron-schedule"
 import { formatCronOccurrence } from "./workflow-schedule"
+import cronExpressionCases from "./cron-expression-cases.json"
 
 it("accepts five-field expressions with lists, ranges, steps and names", () => {
     for (const expression of [
@@ -622,4 +623,19 @@ it("explains the AND/OR day rule only when both day fields participate", () => {
     expect(cronDayRuleExplanation("0 0 1 * MON")).toContain("OR")
     expect(cronDayRuleExplanation("0 9 * * MON-FRI")).toBeNull()
     expect(cronDayRuleExplanation("not cron")).toBeNull()
+})
+
+it("agrees with the wallcron grammar on the shared differential cases", () => {
+    // The same fixture is pinned to wallcron.Parse by
+    // TestCronExpressionCasesMatchWallcron in
+    // internal/pkg/schedulepreview, so the presentation parser
+    // and the engine cannot drift apart on these expressions.
+    for (const expression of cronExpressionCases.valid) {
+        expect(validateCronExpressionSyntax(expression), expression).toBeNull()
+        expect(parseCronExpression(expression), expression).not.toBeNull()
+    }
+    for (const expression of cronExpressionCases.invalid) {
+        expect(validateCronExpressionSyntax(expression), expression).not.toBeNull()
+        expect(parseCronExpression(expression), expression).toBeNull()
+    }
 })

@@ -5,6 +5,7 @@ import {
     cronPresets,
     cronScheduleOccurrenceWarningMessage,
     cronSchedulePreviewUnavailableMessage,
+    cronScheduleRetainedTimezoneMessage,
     cronDayRuleExplanation,
     describeCronExpression,
     hasCronCalendarOccurrence,
@@ -268,6 +269,10 @@ it("validates IANA timezones, treating empty as UTC and rejecting Local", () => 
     expect(canBrowserPreviewTimezone("UTC")).toBe(true)
     expect(cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
         .toContain("does not know America/Coyhaique")
+    expect(cronScheduleRetainedTimezoneMessage("America/New_Zone"))
+        .toContain("server may reject")
+    expect(cronScheduleRetainedTimezoneMessage("America/New_Zone"))
+        .toContain("Select a listed timezone")
     for (const timezone of ["", "UTC", "America/New_York", "Europe/London", "Asia/Kolkata", "America/Coyhaique"]) {
         expect(isValidTimezone(timezone), timezone).toBe(true)
         expect(validateTimezone(timezone), timezone).toBeNull()
@@ -293,8 +298,8 @@ it("canonicalizes timezone case for submission", () => {
 })
 
 it("canonicalizes lowercase aliases the supported list omits, preserving stored names", () => {
-    // The server rejects these exact-case mismatches even though Intl
-    // validation accepts them, so submission must canonicalize them.
+    // Submission canonicalizes any-case names and aliases to the
+    // stored spelling, matching the server's canonicalization.
     for (const [input, expected] of [
         ["asia/kolkata", "Asia/Kolkata"],
         ["europe/kyiv", "Europe/Kyiv"],
@@ -623,6 +628,12 @@ it("evaluates wall-clock time in the workflow timezone across DST", () => {
 })
 
 it("skips spring-forward gaps and splits ambiguous fall-back times by star fields", () => {
+    // Pacific/Apia skipped 2011-12-30 entirely. A December 30 schedule
+    // is omitted that year, not shifted forward onto December 31, so
+    // the next run is December 30, 2012 (2012-12-29T10:00Z at +14).
+    // The server seam table pins the same case.
+    expect(nextCronRun("0 0 30 12 *", "Pacific/Apia", new Date("2011-12-29T11:00:00Z"))?.toISOString())
+        .toBe("2012-12-29T10:00:00.000Z")
     // 02:30 does not exist in New York on 2026-03-08.
     expect(nextCronRun("30 2 * * *", "America/New_York", new Date("2026-03-08T05:00:00Z"))?.toISOString())
         .toBe("2026-03-09T06:30:00.000Z")

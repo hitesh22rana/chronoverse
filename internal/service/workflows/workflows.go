@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/hitesh22rana/wallcron"
 	"go.opentelemetry.io/otel"
 	otelcodes "go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -16,9 +17,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/heartbeat"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
@@ -714,9 +715,9 @@ func decodeCursor(token string) (string, error) {
 // result even if a timezone-rule change has since made every occurrence
 // impossible, while a new command with such a schedule is still rejected.
 func normalizeSchedule(schedule workflowsmodel.Schedule) (workflowsmodel.Schedule, error) {
-	parsed, err := cronschedule.ParseWithoutOccurrenceCheck(schedule.CronExpression, schedule.Timezone)
+	parsed, err := wallcron.Parse(schedule.CronExpression, schedule.Timezone)
 	if err != nil {
-		return workflowsmodel.Schedule{}, status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
+		return workflowsmodel.Schedule{}, scheduleerror.Status("invalid schedule", err)
 	}
 	return workflowsmodel.Schedule{CronExpression: parsed.Expression(), Timezone: parsed.Timezone()}, nil
 }

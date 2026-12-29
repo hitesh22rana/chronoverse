@@ -1926,7 +1926,7 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 	t.Parallel()
 
 	flow := containerWorkflow()
-	flow.Schedule.CronExpression = "not a cron expression"
+	flow.Schedule.Timezone = "America/New_Zone"
 	fixture := newClaimedRunFixture(&scriptedJobsClient{}, &scriptedWorkflowsClient{flow: flow}, nil, nil)
 
 	if err := fixture.repo.runClaimedWorkflow(t.Context(), claimedJob(1), time.Now(), flow.GetGeneration()); err != nil {
@@ -1941,6 +1941,14 @@ func TestRunClaimedWorkflowInvalidStoredScheduleReleasesClaim(t *testing.T) {
 	}
 	if got := released.ErrorCode; got != codes.Internal.String() {
 		t.Fatalf("release error code = %q, want %q", got, codes.Internal.String())
+	}
+	// The persisted job error uses Chronoverse wording, without
+	// library vocabulary.
+	if got := released.ErrorMessage; !strings.Contains(got,
+		`timezone "America/New_Zone" is not a supported timezone`) ||
+		strings.Contains(got, "wallcron") ||
+		strings.Contains(got, "catalog (") {
+		t.Fatalf("release error message = %q, want translated schedule error", got)
 	}
 	if got := countOp(commands, commandScheduleJob); got != 0 {
 		t.Fatalf("follow-up schedules = %d, want 0 for an invalid stored schedule", got)

@@ -8,17 +8,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hitesh22rana/wallcron"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/heartbeat"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/outbox"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 )
 
 const (
@@ -204,16 +205,18 @@ func workflowUpdateOtherFieldsChanged(
 }
 
 // schedulesEquivalent reports whether two stored/requested schedules have
-// the same wall-clock predicate (see cronschedule.Canonical), so
+// the same wall-clock predicate (see wallcron.Canonical), so
 // rewriting "@daily" as "0 0 * * *", "0 0 1-31 * *" as "0 0 * * *" (or
 // Etc/UTC as UTC) neither rebuilds, bumps the generation nor
 // reschedules, and the pending automatic job is preserved; with
 // nothing else changed it also keeps the consecutive failure count.
 // An invalid schedule is never equivalent, not even to itself
-// verbatim, so it always takes the update path.
+// verbatim, so it always takes the update path. Like
+// canonicalWorkflowSchedule, this canonicalization is catalog-only
+// and does not load runtime timezone rules.
 func schedulesEquivalent(currentSchedule, newSchedule workflowsmodel.Schedule) bool {
-	current, currentErr := cronschedule.Canonical(currentSchedule.CronExpression, currentSchedule.Timezone)
-	next, nextErr := cronschedule.Canonical(newSchedule.CronExpression, newSchedule.Timezone)
+	current, currentErr := wallcron.Canonical(currentSchedule.CronExpression, currentSchedule.Timezone)
+	next, nextErr := wallcron.Canonical(newSchedule.CronExpression, newSchedule.Timezone)
 	if currentErr != nil || nextErr != nil {
 		return false
 	}
@@ -234,8 +237,12 @@ func schedulesEquivalent(currentSchedule, newSchedule workflowsmodel.Schedule) b
 // rolls the reservation back with the transaction, so the idempotency
 // key is not consumed and a corrected request may reuse it.
 func validateScheduleOccurrence(schedule workflowsmodel.Schedule) error {
-	if _, err := cronschedule.Parse(schedule.CronExpression, schedule.Timezone); err != nil {
-		return status.Errorf(codes.InvalidArgument, "invalid schedule: %v", err)
+	parsed, err := wallcron.Parse(schedule.CronExpression, schedule.Timezone)
+	if err != nil {
+		return scheduleerror.Status("invalid schedule", err)
+	}
+	if err := parsed.ValidateAt(time.Now()); err != nil {
+		return scheduleerror.Status("invalid schedule", err)
 	}
 	return nil
 }
@@ -254,7 +261,7 @@ func workflowRequestHash(fields map[string]any) (string, error) {
 		canonicalFields[workflowRequestPayloadField] = string(canonicalPayload)
 	}
 	// Schedules with the same wall-clock predicate hash identically
-	// (see cronschedule.Canonical), so an idempotent replay that
+	// (see wallcron.Canonical), so an idempotent replay that
 	// respells the schedule (@daily vs "0 0 * * *", "0 0 1-31 * *" vs
 	// "0 0 * * *", Etc/UTC vs UTC) replays instead of conflicting.
 	canonicalSchedule, hasSchedule, err := canonicalWorkflowSchedule(canonicalFields)
@@ -274,7 +281,11 @@ func workflowRequestHash(fields map[string]any) (string, error) {
 // canonicalWorkflowSchedule returns the canonical form of the nested
 // schedule request field, reporting false when the field is absent or
 // its cron expression is not a string (the hash then covers it as-is).
-// A missing timezone hashes as the default timezone.
+// A missing timezone hashes as the default timezone. Canonicalization
+// is catalog-only and does not load runtime timezone rules, unlike
+// Parse, so replay identity does not depend on one node's zoneinfo;
+// the service Parse still rejects a catalog zone the runtime cannot
+// load before a new command reaches the hash.
 func canonicalWorkflowSchedule(fields map[string]any) (canonicalSchedule string, hasSchedule bool, err error) {
 	scheduleFields, ok := fields[workflowRequestScheduleField].(map[string]any)
 	if !ok {
@@ -288,9 +299,9 @@ func canonicalWorkflowSchedule(fields map[string]any) (canonicalSchedule string,
 	if !timezoneOK {
 		timezone = ""
 	}
-	canonicalSchedule, err = cronschedule.Canonical(cronExpression, timezone)
+	canonicalSchedule, err = wallcron.Canonical(cronExpression, timezone)
 	if err != nil {
-		return "", false, status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %v", err)
+		return "", false, scheduleerror.Status("invalid workflow schedule", err)
 	}
 	return canonicalSchedule, true, nil
 }

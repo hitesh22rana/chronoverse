@@ -146,11 +146,12 @@ export const createWorkflowStepSchemas = [
 
 /**
  * Update schema for a workflow stored in `retainedTimezone`: that exact
- * stored zone passes timezone validation even when the dashboard
- * catalog predates it (server tzdata newer than the catalog), so a
- * name-only edit cannot be blocked by catalog lag. The server
- * revalidates authoritatively on save. Any other unknown name still
- * rejects client-side.
+ * stored zone passes form validation even when the dashboard catalog
+ * predates it (server tzdata newer than the catalog), so it stays
+ * visible while editing. Saving with it is rejected by the server
+ * (InvalidArgument) while its wallcron catalog does not know the zone,
+ * until wallcron and the catalog catch up. Any other unknown name
+ * still rejects client-side.
  */
 export function updateWorkflowSchemaFor(retainedTimezone?: string) {
     const base = baseWorkflowSchemaWith(retainedTimezone)

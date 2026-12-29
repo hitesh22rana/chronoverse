@@ -336,6 +336,9 @@ it("keeps a dirty edit submittable when a refresh replaces the retained stored z
     renderDialog()
     const name = await screen.findByLabelText("Name")
     expect(screen.getByLabelText("Timezone").textContent).toContain("America/New_Zone")
+    expect(screen.getByText(/not in the supported timezone list/)).toBeTruthy()
+    expect(screen.getByText(/server may reject/)).toBeTruthy()
+    expect(screen.queryByText(/You can still save/)).toBeNull()
 
     await act(async () => {
         fireEvent.change(name, { target: { value: "My local edit" } })

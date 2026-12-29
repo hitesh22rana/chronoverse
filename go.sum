@@ -97,6 +97,8 @@ github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4 h1:9ZJYjPEJpcleIKcqysXOo1
 github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4/go.mod h1:0xydIeg2omQ9DH6zYMP24Kk57793rnLUvP8fwdbFvz8=
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0 h1:b8c0IGRXg1OlB+DBCEoo6W+p7oR8Xyd5MYG7lOorvJ8=
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0/go.mod h1:Ewqy2FH/amX3DE4TdoyjXS1+iwP1cxehz2GSDwOkYwE=
+github.com/hitesh22rana/wallcron v1.0.0 h1:hcnZxEOaOM8M48EyAsDyljg5t41VO6Mdynw30NLJ2Uk=
+github.com/hitesh22rana/wallcron v1.0.0/go.mod h1:8PtdYJMBptCKww1BTTUxek5W27mQjOlDskU6iwv2xIs=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=

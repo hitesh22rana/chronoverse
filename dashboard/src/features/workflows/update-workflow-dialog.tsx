@@ -109,7 +109,9 @@ function UpdateWorkflowForm({
     // background refresh shows another session changed the zone: the
     // picker still shows the snapshot zone, so validation must still
     // accept it. The conflict notice below makes the overwrite choice
-    // explicit instead of blocking the edit.
+    // explicit instead of blocking the edit in the form; saving with a
+    // zone the server's wallcron catalog does not know yet is rejected
+    // (InvalidArgument) until wallcron and the catalog catch up.
     const resolver = useMemo(
         () => zodResolver(updateWorkflowSchemaFor(snapshot.timezone)) as Resolver<UpdateWorkflowFormValues>,
         [snapshot.timezone],

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hitesh22rana/wallcron"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -21,13 +22,13 @@ import (
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/auth"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/joblogevents"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/redis"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 	svcpkg "github.com/hitesh22rana/chronoverse/internal/pkg/svc"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/terminalreason"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
@@ -530,9 +531,9 @@ func (r *Repository) scheduleNextAutomaticJob(
 	if now := time.Now(); now.After(anchor) {
 		anchor = now
 	}
-	next, err := cronschedule.NextAfter(workflow.GetSchedule().GetCronExpression(), workflow.GetSchedule().GetTimezone(), anchor)
+	next, err := wallcron.NextAfter(workflow.GetSchedule().GetCronExpression(), workflow.GetSchedule().GetTimezone(), anchor)
 	if err != nil {
-		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+		if errors.Is(err, wallcron.ErrNoOccurrence) {
 			// The stored schedule can never fire again, so retrying this
 			// claim can never schedule a successor. Quiesce the chain:
 			// the current job still executes and no follow-up is created.
@@ -542,7 +543,7 @@ func (r *Repository) scheduleNextAutomaticJob(
 			// the current job.
 			return r.alertNoOccurrenceSchedule(ctx, claim.GetId(), workflow, workflowGeneration)
 		}
-		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+		return status.Errorf(codes.Internal, "invalid stored workflow schedule: %s", scheduleerror.Message(err))
 	}
 	_, err = r.svc.Jobs.ScheduleJob(ctx, &jobspb.ScheduleJobRequest{
 		WorkflowId:         claim.GetWorkflowId(),

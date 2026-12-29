@@ -4,10 +4,12 @@ package workflow
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/hitesh22rana/wallcron"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -18,7 +20,6 @@ import (
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/alertdispatch"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/nooccurrencealert"
@@ -100,12 +101,21 @@ func TestNextCronOccurrencePropagatesNoOccurrenceSentinel(t *testing.T) {
 	t.Parallel()
 	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: noOccurrenceExpression, Timezone: "UTC"}, after); !errors.Is(err, cronschedule.ErrNoOccurrence) {
+	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: noOccurrenceExpression, Timezone: "UTC"}, after); !errors.Is(err, wallcron.ErrNoOccurrence) {
 		t.Fatalf("nextCronOccurrence(never) error = %v, want errors.Is ErrNoOccurrence", err)
 	}
 	if _, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "not a cron expression", Timezone: "UTC"},
-		after); status.Code(err) != codes.Internal || errors.Is(err, cronschedule.ErrNoOccurrence) {
+		after); status.Code(err) != codes.Internal || errors.Is(err, wallcron.ErrNoOccurrence) {
 		t.Fatalf("nextCronOccurrence(invalid) error = %v, want non-sentinel Internal", err)
+	}
+	// A catalog-unknown stored timezone must surface in Chronoverse
+	// wording, without library vocabulary.
+	_, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "0 9 * * *", Timezone: "America/New_Zone"}, after)
+	if status.Code(err) != codes.Internal ||
+		!strings.Contains(err.Error(), `timezone "America/New_Zone" is not a supported timezone`) ||
+		strings.Contains(err.Error(), "wallcron") ||
+		strings.Contains(err.Error(), "catalog (") {
+		t.Fatalf("nextCronOccurrence(unknown timezone) error = %v, want translated Internal", err)
 	}
 	got, err := nextCronOccurrence(&workflowspb.Schedule{CronExpression: "0 9 * * *", Timezone: "UTC"}, after)
 	if err != nil || got != "2026-01-01T09:00:00Z" {
@@ -574,7 +584,7 @@ func TestAlertNoOccurrenceScheduleWithoutNotificationsClient(t *testing.T) {
 		workflow := buildContractWorkflow()
 		workflow.Schedule.CronExpression = noOccurrenceExpression
 		ctx, entries := observedLoggerContext(t)
-		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 			t.Fatalf("alertNoOccurrenceSchedule() error = %v, want nil (best-effort alert, recorded state)", err)
 		}
 		logged := entries.All()
@@ -662,7 +672,7 @@ func TestRecordScheduleQuiescedGuards(t *testing.T) {
 	); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured record code = %s, want FailedPrecondition", status.Code(err))
 	}
-	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.test", "event-key", cronschedule.ErrNoOccurrence); status.Code(err) != codes.FailedPrecondition {
+	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.test", "event-key", wallcron.ErrNoOccurrence); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unconfigured alert code = %s, want FailedPrecondition", status.Code(err))
 	}
 	client := &testWorkflowsClient{workflow: workflow, quiescedErr: status.Error(codes.Unavailable, "down")}
@@ -741,7 +751,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 			}},
 		}}
 		ctx, _ := observedLoggerContext(t)
-		err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence)
+		err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence)
 		if status.Code(err) != codes.Unavailable {
 			t.Fatalf("code = %s, want Unavailable propagated", status.Code(err))
 		}
@@ -764,7 +774,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 			}},
 		}}
 		ctx, entries := observedLoggerContext(t)
-		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 			t.Fatalf("alertNoOccurrenceSchedule: %v", err)
 		}
 		repo.alertDispatcherFor().Wait()
@@ -797,7 +807,7 @@ func TestAlertNoOccurrenceScheduleOutcomes(t *testing.T) {
 		repo.alertDispatcher = alertdispatch.New(0, time.Second)
 		repo.alertDispatcherOnce.Do(func() {})
 		ctx, entries := observedLoggerContext(t)
-		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+		if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 			t.Fatalf("alertNoOccurrenceSchedule: %v", err)
 		}
 		if alerts != 0 {
@@ -832,7 +842,7 @@ func TestAlertSuppressedWhenSchedulingRecoveredBeforeDispatch(t *testing.T) {
 		}},
 	}}
 	ctx, _ := observedLoggerContext(t)
-	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence); err != nil {
+	if err := repo.alertNoOccurrenceSchedule(ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence); err != nil {
 		t.Fatalf("alertNoOccurrenceSchedule: %v", err)
 	}
 	repo.alertDispatcherFor().Wait()
@@ -881,7 +891,7 @@ func TestAlertSuppressedWhenTerminatedOrDeletedBeforeDispatch(t *testing.T) {
 			repo := alertCountingRepo(tc.client, &alerts)
 			ctx, _ := observedLoggerContext(t)
 			err := repo.alertNoOccurrenceSchedule(
-				ctx, workflow, "workflow.reschedule", "event-key", cronschedule.ErrNoOccurrence,
+				ctx, workflow, "workflow.reschedule", "event-key", wallcron.ErrNoOccurrence,
 			)
 			if err != nil {
 				t.Fatalf("alertNoOccurrenceSchedule: %v", err)
@@ -889,6 +899,44 @@ func TestAlertSuppressedWhenTerminatedOrDeletedBeforeDispatch(t *testing.T) {
 			repo.alertDispatcherFor().Wait()
 			if alerts != tc.want {
 				t.Fatalf("alerts = %d, want %d", alerts, tc.want)
+			}
+		})
+	}
+}
+
+// TestNextCronOccurrencePinsWallcronSeam pins the occurrence instants
+// Chronoverse depends on at the wallcron seam, so a dependency bump
+// that changes fold, gap or calendar behavior fails here even though
+// wallcron's own tests do not run in this repository.
+func TestNextCronOccurrencePinsWallcronSeam(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		expression string
+		timezone   string
+		after      string
+		want       string
+	}{
+		{"fixed time in fold runs once", "30 1 * * *", "America/New_York", "2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"},
+		{"cadence in fold runs in both passes", "*/5 1 * * *", "America/New_York", "2026-11-01T05:59:00Z", "2026-11-01T06:00:00Z"},
+		{"gap time is skipped", "30 2 * * *", "Australia/Sydney", "2026-10-03T15:00:00Z", "2026-10-04T15:30:00Z"},
+		{"skipped calendar date is omitted", "0 0 30 12 *", "Pacific/Apia", "2011-12-29T11:00:00Z", "2012-12-29T10:00:00Z"},
+		{"fixed time in half-hour fold runs once", "45 1 * * *", "Australia/Lord_Howe", "2026-04-04T14:45:00Z", "2026-04-05T15:15:00Z"},
+		{"cadence in half-hour fold runs in both passes", "*/15 1 * * *", "Australia/Lord_Howe", "2026-04-04T14:59:00Z", "2026-04-04T15:00:00Z"},
+		{"leap day crosses non-leap century", "0 0 29 2 *", "UTC", "2096-03-01T00:00:00Z", "2104-02-29T00:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			after, err := time.Parse(time.RFC3339, tc.after)
+			if err != nil {
+				t.Fatalf("parse after: %v", err)
+			}
+			got, err := nextCronOccurrence(
+				&workflowspb.Schedule{CronExpression: tc.expression, Timezone: tc.timezone}, after,
+			)
+			if err != nil || got != tc.want {
+				t.Fatalf("nextCronOccurrence(%q, %q, %s) = %q, %v; want %q",
+					tc.expression, tc.timezone, tc.after, got, err, tc.want)
 			}
 		})
 	}

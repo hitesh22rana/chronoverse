@@ -18,11 +18,14 @@ func TestWorkflowHashGoldenValue(t *testing.T) {
 	}
 	hash, err := workflowRequestHash(fields)
 	require.NoError(t, err)
-	// The nested schedule enters the hash in canonical form under the
-	// schedule key (see
+	// The nested schedule enters the hash in wallcron canonical form
+	// under the schedule key (see
 	// TestWorkflowRequestHashCanonicalizesSchedule), so equivalent
-	// spellings replay instead of conflicting.
-	require.Equal(t, "34257a56fe9497b54711a17c77a4511d720fae5e2f172964ba923280a7704cdc", hash)
+	// spellings replay instead of conflicting. The golden value pins
+	// that canonical identity: it changed when schedule parsing moved
+	// from the internal engine to wallcron, whose canonical form is a
+	// different string for the same equivalence classes.
+	require.Equal(t, "ed18c1d679e2bc65ebdfaedb6cb3c3fb9c2101b2b76fc4b6b7a321223daae735", hash)
 	require.Equal(t, `{ "timeout": 5, "endpoint": "https://example.com" }`, fields["payload"])
 	require.Equal(t, "550e8400-e29b-41d4-a716-446655440000", fields["workflow_id"])
 }

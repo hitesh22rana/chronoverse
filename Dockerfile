@@ -45,8 +45,9 @@ RUN mkdir -p /certs && \
 COPY --from=build --chown=app:app /go/bin/service /bin/service
 RUN chmod 500 /bin/service
 
-# tzdata is verified, not just floored: the timezone manifest, Go alias
-# table and dashboard catalog are generated from exactly tzdata 2026f
+# tzdata is verified, not just floored: the timezone manifest, the
+# wallcron catalog and the dashboard catalog are generated from exactly
+# tzdata 2026f
 # (scripts/timezone/), so an image silently picking up a newer Alpine
 # tzdata would compute occurrences with rules the stored canonical/alias
 # names were not generated from. An exact apk pin would instead break

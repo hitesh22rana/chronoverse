@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hitesh22rana/wallcron"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -17,12 +18,12 @@ import (
 	jobsmodel "github.com/hitesh22rana/chronoverse/internal/model/jobs"
 	notificationsmodel "github.com/hitesh22rana/chronoverse/internal/model/notifications"
 	workflowsmodel "github.com/hitesh22rana/chronoverse/internal/model/workflows"
-	"github.com/hitesh22rana/chronoverse/internal/pkg/cronschedule"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/idempotency"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kafka"
 	"github.com/hitesh22rana/chronoverse/internal/pkg/kind/container"
 	loggerpkg "github.com/hitesh22rana/chronoverse/internal/pkg/logger"
 	retrypkg "github.com/hitesh22rana/chronoverse/internal/pkg/retry"
+	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 	jobspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/jobs"
 	workflowspb "github.com/hitesh22rana/chronoverse/pkg/proto/go/workflows"
 )
@@ -306,7 +307,7 @@ func (r *Repository) scheduleOrQuiesce(
 ) (bool, error) {
 	scheduledAt, err := nextCronOccurrence(workflow.GetSchedule(), time.Now())
 	if err != nil {
-		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+		if errors.Is(err, wallcron.ErrNoOccurrence) {
 			return false, r.alertNoOccurrenceSchedule(ctx, workflow, site, occurrenceKey, err)
 		}
 		return false, err
@@ -649,16 +650,16 @@ func (r *Repository) buildContainerWorkflow(
 
 // nextCronOccurrence formats the first cron occurrence strictly after after
 // for a ScheduleJob request. A schedule with no occurrence propagates
-// cronschedule.ErrNoOccurrence so callers can quiesce instead of retrying a
+// wallcron.ErrNoOccurrence so callers can quiesce instead of retrying a
 // record that can never schedule. Any other stored schedule that does not
 // parse is an internal error: schedules are validated before they are stored.
 func nextCronOccurrence(schedule *workflowspb.Schedule, after time.Time) (string, error) {
-	next, err := cronschedule.NextAfter(schedule.GetCronExpression(), schedule.GetTimezone(), after)
+	next, err := wallcron.NextAfter(schedule.GetCronExpression(), schedule.GetTimezone(), after)
 	if err != nil {
-		if errors.Is(err, cronschedule.ErrNoOccurrence) {
+		if errors.Is(err, wallcron.ErrNoOccurrence) {
 			return "", err
 		}
-		return "", status.Errorf(codes.Internal, "invalid stored workflow schedule: %v", err)
+		return "", status.Errorf(codes.Internal, "invalid stored workflow schedule: %s", scheduleerror.Message(err))
 	}
 	return next.Format(time.RFC3339Nano), nil
 }

@@ -33,13 +33,17 @@ controls them, and test non-canonical spellings (for example uppercase UUIDs)
 through the real producer path, since an exact-string comparison can silently
 skip legitimate work.
 
-Schedule semantics live in two engines that must agree: the Go engine in
-`internal/pkg/cronschedule/` and the dashboard preview in
-`dashboard/src/features/workflows/cron-schedule.ts`. Changing one means
-changing the other, keeping each engine's equivalence tests honest with
-same-case coverage on both sides, and auditing the timezone catalog and
-tzdata manifest pins that feed them; the server result is authoritative and
-the browser preview is advisory only.
+Schedule semantics live in two engines that must agree: the Go engine is
+the wallcron library (`github.com/hitesh22rana/wallcron`, pinned in
+`go.mod`) and the dashboard preview is in
+`dashboard/src/features/workflows/cron-schedule.ts`. Changing schedule
+semantics means upgrading wallcron and changing the dashboard preview to
+match, keeping each engine's equivalence tests honest with same-case
+coverage on both sides, and auditing the timezone catalog and tzdata
+manifest pins that feed them: the manifest and dashboard catalog must stay
+aligned with wallcron's built-in catalog and the Dockerfile tzdata floor,
+which the timezone alignment test pins. The server result is
+authoritative and the browser preview is advisory only.
 
 Before implementing nontrivial domain logic, check dependencies already
 present and maintained libraries on each side of the stack against the exact

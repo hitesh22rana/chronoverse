@@ -237,10 +237,10 @@ func schedulesEquivalent(currentSchedule, newSchedule workflowsmodel.Schedule) b
 func validateScheduleOccurrence(schedule workflowsmodel.Schedule) error {
 	parsed, err := wallcron.Parse(schedule.CronExpression, schedule.Timezone)
 	if err != nil {
-		return status.Errorf(codes.InvalidArgument, "invalid schedule: %s", scheduleerror.Message(err))
+		return scheduleerror.Status("invalid schedule", err)
 	}
 	if err := parsed.ValidateAt(time.Now()); err != nil {
-		return status.Errorf(codes.InvalidArgument, "invalid schedule: %s", scheduleerror.Message(err))
+		return scheduleerror.Status("invalid schedule", err)
 	}
 	return nil
 }
@@ -299,7 +299,7 @@ func canonicalWorkflowSchedule(fields map[string]any) (canonicalSchedule string,
 	}
 	canonicalSchedule, err = wallcron.Canonical(cronExpression, timezone)
 	if err != nil {
-		return "", false, status.Errorf(codes.InvalidArgument, "invalid workflow schedule: %s", scheduleerror.Message(err))
+		return "", false, scheduleerror.Status("invalid workflow schedule", err)
 	}
 	return canonicalSchedule, true, nil
 }

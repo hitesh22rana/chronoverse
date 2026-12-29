@@ -717,7 +717,7 @@ func decodeCursor(token string) (string, error) {
 func normalizeSchedule(schedule workflowsmodel.Schedule) (workflowsmodel.Schedule, error) {
 	parsed, err := wallcron.Parse(schedule.CronExpression, schedule.Timezone)
 	if err != nil {
-		return workflowsmodel.Schedule{}, status.Errorf(codes.InvalidArgument, "invalid schedule: %s", scheduleerror.Message(err))
+		return workflowsmodel.Schedule{}, scheduleerror.Status("invalid schedule", err)
 	}
 	return workflowsmodel.Schedule{CronExpression: parsed.Expression(), Timezone: parsed.Timezone()}, nil
 }

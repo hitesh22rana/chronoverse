@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/hitesh22rana/wallcron"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/hitesh22rana/chronoverse/internal/pkg/scheduleerror"
 )
@@ -48,6 +50,8 @@ func TestMessageTranslatesWallcronVocabulary(t *testing.T) {
 		},
 		{"other wallcron wording", errors.New("wallcron: something else"), "something else"},
 		{"unrelated", errors.New("plain failure"), "plain failure"},
+		{"tz prefix", mustErr(wallcron.Parse("TZ=UTC 0 9 * * *", "UTC")),
+			"cron expression must not contain a TZ= or CRON_TZ= prefix; set the timezone field instead"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -73,4 +77,22 @@ func mustErr(_ any, err error) error {
 		panic("expected error")
 	}
 	return err
+}
+
+func TestStatusMapsUnavailableToUnavailableCode(t *testing.T) {
+	t.Parallel()
+	unavailable := fmt.Errorf("%w: timezone %q: open zoneinfo: no such file",
+		wallcron.ErrTimezoneUnavailable, "UTC")
+	err := scheduleerror.Status("invalid schedule", unavailable)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("Status(unavailable) code = %s, want Unavailable: %v", status.Code(err), err)
+	}
+	if got, want := status.Convert(err).Message(),
+		"invalid schedule: timezone data is unavailable on the server"; got != want {
+		t.Fatalf("Status(unavailable) message = %q, want %q", got, want)
+	}
+	err = scheduleerror.Status("invalid schedule", mustErr(wallcron.Parse("0 9 * * *", "America/New_Zone")))
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Status(invalid) code = %s, want InvalidArgument: %v", status.Code(err), err)
+	}
 }

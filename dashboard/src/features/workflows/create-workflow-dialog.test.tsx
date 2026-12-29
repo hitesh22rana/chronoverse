@@ -20,7 +20,7 @@ vi.mock("./use-schedule-preview", () => ({
             ? { status: "idle" }
             : expression.includes("*/100")
                 ? { status: "error", errorKind: "no_occurrence", message: "never" }
-                : { status: "success", next: new Date(after.getTime() + 86_400_000), timezone },
+                : { status: "success", next: new Date(after.getTime() + 86_400_000), timezone, nextOffsetSeconds: 0 },
 }))
 
 const mocks = vi.hoisted(() => ({

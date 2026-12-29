@@ -154,6 +154,18 @@ function matchesEveryDay(parsed: ParsedCron): boolean {
         : dayOfMonthFull || dayOfWeekFull
 }
 
+/**
+ * The whitespace normalization submission applies to an expression:
+ * trimmed, with every whitespace run collapsed to one space. The
+ * preview request and the form schema share it, so an expression
+ * pasted with a byte-order mark or other Unicode whitespace
+ * previews as the expression that will actually be submitted
+ * instead of failing in the worker and succeeding on save.
+ */
+export function normalizeCronExpressionInput(expression: string): string {
+    return expression.trim().split(/\s+/).filter(Boolean).join(" ")
+}
+
 /** Expands a descriptor and collapses whitespace; other input is returned trimmed. */
 function normalizeCronExpression(expression: string): string {
     const trimmed = expression.trim()

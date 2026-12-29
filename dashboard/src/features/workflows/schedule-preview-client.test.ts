@@ -250,3 +250,29 @@ it("constructs the wallcron module worker", () => {
 it("shares one client without starting its worker", () => {
     expect(sharedSchedulePreviewClient()).toBe(sharedSchedulePreviewClient())
 })
+
+it("cleans up when sending a request throws synchronously", async () => {
+    vi.useFakeTimers()
+    const worker = new FakeWorker()
+    let sends = 0
+    worker.postMessage = (message: unknown) => {
+        sends++
+        if (sends === 1) throw new Error("could not clone")
+        worker.messages.push(message)
+    }
+    const client = new SchedulePreviewClient(() => worker, 1000)
+    await expect(client.preview(request)).rejects.toThrow("could not clone")
+    // The healthy worker is not terminated, and no pending entry
+    // or timer survives to terminate it later.
+    expect(worker.terminated).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(worker.terminated).toBe(false)
+    const next = client.preview(request)
+    worker.respond({ id: 2, ok: true, next: "2026-01-01T09:00:00Z", timezone: "UTC", nextOffsetSeconds: 0 })
+    await expect(next).resolves.toMatchObject({ ok: true })
+    // An unserializable request rejects before anything registers.
+    await expect(client.preview({ ...request, after: new Date(Number.NaN) }))
+        .rejects.toThrow()
+    expect(worker.terminated).toBe(false)
+    client.dispose()
+})

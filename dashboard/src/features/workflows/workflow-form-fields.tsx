@@ -68,7 +68,21 @@ export function WorkflowNumberField({ name }: { name: keyof typeof numberFields 
  * schedule, as on the workflow card and details, so the preview claims
  * neither that it runs nor a next occurrence.
  */
-export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean }) {
+export function WorkflowScheduleFields({
+    runnable = true,
+    previewActive = true,
+}: {
+    runnable?: boolean
+    /**
+     * Whether the schedule step or tab is the visible one. The
+     * create dialog mounts every step and the update dialog
+     * force-mounts both tabs, so without this the preview worker
+     * and its WebAssembly bundle would load while the user is
+     * still on an earlier step. Inactive fields send no preview
+     * request; activating them previews as usual.
+     */
+    previewActive?: boolean
+}) {
     const form = useFormContext()
     const [cronExpression = "", timezone = ""] = useWatch({
         control: form.control,
@@ -103,13 +117,13 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
 
     const now = useMinuteTick()
 
-    const { zone, sync } = syncSchedulePreview(cronExpression, timezone, defaultTimezone)
+    const { zone, expression, sync } = syncSchedulePreview(cronExpression, timezone, defaultTimezone)
     const previewState = useSchedulePreview(
-        sync.kind === "request" ? cronExpression : null,
+        previewActive && sync.kind === "request" ? expression : null,
         zone,
         now,
     )
-    const preview = schedulePreviewText(sync, previewState, cronExpression, zone, runnable)
+    const preview = schedulePreviewText(sync, previewState, expression, zone, runnable)
 
     const choosePreset = (value: CronPreset) => {
         const expression = cronPresets.find((candidate) => candidate.value === value)?.expression

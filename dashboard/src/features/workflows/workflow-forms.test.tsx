@@ -30,7 +30,7 @@ function mockPreview(expression: string | null, timezone: string, after: Date) {
     } else {
         next.setUTCDate(next.getUTCDate() + 1)
     }
-    return { status: "success", next, timezone }
+    return { status: "success", next, timezone, nextOffsetSeconds: 0 }
 }
 
 beforeEach(() => {
@@ -149,12 +149,12 @@ function ScheduleTouched() {
     return <output>{touchedFields.timezone ? "timezone touched" : "timezone untouched"}</output>
 }
 
-function ScheduleHarness({ cronExpression = "0 0 * * *", timezone = "UTC", runnable = true } = {}) {
+function ScheduleHarness({ cronExpression = "0 0 * * *", timezone = "UTC", runnable = true, previewActive = true } = {}) {
     const form = useForm({ defaultValues: { cronExpression, timezone } })
     return (
         <Form {...form}>
             <form>
-                <WorkflowScheduleFields runnable={runnable} />
+                <WorkflowScheduleFields runnable={runnable} previewActive={previewActive} />
                 <ScheduleTouched />
                 <button type="button" onClick={() => form.setFocus("timezone")}>Focus timezone</button>
                 <button type="button" onClick={() => form.reset({ cronExpression: "0 * * * *", timezone: "UTC" })}>
@@ -321,4 +321,16 @@ it("does not request a preview for a synchronously invalid schedule", () => {
     expect(previewMock).toHaveBeenCalledWith(null, "UTC", expect.any(Date))
     expect(screen.queryByText(/Loading schedule preview/)).toBeNull()
     expect(screen.queryByText(/Next cron occurrence:/)).toBeNull()
+})
+
+it("sends no preview request while the schedule step is inactive", () => {
+    installSelectStubs()
+    const { rerender } = render(<ScheduleHarness previewActive={false} />)
+    // The hook is called with a null expression, so no worker or
+    // WebAssembly bundle loads for a step the user has not reached.
+    expect(previewMock).toHaveBeenCalled()
+    expect(previewMock.mock.calls.every(([expression]) => expression === null)).toBe(true)
+    previewMock.mockClear()
+    rerender(<ScheduleHarness previewActive />)
+    expect(previewMock.mock.calls.some(([expression]) => expression === "0 0 * * *")).toBe(true)
 })

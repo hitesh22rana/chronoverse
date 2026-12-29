@@ -27,7 +27,19 @@ describe("syncSchedulePreview", () => {
 
     it("requests a preview for a valid schedule", () => {
         expect(syncSchedulePreview("0 9 * * *", "UTC", undefined))
-            .toEqual({ zone: "UTC", sync: { kind: "request" } })
+            .toEqual({ zone: "UTC", expression: "0 9 * * *", sync: { kind: "request" } })
+    })
+
+    it("normalizes whitespace exactly as submission does", () => {
+        // A pasted byte-order mark or non-breaking space is trimmed
+        // by the form schema on save; the preview must judge and
+        // send the same normalized expression, not report the
+        // descriptor invalid while saving succeeds.
+        for (const expression of ["\uFEFF@daily", "\u00A00\u00A09 * * *\u00A0", " 0\t9  * * * "]) {
+            const { expression: normalized, sync } = syncSchedulePreview(expression, "UTC", undefined)
+            expect(sync).toEqual({ kind: "request" })
+            expect(normalized).toBe(expression.includes("@") ? "@daily" : "0 9 * * *")
+        }
     })
 })
 

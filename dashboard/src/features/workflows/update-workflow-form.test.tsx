@@ -25,7 +25,7 @@ vi.mock("./use-schedule-preview", () => ({
             ? { status: "idle" }
             : expression.includes("*/100")
                 ? { status: "error", errorKind: "no_occurrence", message: "never" }
-                : { status: "success", next: new Date(after.getTime() + 86_400_000), timezone },
+                : { status: "success", next: new Date(after.getTime() + 86_400_000), timezone, nextOffsetSeconds: 0 },
 }))
 
 const mocks = vi.hoisted(() => ({
@@ -621,6 +621,8 @@ it("submits a schedule the preview shows never occurring and reports the server 
     const user = userEvent.setup()
     const { onOpenChange } = renderDialog()
     expect(await screen.findByLabelText("Name")).toHaveProperty("value", "API heartbeat")
+    // The preview loads only once the schedule tab is active.
+    await user.click(screen.getByRole("tab", { name: /Schedule/ }))
 
     await act(async () => {
         fireEvent.change(screen.getByLabelText("Cron expression"), { target: { value: "30 2 */100 10 */7" } })

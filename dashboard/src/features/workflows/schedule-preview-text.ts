@@ -8,6 +8,7 @@ import {
     describeCronExpression,
     hasCronCalendarOccurrence,
     isValidTimezone,
+    normalizeCronExpressionInput,
     validateCronExpressionSyntax,
     validateTimezone,
 } from "./cron-schedule"
@@ -36,21 +37,33 @@ export function syncSchedulePreview(
     expression: string,
     timezone: string,
     retainedTimezone: string | undefined,
-): { zone: string; sync: SyncSchedulePreview } {
+): { zone: string; expression: string; sync: SyncSchedulePreview } {
     const zone = canonicalizeTimezone(timezone)
-    if (validateCronExpressionSyntax(expression) || validateTimezone(timezone, retainedTimezone)) {
-        return { zone, sync: { kind: "none" } }
+    // The preview judges and sends the same normalized expression
+    // submission sends, so whitespace the form trims on save
+    // cannot make the preview disagree with the saved schedule.
+    const normalized = normalizeCronExpressionInput(expression)
+    if (validateCronExpressionSyntax(normalized) || validateTimezone(timezone, retainedTimezone)) {
+        return { zone, expression: normalized, sync: { kind: "none" } }
     }
-    if (!hasCronCalendarOccurrence(expression)) {
-        return { zone, sync: { kind: "message", message: cronScheduleNeverOccursMessage(zone) } }
+    if (!hasCronCalendarOccurrence(normalized)) {
+        return {
+            zone,
+            expression: normalized,
+            sync: { kind: "message", message: cronScheduleNeverOccursMessage(zone) },
+        }
     }
     // A retained stored zone outside the catalog may be rejected by
     // the server, so it gets its own advisory and no preview request:
     // the preview engine's catalog does not know it either.
     if (!isValidTimezone(timezone)) {
-        return { zone, sync: { kind: "message", message: cronScheduleRetainedTimezoneMessage(zone) } }
+        return {
+            zone,
+            expression: normalized,
+            sync: { kind: "message", message: cronScheduleRetainedTimezoneMessage(zone) },
+        }
     }
-    return { zone, sync: { kind: "request" } }
+    return { zone, expression: normalized, sync: { kind: "request" } }
 }
 
 /**

@@ -2,6 +2,7 @@ import { z } from "zod"
 import { type Duration, parseDuration } from "@alwatr/parse-duration"
 import {
     canonicalizeTimezone,
+    normalizeCronExpressionInput,
     validateCronExpression,
     validateCronExpressionSyntax,
     validateTimezone,
@@ -13,7 +14,7 @@ function baseWorkflowSchemaWith(retainedTimezone?: string) {
     // Syntax only at field level: the calendar-occurrence check below
     // names the canonicalized zone, so it runs combined with it.
     cronExpression: z.string()
-        .transform(val => val.trim().split(/\s+/).filter(Boolean).join(" "))
+        .transform(normalizeCronExpressionInput)
         .superRefine((val, ctx) => {
             const error = validateCronExpressionSyntax(val)
             if (error) ctx.addIssue({ code: "custom", message: error })

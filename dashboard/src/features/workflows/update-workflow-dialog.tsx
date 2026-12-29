@@ -257,7 +257,7 @@ function UpdateWorkflowForm({
                                             </div>
                                         </TabsContent>
                                         <TabsContent value="schedule" forceMount className="data-[state=inactive]:hidden">
-                                            <WorkflowScheduleSection workflow={workflow} />
+                                            <WorkflowScheduleSection workflow={workflow} previewActive={section === "schedule"} />
                                         </TabsContent>
                                     </fieldset>
                                 </div>
@@ -559,7 +559,7 @@ function useFormSnapshotSync({ workflow, form, snapshot, setSnapshot, dismissedC
     return { conflict, reloadLatest, keepEditing, adoptSavedRevision }
 }
 
-function WorkflowScheduleSection({ workflow }: { workflow: Workflow }) {
+function WorkflowScheduleSection({ workflow, previewActive }: { workflow: Workflow; previewActive: boolean }) {
     // The preview must not claim a run for a non-runnable workflow.
     const runnable = isWorkflowRunnable(workflow)
     return (
@@ -570,7 +570,7 @@ function WorkflowScheduleSection({ workflow }: { workflow: Workflow }) {
                     ? "Choose how often this workflow runs and when to pause after failures."
                     : "Choose the configured schedule and when to pause after failures."}</p>
             </div>
-            <WorkflowScheduleFields runnable={runnable} />
+            <WorkflowScheduleFields runnable={runnable} previewActive={previewActive} />
             <WorkflowNumberField name="maxConsecutiveJobFailuresAllowed" />
         </div>
     )

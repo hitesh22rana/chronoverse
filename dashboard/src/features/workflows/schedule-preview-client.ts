@@ -82,17 +82,36 @@ export class SchedulePreviewClient {
             return Promise.reject(error instanceof Error ? error : new Error("Schedule preview worker could not start"))
         }
         const id = this.nextId++
+        // Serialize before registering anything: building the
+        // message can throw (an invalid after date), and a
+        // synchronous postMessage failure must leave no pending
+        // entry or timer behind and must not terminate a healthy
+        // worker through the timeout path.
+        let message: unknown
+        try {
+            message = JSON.parse(JSON.stringify({
+                id,
+                expression: request.expression,
+                timezone: request.timezone,
+                after: request.after.toISOString(),
+            })) as unknown
+        } catch (error) {
+            return Promise.reject(
+                error instanceof Error ? error : new Error("Schedule preview request could not be serialized"),
+            )
+        }
         return new Promise<SchedulePreviewResult>((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.failAll(new Error("Schedule preview timed out"), worker)
             }, this.timeoutMs)
             this.pending.set(id, { resolve, reject, timer })
-            worker.postMessage({
-                id,
-                expression: request.expression,
-                timezone: request.timezone,
-                after: request.after.toISOString(),
-            })
+            try {
+                worker.postMessage(message)
+            } catch (error) {
+                this.pending.delete(id)
+                clearTimeout(timer)
+                reject(error instanceof Error ? error : new Error("Schedule preview request could not be sent"))
+            }
         })
     }
 

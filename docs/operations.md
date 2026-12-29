@@ -508,7 +508,7 @@ The schedule-computing services (`workflows-service`, `workflow-worker`,
 and `execution-worker`) compute occurrences with the deployment image's
 `tzdata` package (exactly `2026f`, verified at image-build time; embedded Go tzdata is only a fallback
 if system zoneinfo is absent). Roll those three together so they share the
-same tzdata. The dashboard validates and offers timezone names from a
+same tzdata. A stored timezone unknown to a worker's catalog fails scheduling as an internal error, with neither a successor nor a quiesced marker, until the binaries converge on a catalog that knows it, which is another reason to roll the three together. The dashboard validates and offers timezone names from a
 server-aligned catalog generated from the shared timezone manifest for
 tzdata `2026f` under the image's tzdata build profile (regenerate the
 manifest and the catalog and upgrade wallcron together when the image

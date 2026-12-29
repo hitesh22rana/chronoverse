@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest"
+import {
+    cronScheduleNeverOccursMessage,
+    cronScheduleOccurrenceWarningMessage,
+    cronSchedulePreviewUnavailableMessage,
+    cronScheduleRetainedTimezoneMessage,
+} from "./cron-schedule"
+import { schedulePreviewText, syncSchedulePreview } from "./schedule-preview-text"
+import type { SchedulePreviewState } from "./use-schedule-preview"
+
+describe("syncSchedulePreview", () => {
+    it("shows nothing for a syntax or timezone error", () => {
+        expect(syncSchedulePreview("not cron", "UTC", undefined).sync).toEqual({ kind: "none" })
+        expect(syncSchedulePreview("0 9 * * *", "Not/AZone", undefined).sync).toEqual({ kind: "none" })
+    })
+
+    it("reports a calendar-impossible schedule without a request", () => {
+        const { zone, sync } = syncSchedulePreview("0 0 30 2 *", "america/new_york", undefined)
+        expect(zone).toBe("America/New_York")
+        expect(sync).toEqual({ kind: "message", message: cronScheduleNeverOccursMessage("America/New_York") })
+    })
+
+    it("retains a stored zone outside the catalog without a request", () => {
+        const { sync } = syncSchedulePreview("0 9 * * *", "Custom/Zone", "Custom/Zone")
+        expect(sync).toEqual({ kind: "message", message: cronScheduleRetainedTimezoneMessage("Custom/Zone") })
+    })
+
+    it("requests a preview for a valid schedule", () => {
+        expect(syncSchedulePreview("0 9 * * *", "UTC", undefined))
+            .toEqual({ zone: "UTC", sync: { kind: "request" } })
+    })
+})
+
+describe("schedulePreviewText", () => {
+    const request = { kind: "request" } as const
+    const success: SchedulePreviewState = {
+        status: "success",
+        next: new Date("2026-01-01T09:00:00Z"),
+        timezone: "UTC",
+    }
+
+    it("passes through the synchronous outcomes", () => {
+        expect(schedulePreviewText({ kind: "none" }, { status: "idle" }, "0 9 * * *", "UTC", true)).toBeNull()
+        expect(schedulePreviewText(
+            { kind: "message", message: "stored" }, { status: "idle" }, "0 9 * * *", "UTC", true,
+        )).toBe("stored")
+    })
+
+    it("shows loading for runnable and configured schedules", () => {
+        expect(schedulePreviewText(request, { status: "loading" }, "0 9 * * *", "UTC", true))
+            .toContain("Loading schedule preview...")
+        expect(schedulePreviewText(request, { status: "idle" }, "0 9 * * *", "UTC", false))
+            .toMatch(/^Configured schedule: .* Loading schedule preview\.\.\.$/)
+    })
+
+    it("maps errors to advisory messages", () => {
+        expect(schedulePreviewText(
+            request,
+            { status: "error", errorKind: "no_occurrence", message: "x" },
+            "0 9 * * *", "UTC", true,
+        )).toBe(cronScheduleOccurrenceWarningMessage("UTC"))
+        expect(schedulePreviewText(
+            request,
+            { status: "error", errorKind: "unavailable", message: "x" },
+            "0 9 * * *", "UTC", true,
+        )).toBe(cronSchedulePreviewUnavailableMessage("UTC"))
+    })
+
+    it("shows the next occurrence only for a runnable schedule", () => {
+        const runnable = schedulePreviewText(request, success, "0 9 * * *", "UTC", true)
+        expect(runnable).toContain("Next cron occurrence:")
+        expect(runnable).toContain("Preview is advisory")
+        const configured = schedulePreviewText(request, success, "0 9 * * *", "UTC", false)
+        expect(configured).toMatch(/^Configured schedule: /)
+        expect(configured).not.toContain("Next cron occurrence")
+    })
+
+    it("keeps the day-rule explanation in the preview line", () => {
+        expect(schedulePreviewText(request, success, "0 9 1 * 1", "UTC", true))
+            .toContain("Day rule:")
+    })
+})

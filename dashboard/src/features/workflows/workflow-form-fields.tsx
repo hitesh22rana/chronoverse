@@ -17,21 +17,11 @@ import {
 import {
     canonicalizeTimezone,
     cronPresets,
-    cronScheduleNeverOccursMessage,
-    cronScheduleOccurrenceWarningMessage,
-    cronSchedulePreviewUnavailableMessage,
-    cronScheduleRetainedTimezoneMessage,
-    cronDayRuleExplanation,
-    describeCronExpression,
-    hasCronCalendarOccurrence,
-    isValidTimezone,
     presetForCronExpression,
     timezoneOptions,
-    validateCronExpressionSyntax,
-    validateTimezone,
     type CronPreset,
 } from "./cron-schedule"
-import { formatCronOccurrence } from "./workflow-schedule"
+import { schedulePreviewText, syncSchedulePreview } from "./schedule-preview-text"
 import { useSchedulePreview } from "./use-schedule-preview"
 import { useMinuteTick } from "./use-minute-tick"
 
@@ -113,62 +103,13 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
 
     const now = useMinuteTick()
 
-    // Synchronous failures (syntax, timezone, calendar-impossible)
-    // and a retained zone outside the catalog are judged here, as
-    // before. Everything that depends on the timezone's transition
-    // rules, including the next occurrence, is computed by the
-    // wallcron WebAssembly worker: the same engine and version the
-    // server runs, loaded lazily off the main thread. The preview
-    // stays advisory because the bundle embeds Go timezone data
-    // while the server reads its deployment image's tzdata package,
-    // so a no-occurrence warning never blocks saving and the server
-    // confirms or rejects the schedule on save.
-    const zone = canonicalizeTimezone(timezone)
-    const syncPreview = (() => {
-        if (validateCronExpressionSyntax(cronExpression) || validateTimezone(timezone, defaultTimezone)) {
-            return { kind: "none" } as const
-        }
-        if (!hasCronCalendarOccurrence(cronExpression)) {
-            return { kind: "message", message: cronScheduleNeverOccursMessage(zone) } as const
-        }
-        // A retained stored zone outside the catalog may be rejected
-        // by the server, so it gets its own advisory and no preview
-        // request: the preview engine's catalog does not know it
-        // either.
-        if (!isValidTimezone(timezone)) {
-            return { kind: "message", message: cronScheduleRetainedTimezoneMessage(zone) } as const
-        }
-        return { kind: "request" } as const
-    })()
+    const { zone, sync } = syncSchedulePreview(cronExpression, timezone, defaultTimezone)
     const previewState = useSchedulePreview(
-        syncPreview.kind === "request" ? cronExpression : null,
+        sync.kind === "request" ? cronExpression : null,
         zone,
         now,
     )
-
-    const preview = (() => {
-        if (syncPreview.kind === "none") return null
-        if (syncPreview.kind === "message") return syncPreview.message
-        const schedule = `${describeCronExpression(cronExpression)} (${zone})`
-        const dayRule = cronDayRuleExplanation(cronExpression)
-        const dayRuleText = dayRule ? ` ${dayRule}` : ""
-        switch (previewState.status) {
-            case "idle":
-            case "loading":
-                return runnable
-                    ? `Schedule: ${schedule}. Loading schedule preview...${dayRuleText}`
-                    : `Configured schedule: ${schedule}.${dayRuleText} Loading schedule preview...`
-            case "error":
-                return previewState.errorKind === "no_occurrence"
-                    ? cronScheduleOccurrenceWarningMessage(zone)
-                    : cronSchedulePreviewUnavailableMessage(zone)
-            case "success": {
-                if (!runnable) return `Configured schedule: ${schedule}.${dayRuleText}`
-                const next = formatCronOccurrence(previewState.next, zone)
-                return `Runs ${schedule}. Next cron occurrence: ${next} (${zone}).${dayRuleText} Preview is advisory; the server confirms the schedule on save.`
-            }
-        }
-    })()
+    const preview = schedulePreviewText(sync, previewState, cronExpression, zone, runnable)
 
     const choosePreset = (value: CronPreset) => {
         const expression = cronPresets.find((candidate) => candidate.value === value)?.expression

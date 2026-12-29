@@ -470,10 +470,11 @@ export function isValidTimezone(timezone: string, retainedTimezone?: string): bo
     const trimmed = timezone.trim()
     if (!trimmed || canonicalTimezoneByLowerCase.has(trimmed.toLowerCase())) return true
     // A stored zone from a server on newer tzdata than the catalog is
-    // retained by the picker; it already passed server validation when
-    // stored, so keeping it must not block an edit. Only that exact
-    // retained value passes: unknown typed names still reject, and the
-    // server revalidates on save regardless.
+    // retained by the picker so it stays visible, and form validation
+    // lets that exact value through. Saving with it is still rejected
+    // (InvalidArgument) while the server's wallcron catalog does not
+    // know it, until wallcron and the catalog catch up. Unknown typed
+    // names reject in the form.
     return retainedTimezone !== undefined
         && trimmed.toLowerCase() === retainedTimezone.trim().toLowerCase()
 }

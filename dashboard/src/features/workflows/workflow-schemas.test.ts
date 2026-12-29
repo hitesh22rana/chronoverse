@@ -176,9 +176,11 @@ it.each([createWorkflowSchema, updateWorkflowSchema])(
 )
 
 it("retains a stored zone newer than the catalog through update validation only", () => {
-    // Server tzdata can move past the dashboard catalog (image floor is
-    // a minimum): a workflow stored in such a zone must stay editable,
-    // while unknown names that were never stored still reject.
+    // Server tzdata can move past the dashboard catalog: a workflow
+    // stored in such a zone stays visible and passes form validation,
+    // while unknown names that were never stored still reject. The
+    // server rejects saving with it until wallcron and the catalog
+    // catch up.
     const input = { ...base, cronExpression: "0 0 * * *", timezone: "America/New_Zone" }
     const retained = updateWorkflowSchemaFor("America/New_Zone")
     expect(retained.safeParse(input).success).toBe(true)

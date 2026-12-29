@@ -147,11 +147,11 @@ export class SchedulePreviewClient {
     }
 
     /**
-     * Terminates `worker` if it is still the current one and rejects
-     * every request still pending on it.
+     * Terminates the current worker and rejects every request still
+     * pending on it. Callers have already identity-checked the
+     * worker the answer came from.
      */
     private retireWorker(worker: SchedulePreviewWorker): void {
-        if (this.worker !== worker) return
         this.worker = null
         worker.terminate()
         for (const pending of this.pending.values()) {

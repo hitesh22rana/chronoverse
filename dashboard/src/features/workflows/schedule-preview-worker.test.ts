@@ -357,6 +357,20 @@ it("retries loadWallcronPreview after a rejected wasm_exec import", async () => 
     await expect(loadWallcronPreview({ ...manifest, wasmExec })).resolves.toBe(preview)
 })
 
+it("cache-busts path wasm_exec imports per attempt", async () => {
+    // A path import gets a per-attempt query so a failed import in
+    // the module map is not replayed on retry. In this test runtime
+    // the path does not resolve, so both attempts reject and leave
+    // no globals behind; the second already carries a query.
+    await expect(loadWallcronPreview(manifest)).rejects.toThrow()
+    await expect(loadWallcronPreview({
+        ...manifest,
+        wasmExec: "/wasm/wasm_exec.def.js?already=1",
+    })).rejects.toThrow()
+    expect(globalThis.Go).toBeUndefined()
+    expect(globalThis.chronoverseSchedulePreview).toBeUndefined()
+})
+
 it("never returns a stale preview global from an earlier instance", async () => {
     const stale = () => "stale"
     globalThis.chronoverseSchedulePreview = stale

@@ -17,6 +17,14 @@
 # dashboard/public/wasm/. Run via `make dashboard/wasm-clean`.
 set -eu
 
+# Exported bash functions (BASH_FUNC_<name>%%) can shadow the
+# commands and regular builtins below, including rm and cd;
+# unset is a special builtin and cannot itself be shadowed.
+unset -f '[' awk bash builtin cat cd chmod cmp command cp date \
+    dirname echo env find go grep kill ln ls make mkdir mktemp mv \
+    node od printf pwd readlink rm rmdir sed setsid sha256sum shasum \
+    sh sleep test touch tr true umask wait 2> /dev/null || true
+
 # Bracket ranges in the patterns below are collation-based in
 # some locales (gawk under en_US.UTF-8 matches uppercase inside
 # [0-9a-f], which would let a manifest naming an uppercase asset
@@ -24,11 +32,50 @@ set -eu
 # locale so validation means the same everywhere.
 LC_ALL=C
 export LC_ALL
+# An exported CDPATH can redirect a relative cd into another
+# checkout, and an exported IFS can split expansions the script
+# expects whole; neither may steer publication or cleanup.
+unset CDPATH IFS
+# The lock directory and owner file must stay inspectable and
+# removable by hand after a hard kill, whatever the caller umask.
+umask 022
+# Bash as sh (macOS, Git Bash) imports exported BASHOPTS and
+# SHELLOPTS; failglob, noglob and nocasematch would steer glob
+# and case matching, noclobber the manifest write, and allexport
+# or xtrace would expose the lock token. Normalize them all.
+# noexec, onecmd and extdebug act before any of this can run,
+# so the
+# Makefile and Docker invocation sites strip SHELLOPTS and
+# BASHOPTS from the environment instead.
+# Detect bash by shopt working, not by BASH_VERSION, which a
+# caller can export into dash where set +o pipefail is fatal.
+if [ "$(command -v shopt 2> /dev/null)" = shopt ]; then
+    for shell_option in autocd cdspell checkhash checkjobs direxpand \
+        dirspell dotglob execfail expand_aliases extdebug extglob \
+        extquote failglob globasciiranges globskipdots globstar \
+        histappend inherit_errexit lastpipe lithist nocaseglob \
+        nocasematch nullglob progcomp progcomp_alias promptvars \
+        sourcepath xpg_echo; do
+        builtin shopt -u "$shell_option" 2> /dev/null || true
+    done
+    set +a +C +f +v +x
+    set +o pipefail 2> /dev/null || true
+fi
 
+if [ $# -gt 2 ]; then
+    echo "clean-wallcron-wasm: usage: clean-wallcron-wasm.sh [output-dir] [retention-days]" >&2
+    exit 1
+fi
+case "${1:-}" in
+    -*)
+        echo "clean-wallcron-wasm: output directory must not start with '-': $1" >&2
+        exit 1
+        ;;
+esac
 if [ $# -ge 1 ] && [ -n "$1" ]; then
     case "$1" in
         /*) out_dir=$1 ;;
-        *) out_dir=$PWD/$1 ;;
+        *) out_dir=$(pwd -P)/$1 ;;
     esac
 else
     out_dir=
@@ -40,10 +87,45 @@ case "$retention_days" in
         exit 1
         ;;
 esac
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+# Resolve the script's own directory once, physically, and
+# change to the repository root through that absolute path: a
+# relative cd back through dirname -- "$0" honours CDPATH and can
+# land in a different checkout when invoked without ./.
+# A symlinked script file or directory must still find its own
+# checkout, not the link's neighbourhood.
+script_path=$0
+case "$script_path" in
+    */*) ;;
+    *)
+        # sh name opens ./name first; only fall back to PATH
+        # when no such file exists, or another checkout earlier
+        # in PATH would be resolved instead of the running one.
+        if [ -f "./$script_path" ]; then
+            script_path=./$script_path
+        else
+            script_path=$(command -v -- "$script_path" || printf '%s' "$script_path")
+        fi
+        ;;
+esac
+script_links=0
+while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
+    script_links=$((script_links + 1))
+    script_link=$(readlink -- "$script_path") || break
+    case "$script_link" in
+        /*) script_path=$script_link ;;
+        *)
+            # Join onto the physical containing directory: a
+            # symlinked directory component of different depth
+            # makes the textual join land in the wrong tree.
+            script_link_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || break
+            script_path=$script_link_dir/$script_link
+            ;;
+    esac
+done
+script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P)
 # shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
 . "$script_dir/wallcron-wasm-lock.sh"
-cd "$(dirname "$0")/../.."
+cd -- "$script_dir/../.."
 out_dir=${out_dir:-dashboard/public/wasm}
 if [ ! -d "$out_dir" ]; then
     echo "clean-wallcron-wasm: no bundle directory at $out_dir; refusing to guess which assets are served" >&2
@@ -59,11 +141,13 @@ fi
 cleanup_on_exit() {
     _cleanup_status=$?
     # Mask signals so a second TERM cannot skip the release.
-    trap '' INT TERM
+    trap '' HUP INT PIPE QUIT TERM
+    wasm_lock_defer_signals=0
     # A release that cannot verify ownership fails the script
     # rather than reporting success with the lock left behind,
     # but it never replaces the status that brought us here: a
-    # signal exit stays 130/143 and an earlier failure stays the
+    # signal exit stays 129/130/131/141/143 and an earlier
+    # failure stays the
     # reported failure.
     if ! wasm_lock_release && [ "$_cleanup_status" -eq 0 ]; then
         _cleanup_status=1
@@ -71,8 +155,14 @@ cleanup_on_exit() {
     exit "$_cleanup_status"
 }
 trap 'cleanup_on_exit' EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 141' PIPE
+trap 'exit 131' QUIT
 trap 'exit 143' TERM
+# Lock ownership transitions defer signals and honour them
+# once ownership is settled, instead of stranding the lock.
+wasm_lock_defer_signals=1
 wasm_lock_acquire "$out_dir" clean-wallcron-wasm
 manifest="$out_dir/manifest.json"
 if [ ! -f "$manifest" ]; then
@@ -154,10 +244,17 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     # Only assets older than the retention window: find's -mtime
     # counts whole days, so this keeps anything touched within
     # the window, including a concurrent build's fresh assets.
-    if ! eligible=$(find "$asset" -mtime "+$retention_days" -print); then
-        echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
-        exit 1
-    fi
+    # Retention 0 means every unreferenced asset, however fresh:
+    # find -mtime +0 would still keep anything under a day old.
+    case "$retention_days" in
+        *[!0]*)
+            if ! eligible=$(find "$asset" -mtime "+$retention_days" -print); then
+                echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
+                exit 1
+            fi
+            ;;
+        *) eligible=$asset ;;
+    esac
     if [ -n "$eligible" ]; then
         rm -f "$asset"
         removed=$((removed + 1))
@@ -165,5 +262,12 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     fi
 done
 wasm_lock_release || exit 1
-trap - EXIT INT TERM
-echo "clean-wallcron-wasm: removed $removed asset(s) older than $retention_days day(s) from $out_dir"
+trap - EXIT HUP INT PIPE QUIT TERM
+retention_display=$retention_days
+while [ "${#retention_display}" -gt 1 ]; do
+    case "$retention_display" in
+        0*) retention_display=${retention_display#0} ;;
+        *) break ;;
+    esac
+done
+echo "clean-wallcron-wasm: removed $removed asset(s) older than $retention_display day(s) from $out_dir"

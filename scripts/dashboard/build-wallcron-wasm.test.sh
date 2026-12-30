@@ -7,9 +7,48 @@
 # retention window. Run directly or via CI; needs no Go.
 set -eu
 
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+# Exported bash functions (BASH_FUNC_<name>%%) can shadow the
+# commands and regular builtins below, including rm and cd;
+# unset is a special builtin and cannot itself be shadowed.
+unset -f '[' awk bash builtin cat cd chmod cmp command cp date \
+    dirname echo env find go grep kill ln ls make mkdir mktemp mv \
+    node od printf pwd readlink rm rmdir sed setsid sha256sum shasum \
+    sh sleep test touch tr true umask wait 2> /dev/null || true
+unset CDPATH IFS
+# Normalize imported bash options like the scripts under test,
+# so a direct bash-as-sh run tests them instead of the caller
+# environment. noexec, onecmd and extdebug act before this can
+# run; the Makefile recipe strips them for the supported path.
+if [ "$(command -v shopt 2> /dev/null)" = shopt ]; then
+    for shell_option in autocd cdspell checkhash checkjobs direxpand \
+        dirspell dotglob execfail expand_aliases extdebug extglob \
+        extquote failglob globasciiranges globskipdots globstar \
+        histappend inherit_errexit lastpipe lithist nocaseglob \
+        nocasematch nullglob progcomp progcomp_alias promptvars \
+        sourcepath xpg_echo; do
+        builtin shopt -u "$shell_option" 2> /dev/null || true
+    done
+    set +a +C +f +v +x
+    set +o pipefail 2> /dev/null || true
+fi
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT INT TERM
+case "$work" in
+    /*) ;;
+    *) work=$(pwd -P)/$work ;;
+esac
+cleanup_test() {
+    _test_status=$?
+    trap '' HUP INT PIPE QUIT TERM
+    rm -rf "$work"
+    exit "$_test_status"
+}
+trap 'cleanup_test' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 141' PIPE
+trap 'exit 131' QUIT
+trap 'exit 143' TERM
 out="$work/wasm"
 mkdir -p "$out" "$work/bin" "$work/goroot/lib/wasm"
 printf 'fake wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
@@ -17,7 +56,7 @@ printf 'fake wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
 cat > "$work/bin/go" <<'FAKE_GO'
 #!/bin/sh
 case "$1" in
-    list) echo "v1.0.0" ;;
+    list) echo "${FAKE_VERSION:-v1.0.0}" ;;
     env) echo "$FAKE_GOROOT" ;;
     build)
         while [ $# -gt 0 ]; do
@@ -30,6 +69,11 @@ esac
 FAKE_GO
 chmod +x "$work/bin/go"
 export FAKE_GOROOT="$work/goroot" FAKE_WASM=one
+REAL_RM=$(command -v rm)
+REAL_CAT=$(command -v cat)
+case "$REAL_RM" in /*) ;; *) REAL_RM=$(pwd -P)/$REAL_RM ;; esac
+case "$REAL_CAT" in /*) ;; *) REAL_CAT=$(pwd -P)/$REAL_CAT ;; esac
+export REAL_RM REAL_CAT
 PATH="$work/bin:$PATH"
 export PATH
 
@@ -116,7 +160,7 @@ fi
 # short, long and uppercase hashes, an unrelated file, a
 # directory and a symlink wearing an asset name.
 for keep in wasm_exec.backup.js wallcron.abc.wasm \
-    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.AAAAAAAAAAAAAAAA.wasm \
+    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.BBBBBBBBBBBBBBBB.wasm \
     unrelated.txt; do
     printf 'keep\n' > "$out/$keep"
     touch -t 202001010000 "$out/$keep"
@@ -129,7 +173,7 @@ if [ "$symlink_supported" -eq 1 ]; then
 fi
 "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null
 for keep in wasm_exec.backup.js wallcron.abc.wasm \
-    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.AAAAAAAAAAAAAAAA.wasm \
+    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.BBBBBBBBBBBBBBBB.wasm \
     unrelated.txt wallcron.cccccccccccccccc.wasm; do
     [ -e "$out/$keep" ] || fail "cleanup deleted non-asset $keep"
 done
@@ -215,7 +259,7 @@ for arg in "$@"; do
             ;;
     esac
 done
-exec /bin/rm "$@"
+exec "$REAL_RM" "$@"
 SLOW_RM
 chmod +x "$work/slowbin/rm"
 SLOW_RM_TARGET=$repub SLOW_RM_MARKER="$work/cleanup-paused" \
@@ -340,7 +384,7 @@ cat > "$work/catbin/cat" <<'FAKE_CAT_EARLY'
 case "$1" in
     */.wallcron-wasm.lock/owner) exit 1 ;;
 esac
-exec /bin/cat "$@"
+exec "$REAL_CAT" "$@"
 FAKE_CAT_EARLY
 chmod +x "$work/catbin/cat"
 printf 'old\n' > "$work/sigout/wallcron.ffffffffffffffff.wasm"
@@ -376,16 +420,19 @@ rm -rf "$work/sigout/.wallcron-wasm.lock"
 # previous manifest was not replaced, not merely rewritten with
 # identical content.
 mkdir -p "$work/slowmvbin"
-real_mv_early=$(command -v mv)
-cat > "$work/slowmvbin/mv" <<FAKE_SLOW_MV
+REAL_MV_EARLY=$(command -v mv)
+case "$REAL_MV_EARLY" in /*) ;; *) REAL_MV_EARLY=$(pwd -P)/$REAL_MV_EARLY ;; esac
+export REAL_MV_EARLY
+export SIGNAL_MARKER_EARLY=$work/build-signalled
+cat > "$work/slowmvbin/mv" <<'FAKE_SLOW_MV'
 #!/bin/sh
-case "\$2" in
+case "$2" in
     */wallcron.*.wasm)
-        touch "$work/build-signalled"
+        touch "$SIGNAL_MARKER_EARLY"
         sleep 5
         ;;
 esac
-exec $real_mv_early "\$@"
+exec "$REAL_MV_EARLY" "$@"
 FAKE_SLOW_MV
 chmod +x "$work/slowmvbin/mv"
 cp "$work/sigout/manifest.json" "$work/manifest.buildsignal"
@@ -440,7 +487,7 @@ plant_at_tmp() {
     # $1: regular or symlink
     printf 'target\n' > "$work/tmp-target"
     rm -f "$work/build-pid"
-    sh -c 'printf %s $$ > "$1"; sleep 1; exec "$2" "$3"' sh \
+    sh -c 'printf %s $$ > "$1"; sleep 3; exec "$2" "$3"' sh \
         "$work/build-pid" "$script_dir/build-wallcron-wasm.sh" "$out" \
         > /dev/null 2>&1 &
     plant_pid=$!
@@ -492,12 +539,12 @@ cat > "$work/catbin/cat" <<'FAKE_CAT'
 case "$1" in
     */.wallcron-wasm.lock/owner)
         if [ "$CAT_FAIL_MODE" = token ]; then
-            /bin/cat "$1"
+            "$REAL_CAT" "$1"
         fi
         exit 1
         ;;
 esac
-exec /bin/cat "$@"
+exec "$REAL_CAT" "$@"
 FAKE_CAT
 chmod +x "$work/catbin/cat"
 for mode in empty token; do
@@ -553,15 +600,17 @@ done
 # interleaving that used to hash the old bytes and publish the
 # new ones under the old name.
 real_cp=$(command -v cp)
+case "$real_cp" in /*) ;; *) real_cp=$(pwd -P)/$real_cp ;; esac
+export REAL_CP=$real_cp
 mkdir -p "$work/cpbin"
-cat > "$work/cpbin/cp" <<FAKE_CP
+cat > "$work/cpbin/cp" <<'FAKE_CP'
 #!/bin/sh
-case "\$1" in
+case "$1" in
     */lib/wasm/wasm_exec.js)
-        printf '%s\\n' "\${CP_REPLACEMENT:-replaced wasm_exec}" > "\$1"
+        printf '%s\n' "${CP_REPLACEMENT:-replaced wasm_exec}" > "$1"
         ;;
 esac
-exec $real_cp "\$@"
+exec "$REAL_CP" "$@"
 FAKE_CP
 chmod +x "$work/cpbin/cp"
 printf 'original wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
@@ -594,13 +643,15 @@ esac
 # the previous manifest still names the previous runtime, whose
 # bytes must be untouched, and the build reports failure.
 real_mv=$(command -v mv)
+case "$real_mv" in /*) ;; *) real_mv=$(pwd -P)/$real_mv ;; esac
+export REAL_MV=$real_mv
 mkdir -p "$work/mvbin"
-cat > "$work/mvbin/mv" <<FAKE_MV
+cat > "$work/mvbin/mv" <<'FAKE_MV'
 #!/bin/sh
-case "\$2" in
+case "$2" in
     */manifest.json) exit 1 ;;
 esac
-exec $real_mv "\$@"
+exec "$REAL_MV" "$@"
 FAKE_MV
 chmod +x "$work/mvbin/mv"
 cp "$out/manifest.json" "$work/manifest.mvfail"
@@ -631,6 +682,482 @@ printf 'fake wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
 # timeout, instead of depending on find saturating or erroring.
 if "$script_dir/clean-wallcron-wasm.sh" "$out" 99999999999999999999999 > /dev/null 2>&1; then
     fail "cleanup accepted an absurd retention window"
+fi
+
+# An exported CDPATH must not redirect either script into
+# another checkout. Both scripts resolve their own directory
+# physically and change to the repository root through that
+# absolute path; invoked by relative path without ./, the old
+# relative cd honoured CDPATH and published or deleted in the
+# alternate tree. Disposable intended and alternate checkouts
+# prove which tree each script acted on.
+for tree in intended alternate; do
+    mkdir -p "$work/$tree/scripts/dashboard" "$work/$tree/dashboard/public/wasm"
+    cp "$script_dir/build-wallcron-wasm.sh" "$script_dir/clean-wallcron-wasm.sh" \
+        "$script_dir/wallcron-wasm-lock.sh" "$work/$tree/scripts/dashboard/"
+    printf '{\n  "wallcronVersion": "v1.0.0",\n  "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm",\n  "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"\n}\n' \
+        > "$work/$tree/dashboard/public/wasm/manifest.json"
+    printf 'referenced\n' > "$work/$tree/dashboard/public/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm"
+    printf 'expired\n' > "$work/$tree/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    touch -t 202001010000 "$work/$tree/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+done
+(cd "$work/intended" && CDPATH="$work/alternate" \
+    sh scripts/dashboard/clean-wallcron-wasm.sh > /dev/null) \
+    || fail "cleanup failed under an exported CDPATH"
+[ ! -e "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+    || fail "cleanup under CDPATH did not clean the intended checkout"
+[ -f "$work/alternate/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+    || fail "cleanup under CDPATH deleted in the alternate checkout"
+rm -f "$work/intended/dashboard/public/wasm/manifest.json"
+(cd "$work/intended" && CDPATH="$work/alternate" \
+    sh scripts/dashboard/build-wallcron-wasm.sh > /dev/null) \
+    || fail "build failed under an exported CDPATH"
+[ -f "$work/intended/dashboard/public/wasm/manifest.json" ] \
+    || fail "build under CDPATH did not publish in the intended checkout"
+grep -q 'wallcron.aaaaaaaaaaaaaaaa.wasm' \
+    "$work/alternate/dashboard/public/wasm/manifest.json" \
+    || fail "build under CDPATH published in the alternate checkout"
+
+# A signal during a lock ownership transition must not strand
+# the lock. Acquisition: the fake date signals the script while
+# the token is generated, after mkdir created the lock and
+# before ownership is recorded. Normal release: the fake cat
+# signals during the owner read, after ownership state was
+# cleared for the exit handler. Either way the transition
+# finishes, the exit status is the signal's, and no lock
+# remains. Build and cleanup, both transitions.
+mkdir -p "$work/sigbin"
+cat > "$work/sigbin/date" <<'FAKE_DATE'
+#!/bin/sh
+if [ ! -e "$SIGNAL_MARKER" ]; then
+    touch "$SIGNAL_MARKER"
+    while [ ! -e "$SIGNAL_RELEASE" ]; do sleep 0.1; done
+fi
+echo 1700000000
+FAKE_DATE
+cat > "$work/sigbin/cat" <<'FAKE_SIGNAL_CAT'
+#!/bin/sh
+case "$1" in
+    */.wallcron-wasm.lock/owner)
+        if [ ! -e "$SIGNAL_MARKER" ]; then
+            touch "$SIGNAL_MARKER"
+            while [ ! -e "$SIGNAL_RELEASE" ]; do sleep 0.1; done
+        fi
+        ;;
+esac
+exec "$REAL_CAT" "$@"
+FAKE_SIGNAL_CAT
+chmod +x "$work/sigbin/date" "$work/sigbin/cat"
+
+signal_transition_case() {
+    # $1 build|clean, $2 acquire|release, $3 signal, $4 status
+    sig_out="$work/sig-$1-$2-$3"
+    mkdir -p "$sig_out"
+    "$script_dir/build-wallcron-wasm.sh" "$sig_out" > /dev/null
+    cp "$sig_out/manifest.json" "$work/sig-manifest.before"
+    printf 'expired\n' > "$sig_out/wallcron.ffffffffffffffff.wasm"
+    touch -t 202001010000 "$sig_out/wallcron.ffffffffffffffff.wasm"
+    rm -f "$work/signal-fired" "$work/signal-release"
+    # Acquisition signals through date, release through cat;
+    # each fake is inert outside its transition.
+    if [ "$2" = acquire ]; then
+        # Keep cat real so only acquisition can signal: the
+        # release read must not fire a second signal.
+        mkdir -p "$work/sigdatebin"
+        cp "$work/sigbin/date" "$work/sigdatebin/date"
+        sig_path="$work/sigdatebin:$PATH"
+    else
+        mkdir -p "$work/sigcatbin"
+        cp "$work/sigbin/cat" "$work/sigcatbin/cat"
+        sig_path="$work/sigcatbin:$PATH"
+    fi
+    if [ "$1" = build ]; then
+        SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" PATH="$sig_path" \
+            "$script_dir/build-wallcron-wasm.sh" "$sig_out" \
+            > /dev/null 2>&1 &
+    else
+        SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" PATH="$sig_path" \
+            "$script_dir/clean-wallcron-wasm.sh" "$sig_out" \
+            > /dev/null 2>&1 &
+    fi
+    signal_pid=$!
+    attempts=0
+    while [ ! -e "$work/signal-fired" ]; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 100 ] || fail "$1 $2 signal case never fired ($3)"
+        sleep 0.1
+    done
+    kill -"$3" "$signal_pid"
+    touch "$work/signal-release"
+    signal_status=0
+    wait "$signal_pid" || signal_status=$?
+    [ "$signal_status" -eq "$4" ] \
+        || fail "$1 $2 $3 exit status was $signal_status, want $4"
+    [ ! -e "$sig_out/.wallcron-wasm.lock" ] \
+        || fail "$1 $2 $3 stranded the bundle lock"
+    if [ "$2" = acquire ]; then
+        # The signal is honoured before any publication or
+        # deletion under the newly acquired lock.
+        cmp -s "$sig_out/manifest.json" "$work/sig-manifest.before" \
+            || fail "$1 acquisition $3 changed the manifest"
+        [ -f "$sig_out/wallcron.ffffffffffffffff.wasm" ] \
+            || fail "$1 acquisition $3 deleted an asset"
+    elif [ "$1" = clean ]; then
+        [ ! -e "$sig_out/wallcron.ffffffffffffffff.wasm" ] \
+            || fail "cleanup release $3 did not finish its deletion"
+    fi
+}
+signal_transition_case build acquire TERM 143
+signal_transition_case clean acquire TERM 143
+signal_transition_case build release TERM 143
+signal_transition_case clean release TERM 143
+signal_transition_case build acquire HUP 129
+signal_transition_case clean release HUP 129
+# INT and QUIT share the same deferral path; they cannot be
+# exercised here because a background job in a non-interactive
+# shell inherits both ignored, so the script could never trap
+# them.
+
+# Audit regressions: argument validation, retention 0, strict
+# umask modes, version shape, symlinked invocation, planted
+# owner, lock symlink, and PIPE during a transition.
+if "$script_dir/build-wallcron-wasm.sh" "$out" extra > /dev/null 2>&1; then
+    fail "build accepted an extra argument"
+fi
+if "$script_dir/clean-wallcron-wasm.sh" "$out" 7 extra > /dev/null 2>&1; then
+    fail "cleanup accepted an extra argument"
+fi
+mkdir -p "$work/argcheck"
+(cd "$work/argcheck" && "$script_dir/build-wallcron-wasm.sh" --help > /dev/null 2>&1) \
+    && fail "build treated --help as an output directory"
+[ ! -e "$work/argcheck/--help" ] || fail "build created a --help directory"
+
+printf 'fresh\n' > "$out/wallcron.1234567890abcdef.wasm"
+"$script_dir/clean-wallcron-wasm.sh" "$out" 0 > /dev/null
+[ ! -e "$out/wallcron.1234567890abcdef.wasm" ] \
+    || fail "retention 0 kept a fresh unreferenced asset"
+
+(umask 077; "$script_dir/build-wallcron-wasm.sh" "$work/umaskout" > /dev/null)
+case "$(ls -ld "$work/umaskout")" in
+    drwxr-xr-x*) ;;
+    *) fail "created output directory inherited a strict umask" ;;
+esac
+for published in "$work/umaskout/manifest.json" "$work/umaskout"/wallcron.*.wasm "$work/umaskout"/wasm_exec.*.js; do
+    case "$(ls -l "$published")" in
+        -rw-r--r--*) ;;
+        *) fail "published file inherited a strict umask: $published" ;;
+    esac
+done
+
+for bad_version in v1.2.3.4 v1a.2.3 1.2.3 v1.2; do
+    if FAKE_VERSION=$bad_version "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+        fail "build accepted version shape $bad_version"
+    fi
+done
+FAKE_VERSION=v1.2.3-rc.1+build.5 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "build rejected a valid prerelease version"
+"$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "cleanup refused the prerelease-version manifest"
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null
+
+if [ "$symlink_supported" -eq 1 ]; then
+    ln -s "$script_dir" "$work/dashlink"
+    mkdir -p "$work/linkout"
+    "$work/dashlink/build-wallcron-wasm.sh" "$work/linkout" > /dev/null \
+        || fail "build through a symlinked script directory failed"
+    [ -f "$work/linkout/manifest.json" ] \
+        || fail "build through a symlinked script directory published nothing"
+    ln -s "$script_dir/build-wallcron-wasm.sh" "$work/build-link.sh"
+    mkdir -p "$work/linkout2"
+    "$work/build-link.sh" "$work/linkout2" > /dev/null \
+        || fail "build through a symlinked script file failed"
+    [ -f "$work/linkout2/manifest.json" ] \
+        || fail "build through a symlinked script file published nothing"
+    # A symlinked lock path fails fast, not after the timeout.
+    ln -s "$work" "$out/.wallcron-wasm.lock"
+    lock_start=$(date +%s)
+    if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=30 \
+        "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+        fail "cleanup accepted a symlinked lock path"
+    fi
+    [ $(( $(date +%s) - lock_start )) -lt 10 ] \
+        || fail "symlinked lock path waited instead of failing fast"
+    rm -f "$out/.wallcron-wasm.lock"
+fi
+
+# A planted owner symlink is refused exclusively: the target is
+# never truncated. The fake date pauses acquisition after mkdir
+# so the plant lands inside the lock directory.
+printf 'victim\n' > "$work/owner-victim"
+rm -f "$work/signal-fired" "$work/signal-release"
+SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" PATH="$work/sigdatebin:$PATH" \
+    "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+plant_pid=$!
+attempts=0
+while [ ! -e "$work/signal-fired" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "owner-plant cleanup never reached token generation"
+    sleep 0.1
+done
+if [ "$symlink_supported" -eq 1 ]; then
+    ln -s "$work/owner-victim" "$out/.wallcron-wasm.lock/owner"
+fi
+touch "$work/signal-release"
+if wait "$plant_pid"; then
+    [ "$symlink_supported" -eq 0 ] \
+        || fail "cleanup succeeded through a planted owner symlink"
+fi
+[ "$(cat "$work/owner-victim")" = "victim" ] \
+    || fail "planted owner symlink target was truncated"
+if [ "$symlink_supported" -eq 1 ]; then
+    [ -L "$out/.wallcron-wasm.lock/owner" ] \
+        || fail "planted owner symlink was deleted"
+    [ -d "$out/.wallcron-wasm.lock" ] \
+        || fail "lock with a planted owner was deleted"
+fi
+rm -rf "$out/.wallcron-wasm.lock"
+
+signal_transition_case build acquire PIPE 141
+signal_transition_case clean release PIPE 141
+
+# Bare-name invocation from inside a checkout resolves to that
+# checkout, not another copy earlier in PATH.
+printf 'expired\n' > "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+touch -t 202001010000 "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+(cd "$work/intended/scripts/dashboard" && \
+    PATH="$work/alternate/scripts/dashboard:$PATH" \
+    sh clean-wallcron-wasm.sh > /dev/null) \
+    || fail "bare-name cleanup failed"
+[ ! -e "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+    || fail "bare-name cleanup did not clean its own checkout"
+[ -f "$work/alternate/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+    || fail "bare-name cleanup deleted in the PATH checkout"
+
+# PIPE after a transition, and while waiting on a contended
+# lock, exits 141 promptly instead of being recorded and
+# erased by the next transition.
+mkdir "$out/.wallcron-wasm.lock"
+"$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+pipe_pid=$!
+sleep 1
+kill -PIPE "$pipe_pid"
+pipe_status=0
+wait "$pipe_pid" || pipe_status=$?
+rmdir "$out/.wallcron-wasm.lock"
+[ "$pipe_status" -eq 141 ] \
+    || fail "PIPE while waiting for the lock exited $pipe_status, want 141"
+printf 'expired\n' > "$work/sigout/wallcron.ffffffffffffffff.wasm"
+touch -t 202001010000 "$work/sigout/wallcron.ffffffffffffffff.wasm"
+rm -f "$work/cleanup-signalled"
+SLOW_RM_TARGET=wallcron.ffffffffffffffff.wasm \
+    SLOW_RM_MARKER="$work/cleanup-signalled" \
+    PATH="$work/slowbin:$PATH" \
+    "$script_dir/clean-wallcron-wasm.sh" "$work/sigout" > /dev/null 2>&1 &
+pipe_pid=$!
+attempts=0
+while [ ! -e "$work/cleanup-signalled" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "cleanup never reached the post-transition PIPE asset"
+    sleep 0.1
+done
+kill -PIPE "$pipe_pid"
+pipe_status=0
+wait "$pipe_pid" || pipe_status=$?
+[ "$pipe_status" -eq 141 ] \
+    || fail "post-transition PIPE exited $pipe_status, want 141"
+[ ! -e "$work/sigout/.wallcron-wasm.lock" ] \
+    || fail "post-transition PIPE stranded the lock"
+
+# Group delivery: the transition child receives the signal too.
+# It runs with the deferred signals ignored, so it completes,
+# the parent honours the recorded signal, and no lock remains.
+if command -v setsid > /dev/null 2>&1; then
+    mkdir -p "$work/groupbin"
+    cat > "$work/groupbin/cat" <<'GROUP_CAT'
+#!/bin/sh
+case "$1" in
+    */.wallcron-wasm.lock/owner)
+        touch "$SIGNAL_MARKER"
+        while [ ! -e "$SIGNAL_RELEASE" ]; do sleep 0.1; done
+        ;;
+esac
+exec "$REAL_CAT" "$@"
+GROUP_CAT
+    chmod +x "$work/groupbin/cat"
+    rm -f "$work/signal-fired" "$work/signal-release"
+    SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" \
+        PATH="$work/groupbin:$PATH" \
+        setsid "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+    group_pid=$!
+    attempts=0
+    while [ ! -e "$work/signal-fired" ]; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 100 ] || fail "group TERM case never reached the owner read"
+        sleep 0.1
+    done
+    kill -TERM "-$group_pid"
+    touch "$work/signal-release"
+    group_status=0
+    wait "$group_pid" || group_status=$?
+    [ "$group_status" -eq 143 ] \
+        || fail "group TERM during release exited $group_status, want 143"
+    [ ! -e "$out/.wallcron-wasm.lock" ] \
+        || fail "group TERM during release stranded the lock"
+fi
+
+# Exported BASHOPTS and SHELLOPTS must not steer either script
+# under bash-as-sh: failglob on a no-match directory, nocasematch
+# deleting an uppercase non-asset, noglob skipping deletion,
+# noclobber failing the manifest write.
+bash_as_sh=
+bash_path=$(command -v bash 2> /dev/null || true)
+case "$bash_path" in
+    /*) ;;
+    ?*) bash_path=$(pwd -P)/$bash_path ;;
+esac
+if [ -n "$bash_path" ] && [ -x "$bash_path" ]; then
+    ln -s "$bash_path" "$work/sh" 2> /dev/null || true
+    [ -x "$work/sh" ] || { rm -f "$work/sh"; cp "$bash_path" "$work/sh" 2> /dev/null && chmod +x "$work/sh"; } || true
+    [ -x "$work/sh" ] && bash_as_sh=$work/sh
+fi
+if [ -n "$bash_as_sh" ]; then
+    mkdir -p "$work/nomatch"
+    printf '{\n  "wallcronVersion": "v1.0.0",\n  "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm",\n  "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"\n}\n' \
+        > "$work/nomatch/manifest.json"
+    env BASHOPTS=failglob "$bash_as_sh" "$script_dir/clean-wallcron-wasm.sh" "$work/nomatch" > /dev/null \
+        || fail "cleanup failed under exported BASHOPTS=failglob"
+    printf 'keep\n' > "$work/nomatch/wallcron.BBBBBBBBBBBBBBBB.wasm"
+    touch -t 202001010000 "$work/nomatch/wallcron.BBBBBBBBBBBBBBBB.wasm"
+    env BASHOPTS=nocasematch "$bash_as_sh" "$script_dir/clean-wallcron-wasm.sh" "$work/nomatch" > /dev/null \
+        || fail "cleanup failed under exported BASHOPTS=nocasematch"
+    [ -f "$work/nomatch/wallcron.BBBBBBBBBBBBBBBB.wasm" ] \
+        || fail "nocasematch cleanup deleted an uppercase non-asset"
+    printf 'expired\n' > "$work/nomatch/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    touch -t 202001010000 "$work/nomatch/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    env SHELLOPTS=noglob "$bash_as_sh" "$script_dir/clean-wallcron-wasm.sh" "$work/nomatch" > /dev/null \
+        || fail "cleanup failed under exported SHELLOPTS=noglob"
+    [ ! -e "$work/nomatch/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+        || fail "noglob cleanup skipped an expired asset"
+    env SHELLOPTS=noclobber "$bash_as_sh" "$script_dir/build-wallcron-wasm.sh" "$work/nomatch" > /dev/null \
+        || fail "build failed under exported SHELLOPTS=noclobber"
+    BASH_VERSION=5.2 sh "$script_dir/clean-wallcron-wasm.sh" "$work/nomatch" > /dev/null \
+        || fail "cleanup failed under an exported BASH_VERSION in dash"
+fi
+
+# Nested deferral: an inner end must not restore exit traps or
+# erase a signal recorded inside the outer transition.
+(
+    . "$script_dir/wallcron-wasm-lock.sh"
+    trap 'exit 143' TERM
+    wasm_lock_defer_signals=1
+    wasm_lock_defer_begin
+    wasm_lock_defer_begin
+    wasm_lock_pending_signal=143
+    wasm_lock_defer_end
+    [ "$wasm_lock_pending_signal" -eq 143 ] || exit 1
+    touch "$work/nested-deferral-reached"
+    wasm_lock_defer_end
+    exit 0
+ ) || nested_status=$?
+nested_status=${nested_status:-0}
+[ "$nested_status" -eq 143 ] \
+    || fail "nested deferral exited $nested_status, want 143"
+[ -e "$work/nested-deferral-reached" ] \
+    || fail "inner deferral end exited before the outer end"
+
+# Combined symlinked directory of different depth plus a
+# relative symlinked script file resolves to its own checkout.
+if [ "$symlink_supported" -eq 1 ]; then
+    mkdir -p "$work/combo/a/b/c" "$work/combo/real/scripts/dashboard" \
+        "$work/combo/other/scripts/dashboard" \
+        "$work/combo/other/dashboard/public/wasm"
+    cp "$script_dir/clean-wallcron-wasm.sh" "$script_dir/wallcron-wasm-lock.sh" \
+        "$work/combo/other/scripts/dashboard/"
+    printf '{\n  "wallcronVersion": "v1.0.0",\n  "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm",\n  "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"\n}\n' \
+        > "$work/combo/other/dashboard/public/wasm/manifest.json"
+    printf 'expired\n' > "$work/combo/other/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    touch -t 202001010000 "$work/combo/other/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    ln -s ../../../other/scripts/dashboard/clean-wallcron-wasm.sh \
+        "$work/combo/real/scripts/dashboard/clean-wallcron-wasm.sh"
+    ln -s "$work/combo/real" "$work/combo/a/b/c/link"
+    "$work/combo/a/b/c/link/scripts/dashboard/clean-wallcron-wasm.sh" > /dev/null \
+        || fail "cleanup through a combined symlinked path failed"
+    [ ! -e "$work/combo/other/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+        || fail "combined symlinked cleanup cleaned the wrong tree"
+fi
+
+# Cleanup lock modes under a strict umask stay inspectable.
+rm -f "$work/signal-fired" "$work/signal-release"
+SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" \
+    PATH="$work/sigcatbin:$PATH" \
+    sh -c 'umask 077; exec "$1" "$2"' sh \
+    "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+umask_pid=$!
+attempts=0
+while [ ! -e "$work/signal-fired" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "cleanup umask case never reached the owner read"
+    sleep 0.1
+done
+case "$(ls -ld "$out/.wallcron-wasm.lock")" in
+    drwxr-xr-x*) ;;
+    *) fail "cleanup lock directory inherited a strict umask" ;;
+esac
+case "$(ls -l "$out/.wallcron-wasm.lock/owner")" in
+    -rw-r--r--*) ;;
+    *) fail "cleanup lock owner inherited a strict umask" ;;
+esac
+touch "$work/signal-release"
+wait "$umask_pid" || fail "cleanup under a strict umask failed"
+
+# allexport and xtrace must not expose the lock token.
+if [ -n "$bash_as_sh" ]; then
+    token_output=$(env SHELLOPTS=allexport:xtrace "$bash_as_sh" \
+        "$script_dir/clean-wallcron-wasm.sh" "$out" 2>&1)
+    case "$token_output" in
+        *wasm_lock_token* | *-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*)
+            fail "allexport/xtrace cleanup exposed the lock token" ;;
+    esac
+fi
+
+# The Makefile site itself must survive SHELLOPTS=noexec under a
+# bash-as-sh recipe shell: clearing at Makefile level plus the
+# recipe env -u means the bundle actually builds.
+if command -v make > /dev/null 2>&1 && [ -n "$bash_as_sh" ]; then
+    cp "$script_dir/../../Makefile" "$work/intended/Makefile"
+    rm -f "$work/intended/dashboard/public/wasm/manifest.json"
+    (cd "$work/intended" && env SHELLOPTS=noexec \
+        make SHELL="$work/sh" dashboard/wasm > /dev/null) \
+        || fail "make dashboard/wasm failed under SHELLOPTS=noexec"
+    [ -f "$work/intended/dashboard/public/wasm/manifest.json" ] \
+        || fail "make dashboard/wasm silently did nothing under SHELLOPTS=noexec"
+    rm -f "$work/intended/dashboard/public/wasm/manifest.json"
+    (cd "$work/intended" && env MAKEFLAGS=-e SHELLOPTS=noexec \
+        make SHELL="$work/sh" dashboard/wasm > /dev/null) \
+        || fail "make dashboard/wasm failed under MAKEFLAGS=-e SHELLOPTS=noexec"
+    [ -f "$work/intended/dashboard/public/wasm/manifest.json" ] \
+        || fail "make dashboard/wasm silently did nothing under MAKEFLAGS=-e"
+    printf 'expired\n' > "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    touch -t 202001010000 "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    (cd "$work/intended" && env SHELLOPTS=noexec \
+        make SHELL="$work/sh" dashboard/wasm-clean > /dev/null) \
+        || fail "make dashboard/wasm-clean failed under SHELLOPTS=noexec"
+    [ ! -e "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+        || fail "make dashboard/wasm-clean silently did nothing under SHELLOPTS=noexec"
+fi
+
+# Exported bash functions must not shadow cleanup commands.
+if [ -n "$bash_as_sh" ]; then
+    printf 'expired\n' > "$out/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    touch -t 202001010000 "$out/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    env 'BASH_FUNC_rm%%=() { return 0; }' "$bash_as_sh" \
+        "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null \
+        || fail "cleanup with an exported rm function failed"
+    [ ! -e "$out/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+        || fail "exported rm function shadowed cleanup deletion"
+    env 'BASH_FUNC_true%%=() { return 1; }' BASHOPTS=failglob \
+        "$bash_as_sh" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null \
+        || fail "exported true function shadowed cleanup"
 fi
 
 echo "build-wallcron-wasm.test: all cases passed"

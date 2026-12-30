@@ -56,7 +56,13 @@ fi
 # Signal traps exit: a handler that only releases the lock would
 # return to the script, which would keep deleting with no lock
 # held and still report success.
-trap 'wasm_lock_release' EXIT
+cleanup_on_exit() {
+    # Mask signals so a second TERM cannot skip the release; the
+    # status that brought us here is already set.
+    trap '' INT TERM
+    wasm_lock_release || true
+}
+trap 'cleanup_on_exit' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 wasm_lock_acquire "$out_dir" clean-wallcron-wasm

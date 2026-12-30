@@ -114,6 +114,10 @@ remove_claimed_tmps() {
     if [ "$claimed_manifest" -eq 1 ]; then rm -f "$tmp_manifest" || true; fi
 }
 cleanup_on_exit() {
+    # Mask signals so a second TERM (a CI timeout, say) cannot
+    # skip the remaining cleanup steps; the status that brought
+    # us here is already set, and cleanup is a few removals.
+    trap '' INT TERM
     wasm_lock_release || true
     remove_claimed_tmps
 }
@@ -182,15 +186,16 @@ for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"
         exit 1
     fi
 done
-# Each claimed flag clears as soon as its rename lands, so an
-# exit after publication never removes whatever later appears at
-# a temporary name this process no longer owns.
-mv "$tmp_wasm" "$out_dir/$wasm_name"
+# Each claimed flag clears before its rename and is restored if
+# the rename fails, so an exit after publication never removes
+# whatever later appears at a temporary name this process no
+# longer owns, even if a signal lands while mv is in flight.
 claimed_wasm=0
-mv "$tmp_exec" "$out_dir/$exec_name"
+mv "$tmp_wasm" "$out_dir/$wasm_name" || { claimed_wasm=1; exit 1; }
 claimed_exec=0
-mv "$tmp_manifest" "$out_dir/manifest.json"
+mv "$tmp_exec" "$out_dir/$exec_name" || { claimed_exec=1; exit 1; }
 claimed_manifest=0
+mv "$tmp_manifest" "$out_dir/manifest.json" || { claimed_manifest=1; exit 1; }
 for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"; do
     if [ ! -f "$dest" ] || [ -L "$dest" ]; then
         echo "build-wallcron-wasm: $dest is not a regular file after publication" >&2

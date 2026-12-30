@@ -107,12 +107,17 @@ claimed_wasm=0
 claimed_exec=0
 claimed_manifest=0
 remove_claimed_tmps() {
-    [ "$claimed_wasm" -eq 1 ] && rm -f "$tmp_wasm"
-    [ "$claimed_exec" -eq 1 ] && rm -f "$tmp_exec"
-    [ "$claimed_manifest" -eq 1 ] && rm -f "$tmp_manifest"
-    true
+    # Each removal is guarded so one failure neither stops the
+    # others under set -e nor overwrites the exit status.
+    if [ "$claimed_wasm" -eq 1 ]; then rm -f "$tmp_wasm" || true; fi
+    if [ "$claimed_exec" -eq 1 ]; then rm -f "$tmp_exec" || true; fi
+    if [ "$claimed_manifest" -eq 1 ]; then rm -f "$tmp_manifest" || true; fi
 }
-trap 'wasm_lock_release; remove_claimed_tmps' EXIT
+cleanup_on_exit() {
+    wasm_lock_release || true
+    remove_claimed_tmps
+}
+trap 'cleanup_on_exit' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # A directory wearing a temporary or destination name turns mv
@@ -177,20 +182,21 @@ for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"
         exit 1
     fi
 done
+# Each claimed flag clears as soon as its rename lands, so an
+# exit after publication never removes whatever later appears at
+# a temporary name this process no longer owns.
 mv "$tmp_wasm" "$out_dir/$wasm_name"
+claimed_wasm=0
 mv "$tmp_exec" "$out_dir/$exec_name"
+claimed_exec=0
 mv "$tmp_manifest" "$out_dir/manifest.json"
+claimed_manifest=0
 for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"; do
     if [ ! -f "$dest" ] || [ -L "$dest" ]; then
         echo "build-wallcron-wasm: $dest is not a regular file after publication" >&2
         exit 1
     fi
 done
-# Publication moved the claimed names into place; nothing at a
-# temporary name is this process's to remove any more.
-claimed_wasm=0
-claimed_exec=0
-claimed_manifest=0
 wasm_lock_release || exit 1
 trap - EXIT INT TERM
 

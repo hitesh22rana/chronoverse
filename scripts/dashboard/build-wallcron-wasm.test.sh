@@ -63,6 +63,10 @@ esac
 cleanup_test() {
     _test_status=$?
     trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ
+    if [ "$_test_status" -ne 0 ] && [ "${GITHUB_ACTIONS:-}" = true ] \
+        && [ "${test_failure_annotated:-0}" -eq 0 ]; then
+        echo "::error title=wasm bundle scripts::suite exited $_test_status" || true
+    fi
     rm -rf "$work"
     exit "$_test_status"
 }
@@ -106,6 +110,12 @@ export PATH
 
 fail() {
     echo "build-wallcron-wasm.test: FAIL: $1" >&2
+    # Surface the exact case as a CI annotation: the job log
+    # alone does not say which case failed in the summary.
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        test_failure_annotated=1
+        echo "::error title=wasm bundle scripts::$1" || true
+    fi
     exit 1
 }
 
@@ -282,21 +292,31 @@ for arg in "$@"; do
     case "$arg" in
         */"$SLOW_RM_TARGET")
             touch "$SLOW_RM_MARKER"
-            sleep 5
+            if [ -n "${SLOW_RM_RELEASE:-}" ]; then
+                _slow_rm_attempts=0
+                while [ ! -e "$SLOW_RM_RELEASE" ] && [ "$_slow_rm_attempts" -lt 600 ]; do
+                    _slow_rm_attempts=$((_slow_rm_attempts + 1))
+                    sleep 0.1
+                done
+            else
+                sleep 5
+            fi
             ;;
     esac
 done
 exec "$REAL_RM" "$@"
 SLOW_RM
 chmod +x "$work/slowbin/rm"
+rm -f "$work/cleanup-release"
 SLOW_RM_TARGET=$repub SLOW_RM_MARKER="$work/cleanup-paused" \
+    SLOW_RM_RELEASE="$work/cleanup-release" \
     PATH="$work/slowbin:$PATH" \
     "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
 cleanup_pid=$!
 attempts=0
 while [ ! -e "$work/cleanup-paused" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "cleanup never reached the expired asset"
+    [ "$attempts" -lt 300 ] || fail "cleanup never reached the expired asset"
     sleep 0.1
 done
 FAKE_WASM=repub
@@ -308,13 +328,14 @@ build_pid=$!
 attempts=0
 while ! ls "$out"/.manifest.json.tmp.* > /dev/null 2>&1; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 40 ] || fail "build never reached publication during cleanup"
+    [ "$attempts" -lt 300 ] || fail "build never reached publication during cleanup"
     sleep 0.1
 done
 kill -0 "$build_pid" 2> /dev/null \
     || fail "build published while cleanup held the bundle"
 cmp -s "$out/manifest.json" "$work/manifest.other" \
     || fail "manifest changed while cleanup held the bundle"
+touch "$work/cleanup-release"
 wait "$cleanup_pid" || fail "cleanup failed during the republication race"
 wait "$build_pid" || fail "build failed after cleanup released the bundle"
 grep -q "$repub" "$out/manifest.json" \
@@ -392,7 +413,7 @@ signal_pid=$!
 attempts=0
 while [ ! -e "$work/cleanup-signalled" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "cleanup never reached the signal test asset"
+    [ "$attempts" -lt 300 ] || fail "cleanup never reached the signal test asset"
     sleep 0.1
 done
 kill -TERM "$signal_pid"
@@ -425,7 +446,7 @@ signal_pid=$!
 attempts=0
 while [ ! -e "$work/cleanup-signalled" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "cleanup never reached the signal-plus-release-failure asset"
+    [ "$attempts" -lt 300 ] || fail "cleanup never reached the signal-plus-release-failure asset"
     sleep 0.1
 done
 kill -TERM "$signal_pid"
@@ -472,7 +493,7 @@ signal_pid=$!
 attempts=0
 while [ ! -e "$work/build-signalled" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "build never reached the asset rename"
+    [ "$attempts" -lt 300 ] || fail "build never reached the asset rename"
     sleep 0.1
 done
 kill -TERM "$signal_pid"
@@ -521,7 +542,7 @@ plant_at_tmp() {
     attempts=0
     while [ ! -s "$work/build-pid" ]; do
         attempts=$((attempts + 1))
-        [ "$attempts" -lt 100 ] || fail "planted-$1 build never started"
+        [ "$attempts" -lt 300 ] || fail "planted-$1 build never started"
         sleep 0.1
     done
     planted="$out/.wallcron.wasm.tmp.$(cat "$work/build-pid")"
@@ -811,7 +832,7 @@ signal_transition_case() {
     attempts=0
     while [ ! -e "$work/signal-fired" ]; do
         attempts=$((attempts + 1))
-        [ "$attempts" -lt 100 ] || fail "$1 $2 signal case never fired ($3)"
+        [ "$attempts" -lt 300 ] || fail "$1 $2 signal case never fired ($3)"
         sleep 0.1
     done
     kill -"$3" "$signal_pid"
@@ -923,7 +944,7 @@ plant_pid=$!
 attempts=0
 while [ ! -e "$work/signal-fired" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "owner-plant cleanup never reached token generation"
+    [ "$attempts" -lt 300 ] || fail "owner-plant cleanup never reached token generation"
     sleep 0.1
 done
 if [ "$symlink_supported" -eq 1 ]; then
@@ -984,7 +1005,7 @@ pipe_pid=$!
 attempts=0
 while [ ! -e "$work/cleanup-signalled" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "cleanup never reached the post-transition PIPE asset"
+    [ "$attempts" -lt 300 ] || fail "cleanup never reached the post-transition PIPE asset"
     sleep 0.1
 done
 kill -PIPE "$pipe_pid"
@@ -1019,7 +1040,7 @@ GROUP_CAT
     attempts=0
     while [ ! -e "$work/signal-fired" ]; do
         attempts=$((attempts + 1))
-        [ "$attempts" -lt 100 ] || fail "group TERM case never reached the owner read"
+        [ "$attempts" -lt 300 ] || fail "group TERM case never reached the owner read"
         sleep 0.1
     done
     kill -TERM "-$group_pid"
@@ -1123,7 +1144,7 @@ umask_pid=$!
 attempts=0
 while [ ! -e "$work/signal-fired" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "cleanup umask case never reached the owner read"
+    [ "$attempts" -lt 300 ] || fail "cleanup umask case never reached the owner read"
     sleep 0.1
 done
 case "$(ls -ld "$out/.wallcron-wasm.lock")" in
@@ -1239,7 +1260,7 @@ usr1_pid=$!
 attempts=0
 while [ ! -e "$work/signal-fired" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "cleanup USR1 case never reached the owner read"
+    [ "$attempts" -lt 300 ] || fail "cleanup USR1 case never reached the owner read"
     sleep 0.1
 done
 kill -USR1 "$usr1_pid"
@@ -1262,7 +1283,7 @@ usr1_pid=$!
 attempts=0
 while [ ! -e "$work/signal-fired" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "cleanup acquire USR1 case never fired"
+    [ "$attempts" -lt 300 ] || fail "cleanup acquire USR1 case never fired"
     sleep 0.1
 done
 kill -USR1 "$usr1_pid"

@@ -12,9 +12,9 @@ set -eu
 # unset is a special builtin and cannot itself be shadowed.
 unset -f '[' awk bash builtin cat cd chmod cmp command cp date \
     dirname echo env find go grep kill ln ls make mkdir mktemp mv \
-    node od printf pwd readlink rm rmdir sed setsid sha256sum shasum \
+    node od printf pwd python3 readlink rm rmdir sed setsid sha256sum shasum \
     sh sleep test touch tr true umask wait 2> /dev/null || true
-unset CDPATH IFS
+unset CDPATH IFS SLOW_RM_RELEASE test_failure_annotated
 # Normalize imported bash options like the scripts under test,
 # so a direct bash-as-sh run tests them instead of the caller
 # environment. noexec, onecmd and extdebug act before this can
@@ -114,7 +114,8 @@ fail() {
     # alone does not say which case failed in the summary.
     if [ "${GITHUB_ACTIONS:-}" = true ]; then
         test_failure_annotated=1
-        echo "::error title=wasm bundle scripts::$1" || true
+        _fail_annotation=$(printf '%s' "$1" | tr '%' '_')
+        echo "::error title=wasm bundle scripts::$_fail_annotation" || true
     fi
     exit 1
 }
@@ -127,10 +128,13 @@ pipe_launcher=
 if command -v python3 > /dev/null 2>&1; then
     cat > "$work/reset-pipe" <<'RESET_PIPE'
 #!/bin/sh
-exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+exec python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); signal.signal(signal.SIGXFSZ, signal.SIG_DFL) if hasattr(signal, "SIGXFSZ") else None; os.execv(sys.argv[1], sys.argv[1:])' "$@"
 RESET_PIPE
     chmod +x "$work/reset-pipe"
-    pipe_launcher=$work/reset-pipe
+    # Presence is not capability: a stub python3 must skip.
+    if "$work/reset-pipe" /bin/true 2> /dev/null; then
+        pipe_launcher=$work/reset-pipe
+    fi
 fi
 
 # Whether ln -s really creates a symlink here. Default Git Bash
@@ -1011,8 +1015,12 @@ if [ -n "$pipe_launcher" ]; then
     mkdir "$out/.wallcron-wasm.lock"
     "$pipe_launcher" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
     pipe_pid=$!
-    sleep 1
-    kill -PIPE "$pipe_pid"
+    attempts=0
+    while kill -0 "$pipe_pid" 2> /dev/null && [ "$attempts" -lt 100 ]; do
+        kill -PIPE "$pipe_pid" 2> /dev/null || break
+        attempts=$((attempts + 1))
+        sleep 0.1
+    done
     pipe_status=0
     wait "$pipe_pid" || pipe_status=$?
     rmdir "$out/.wallcron-wasm.lock"
@@ -1189,7 +1197,8 @@ wait "$umask_pid" || fail "cleanup under a strict umask failed"
 # allexport and xtrace must not expose the lock token.
 if [ -n "$bash_as_sh" ]; then
     token_output=$(env SHELLOPTS=allexport:xtrace "$bash_as_sh" \
-        "$script_dir/clean-wallcron-wasm.sh" "$out" 2>&1)
+        "$script_dir/clean-wallcron-wasm.sh" "$out" 2>&1) \
+        || fail "allexport/xtrace cleanup failed: $token_output"
     case "$token_output" in
         *wasm_lock_token* | *-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*)
             fail "allexport/xtrace cleanup exposed the lock token" ;;
@@ -1334,5 +1343,27 @@ sh -c '
 [ "$usr1_status" -ne 0 ] || fail "main-body USR1 exited 0"
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "main-body USR1 stranded the lock"
+
+# Simultaneous creation where mkdir reports success to both
+# creators (uutils): a regular owner already recorded is
+# contention to wait out, not a failure. Simulate the rival by
+# planting its owner, then releasing while the build waits.
+mkdir -p "$out/.wallcron-wasm.lock" "$work/falsemkdirbin"
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
+cat > "$work/falsemkdirbin/mkdir" <<'FALSE_MKDIR'
+#!/bin/sh
+case "$1" in
+    */.wallcron-wasm.lock)
+        [ -d "$1" ] && exit 0
+        ;;
+esac
+exec /bin/mkdir "$@"
+FALSE_MKDIR
+chmod +x "$work/falsemkdirbin/mkdir"
+( sleep 5; rm -rf "$out/.wallcron-wasm.lock" ) &
+PATH="$work/falsemkdirbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "build failed instead of waiting out a simultaneous creator"
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "simultaneous-creation build left the lock behind"
 
 echo "build-wallcron-wasm.test: all cases passed"

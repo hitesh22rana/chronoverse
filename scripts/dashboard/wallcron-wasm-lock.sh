@@ -13,9 +13,12 @@
 # assets and manifest into place, cleanup while reading the
 # manifest, judging eligibility and deleting.
 #
-# The lock is a directory created with mkdir, which is atomic on
-# Linux, macOS and Windows under Git Bash, so no flock (absent on
-# macOS and Git Bash) is needed. The critical sections are a few
+# The lock is a directory created with mkdir, so no flock
+# (absent on macOS and Git Bash) is needed. mkdir is atomic on
+# most systems, but uutils coreutils (Ubuntu 26.04) can report
+# success to two concurrent creators; the exclusive owner claim
+# below is the real arbiter, and a loser that finds a regular
+# owner file waits as contention instead of failing. The critical sections are a few
 # renames or deletions, so waiting is normally instant. A holder
 # killed hard enough to skip its exit trap leaves the lock behind;
 # rather than stealing it (a steal races a holder that is merely
@@ -192,6 +195,26 @@ wasm_lock_acquire() {
     fi
     if [ "$_wasm_lock_owner_existed" -eq 1 ] \
         || ! (trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; set -C; printf '%s\n' "$wasm_lock_token" > "$wasm_lock_dir/owner") 2> /dev/null; then
+        if [ -f "$wasm_lock_dir/owner" ] && [ ! -L "$wasm_lock_dir/owner" ]; then
+            # Simultaneous creation: a rival recorded ownership
+            # first. Wait for its release, then retry, instead
+            # of failing a build that should simply serialize.
+            _wasm_lock_rival_dir=$wasm_lock_dir
+            wasm_lock_dir=
+            wasm_lock_token=
+            wasm_lock_defer_end
+            _wasm_lock_rival_waited=0
+            while [ -d "$_wasm_lock_rival_dir" ]; do
+                if [ "$_wasm_lock_rival_waited" -ge "$_wasm_lock_timeout" ]; then
+                    echo "$2: timed out waiting for the bundle lock at $_wasm_lock_rival_dir; if no build or cleanup is running, remove that directory and retry" >&2
+                    return 1
+                fi
+                sleep 1
+                _wasm_lock_rival_waited=$((_wasm_lock_rival_waited + 1))
+            done
+            wasm_lock_acquire "$1" "$2"
+            return $?
+        fi
         echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
         # Remove only the directory itself, and only if it is
         # empty: a planted owner, a partial owner from a failed

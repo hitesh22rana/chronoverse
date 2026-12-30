@@ -197,7 +197,7 @@ cleanup_on_exit() {
     _cleanup_status=$?
     # Mask signals so a second TERM (a CI timeout, say) cannot
     # skip the remaining cleanup steps; cleanup is a few removals.
-    trap '' HUP INT PIPE QUIT TERM
+    trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ
     wasm_lock_defer_signals=0
     # A release that cannot verify ownership fails the script
     # rather than reporting success with the lock left behind,
@@ -217,6 +217,10 @@ trap 'exit 130' INT
 trap 'exit 141' PIPE
 trap 'exit 131' QUIT
 trap 'exit 143' TERM
+trap 'trap - USR1; kill -USR1 $$' USR1
+trap 'trap - USR2; kill -USR2 $$' USR2
+trap 'trap - ALRM; kill -ALRM $$' ALRM
+trap 'trap - XFSZ; kill -XFSZ $$' XFSZ
 # Lock ownership transitions defer signals and honour them
 # once ownership is settled, instead of stranding the lock.
 wasm_lock_defer_signals=1
@@ -234,7 +238,7 @@ for tmp_path in "$tmp_wasm" "$tmp_exec" "$tmp_manifest"; do
         wasm_lock_defer_end
         exit 1
     fi
-    if ! (trap '' HUP INT PIPE QUIT TERM; set -C; : > "$tmp_path") 2> /dev/null; then
+    if ! (trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; set -C; : > "$tmp_path") 2> /dev/null; then
         echo "build-wallcron-wasm: could not claim temporary file $tmp_path" >&2
         wasm_lock_defer_end
         exit 1
@@ -317,7 +321,7 @@ for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"
     fi
 done
 wasm_lock_release || exit 1
-trap - EXIT HUP INT PIPE QUIT TERM
+trap - EXIT HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ
 
 # Hashed assets from earlier builds are retained, never deleted
 # here. They are content-addressed and immutably cached, a reader

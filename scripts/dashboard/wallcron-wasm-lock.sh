@@ -58,6 +58,10 @@ wasm_lock_defer_begin() {
     trap '[ -n "$wasm_lock_pending_signal" ] || wasm_lock_pending_signal=141' PIPE
     trap '[ -n "$wasm_lock_pending_signal" ] || wasm_lock_pending_signal=131' QUIT
     trap '[ -n "$wasm_lock_pending_signal" ] || wasm_lock_pending_signal=143' TERM
+    trap '[ -n "$wasm_lock_pending_signal" ] || wasm_lock_pending_signal=USR1' USR1
+    trap '[ -n "$wasm_lock_pending_signal" ] || wasm_lock_pending_signal=USR2' USR2
+    trap '[ -n "$wasm_lock_pending_signal" ] || wasm_lock_pending_signal=ALRM' ALRM
+    trap '[ -n "$wasm_lock_pending_signal" ] || wasm_lock_pending_signal=XFSZ' XFSZ
 }
 
 # Runs a transition child with the deferred signals ignored.
@@ -72,7 +76,7 @@ wasm_lock_defer_begin() {
 # shell itself, since that intermediate shell would otherwise
 # die on group delivery and fail the capture.
 wasm_lock_run() {
-    (trap '' HUP INT PIPE QUIT TERM; exec "$@")
+    (trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; exec "$@")
 }
 
 # Restores the caller's signal traps and, if a signal arrived
@@ -88,10 +92,18 @@ wasm_lock_defer_end() {
     trap 'exit 141' PIPE
     trap 'exit 131' QUIT
     trap 'exit 143' TERM
+    # USR1, USR2, ALRM and XFSZ have no portable 128+n status
+    # (USR numbers differ between Linux and macOS), so restore
+    # the default disposition and re-raise: the process dies by
+    # the signal it deferred, and the exit handler still runs.
+    trap - USR1 USR2 ALRM XFSZ
     if [ -n "$wasm_lock_pending_signal" ]; then
         _wasm_lock_signal=$wasm_lock_pending_signal
         wasm_lock_pending_signal=
-        exit "$_wasm_lock_signal"
+        case "$_wasm_lock_signal" in
+            USR1 | USR2 | ALRM | XFSZ) kill -"$_wasm_lock_signal" $$ ;;
+            *) exit "$_wasm_lock_signal" ;;
+        esac
     fi
 }
 
@@ -130,7 +142,7 @@ wasm_lock_acquire() {
             return 1
         fi
         if [ ! -d "$_wasm_lock_path" ]; then
-            if _wasm_lock_error=$(trap '' HUP INT PIPE QUIT TERM; mkdir "$_wasm_lock_path" 2>&1); then
+            if _wasm_lock_error=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; mkdir "$_wasm_lock_path" 2>&1); then
                 break
             fi
             if [ ! -d "$_wasm_lock_path" ]; then
@@ -153,7 +165,7 @@ wasm_lock_acquire() {
         _wasm_lock_waited=$((_wasm_lock_waited + 1))
     done
     wasm_lock_dir=$_wasm_lock_path
-    wasm_lock_token="$$-$(trap '' HUP INT PIPE QUIT TERM; date +%s 2> /dev/null || echo 0)-$(trap '' HUP INT PIPE QUIT TERM; od -An -N8 -tx1 /dev/urandom 2> /dev/null | tr -d ' \n' || echo 0)"
+    wasm_lock_token="$$-$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; date +%s 2> /dev/null || echo 0)-$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; od -An -N8 -tx1 /dev/urandom 2> /dev/null | tr -d ' \n' || echo 0)"
     # Exclusive creation, like the build's temporary claims: a
     # planted symlink or fifo at the predictable owner path must
     # fail closed, never be followed, truncated or blocked on.
@@ -162,7 +174,7 @@ wasm_lock_acquire() {
         _wasm_lock_owner_existed=1
     fi
     if [ "$_wasm_lock_owner_existed" -eq 1 ] \
-        || ! (trap '' HUP INT PIPE QUIT TERM; set -C; printf '%s\n' "$wasm_lock_token" > "$wasm_lock_dir/owner") 2> /dev/null; then
+        || ! (trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; set -C; printf '%s\n' "$wasm_lock_token" > "$wasm_lock_dir/owner") 2> /dev/null; then
         echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
         # Remove only the directory itself, and only if it is
         # empty: a planted owner, a partial owner from a failed
@@ -223,19 +235,38 @@ wasm_lock_release() {
         || [ -L "$_wasm_lock_path/owner" ]; then
         echo "wallcron-wasm-lock: cannot verify ownership of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
         _wasm_lock_release_status=1
-    elif ! _wasm_lock_owner=$(trap '' HUP INT PIPE QUIT TERM; cat "$_wasm_lock_path/owner" 2> /dev/null); then
-        echo "wallcron-wasm-lock: could not read the owner of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
-        _wasm_lock_release_status=1
-    elif [ "$_wasm_lock_owner" != "$_wasm_lock_expected" ]; then
-        echo "wallcron-wasm-lock: bundle lock at $_wasm_lock_path no longer records this process as owner; leaving it in place" >&2
-        _wasm_lock_release_status=1
-    # Remove the owner file and then the directory itself, never
-    # recursively: anything planted inside the lock meanwhile is
-    # not this process's to delete, and rmdir failing on it
-    # reports the lock left behind instead of destroying it.
-    elif ! wasm_lock_run rm -f "$_wasm_lock_path/owner" || ! wasm_lock_run rmdir "$_wasm_lock_path"; then
-        echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
-        _wasm_lock_release_status=1
+    else
+        # A group signal can kill a transition child in the
+        # fork-to-ignore window before cat, rm or rmdir starts,
+        # while this shell only records it as pending. Retry a
+        # failed step once when a signal is pending: the retry
+        # child inherits ignored dispositions after its own
+        # window, and a genuine failure still fails closed.
+        _wasm_lock_owner=
+        if ! _wasm_lock_owner=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; cat "$_wasm_lock_path/owner" 2> /dev/null) \
+            && { [ -z "$wasm_lock_pending_signal" ] \
+                || ! _wasm_lock_owner=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; cat "$_wasm_lock_path/owner" 2> /dev/null); }; then
+            echo "wallcron-wasm-lock: could not read the owner of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
+            _wasm_lock_release_status=1
+        elif [ "$_wasm_lock_owner" != "$_wasm_lock_expected" ]; then
+            echo "wallcron-wasm-lock: bundle lock at $_wasm_lock_path no longer records this process as owner; leaving it in place" >&2
+            _wasm_lock_release_status=1
+        # Remove the owner file and then the directory itself,
+        # never recursively: anything planted inside the lock
+        # meanwhile is not this process's to delete, and rmdir
+        # failing on it reports the lock left behind instead
+        # of destroying it. Each removal retries once under a
+        # pending signal, for the fork window above; retrying
+        # rm -f or rmdir after a partial success is harmless.
+        elif { ! wasm_lock_run rm -f "$_wasm_lock_path/owner" \
+                && { [ -z "$wasm_lock_pending_signal" ] \
+                    || ! wasm_lock_run rm -f "$_wasm_lock_path/owner"; }; } \
+            || { ! wasm_lock_run rmdir "$_wasm_lock_path" \
+                && { [ -z "$wasm_lock_pending_signal" ] \
+                    || ! wasm_lock_run rmdir "$_wasm_lock_path"; }; }; then
+            echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
+            _wasm_lock_release_status=1
+        fi
     fi
     # A deferred signal exits here with its status, whether the
     # release succeeded or refused an unverifiable lock.

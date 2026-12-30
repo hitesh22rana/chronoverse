@@ -141,7 +141,7 @@ fi
 cleanup_on_exit() {
     _cleanup_status=$?
     # Mask signals so a second TERM cannot skip the release.
-    trap '' HUP INT PIPE QUIT TERM
+    trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ
     wasm_lock_defer_signals=0
     # A release that cannot verify ownership fails the script
     # rather than reporting success with the lock left behind,
@@ -160,6 +160,10 @@ trap 'exit 130' INT
 trap 'exit 141' PIPE
 trap 'exit 131' QUIT
 trap 'exit 143' TERM
+trap 'trap - USR1; kill -USR1 $$' USR1
+trap 'trap - USR2; kill -USR2 $$' USR2
+trap 'trap - ALRM; kill -ALRM $$' ALRM
+trap 'trap - XFSZ; kill -XFSZ $$' XFSZ
 # Lock ownership transitions defer signals and honour them
 # once ownership is settled, instead of stranding the lock.
 wasm_lock_defer_signals=1
@@ -262,7 +266,7 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     fi
 done
 wasm_lock_release || exit 1
-trap - EXIT HUP INT PIPE QUIT TERM
+trap - EXIT HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ
 retention_display=$retention_days
 while [ "${#retention_display}" -gt 1 ]; do
     case "$retention_display" in

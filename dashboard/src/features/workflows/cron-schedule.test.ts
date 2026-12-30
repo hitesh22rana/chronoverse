@@ -84,6 +84,14 @@ it("accepts day-of-week 7 as Sunday, canonicalized to 0", () => {
     expect(presetForCronExpression("0 0 * * 7")).toBe("weekly")
     expect(presetForCronExpression("0 0 * * 0-7")).toBe("daily")
     expect(presetForCronExpression("0 0 * * 1-7")).toBe("daily")
+    // Go Unicode lowercase folds U+0130 (İ) to i, so the server
+    // accepts this Friday spelling and the dashboard must too, or
+    // an API-created workflow becomes uneditable here. U+0085
+    // separates fields in Go whitespace likewise.
+    expect(parseCronExpression("0 9 * * FRİ")?.daysOfWeek).toEqual([5])
+    expect(parseCronExpression("0 9 * * MON-FRİ")?.daysOfWeek).toEqual([1, 2, 3, 4, 5])
+    expect(validateCronExpression("0\u00859 * * *")).toBeNull()
+    expect(parseCronExpression("\u0085@daily")?.expression).toBe("0 0 * * *")
     expect(describeCronExpression("0 9 * * 7")).toBe("weekly on Sunday at 09:00")
     expect(describeCronExpression("0 9 * * 6,7")).toBe("weekends at 09:00")
     expect(describeCronExpression("0 9 * * 0,7")).toBe("weekly on Sunday at 09:00")
@@ -121,8 +129,10 @@ it("rejects @every, timezone prefixes, seconds and malformed expressions", () =>
         "1- * * * *",
         "a * * * *",
         "0 0 ? * *",
-        // Name folding is ASCII-only: Unicode uppercase would fold the
-        // long s in "ſun" to SUN and the dotless i in "frı" to FRI.
+        // Name folding matches Go lowercase: only U+0130 folds into
+        // these names. Unicode uppercase would also fold the long
+        // s in "ſun" to SUN and the dotless i in "frı" to FRI,
+        // which the server rejects.
         "0 0 * * ſun",
         "0 0 * * frı",
         "0 0 * ſep *",

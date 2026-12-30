@@ -1,5 +1,5 @@
 {
-    "comment": "Shared differential cases for the cron grammar: the dashboard presentation parser (cron-schedule.ts, validateCronExpressionSyntax) and the wallcron engine the server and preview run must agree on every expression here. The Go side is pinned by TestCronExpressionCasesMatchWallcron in internal/pkg/schedulepreview. Add a case here whenever either grammar changes; whitespace normalization and the 256-character form limit are presentation concerns and deliberately not represented.",
+    "comment": "Shared differential cases for the cron grammar: the dashboard presentation parser (cron-schedule.ts, validateCronExpressionSyntax) and the wallcron engine the server and preview run must agree on every expression here. The Go side is pinned by TestCronExpressionCasesMatchWallcron in internal/pkg/schedulepreview. Add a case here whenever either grammar changes. Unicode boundaries both grammars share are represented: U+0130 folds to i in Go lowercase, U+0085 separates fields in Go whitespace, and dotless U+0131 and long s U+017F are rejected. The 256-character form limit and byte-order-mark stripping are presentation concerns and deliberately not represented.",
     "valid": [
         "@yearly",
         "@annually",
@@ -19,7 +19,11 @@
         "0,15,30,45 9-17 * JAN-DEC SUN-SAT",
         "2/3 * * * *",
         "*/10000 * * * *",
-        "0-59/1 * * * *"
+        "0-59/1 * * * *",
+        "0 9 * * FRİ",
+        "0 9 * * MON-FRİ",
+        "0\u00859 * * *",
+        "\u0085@daily"
     ],
     "invalid": [
         "@every 1h",
@@ -48,6 +52,7 @@
         "",
         "* * * *",
         "0 9 * * ſun",
+        "0 9 * * frı",
         "0 9 * * MON-FRI/0",
         "0 9 * * FRI-MON",
         "0 9 * DEC-JAN *",

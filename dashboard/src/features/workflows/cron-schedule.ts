@@ -155,6 +155,21 @@ function matchesEveryDay(parsed: ParsedCron): boolean {
 }
 
 /**
+ * Field-separating whitespace: JavaScript \s plus U+0085 (next
+ * line), which Go's strings.Fields splits on but \s does not, so
+ * an API-created expression using it stays editable here. The one
+ * asymmetry is U+FEFF: \s and trim remove a pasted byte-order
+ * mark before submission, while the server grammar itself does
+ * not split on it, so the normalized form is what gets submitted
+ * and previewed either way.
+ */
+const cronWhitespaceRun = /[\s\u0085]+/
+
+function collapseCronWhitespace(expression: string): string {
+    return expression.split(cronWhitespaceRun).filter(Boolean).join(" ")
+}
+
+/**
  * The whitespace normalization submission applies to an expression:
  * trimmed, with every whitespace run collapsed to one space. The
  * preview request and the form schema share it, so an expression
@@ -163,13 +178,13 @@ function matchesEveryDay(parsed: ParsedCron): boolean {
  * instead of failing in the worker and succeeding on save.
  */
 export function normalizeCronExpressionInput(expression: string): string {
-    return expression.trim().split(/\s+/).filter(Boolean).join(" ")
+    return collapseCronWhitespace(expression)
 }
 
-/** Expands a descriptor and collapses whitespace; other input is returned trimmed. */
+/** Expands a descriptor and collapses whitespace. */
 function normalizeCronExpression(expression: string): string {
-    const trimmed = expression.trim()
-    return cronDescriptors.get(trimmed) ?? trimmed.split(/\s+/).filter(Boolean).join(" ")
+    const collapsed = collapseCronWhitespace(expression)
+    return cronDescriptors.get(collapsed) ?? collapsed
 }
 
 function parseFieldValue(token: string, spec: FieldSpec): number | null {
@@ -177,11 +192,19 @@ function parseFieldValue(token: string, spec: FieldSpec): number | null {
         const value = Number(token)
         return value >= spec.min && value <= (spec.inputMax ?? spec.max) ? value : null
     }
-    if (spec.names && /^[A-Za-z]+$/.test(token)) {
-        // ASCII-only folding, matching the server: Unicode uppercase would
-        // also fold "ſun" to SUN and "frı" to FRI, which the server rejects.
-        const index = spec.names.indexOf(token.toUpperCase())
-        if (index !== -1) return spec.min + index
+    if (spec.names) {
+        // Folding matches the server's Go Unicode lowercase, whose
+        // only non-ASCII fold into these names is U+0130 (İ) to i,
+        // so "FRİ" is Friday there and must parse here for an
+        // API-created workflow to stay editable. JavaScript
+        // lowercase would expand İ to i plus a combining dot, so
+        // it is folded explicitly first; the long s in "ſun" and
+        // the dotless ı in "frı" stay rejected on both sides.
+        const folded = token.replaceAll("İ", "I")
+        if (/^[A-Za-z]+$/.test(folded)) {
+            const index = spec.names.indexOf(folded.toUpperCase())
+            if (index !== -1) return spec.min + index
+        }
     }
     return null
 }
@@ -270,11 +293,11 @@ function isStarField(field: string): boolean {
 
 /** Parses an expression, or returns null when the server would reject it. */
 export function parseCronExpression(expression: string): ParsedCron | null {
-    const trimmed = expression.trim()
-    if (!trimmed || trimmed.startsWith("@") && !cronDescriptors.has(trimmed)) return null
-    if (/^(TZ|CRON_TZ)=/i.test(trimmed)) return null
+    const collapsed = collapseCronWhitespace(expression)
+    if (!collapsed || collapsed.startsWith("@") && !cronDescriptors.has(collapsed)) return null
+    if (/^(TZ|CRON_TZ)=/i.test(collapsed)) return null
 
-    const normalized = normalizeCronExpression(trimmed)
+    const normalized = normalizeCronExpression(collapsed)
     const fields = normalized.split(" ")
     if (fields.length !== 5) return null
 
@@ -350,17 +373,17 @@ const cronHelp = "Use five fields (minute hour day-of-month month day-of-week) o
  * and in-zone occurrence depends on the timezone (see validateCronExpression).
  */
 export function validateCronExpressionSyntax(expression: string): string | null {
-    const trimmed = expression.trim()
-    if (!trimmed) return "Cron expression is required"
-    if (trimmed.split(/\s+/).join(" ").length > 256) return "Cron expression must be at most 256 characters"
-    if (/^(TZ|CRON_TZ)=/i.test(trimmed)) {
+    const collapsed = collapseCronWhitespace(expression)
+    if (!collapsed) return "Cron expression is required"
+    if (collapsed.length > 256) return "Cron expression must be at most 256 characters"
+    if (/^(TZ|CRON_TZ)=/i.test(collapsed)) {
         return "Set the timezone in the timezone field instead of a TZ= prefix"
     }
-    if (trimmed.startsWith("@every")) return "@every is not supported; use a five-field cron expression"
-    if (trimmed.startsWith("@") && !cronDescriptors.has(trimmed)) {
+    if (collapsed.startsWith("@every")) return "@every is not supported; use a five-field cron expression"
+    if (collapsed.startsWith("@") && !cronDescriptors.has(collapsed)) {
         return `Unknown descriptor. ${cronHelp}`
     }
-    const fields = normalizeCronExpression(trimmed).split(" ").filter(Boolean)
+    const fields = normalizeCronExpression(collapsed).split(" ").filter(Boolean)
     if (fields.length === 6) return "Seconds are not supported; use five fields without a seconds field"
     if (fields.length !== 5) return `Cron expression must have five fields. ${cronHelp}`
     for (let index = 0; index < fields.length; index++) {

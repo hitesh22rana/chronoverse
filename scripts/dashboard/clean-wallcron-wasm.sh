@@ -52,18 +52,53 @@ if [ ! -f "$manifest" ]; then
     echo "clean-wallcron-wasm: no manifest at $manifest; refusing to guess which assets are served" >&2
     exit 1
 fi
-current_wasm=$(grep -o 'wallcron\.[0-9a-f]*\.wasm' "$manifest" | head -n 1 || true)
-current_exec=$(grep -o 'wasm_exec\.[0-9a-f]*\.js' "$manifest" | head -n 1 || true)
-if [ -z "$current_wasm" ] || [ -z "$current_exec" ]; then
-    echo "clean-wallcron-wasm: $manifest does not name hashed assets; refusing to clean" >&2
+# The manifest must match the exact generated contract the worker
+# validates: one version and one 16-hex hashed asset path of each
+# kind, under /wasm/. Anything else (empty or wrong-length hash,
+# another directory, a duplicated key) means the manifest cannot
+# be trusted to say what is served, so cleanup refuses rather
+# than guessing from a substring.
+# Count occurrences, not matching lines: a duplicated key on one
+# line is still a duplicated key.
+wasm_refs=$(grep -oE '"wasm": "/wasm/wallcron\.[0-9a-f]{16}\.wasm"' "$manifest" | wc -l)
+exec_refs=$(grep -oE '"wasmExec": "/wasm/wasm_exec\.[0-9a-f]{16}\.js"' "$manifest" | wc -l)
+version_refs=$(grep -oE '"wallcronVersion": "v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*"' "$manifest" | wc -l)
+wasm_refs=$(printf '%s' "$wasm_refs" | tr -d ' ')
+exec_refs=$(printf '%s' "$exec_refs" | tr -d ' ')
+version_refs=$(printf '%s' "$version_refs" | tr -d ' ')
+if [ "$wasm_refs" != 1 ] || [ "$exec_refs" != 1 ] || [ "$version_refs" != 1 ]; then
+    echo "clean-wallcron-wasm: $manifest does not match the generated manifest contract; refusing to clean" >&2
     exit 1
 fi
+current_wasm=$(grep -oE 'wallcron\.[0-9a-f]{16}\.wasm' "$manifest")
+current_exec=$(grep -oE 'wasm_exec\.[0-9a-f]{16}\.js' "$manifest")
 
 removed=0
 for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
-    [ -f "$asset" ] || continue
-    case "$asset" in
-        "$out_dir/$current_wasm" | "$out_dir/$current_exec") continue ;;
+    # Only exact generated asset names are deletion candidates:
+    # a 16-character lowercase hex hash between the fixed prefix
+    # and suffix, as a regular file. Backups, malformed hashes,
+    # directories and symlinks that merely resemble assets are
+    # not cleanup's to remove.
+    name=${asset##*/}
+    case "$name" in
+        wallcron.*.wasm)
+            hash=${name#wallcron.}
+            hash=${hash%.wasm}
+            ;;
+        wasm_exec.*.js)
+            hash=${name#wasm_exec.}
+            hash=${hash%.js}
+            ;;
+        *) continue ;;
+    esac
+    case "$hash" in
+        *[!0-9a-f]* | "") continue ;;
+    esac
+    [ "${#hash}" -eq 16 ] || continue
+    [ -f "$asset" ] && [ ! -L "$asset" ] || continue
+    case "$name" in
+        "$current_wasm" | "$current_exec") continue ;;
     esac
     # Only assets older than the retention window: find's -mtime
     # counts whole days, so this keeps anything touched within

@@ -93,6 +93,49 @@ if "$script_dir/clean-wallcron-wasm.sh" "$work/empty" > /dev/null 2>&1; then
     fail "cleanup succeeded without a manifest"
 fi
 
+# Cleanup only deletes exact generated asset names. Files that
+# merely resemble assets survive however old they are: a backup,
+# short, long and uppercase hashes, an unrelated file, a
+# directory and a symlink wearing an asset name.
+for keep in wasm_exec.backup.js wallcron.abc.wasm \
+    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.AAAAAAAAAAAAAAAA.wasm \
+    unrelated.txt; do
+    printf 'keep\n' > "$out/$keep"
+    touch -t 202001010000 "$out/$keep"
+done
+mkdir "$out/wallcron.cccccccccccccccc.wasm"
+touch -t 202001010000 "$out/wallcron.cccccccccccccccc.wasm"
+ln -s unrelated.txt "$out/wallcron.dddddddddddddddd.wasm" 2> /dev/null || true
+"$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null
+for keep in wasm_exec.backup.js wallcron.abc.wasm \
+    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.AAAAAAAAAAAAAAAA.wasm \
+    unrelated.txt wallcron.cccccccccccccccc.wasm; do
+    [ -e "$out/$keep" ] || fail "cleanup deleted non-asset $keep"
+done
+if [ -L "$out/wallcron.dddddddddddddddd.wasm" ]; then
+    [ -e "$out/unrelated.txt" ] || fail "cleanup followed an asset-named symlink"
+fi
+
+# A manifest outside the generated contract makes cleanup refuse
+# and delete nothing: empty hash, asset outside /wasm/, and a
+# duplicated wasm key.
+for bad_manifest in \
+    '{"wallcronVersion": "v1.0.0", "wasm": "/wasm/wallcron..wasm", "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"}' \
+    '{"wallcronVersion": "v1.0.0", "wasm": "/other/wallcron.aaaaaaaaaaaaaaaa.wasm", "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"}' \
+    '{"wallcronVersion": "v1.0.0", "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm", "wasm": "/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm", "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"}' \
+    '{"wallcronVersion": " v1 ", "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm", "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"}'; do
+    mkdir -p "$work/badmanifest"
+    printf '%s\n' "$bad_manifest" > "$work/badmanifest/manifest.json"
+    printf 'old\n' > "$work/badmanifest/wallcron.eeeeeeeeeeeeeeee.wasm"
+    touch -t 202001010000 "$work/badmanifest/wallcron.eeeeeeeeeeeeeeee.wasm"
+    if "$script_dir/clean-wallcron-wasm.sh" "$work/badmanifest" > /dev/null 2>&1; then
+        fail "cleanup accepted a malformed manifest: $bad_manifest"
+    fi
+    [ -f "$work/badmanifest/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
+        || fail "cleanup deleted assets under a malformed manifest"
+    rm -rf "$work/badmanifest"
+done
+
 # A rebuild republishing a previously expired hash while cleanup
 # is deleting it must not lose the binary: publication and
 # cleanup are serialized, so the build waits, cleanup removes the

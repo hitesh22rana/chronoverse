@@ -17,6 +17,13 @@
 # the dashboard Docker image and CI run the same script.
 set -eu
 
+# Bracket ranges in the patterns below are collation-based in
+# some locales (gawk under en_US.UTF-8 matches uppercase inside
+# [0-9a-f]); pin the C locale so validation means the same
+# everywhere.
+LC_ALL=C
+export LC_ALL
+
 # Resolve a relative output directory against the caller's working
 # directory before changing to the repository root, so the script
 # writes where the caller named, not where it happens to live.
@@ -93,7 +100,19 @@ tmp_manifest="$out_dir/.manifest.json.tmp.$$"
 # Signal traps exit: a handler that only cleans up would return
 # to the script, which would keep publishing or deleting with no
 # lock held and still report success.
-trap 'wasm_lock_release; rm -f "$tmp_wasm" "$tmp_exec" "$tmp_manifest"' EXIT
+# Only temporary names this process actually claimed are removed
+# on exit: a refusal over a pre-existing file must leave that
+# file exactly as it found it.
+claimed_wasm=0
+claimed_exec=0
+claimed_manifest=0
+remove_claimed_tmps() {
+    [ "$claimed_wasm" -eq 1 ] && rm -f "$tmp_wasm"
+    [ "$claimed_exec" -eq 1 ] && rm -f "$tmp_exec"
+    [ "$claimed_manifest" -eq 1 ] && rm -f "$tmp_manifest"
+    true
+}
+trap 'wasm_lock_release; remove_claimed_tmps' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # A directory wearing a temporary or destination name turns mv
@@ -112,6 +131,11 @@ for tmp_path in "$tmp_wasm" "$tmp_exec" "$tmp_manifest"; do
         echo "build-wallcron-wasm: could not claim temporary file $tmp_path" >&2
         exit 1
     fi
+    case "$tmp_path" in
+        "$tmp_wasm") claimed_wasm=1 ;;
+        "$tmp_exec") claimed_exec=1 ;;
+        "$tmp_manifest") claimed_manifest=1 ;;
+    esac
 done
 # -s -w keeps the download as small as a Go WebAssembly binary with
 # embedded timezone data gets; it is lazy-loaded in a worker, off the
@@ -162,6 +186,11 @@ for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"
         exit 1
     fi
 done
+# Publication moved the claimed names into place; nothing at a
+# temporary name is this process's to remove any more.
+claimed_wasm=0
+claimed_exec=0
+claimed_manifest=0
 wasm_lock_release || exit 1
 trap - EXIT INT TERM
 

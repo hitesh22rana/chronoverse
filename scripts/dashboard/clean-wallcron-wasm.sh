@@ -17,6 +17,14 @@
 # dashboard/public/wasm/. Run via `make dashboard/wasm-clean`.
 set -eu
 
+# Bracket ranges in the patterns below are collation-based in
+# some locales (gawk under en_US.UTF-8 matches uppercase inside
+# [0-9a-f], which would let a manifest naming an uppercase asset
+# pass and delete the referenced lowercase one); pin the C
+# locale so validation means the same everywhere.
+LC_ALL=C
+export LC_ALL
+
 if [ $# -ge 1 ] && [ -n "$1" ]; then
     case "$1" in
         /*) out_dir=$1 ;;
@@ -27,8 +35,8 @@ else
 fi
 retention_days=${2:-7}
 case "$retention_days" in
-    *[!0-9]* | "")
-        echo "clean-wallcron-wasm: retention days must be a non-negative integer" >&2
+    *[!0-9]* | "" | ???????*)
+        echo "clean-wallcron-wasm: retention days must be an integer of at most six digits" >&2
         exit 1
         ;;
 esac
@@ -132,7 +140,11 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     # Only assets older than the retention window: find's -mtime
     # counts whole days, so this keeps anything touched within
     # the window, including a concurrent build's fresh assets.
-    if [ -n "$(find "$asset" -mtime "+$retention_days" -print)" ]; then
+    if ! eligible=$(find "$asset" -mtime "+$retention_days" -print); then
+        echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
+        exit 1
+    fi
+    if [ -n "$eligible" ]; then
         rm -f "$asset"
         removed=$((removed + 1))
         echo "clean-wallcron-wasm: removed $asset"

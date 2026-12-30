@@ -340,6 +340,14 @@ if wait "$plant_pid"; then
 fi
 [ "$(cat "$work/tmp-target")" = "target" ] \
     || fail "build wrote through the planted temporary symlink"
+[ -L "$out/.wallcron.wasm.tmp.$(cat "$work/build-pid")" ] \
+    || fail "refused build deleted the planted temporary symlink"
 rm -f "$out/.wallcron.wasm.tmp.$(cat "$work/build-pid")"
+
+# An absurd retention window is rejected like an absurd lock
+# timeout, instead of depending on find saturating or erroring.
+if "$script_dir/clean-wallcron-wasm.sh" "$out" 99999999999999999999999 > /dev/null 2>&1; then
+    fail "cleanup accepted an absurd retention window"
+fi
 
 echo "build-wallcron-wasm.test: all cases passed"

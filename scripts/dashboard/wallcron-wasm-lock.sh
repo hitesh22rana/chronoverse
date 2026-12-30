@@ -67,7 +67,9 @@ wasm_lock_acquire() {
     wasm_lock_token="$$-$(date +%s 2> /dev/null || echo 0)"
     if ! printf '%s\n' "$wasm_lock_token" > "$wasm_lock_dir/owner"; then
         echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
-        rm -rf "$wasm_lock_dir"
+        if ! rm -rf "$wasm_lock_dir"; then
+            echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
+        fi
         wasm_lock_dir=
         wasm_lock_token=
         return 1
@@ -90,7 +92,9 @@ wasm_lock_release() {
     wasm_lock_dir=
     wasm_lock_token=
     if [ "$_wasm_lock_owned" -eq 1 ]; then
-        if ! rm -rf "$_wasm_lock_path" || [ -e "$_wasm_lock_path" ]; then
+        # Trust rm's status: re-testing existence races a waiter
+        # acquiring its own lock in the window after removal.
+        if ! rm -rf "$_wasm_lock_path"; then
             echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
             return 1
         fi

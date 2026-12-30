@@ -31,7 +31,30 @@ if [ "$(command -v shopt 2> /dev/null)" = shopt ]; then
     set +a +C +f +v +x
     set +o pipefail 2> /dev/null || true
 fi
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+script_path=$0
+case "$script_path" in
+    */*) ;;
+    *)
+        if [ -f "./$script_path" ]; then
+            script_path=./$script_path
+        else
+            script_path=$(command -v -- "$script_path" || printf '%s' "$script_path")
+        fi
+        ;;
+esac
+script_links=0
+while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
+    script_links=$((script_links + 1))
+    script_link=$(readlink -- "$script_path") || break
+    case "$script_link" in
+        /*) script_path=$script_link ;;
+        *)
+            script_link_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || break
+            script_path=$script_link_dir/$script_link
+            ;;
+    esac
+done
+script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P)
 work=$(mktemp -d)
 case "$work" in
     /*) ;;
@@ -39,7 +62,7 @@ case "$work" in
 esac
 cleanup_test() {
     _test_status=$?
-    trap '' HUP INT PIPE QUIT TERM
+    trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ
     rm -rf "$work"
     exit "$_test_status"
 }
@@ -49,6 +72,10 @@ trap 'exit 130' INT
 trap 'exit 141' PIPE
 trap 'exit 131' QUIT
 trap 'exit 143' TERM
+trap 'trap - USR1; kill -USR1 $$' USR1
+trap 'trap - USR2; kill -USR2 $$' USR2
+trap 'trap - ALRM; kill -ALRM $$' ALRM
+trap 'trap - XFSZ; kill -XFSZ $$' XFSZ
 out="$work/wasm"
 mkdir -p "$out" "$work/bin" "$work/goroot/lib/wasm"
 printf 'fake wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
@@ -1159,5 +1186,68 @@ if [ -n "$bash_as_sh" ]; then
         "$bash_as_sh" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null \
         || fail "exported true function shadowed cleanup"
 fi
+
+
+# A transition child killed in the fork-to-ignore window fails
+# its step while the parent only records the signal; release
+# retries the step once under the pending signal. Fake cat and
+# rm signal the parent and fail on first call, then delegate.
+mkdir -p "$work/retrybin"
+cat > "$work/retrybin/cat" <<'FAKE_CAT'
+#!/bin/sh
+if [ ! -e "$RETRY_MARKER" ]; then
+    touch "$RETRY_MARKER"
+    kill -TERM "$RETRY_PARENT"
+    exit 143
+fi
+exec /bin/cat "$@"
+FAKE_CAT
+cat > "$work/retrybin/rm" <<'FAKE_RM'
+#!/bin/sh
+if [ ! -e "$RETRY_MARKER" ]; then
+    touch "$RETRY_MARKER"
+    kill -TERM "$RETRY_PARENT"
+    exit 143
+fi
+exec /bin/rm "$@"
+FAKE_RM
+chmod +x "$work/retrybin/cat" "$work/retrybin/rm"
+rm -f "$work/retry-fired"
+retry_status=0
+RETRY_MARKER="$work/retry-fired" PATH="$work/retrybin:$PATH" \
+    sh -c '
+        . "$1/wallcron-wasm-lock.sh"
+        trap "exit 143" TERM
+        wasm_lock_defer_signals=1
+        wasm_lock_acquire "$2" retry-test || exit 1
+        RETRY_PARENT=$$
+        export RETRY_PARENT
+        wasm_lock_release
+    ' sh "$script_dir" "$out" > /dev/null 2>&1 || retry_status=$?
+[ "$retry_status" -eq 143 ] \
+    || fail "release retry exited $retry_status, want 143"
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "release retry stranded the lock"
+
+# USR1 while the lock is held exits through the handler and
+# releases, instead of stranding the lock by default death.
+rm -f "$work/signal-fired" "$work/signal-release"
+SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" \
+    PATH="$work/sigcatbin:$PATH" \
+    "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+usr1_pid=$!
+attempts=0
+while [ ! -e "$work/signal-fired" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "cleanup USR1 case never reached the owner read"
+    sleep 0.1
+done
+kill -USR1 "$usr1_pid"
+touch "$work/signal-release"
+usr1_status=0
+wait "$usr1_pid" || usr1_status=$?
+[ "$usr1_status" -ne 0 ] || fail "cleanup USR1 case exited 0"
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "cleanup USR1 stranded the lock"
 
 echo "build-wallcron-wasm.test: all cases passed"

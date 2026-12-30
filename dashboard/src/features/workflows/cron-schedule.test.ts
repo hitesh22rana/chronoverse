@@ -107,7 +107,24 @@ it("rejects @every, timezone prefixes, seconds and malformed expressions", () =>
     // rather than pass the form and fail on save.
     const dottedList = `0 9 * * ${Array.from({ length: 60 }, () => "FRİ").join(",")}`
     expect(dottedList.length).toBeLessThanOrEqual(256)
-    expect(validateCronExpression(dottedList)).toMatch(/at most 256/)
+    expect(validateCronExpression(dottedList)).toBe("Cron expression must be at most 256 bytes")
+    // Presentation agrees at the boundary: the full-cover weekday
+    // spellings in the shared fixture are daily at 255 and 256
+    // normalized bytes, and custom (unparseable here, rejected by
+    // wallcron) at 257, never a daily preset the form then refuses.
+    const boundary = (step: string) =>
+        `0 0 1-31 * ${[...Array.from({ length: 46 }, () => "FRİ"), `FRİ/${step}`, "SUN-SAT"].join(",")}`
+    for (const [step, bytes] of [["1", 255], ["12", 256]] as const) {
+        expect(new TextEncoder().encode(boundary(step)).length).toBe(bytes)
+        expect(parseCronExpression(boundary(step))).not.toBeNull()
+        expect(presetForCronExpression(boundary(step))).toBe("daily")
+        expect(validateCronExpressionSyntax(boundary(step))).toBeNull()
+    }
+    expect(new TextEncoder().encode(boundary("123")).length).toBe(257)
+    expect(parseCronExpression(boundary("123"))).toBeNull()
+    expect(presetForCronExpression(boundary("123"))).toBe("custom")
+    expect(validateCronExpressionSyntax(boundary("123")))
+        .toBe("Cron expression must be at most 256 bytes")
     expect(validateCronExpression("@reboot")).toMatch(/Unknown descriptor/)
     // Descriptors are exact-case.
     expect(validateCronExpression("@Daily")).toMatch(/Unknown descriptor/)

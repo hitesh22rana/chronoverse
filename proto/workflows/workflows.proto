@@ -10,7 +10,7 @@ message Schedule {
   // Five-field cron expression (minute hour day-of-month month day-of-week,
   // day-of-week 0-7 with 0 and 7 = Sunday; lists, ranges, steps up to 10000 and
   // month/weekday names) or a descriptor (@yearly, @annually, @monthly,
-  // @weekly, @daily, @midnight, @hourly), at most 256 characters after
+  // @weekly, @daily, @midnight, @hourly), at most 256 UTF-8 bytes after
   // whitespace normalization. Seconds fields, @every, TZ=/CRON_TZ= prefixes
   // and "?" are rejected, as are expressions that can never occur (for
   // example February 30). Wall-clock times in a daylight-saving gap are

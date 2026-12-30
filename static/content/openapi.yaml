@@ -662,7 +662,7 @@ components:
         accepted, including across a century boundary, as are sparse pinned
         dates such as 0 0 29 2 */7 (February 29 on a Sunday, decades
         between occurrences). The expression is trimmed with internal whitespace
-        collapsed to single spaces, and the 256-character limit applies to
+        collapsed to single spaces, and the 256-byte limit (UTF-8 bytes) applies to
         that normalized form only: there is intentionally no raw maxLength,
         so surrounding or repeated whitespace that normalization removes
         does not count toward the limit. Equivalent spellings of the same

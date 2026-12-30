@@ -93,7 +93,16 @@ directory by hand once nothing is running unblocks them.
 `make dashboard/wasm-smoke` runs the built bundle in Node against fold,
 gap, skipped-day, no-occurrence and invalid cases, and
 `make dashboard/wasm-scripts-test` tests the build and cleanup scripts
-with a fake Go toolchain.
+with a fake Go toolchain. On Windows under Git Bash, `ln -s` copies
+instead of linking by default, so the script suite probes for real
+symlink support and skips the symlink cases (the planted-symlink
+refusal and the asset-named symlink cleanup case) when it is absent,
+while the planted regular-file refusal is always asserted; run it
+as `MSYS=winsymlinks:sys make dashboard/wasm-scripts-test` to exercise
+the symlink cases too. The `sys` link type needs no Windows
+privilege; Developer Mode or elevation is only for native Windows
+symlinks (`winsymlinks:native` or `nativestrict`), which the probe
+also accepts.
 
 Use `npm ci` in both frontend workspaces when reproducing CI from their committed lockfiles. `npm run check` in `static/` validates the MDX/OpenAPI registry, lints, type-checks, and performs the static Next.js export.
 

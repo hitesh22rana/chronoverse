@@ -291,9 +291,22 @@ function isStarField(field: string): boolean {
     return field.startsWith("*")
 }
 
+/**
+ * Whether a whitespace-normalized expression exceeds the server
+ * limit of 256 UTF-8 bytes. Shared by syntax validation and the
+ * presentation parser so preset and label equivalence never
+ * describe an expression the server and preview reject: a long
+ * FRİ list can be within 256 UTF-16 units, parse as a preset, and
+ * still be over the byte limit.
+ */
+function exceedsCronExpressionByteLimit(collapsed: string): boolean {
+    return new TextEncoder().encode(collapsed).length > 256
+}
+
 /** Parses an expression, or returns null when the server would reject it. */
 export function parseCronExpression(expression: string): ParsedCron | null {
     const collapsed = collapseCronWhitespace(expression)
+    if (exceedsCronExpressionByteLimit(collapsed)) return null
     if (!collapsed || collapsed.startsWith("@") && !cronDescriptors.has(collapsed)) return null
     if (/^(TZ|CRON_TZ)=/i.test(collapsed)) return null
 
@@ -375,11 +388,8 @@ const cronHelp = "Use five fields (minute hour day-of-month month day-of-week) o
 export function validateCronExpressionSyntax(expression: string): string | null {
     const collapsed = collapseCronWhitespace(expression)
     if (!collapsed) return "Cron expression is required"
-    // The server limit is 256 UTF-8 bytes after normalization, so
-    // count bytes, not UTF-16 units: a long FRİ list is within
-    // 256 units but over the byte limit the server enforces.
-    if (new TextEncoder().encode(collapsed).length > 256) {
-        return "Cron expression must be at most 256 characters"
+    if (exceedsCronExpressionByteLimit(collapsed)) {
+        return "Cron expression must be at most 256 bytes"
     }
     if (/^(TZ|CRON_TZ)=/i.test(collapsed)) {
         return "Set the timezone in the timezone field instead of a TZ= prefix"

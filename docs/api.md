@@ -190,7 +190,7 @@ full Gregorian cycle) — for example
 would never run. February 29 is accepted, including across a century boundary
 (2096 to 2104) and sparse pinned dates such as `0 0 29 2 */7` (February 29
 falling on a Sunday), whose occurrences can be decades apart. The expression is normalized (trimmed, internal whitespace collapsed to single
-spaces) and the normalized form is at most 256 characters;
+spaces) and the normalized form is at most 256 UTF-8 bytes;
 the timezone is trimmed and at most 64 characters. Equivalent spellings of
 the same schedule (a descriptor versus its expanded form, `MON` versus `1`,
 reordered or duplicated list items, timezone aliases, and full-cover
@@ -385,7 +385,7 @@ Fields:
 - `payload`: workflow-kind-specific JSON string.
 - `kind`: `HEARTBEAT` or `CONTAINER`.
 - `schedule.cron_expression`: required five-field cron expression or supported
-  lowercase descriptor, at most 256 characters after whitespace normalization;
+  lowercase descriptor, at most 256 UTF-8 bytes after whitespace normalization;
   see [Cron schedules](#cron-schedules) for ranges and rejected forms.
 - `schedule.timezone`: optional IANA time zone name, at most 64 characters after
   trimming; empty or omitted means `UTC`, host-dependent names such as
@@ -454,7 +454,7 @@ Body:
 Update replaces the whole workflow definition. Fields follow the create rules
 and ranges in [Cron schedules](#cron-schedules): `schedule.cron_expression`
 is required
-(at most 256 characters after normalization).
+(at most 256 UTF-8 bytes after normalization).
 
 `expected_config_revision` is required and must be at least 1: it is the
 `config_revision` the caller loaded before editing, from the create, list,

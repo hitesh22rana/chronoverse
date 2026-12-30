@@ -1,5 +1,5 @@
 {
-    "comment": "Shared differential cases for the cron grammar: the dashboard presentation parser (cron-schedule.ts, validateCronExpressionSyntax) and the wallcron engine the server and preview run must agree on every expression here. The Go side is pinned by TestCronExpressionCasesMatchWallcron in internal/pkg/schedulepreview. Add a case here whenever either grammar changes. Unicode boundaries both grammars share are represented: U+0130 folds to i in Go lowercase, U+0085 separates fields in Go whitespace, and dotless U+0131 and long s U+017F are rejected. The 256-character form limit and byte-order-mark stripping are presentation concerns and deliberately not represented.",
+    "comment": "Shared differential cases for the cron grammar: the dashboard presentation parser (cron-schedule.ts, validateCronExpressionSyntax) and the wallcron engine the server and preview run must agree on every expression here. The Go side is pinned by TestCronExpressionCasesMatchWallcron in internal/pkg/schedulepreview. Add a case here whenever either grammar changes. Unicode boundaries both grammars share are represented: U+0130 folds to i in Go lowercase, U+0085 separates fields in Go whitespace, and dotless U+0131 and long s U+017F are rejected. The 256-byte normalized limit is represented at its boundary: repeated FRİ entries with a full-cover weekday range at 255 and 256 bytes are valid, the same spelling at 257 bytes is invalid, so the presentation parser, preset equivalence and wallcron agree on the unit. Byte-order-mark stripping is a presentation concern and deliberately not represented.",
     "valid": [
         "@yearly",
         "@annually",
@@ -23,7 +23,9 @@
         "0 9 * * FRİ",
         "0 9 * * MON-FRİ",
         "0\u00859 * * *",
-        "\u0085@daily"
+        "\u0085@daily",
+        "0 0 1-31 * FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ/1,SUN-SAT",
+        "0 0 1-31 * FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ/12,SUN-SAT"
     ],
     "invalid": [
         "@every 1h",
@@ -58,6 +60,7 @@
         "0 9 * DEC-JAN *",
         "? * * * *",
         "0 9 L * *",
-        "0 9 * * 5#3"
+        "0 9 * * 5#3",
+        "0 0 1-31 * FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ,FRİ/123,SUN-SAT"
     ]
 }

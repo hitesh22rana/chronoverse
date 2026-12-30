@@ -210,4 +210,25 @@ rmdir "$out/.wallcron-wasm.lock"
 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
     || fail "build did not recover after the leftover lock was removed"
 
+# A directory wearing a destination name fails the build instead
+# of absorbing the publication: manifest, wasm asset and runtime
+# asset destinations are all checked before anything moves, so
+# the previous manifest survives each refusal.
+cp "$out/manifest.json" "$work/manifest.destdir"
+dest_wasm=$(grep -o 'wallcron\.[0-9a-f]*\.wasm' "$out/manifest.json")
+dest_exec=$(grep -o 'wasm_exec\.[0-9a-f]*\.js' "$out/manifest.json")
+for dest in manifest.json "$dest_wasm" "$dest_exec"; do
+    mv "$out/$dest" "$work/dest.saved"
+    mkdir "$out/$dest"
+    if "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+        fail "build succeeded with a directory at $dest"
+    fi
+    [ -z "$(ls -A "$out/$dest")" ] \
+        || fail "build published inside the directory at $dest"
+    rmdir "$out/$dest"
+    mv "$work/dest.saved" "$out/$dest"
+    cmp -s "$out/manifest.json" "$work/manifest.destdir" \
+        || fail "directory-destination build replaced the manifest"
+done
+
 echo "build-wallcron-wasm.test: all cases passed"

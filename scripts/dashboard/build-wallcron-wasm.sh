@@ -91,6 +91,16 @@ tmp_wasm="$out_dir/.wallcron.wasm.tmp.$$"
 tmp_exec="$out_dir/.wasm_exec.js.tmp.$$"
 tmp_manifest="$out_dir/.manifest.json.tmp.$$"
 trap 'wasm_lock_release; rm -f "$tmp_wasm" "$tmp_exec" "$tmp_manifest"' EXIT INT TERM
+# A directory wearing a temporary or destination name turns mv
+# (and cp) into "move inside that directory" and the script would
+# report success while publishing nothing at the intended path.
+# Refuse those shapes instead, before and during publication.
+for tmp_path in "$tmp_wasm" "$tmp_exec" "$tmp_manifest"; do
+    if [ -d "$tmp_path" ]; then
+        echo "build-wallcron-wasm: $tmp_path is a directory; refusing to build into it" >&2
+        exit 1
+    fi
+done
 # -s -w keeps the download as small as a Go WebAssembly binary with
 # embedded timezone data gets; it is lazy-loaded in a worker, off the
 # main thread, only when a schedule form first previews. Compilation
@@ -125,9 +135,21 @@ printf '{\n  "wallcronVersion": "%s",\n  "wasm": "/wasm/%s",\n  "wasmExec": "/wa
 # Assets move first and the manifest last, so the manifest a reader
 # can fetch always names assets that are already in place.
 wasm_lock_acquire "$out_dir" build-wallcron-wasm
+for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"; do
+    if [ -d "$dest" ]; then
+        echo "build-wallcron-wasm: $dest is a directory; refusing to publish into it" >&2
+        exit 1
+    fi
+done
 mv "$tmp_wasm" "$out_dir/$wasm_name"
 mv "$tmp_exec" "$out_dir/$exec_name"
 mv "$tmp_manifest" "$out_dir/manifest.json"
+for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"; do
+    if [ ! -f "$dest" ] || [ -d "$dest" ]; then
+        echo "build-wallcron-wasm: $dest is not a regular file after publication" >&2
+        exit 1
+    fi
+done
 wasm_lock_release
 trap - EXIT INT TERM
 

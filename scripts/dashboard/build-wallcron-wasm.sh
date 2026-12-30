@@ -114,12 +114,20 @@ remove_claimed_tmps() {
     if [ "$claimed_manifest" -eq 1 ]; then rm -f "$tmp_manifest" || true; fi
 }
 cleanup_on_exit() {
+    _cleanup_status=$?
     # Mask signals so a second TERM (a CI timeout, say) cannot
-    # skip the remaining cleanup steps; the status that brought
-    # us here is already set, and cleanup is a few removals.
+    # skip the remaining cleanup steps; cleanup is a few removals.
     trap '' INT TERM
-    wasm_lock_release || true
+    # A release that cannot verify ownership fails the script
+    # rather than reporting success with the lock left behind,
+    # but it never replaces the status that brought us here: a
+    # signal exit stays 130/143 and an earlier failure stays the
+    # reported failure.
+    if ! wasm_lock_release && [ "$_cleanup_status" -eq 0 ]; then
+        _cleanup_status=1
+    fi
     remove_claimed_tmps
+    exit "$_cleanup_status"
 }
 trap 'cleanup_on_exit' EXIT
 trap 'exit 130' INT

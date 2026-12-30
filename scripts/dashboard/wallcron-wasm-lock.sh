@@ -76,29 +76,47 @@ wasm_lock_acquire() {
     fi
 }
 
-# Releases only a lock this process still owns: if the directory
-# was removed by hand and another process has since acquired it,
-# its owner token differs and it is left alone. Returns nonzero
-# when a lock this process owns cannot be removed, so the caller
-# reports failure instead of success with a stale lock behind it.
+# Releases only a lock this process still owns. Ownership must be
+# verified, not assumed: the owner file is read with its exit
+# status checked independently of the token comparison, because a
+# read that fails without output would otherwise look like a
+# mismatch and report success with the lock left behind, and a
+# read that prints the token and then fails would release a lock
+# whose ownership was never actually verified. When ownership
+# cannot be verified (read failure, missing or non-regular owner
+# file, or a token that is no longer this process's, as when the
+# directory was removed by hand and another process acquired it)
+# the lock is left untouched and the release returns nonzero, so
+# the caller reports failure instead of success. A lock directory
+# that is already gone needs no release and succeeds. Returns
+# nonzero likewise when a verified lock cannot be removed.
 wasm_lock_release() {
     [ -n "$wasm_lock_dir" ] || return 0
-    _wasm_lock_owned=0
-    if [ -f "$wasm_lock_dir/owner" ] \
-        && [ "$(cat "$wasm_lock_dir/owner" 2> /dev/null)" = "$wasm_lock_token" ]; then
-        _wasm_lock_owned=1
-    fi
     _wasm_lock_path=$wasm_lock_dir
+    _wasm_lock_expected=$wasm_lock_token
     wasm_lock_dir=
     wasm_lock_token=
-    if [ "$_wasm_lock_owned" -eq 1 ]; then
-        # Trust rm's status: re-testing existence races a waiter
-        # acquiring its own lock in the window after removal.
-        if ! rm -rf "$_wasm_lock_path"; then
-            echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
-            return 1
-        fi
-    elif [ -d "$_wasm_lock_path" ]; then
+    if [ ! -e "$_wasm_lock_path" ] && [ ! -L "$_wasm_lock_path" ]; then
+        return 0
+    fi
+    if [ ! -d "$_wasm_lock_path" ] || [ -L "$_wasm_lock_path" ] \
+        || [ ! -f "$_wasm_lock_path/owner" ] \
+        || [ -L "$_wasm_lock_path/owner" ]; then
+        echo "wallcron-wasm-lock: cannot verify ownership of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
+        return 1
+    fi
+    if ! _wasm_lock_owner=$(cat "$_wasm_lock_path/owner" 2> /dev/null); then
+        echo "wallcron-wasm-lock: could not read the owner of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
+        return 1
+    fi
+    if [ "$_wasm_lock_owner" != "$_wasm_lock_expected" ]; then
         echo "wallcron-wasm-lock: bundle lock at $_wasm_lock_path no longer records this process as owner; leaving it in place" >&2
+        return 1
+    fi
+    # Trust rm's status: re-testing existence races a waiter
+    # acquiring its own lock in the window after removal.
+    if ! rm -rf "$_wasm_lock_path"; then
+        echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
+        return 1
     fi
 }

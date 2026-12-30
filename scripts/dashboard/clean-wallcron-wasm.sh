@@ -57,10 +57,18 @@ fi
 # return to the script, which would keep deleting with no lock
 # held and still report success.
 cleanup_on_exit() {
-    # Mask signals so a second TERM cannot skip the release; the
-    # status that brought us here is already set.
+    _cleanup_status=$?
+    # Mask signals so a second TERM cannot skip the release.
     trap '' INT TERM
-    wasm_lock_release || true
+    # A release that cannot verify ownership fails the script
+    # rather than reporting success with the lock left behind,
+    # but it never replaces the status that brought us here: a
+    # signal exit stays 130/143 and an earlier failure stays the
+    # reported failure.
+    if ! wasm_lock_release && [ "$_cleanup_status" -eq 0 ]; then
+        _cleanup_status=1
+    fi
+    exit "$_cleanup_status"
 }
 trap 'cleanup_on_exit' EXIT
 trap 'exit 130' INT

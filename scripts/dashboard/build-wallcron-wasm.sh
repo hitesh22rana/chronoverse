@@ -90,14 +90,26 @@ hash_file() {
 tmp_wasm="$out_dir/.wallcron.wasm.tmp.$$"
 tmp_exec="$out_dir/.wasm_exec.js.tmp.$$"
 tmp_manifest="$out_dir/.manifest.json.tmp.$$"
-trap 'wasm_lock_release; rm -f "$tmp_wasm" "$tmp_exec" "$tmp_manifest"' EXIT INT TERM
+# Signal traps exit: a handler that only cleans up would return
+# to the script, which would keep publishing or deleting with no
+# lock held and still report success.
+trap 'wasm_lock_release; rm -f "$tmp_wasm" "$tmp_exec" "$tmp_manifest"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # A directory wearing a temporary or destination name turns mv
 # (and cp) into "move inside that directory" and the script would
 # report success while publishing nothing at the intended path.
-# Refuse those shapes instead, before and during publication.
+# A pre-existing symlink at a temporary name would be followed
+# and then published as the asset, and a fifo would block. Claim
+# each temporary name exclusively instead, refusing anything
+# already there.
 for tmp_path in "$tmp_wasm" "$tmp_exec" "$tmp_manifest"; do
-    if [ -d "$tmp_path" ]; then
-        echo "build-wallcron-wasm: $tmp_path is a directory; refusing to build into it" >&2
+    if [ -e "$tmp_path" ] || [ -L "$tmp_path" ]; then
+        echo "build-wallcron-wasm: $tmp_path already exists; refusing to build through it" >&2
+        exit 1
+    fi
+    if ! (set -C; : > "$tmp_path") 2> /dev/null; then
+        echo "build-wallcron-wasm: could not claim temporary file $tmp_path" >&2
         exit 1
     fi
 done
@@ -145,12 +157,12 @@ mv "$tmp_wasm" "$out_dir/$wasm_name"
 mv "$tmp_exec" "$out_dir/$exec_name"
 mv "$tmp_manifest" "$out_dir/manifest.json"
 for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"; do
-    if [ ! -f "$dest" ] || [ -d "$dest" ]; then
+    if [ ! -f "$dest" ] || [ -L "$dest" ]; then
         echo "build-wallcron-wasm: $dest is not a regular file after publication" >&2
         exit 1
     fi
 done
-wasm_lock_release
+wasm_lock_release || exit 1
 trap - EXIT INT TERM
 
 # Hashed assets from earlier builds are retained, never deleted

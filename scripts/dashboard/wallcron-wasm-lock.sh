@@ -32,14 +32,30 @@ wasm_lock_token=
 wasm_lock_acquire() {
     _wasm_lock_timeout=${WALLCRON_WASM_LOCK_TIMEOUT_SECONDS:-120}
     case "$_wasm_lock_timeout" in
-        *[!0-9]* | "")
-            echo "$2: WALLCRON_WASM_LOCK_TIMEOUT_SECONDS must be a non-negative integer" >&2
+        *[!0-9]* | "" | ???????*)
+            echo "$2: WALLCRON_WASM_LOCK_TIMEOUT_SECONDS must be an integer of at most six digits" >&2
             return 1
             ;;
     esac
     _wasm_lock_path=$1/.wallcron-wasm.lock
     _wasm_lock_waited=0
     while ! mkdir "$_wasm_lock_path" 2> /dev/null; do
+        # Only a lock directory is contention worth waiting for.
+        # A regular file at the lock path, a permission error or
+        # a missing parent fails immediately with its real cause
+        # instead of after the full timeout. The retry separates
+        # that from the holder releasing between the two checks.
+        if [ -e "$_wasm_lock_path" ] && [ ! -d "$_wasm_lock_path" ]; then
+            echo "$2: $_wasm_lock_path exists and is not a lock directory; remove it and retry" >&2
+            return 1
+        fi
+        if [ ! -d "$_wasm_lock_path" ]; then
+            _wasm_lock_error=$(mkdir "$_wasm_lock_path" 2>&1) && break
+            if [ ! -d "$_wasm_lock_path" ]; then
+                echo "$2: could not create the bundle lock: $_wasm_lock_error" >&2
+                return 1
+            fi
+        fi
         if [ "$_wasm_lock_waited" -ge "$_wasm_lock_timeout" ]; then
             echo "$2: timed out waiting for the bundle lock at $_wasm_lock_path; if no build or cleanup is running, remove that directory and retry" >&2
             return 1
@@ -60,13 +76,25 @@ wasm_lock_acquire() {
 
 # Releases only a lock this process still owns: if the directory
 # was removed by hand and another process has since acquired it,
-# its owner token differs and it is left alone.
+# its owner token differs and it is left alone. Returns nonzero
+# when a lock this process owns cannot be removed, so the caller
+# reports failure instead of success with a stale lock behind it.
 wasm_lock_release() {
     [ -n "$wasm_lock_dir" ] || return 0
+    _wasm_lock_owned=0
     if [ -f "$wasm_lock_dir/owner" ] \
         && [ "$(cat "$wasm_lock_dir/owner" 2> /dev/null)" = "$wasm_lock_token" ]; then
-        rm -rf "$wasm_lock_dir"
+        _wasm_lock_owned=1
     fi
+    _wasm_lock_path=$wasm_lock_dir
     wasm_lock_dir=
     wasm_lock_token=
+    if [ "$_wasm_lock_owned" -eq 1 ]; then
+        if ! rm -rf "$_wasm_lock_path" || [ -e "$_wasm_lock_path" ]; then
+            echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
+            return 1
+        fi
+    elif [ -d "$_wasm_lock_path" ]; then
+        echo "wallcron-wasm-lock: bundle lock at $_wasm_lock_path no longer records this process as owner; leaving it in place" >&2
+    fi
 }

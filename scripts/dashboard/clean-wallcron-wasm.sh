@@ -45,7 +45,12 @@ fi
 # publication lock, so a concurrent build cannot republish an
 # asset name (and point the manifest at it) between cleanup
 # judging it expired and cleanup deleting it.
-trap 'wasm_lock_release' EXIT INT TERM
+# Signal traps exit: a handler that only releases the lock would
+# return to the script, which would keep deleting with no lock
+# held and still report success.
+trap 'wasm_lock_release' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 wasm_lock_acquire "$out_dir" clean-wallcron-wasm
 manifest="$out_dir/manifest.json"
 if [ ! -f "$manifest" ]; then
@@ -133,6 +138,6 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
         echo "clean-wallcron-wasm: removed $asset"
     fi
 done
-wasm_lock_release
+wasm_lock_release || exit 1
 trap - EXIT INT TERM
 echo "clean-wallcron-wasm: removed $removed asset(s) older than $retention_days day(s) from $out_dir"

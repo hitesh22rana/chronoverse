@@ -188,7 +188,7 @@ for arg in "$@"; do
     case "$arg" in
         */"$SLOW_RM_TARGET")
             touch "$SLOW_RM_MARKER"
-            sleep 3
+            sleep 5
             ;;
     esac
 done
@@ -209,7 +209,14 @@ FAKE_WASM=repub
 export FAKE_WASM
 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
 build_pid=$!
-sleep 1
+# Wait until the build has prepared its manifest temporary, so
+# it is genuinely at the publication lock, not merely started.
+attempts=0
+while ! ls "$out"/.manifest.json.tmp.* > /dev/null 2>&1; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 40 ] || fail "build never reached publication during cleanup"
+    sleep 0.1
+done
 kill -0 "$build_pid" 2> /dev/null \
     || fail "build published while cleanup held the bundle"
 cmp -s "$out/manifest.json" "$work/manifest.other" \
@@ -260,5 +267,79 @@ for dest in manifest.json "$dest_wasm" "$dest_exec"; do
     cmp -s "$out/manifest.json" "$work/manifest.destdir" \
         || fail "directory-destination build replaced the manifest"
 done
+
+# A signal stops the work instead of releasing the lock and
+# carrying on unlocked to a successful exit. Build side: TERM
+# while waiting for a held lock. Cleanup side: TERM while paused
+# inside a deletion; the lock is released and the exit is a
+# failure, not success.
+cp "$out/manifest.json" "$work/manifest.signal"
+mkdir "$out/.wallcron-wasm.lock"
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+signal_pid=$!
+sleep 1
+kill -TERM "$signal_pid"
+if wait "$signal_pid"; then
+    fail "build reported success after TERM while waiting for the lock"
+fi
+rmdir "$out/.wallcron-wasm.lock"
+cmp -s "$out/manifest.json" "$work/manifest.signal" \
+    || fail "signalled build replaced the manifest"
+
+mkdir -p "$work/sigout"
+"$script_dir/build-wallcron-wasm.sh" "$work/sigout" > /dev/null
+printf 'old\n' > "$work/sigout/wallcron.ffffffffffffffff.wasm"
+touch -t 202001010000 "$work/sigout/wallcron.ffffffffffffffff.wasm"
+SLOW_RM_TARGET=wallcron.ffffffffffffffff.wasm \
+    SLOW_RM_MARKER="$work/cleanup-signalled" \
+    PATH="$work/slowbin:$PATH" \
+    "$script_dir/clean-wallcron-wasm.sh" "$work/sigout" > /dev/null 2>&1 &
+signal_pid=$!
+attempts=0
+while [ ! -e "$work/cleanup-signalled" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "cleanup never reached the signal test asset"
+    sleep 0.1
+done
+kill -TERM "$signal_pid"
+if wait "$signal_pid"; then
+    fail "cleanup reported success after TERM during deletion"
+fi
+[ ! -e "$work/sigout/.wallcron-wasm.lock" ] \
+    || fail "signalled cleanup left the bundle lock behind"
+
+# Lock failure modes fail fast with their real cause: a regular
+# file at the lock path is not contention, and an absurd timeout
+# is rejected instead of overflowing the wait comparison.
+printf 'not a lock\n' > "$out/.wallcron-wasm.lock"
+if "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "build succeeded with a regular file at the lock path"
+fi
+rm -f "$out/.wallcron-wasm.lock"
+if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=99999999999999999999999 \
+    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "build accepted an absurd lock timeout"
+fi
+
+# A symlink planted at the predictable temporary path is refused
+# rather than followed and published as the asset.
+printf 'target\n' > "$work/tmp-target"
+sh -c 'printf %s $$ > "$1"; sleep 1; exec "$2" "$3"' sh \
+    "$work/build-pid" "$script_dir/build-wallcron-wasm.sh" "$out" \
+    > /dev/null 2>&1 &
+plant_pid=$!
+attempts=0
+while [ ! -s "$work/build-pid" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "planted-symlink build never started"
+    sleep 0.1
+done
+ln -s "$work/tmp-target" "$out/.wallcron.wasm.tmp.$(cat "$work/build-pid")"
+if wait "$plant_pid"; then
+    fail "build succeeded through a planted temporary symlink"
+fi
+[ "$(cat "$work/tmp-target")" = "target" ] \
+    || fail "build wrote through the planted temporary symlink"
+rm -f "$out/.wallcron.wasm.tmp.$(cat "$work/build-pid")"
 
 echo "build-wallcron-wasm.test: all cases passed"

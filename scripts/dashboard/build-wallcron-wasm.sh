@@ -166,12 +166,17 @@ wasm_name="wallcron.$(hash_file "$tmp_wasm").wasm"
 
 # wasm_exec.js must match the Go toolchain that built the binary, so
 # it is copied from GOROOT at build time, never committed or pinned.
-# Copied to a temporary name and renamed, like the binary, so the
-# manifest never names a partially written asset.
+# The copy is staged first and the staged file hashed, matching the
+# binary's sequence: hashing the GOROOT source before copying would
+# let a toolchain replacement between the two publish different
+# bytes under an existing immutable, content-hashed name, corrupting
+# the asset a previous manifest still references. Hashing the
+# staged copy makes the published name describe the published bytes
+# whatever happens to GOROOT afterwards.
 goroot=$(go env GOROOT)
 exec_src="$goroot/lib/wasm/wasm_exec.js"
-exec_name="wasm_exec.$(hash_file "$exec_src").js"
 cp "$exec_src" "$tmp_exec"
+exec_name="wasm_exec.$(hash_file "$tmp_exec").js"
 
 # The manifest is written to a temporary file in the same directory
 # and renamed over manifest.json, so a reader never sees a partial

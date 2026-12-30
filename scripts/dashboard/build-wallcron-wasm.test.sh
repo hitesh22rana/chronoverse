@@ -366,6 +366,48 @@ wait "$signal_pid" || signal_status=$?
     || fail "signalled cleanup released an unverified lock"
 rm -rf "$work/sigout/.wallcron-wasm.lock"
 
+# The build trap preserves a signal status the same way, even
+# though it also removes claimed temporary files: TERM lands
+# while the manifest rename is paused under the lock, the trap
+# release cannot verify ownership, and the exit stays 143 with
+# the lock left behind and the previous manifest intact.
+mkdir -p "$work/slowmvbin"
+real_mv_early=$(command -v mv)
+cat > "$work/slowmvbin/mv" <<FAKE_SLOW_MV
+#!/bin/sh
+case "\$2" in
+    */manifest.json)
+        touch "$work/build-signalled"
+        sleep 5
+        ;;
+esac
+exec $real_mv_early "\$@"
+FAKE_SLOW_MV
+chmod +x "$work/slowmvbin/mv"
+cp "$work/sigout/manifest.json" "$work/manifest.buildsignal"
+rm -f "$work/build-signalled"
+PATH="$work/catbin:$work/slowmvbin:$PATH" \
+    "$script_dir/build-wallcron-wasm.sh" "$work/sigout" > /dev/null 2>&1 &
+signal_pid=$!
+attempts=0
+while [ ! -e "$work/build-signalled" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "build never reached the manifest rename"
+    sleep 0.1
+done
+kill -TERM "$signal_pid"
+signal_status=0
+wait "$signal_pid" || signal_status=$?
+[ "$signal_status" -eq 143 ] \
+    || fail "build trap release failure overwrote the signal exit status ($signal_status)"
+[ -d "$work/sigout/.wallcron-wasm.lock" ] \
+    || fail "signalled build released an unverified lock"
+cmp -s "$work/sigout/manifest.json" "$work/manifest.buildsignal" \
+    || fail "signalled build replaced the manifest"
+rm -rf "$work/sigout/.wallcron-wasm.lock"
+"$script_dir/build-wallcron-wasm.sh" "$work/sigout" > /dev/null \
+    || fail "build did not recover after the signal-plus-release failure"
+
 # Lock failure modes fail fast with their real cause: a regular
 # file at the lock path is not contention, and an absurd timeout
 # is rejected instead of overflowing the wait comparison.
@@ -451,7 +493,6 @@ exec /bin/cat "$@"
 FAKE_CAT
 chmod +x "$work/catbin/cat"
 for mode in empty token; do
-    cp "$out/manifest.json" "$work/manifest.catfail"
     if CAT_FAIL_MODE=$mode PATH="$work/catbin:$PATH" \
         "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
         fail "build reported success when the lock owner read failed ($mode)"
@@ -467,8 +508,7 @@ for mode in empty token; do
         || fail "cleanup released an unverified lock ($mode owner read)"
     rm -rf "$out/.wallcron-wasm.lock"
 done
-# Recovery once the read failure is gone, and the manifest the
-# failed builds published is still the one naming real assets.
+# Recovery once the read failure is gone.
 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
     || fail "build did not recover after lock owner read failures"
 
@@ -519,7 +559,6 @@ chmod +x "$work/cpbin/cp"
 printf 'original wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null
 exec_before=$(grep -o 'wasm_exec\.[0-9a-f]*\.js' "$out/manifest.json")
-cp "$out/manifest.json" "$work/manifest.execbefore"
 if PATH="$work/cpbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
     :
 else

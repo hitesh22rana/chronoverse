@@ -18,8 +18,9 @@
 # most systems, but uutils coreutils (Ubuntu 26.04) can report
 # success to two concurrent creators; the exclusive owner claim
 # below is the real arbiter, and a loser that finds a regular
-# owner file waits as contention instead of failing. The critical sections are a few
-# renames or deletions, so waiting is normally instant. A holder
+# owner file waits as contention instead of failing. The
+# critical sections are a few renames or deletions, so waiting
+# is normally instant. A holder
 # killed hard enough to skip its exit trap leaves the lock behind;
 # rather than stealing it (a steal races a holder that is merely
 # slow or suspended, and deleting a live holder's lock reopens the
@@ -128,6 +129,10 @@ wasm_lock_defer_end() {
 }
 
 # wasm_lock_acquire <output-dir> <caller-label>
+# One shared timeout budget covers mkdir contention, rival
+# ownership waits and vanished-rival retries alike, so the
+# documented "fails closed after the timeout" holds however
+# many rivals cycle through while this process waits.
 wasm_lock_acquire() {
     _wasm_lock_timeout=${WALLCRON_WASM_LOCK_TIMEOUT_SECONDS:-120}
     case "$_wasm_lock_timeout" in
@@ -143,30 +148,117 @@ wasm_lock_acquire() {
         # the lock directory and recording ownership is exactly
         # where a signal would strand an ownerless lock.
         wasm_lock_defer_begin
+        _wasm_lock_created=0
         if wasm_lock_run mkdir "$_wasm_lock_path" 2> /dev/null; then
-            break
-        fi
-        # Only a lock directory is contention worth waiting for.
-        # A regular file at the lock path, a permission error or
-        # a missing parent fails immediately with its real cause
-        # instead of after the full timeout. The retry separates
-        # that from the holder releasing between the two checks.
-        if [ -L "$_wasm_lock_path" ]; then
-            echo "$2: $_wasm_lock_path is a symlink, not a lock directory; remove it and retry" >&2
-            wasm_lock_defer_end
-            return 1
-        fi
-        if [ -e "$_wasm_lock_path" ] && [ ! -d "$_wasm_lock_path" ]; then
-            echo "$2: $_wasm_lock_path exists and is not a lock directory; remove it and retry" >&2
-            wasm_lock_defer_end
-            return 1
-        fi
-        if [ ! -d "$_wasm_lock_path" ]; then
-            if _wasm_lock_error=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; mkdir "$_wasm_lock_path" 2>&1); then
-                break
+            _wasm_lock_created=1
+        else
+            # Only a lock directory is contention worth waiting
+            # for. A regular file at the lock path, a permission
+            # error or a missing parent fails immediately with
+            # its real cause instead of after the full timeout.
+            # The retry separates that from the holder releasing
+            # between the two checks.
+            if [ -L "$_wasm_lock_path" ]; then
+                echo "$2: $_wasm_lock_path is a symlink, not a lock directory; remove it and retry" >&2
+                wasm_lock_defer_end
+                return 1
+            fi
+            if [ -e "$_wasm_lock_path" ] && [ ! -d "$_wasm_lock_path" ]; then
+                echo "$2: $_wasm_lock_path exists and is not a lock directory; remove it and retry" >&2
+                wasm_lock_defer_end
+                return 1
             fi
             if [ ! -d "$_wasm_lock_path" ]; then
-                echo "$2: could not create the bundle lock: $_wasm_lock_error" >&2
+                if _wasm_lock_error=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; mkdir "$_wasm_lock_path" 2>&1); then
+                    _wasm_lock_created=1
+                elif [ ! -d "$_wasm_lock_path" ]; then
+                    echo "$2: could not create the bundle lock: $_wasm_lock_error" >&2
+                    wasm_lock_defer_end
+                    return 1
+                fi
+            fi
+        fi
+        if [ "$_wasm_lock_created" -eq 1 ]; then
+            wasm_lock_dir=$_wasm_lock_path
+            wasm_lock_token="$$ $(date +%s 2> /dev/null || echo 0) $(od -An -N8 -tx1 /dev/urandom 2> /dev/null | tr -d ' \n' || echo 0)"
+            # Exclusive creation, like the build's temporary
+            # claims: a planted symlink or fifo at the
+            # predictable owner path must fail closed, never be
+            # followed, truncated or blocked on.
+            _wasm_lock_owner_existed=0
+            if [ -e "$wasm_lock_dir/owner" ] || [ -L "$wasm_lock_dir/owner" ]; then
+                _wasm_lock_owner_existed=1
+            fi
+            if [ "$_wasm_lock_owner_existed" -eq 0 ] \
+                && (trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; set -C; printf '%s\n' "$wasm_lock_token" > "$wasm_lock_dir/owner") 2> /dev/null; then
+                # Ownership is recorded; a signal deferred above
+                # now exits through the caller's handler, which
+                # can verify and release this lock instead of
+                # stranding it.
+                wasm_lock_defer_end
+                return 0
+            fi
+            if [ ! -e "$wasm_lock_dir" ] && [ ! -L "$wasm_lock_dir" ]; then
+                # Simultaneous creation, and the rival already
+                # published and released while this process was
+                # generating its token. The lock is simply free:
+                # retry instead of failing the build.
+                wasm_lock_dir=
+                wasm_lock_token=
+            elif [ -f "$wasm_lock_dir/owner" ] && [ ! -L "$wasm_lock_dir/owner" ]; then
+                # A regular owner file. It is a rival only when
+                # its content is a complete foreign token: our
+                # own claim can create the file and then fail
+                # the write (ENOSPC, quota, file-size limit),
+                # leaving an empty or token-prefix file that
+                # nobody will ever release, and waiting on that
+                # would hang for the full timeout. A rival's
+                # write is a single short printf, so a brief
+                # recheck separates its in-progress write from
+                # our partial one.
+                _wasm_lock_owner_content=$(cat "$wasm_lock_dir/owner" 2> /dev/null) || _wasm_lock_owner_content=
+                if [ "$_wasm_lock_owner_existed" -eq 0 ]; then
+                    case "$wasm_lock_token" in
+                        "$_wasm_lock_owner_content"*)
+                            sleep 1
+                            _wasm_lock_owner_content=$(cat "$wasm_lock_dir/owner" 2> /dev/null) || _wasm_lock_owner_content=
+                            ;;
+                    esac
+                fi
+                case "$wasm_lock_token" in
+                    "$_wasm_lock_owner_content"*)
+                        if [ "$_wasm_lock_owner_existed" -eq 0 ]; then
+                            echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
+                            echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
+                            wasm_lock_dir=
+                            wasm_lock_token=
+                            wasm_lock_defer_end
+                            return 1
+                        fi
+                        ;;
+                esac
+                # Rival recorded ownership first (or a planted
+                # regular owner, indistinguishable from one):
+                # wait for its release below, then retry,
+                # instead of failing a build that should simply
+                # serialize. Claiming inside a third party's
+                # freshly created empty lock directory is the
+                # mirror case: exclusion still holds through
+                # the owner claim, and that party waits here.
+                wasm_lock_dir=
+                wasm_lock_token=
+            else
+                echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
+                # Remove only the directory itself, and only if
+                # it is empty: a planted owner, a partial owner
+                # from a failed write, and any other unexpected
+                # contents stay for a human rather than being
+                # deleted unverified.
+                if ! wasm_lock_run rmdir "$wasm_lock_dir" 2> /dev/null; then
+                    echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
+                fi
+                wasm_lock_dir=
+                wasm_lock_token=
                 wasm_lock_defer_end
                 return 1
             fi
@@ -176,62 +268,14 @@ wasm_lock_acquire() {
             wasm_lock_defer_end
             return 1
         fi
-        # Contention: restore the caller's traps before waiting,
-        # so a signal during the wait exits promptly and a
-        # signal recorded during the attempt above is honoured
-        # now, before sleeping.
+        # Contention or a vanished rival: restore the caller's
+        # traps before waiting, so a signal during the wait
+        # exits promptly and a signal recorded during the
+        # attempt above is honoured now, before sleeping.
         wasm_lock_defer_end
         sleep 1
         _wasm_lock_waited=$((_wasm_lock_waited + 1))
     done
-    wasm_lock_dir=$_wasm_lock_path
-    wasm_lock_token="$$-$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; date +%s 2> /dev/null || echo 0)-$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; od -An -N8 -tx1 /dev/urandom 2> /dev/null | tr -d ' \n' || echo 0)"
-    # Exclusive creation, like the build's temporary claims: a
-    # planted symlink or fifo at the predictable owner path must
-    # fail closed, never be followed, truncated or blocked on.
-    _wasm_lock_owner_existed=0
-    if [ -e "$wasm_lock_dir/owner" ] || [ -L "$wasm_lock_dir/owner" ]; then
-        _wasm_lock_owner_existed=1
-    fi
-    if [ "$_wasm_lock_owner_existed" -eq 1 ] \
-        || ! (trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; set -C; printf '%s\n' "$wasm_lock_token" > "$wasm_lock_dir/owner") 2> /dev/null; then
-        if [ -f "$wasm_lock_dir/owner" ] && [ ! -L "$wasm_lock_dir/owner" ]; then
-            # Simultaneous creation: a rival recorded ownership
-            # first. Wait for its release, then retry, instead
-            # of failing a build that should simply serialize.
-            _wasm_lock_rival_dir=$wasm_lock_dir
-            wasm_lock_dir=
-            wasm_lock_token=
-            wasm_lock_defer_end
-            _wasm_lock_rival_waited=0
-            while [ -d "$_wasm_lock_rival_dir" ]; do
-                if [ "$_wasm_lock_rival_waited" -ge "$_wasm_lock_timeout" ]; then
-                    echo "$2: timed out waiting for the bundle lock at $_wasm_lock_rival_dir; if no build or cleanup is running, remove that directory and retry" >&2
-                    return 1
-                fi
-                sleep 1
-                _wasm_lock_rival_waited=$((_wasm_lock_rival_waited + 1))
-            done
-            wasm_lock_acquire "$1" "$2"
-            return $?
-        fi
-        echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
-        # Remove only the directory itself, and only if it is
-        # empty: a planted owner, a partial owner from a failed
-        # write, and any other unexpected contents stay for a
-        # human rather than being deleted unverified.
-        if ! wasm_lock_run rmdir "$wasm_lock_dir" 2> /dev/null; then
-            echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
-        fi
-        wasm_lock_dir=
-        wasm_lock_token=
-        wasm_lock_defer_end
-        return 1
-    fi
-    # Ownership is recorded; a signal deferred above now exits
-    # through the caller's handler, which can verify and
-    # release this lock instead of stranding it.
-    wasm_lock_defer_end
 }
 
 # Releases only a lock this process still owns. Ownership must be

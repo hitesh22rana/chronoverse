@@ -114,8 +114,8 @@ fail() {
     # alone does not say which case failed in the summary.
     if [ "${GITHUB_ACTIONS:-}" = true ]; then
         test_failure_annotated=1
-        _fail_annotation=$(printf '%s' "$1" | tr '%' '_')
-        echo "::error title=wasm bundle scripts::$_fail_annotation" || true
+        _fail_annotation=$(printf '%s' "$1" | sed 's/%/%25/g; s/\r/%0D/g' | tr '\n' ' ')
+        printf '%s\n' "::error title=wasm bundle scripts::$_fail_annotation" || true
     fi
     exit 1
 }
@@ -126,13 +126,16 @@ fail() {
 # Without python3 there is no portable reset, so PIPE cases skip.
 pipe_launcher=
 if command -v python3 > /dev/null 2>&1; then
-    cat > "$work/reset-pipe" <<'RESET_PIPE'
+    reset_pipe_python=$(command -v python3)
+    cat > "$work/reset-pipe" <<RESET_PIPE
 #!/bin/sh
-exec python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); signal.signal(signal.SIGXFSZ, signal.SIG_DFL) if hasattr(signal, "SIGXFSZ") else None; os.execv(sys.argv[1], sys.argv[1:])' "$@"
+exec "$reset_pipe_python" -I -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); signal.signal(signal.SIGXFSZ, signal.SIG_DFL) if hasattr(signal, "SIGXFSZ") else None; os.execv(sys.argv[1], sys.argv[1:])' "\$@"
 RESET_PIPE
     chmod +x "$work/reset-pipe"
     # Presence is not capability: a stub python3 must skip.
-    if "$work/reset-pipe" /bin/true 2> /dev/null; then
+    reset_pipe_status=0
+    "$work/reset-pipe" /bin/sh -c 'exit 42' 2> /dev/null || reset_pipe_status=$?
+    if [ "$reset_pipe_status" -eq 42 ]; then
         pipe_launcher=$work/reset-pipe
     fi
 fi
@@ -1013,7 +1016,8 @@ if [ -n "$pipe_launcher" ]; then
     # lock, exits 141 promptly instead of being recorded and
     # erased by the next transition.
     mkdir "$out/.wallcron-wasm.lock"
-    "$pipe_launcher" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+    WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=15 \
+        "$pipe_launcher" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
     pipe_pid=$!
     attempts=0
     while kill -0 "$pipe_pid" 2> /dev/null && [ "$attempts" -lt 100 ]; do
@@ -1350,20 +1354,103 @@ sh -c '
 # planting its owner, then releasing while the build waits.
 mkdir -p "$out/.wallcron-wasm.lock" "$work/falsemkdirbin"
 printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
-cat > "$work/falsemkdirbin/mkdir" <<'FALSE_MKDIR'
+cat > "$work/falsemkdirbin/mkdir" <<FALSE_MKDIR
 #!/bin/sh
-case "$1" in
+case "\$1" in
     */.wallcron-wasm.lock)
-        [ -d "$1" ] && exit 0
+        if [ -d "\$1" ]; then
+            touch "$work/rival-seen"
+            exit 0
+        fi
         ;;
 esac
-exec /bin/mkdir "$@"
+exec /bin/mkdir "\$@"
 FALSE_MKDIR
 chmod +x "$work/falsemkdirbin/mkdir"
-( sleep 5; rm -rf "$out/.wallcron-wasm.lock" ) &
+rm -f "$work/rival-seen" "$work/rival-released"
+(
+    attempts=0
+    while [ ! -e "$work/rival-seen" ] && [ "$attempts" -lt 300 ]; do
+        attempts=$((attempts + 1))
+        sleep 0.1
+    done
+    sleep 2
+    rm -rf "$out/.wallcron-wasm.lock"
+    touch "$work/rival-released"
+) &
+rival_pid=$!
 PATH="$work/falsemkdirbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
     || fail "build failed instead of waiting out a simultaneous creator"
+[ -e "$work/rival-released" ] \
+    || fail "simultaneous-creation build finished before the rival released"
+wait "$rival_pid" || true
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "simultaneous-creation build left the lock behind"
+
+# Rival that never releases: acquisition times out on the shared
+# budget and leaves the rival lock intact.
+mkdir -p "$out/.wallcron-wasm.lock"
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
+rival_status=0
+WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=2 \
+    PATH="$work/falsemkdirbin:$PATH" \
+    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1 || rival_status=$?
+[ "$rival_status" -ne 0 ] \
+    || fail "build proceeded past a rival that never released"
+[ -f "$out/.wallcron-wasm.lock/owner" ] \
+    || fail "rival timeout disturbed the rival lock"
+rm -rf "$out/.wallcron-wasm.lock"
+
+# Rival releasing during token generation: the lock directory
+# vanishes before the claim, and acquisition retries instead of
+# failing. A pausing date holds token generation open.
+mkdir -p "$out/.wallcron-wasm.lock" "$work/pausedatebin"
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
+cat > "$work/pausedatebin/date" <<PAUSE_DATE
+#!/bin/sh
+touch "$work/token-generating"
+attempts=0
+while [ ! -e "$work/token-release" ] && [ "\$attempts" -lt 300 ]; do
+    attempts=\$((attempts + 1))
+    sleep 0.1
+done
+exec /bin/date "\$@"
+PAUSE_DATE
+chmod +x "$work/pausedatebin/date"
+rm -f "$work/token-generating" "$work/token-release"
+(
+    attempts=0
+    while [ ! -e "$work/token-generating" ] && [ "$attempts" -lt 300 ]; do
+        attempts=$((attempts + 1))
+        sleep 0.1
+    done
+    rm -rf "$out/.wallcron-wasm.lock"
+    touch "$work/token-release"
+) &
+vanish_pid=$!
+PATH="$work/falsemkdirbin:$work/pausedatebin:$PATH" \
+    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "build failed when the rival released during token generation"
+wait "$vanish_pid" || true
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "vanished-rival build left the lock behind"
+
+# Own partial owner write (file-size limit with XFSZ ignored in
+# the claim) fails closed immediately, not as a rival wait.
+partial_status=0
+partial_output=$(sh -c '
+    . "$1/wallcron-wasm-lock.sh"
+    trap "wasm_lock_release" EXIT
+    wasm_lock_defer_signals=1
+    ulimit -f 0
+    WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=30 wasm_lock_acquire "$2" partial-test
+' sh "$script_dir" "$out" 2>&1) || partial_status=$?
+[ "$partial_status" -ne 0 ] \
+    || fail "partial owner write acquired the lock"
+case "$partial_output" in
+    *"could not record ownership"*) ;;
+    *) fail "partial owner write was not reported as a claim failure: $partial_output" ;;
+esac
+rm -rf "$out/.wallcron-wasm.lock"
 
 echo "build-wallcron-wasm.test: all cases passed"

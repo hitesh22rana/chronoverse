@@ -101,6 +101,13 @@ it("rejects @every, timezone prefixes, seconds and malformed expressions", () =>
     expect(validateCronExpression("")).toBe("Cron expression is required")
     expect(validateCronExpression("   ")).toBe("Cron expression is required")
     expect(validateCronExpression("@every 5m")).toMatch(/@every is not supported/)
+    expect(validateCronExpression("@EVERY 5m")).toMatch(/@every is not supported/)
+    // The 256 limit counts UTF-8 bytes like the server: this list
+    // is 252 UTF-16 units but 282 bytes, so it must reject here
+    // rather than pass the form and fail on save.
+    const dottedList = `0 9 * * ${Array.from({ length: 60 }, () => "FRİ").join(",")}`
+    expect(dottedList.length).toBeLessThanOrEqual(256)
+    expect(validateCronExpression(dottedList)).toMatch(/at most 256/)
     expect(validateCronExpression("@reboot")).toMatch(/Unknown descriptor/)
     // Descriptors are exact-case.
     expect(validateCronExpression("@Daily")).toMatch(/Unknown descriptor/)

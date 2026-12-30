@@ -375,11 +375,16 @@ const cronHelp = "Use five fields (minute hour day-of-month month day-of-week) o
 export function validateCronExpressionSyntax(expression: string): string | null {
     const collapsed = collapseCronWhitespace(expression)
     if (!collapsed) return "Cron expression is required"
-    if (collapsed.length > 256) return "Cron expression must be at most 256 characters"
+    // The server limit is 256 UTF-8 bytes after normalization, so
+    // count bytes, not UTF-16 units: a long FRİ list is within
+    // 256 units but over the byte limit the server enforces.
+    if (new TextEncoder().encode(collapsed).length > 256) {
+        return "Cron expression must be at most 256 characters"
+    }
     if (/^(TZ|CRON_TZ)=/i.test(collapsed)) {
         return "Set the timezone in the timezone field instead of a TZ= prefix"
     }
-    if (collapsed.startsWith("@every")) return "@every is not supported; use a five-field cron expression"
+    if (/^@every/i.test(collapsed)) return "@every is not supported; use a five-field cron expression"
     if (collapsed.startsWith("@") && !cronDescriptors.has(collapsed)) {
         return `Unknown descriptor. ${cronHelp}`
     }

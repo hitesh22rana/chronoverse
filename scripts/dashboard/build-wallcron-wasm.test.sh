@@ -126,15 +126,18 @@ fail() {
 # Without python3 there is no portable reset, so PIPE cases skip.
 pipe_launcher=
 if command -v python3 > /dev/null 2>&1; then
-    reset_pipe_python=$(command -v python3)
-    cat > "$work/reset-pipe" <<RESET_PIPE
+    RESET_PIPE_PYTHON=$(command -v python3)
+    export RESET_PIPE_PYTHON
+    cat > "$work/reset-pipe" <<'RESET_PIPE'
 #!/bin/sh
-exec "$reset_pipe_python" -I -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); signal.signal(signal.SIGXFSZ, signal.SIG_DFL) if hasattr(signal, "SIGXFSZ") else None; os.execv(sys.argv[1], sys.argv[1:])' "\$@"
+exec "$RESET_PIPE_PYTHON" -I -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); signal.signal(signal.SIGXFSZ, signal.SIG_DFL) if hasattr(signal, "SIGXFSZ") else None; os.execv(sys.argv[1], sys.argv[1:])' "$@"
 RESET_PIPE
     chmod +x "$work/reset-pipe"
-    # Presence is not capability: a stub python3 must skip.
+    # Presence is not capability: launch with SIGPIPE ignored
+    # and require the child shell to trap PIPE, which only a
+    # real reset allows. A stub python3 must skip.
     reset_pipe_status=0
-    "$work/reset-pipe" /bin/sh -c 'exit 42' 2> /dev/null || reset_pipe_status=$?
+    sh -c 'trap "" PIPE; exec "$1" /bin/sh -c '\''trap "exit 42" PIPE; kill -PIPE $$; exit 7'\''' sh "$work/reset-pipe" 2> /dev/null || reset_pipe_status=$?
     if [ "$reset_pipe_status" -eq 42 ]; then
         pipe_launcher=$work/reset-pipe
     fi
@@ -1016,15 +1019,27 @@ if [ -n "$pipe_launcher" ]; then
     # lock, exits 141 promptly instead of being recorded and
     # erased by the next transition.
     mkdir "$out/.wallcron-wasm.lock"
+    mkdir -p "$work/waitsleepbin"
+    cat > "$work/waitsleepbin/sleep" <<'WAIT_SLEEP'
+#!/bin/sh
+touch "$LOCK_WAIT_MARKER"
+exec /bin/sleep "$@"
+WAIT_SLEEP
+    chmod +x "$work/waitsleepbin/sleep"
+    rm -f "$work/lock-waiting"
+    LOCK_WAIT_MARKER=$work/lock-waiting
+    export LOCK_WAIT_MARKER
     WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=15 \
+        PATH="$work/waitsleepbin:$PATH" \
         "$pipe_launcher" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
     pipe_pid=$!
     attempts=0
-    while kill -0 "$pipe_pid" 2> /dev/null && [ "$attempts" -lt 100 ]; do
-        kill -PIPE "$pipe_pid" 2> /dev/null || break
+    while [ ! -e "$work/lock-waiting" ]; do
         attempts=$((attempts + 1))
+        [ "$attempts" -lt 300 ] || fail "cleanup never reached the lock wait"
         sleep 0.1
     done
+    kill -PIPE "$pipe_pid"
     pipe_status=0
     wait "$pipe_pid" || pipe_status=$?
     rmdir "$out/.wallcron-wasm.lock"
@@ -1354,20 +1369,22 @@ sh -c '
 # planting its owner, then releasing while the build waits.
 mkdir -p "$out/.wallcron-wasm.lock" "$work/falsemkdirbin"
 printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
-cat > "$work/falsemkdirbin/mkdir" <<FALSE_MKDIR
+cat > "$work/falsemkdirbin/mkdir" <<'FALSE_MKDIR'
 #!/bin/sh
-case "\$1" in
+case "$1" in
     */.wallcron-wasm.lock)
-        if [ -d "\$1" ]; then
-            touch "$work/rival-seen"
+        if [ -d "$1" ]; then
+            touch "$RIVAL_SEEN_MARKER"
             exit 0
         fi
         ;;
 esac
-exec /bin/mkdir "\$@"
+exec /bin/mkdir "$@"
 FALSE_MKDIR
 chmod +x "$work/falsemkdirbin/mkdir"
 rm -f "$work/rival-seen" "$work/rival-released"
+RIVAL_SEEN_MARKER=$work/rival-seen
+export RIVAL_SEEN_MARKER
 (
     attempts=0
     while [ ! -e "$work/rival-seen" ] && [ "$attempts" -lt 300 ]; do
@@ -1392,11 +1409,14 @@ wait "$rival_pid" || true
 mkdir -p "$out/.wallcron-wasm.lock"
 printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
 rival_status=0
+rival_started=$(date +%s)
 WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=2 \
     PATH="$work/falsemkdirbin:$PATH" \
     "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1 || rival_status=$?
 [ "$rival_status" -ne 0 ] \
     || fail "build proceeded past a rival that never released"
+[ $(($(date +%s) - rival_started)) -ge 2 ] \
+    || fail "build failed immediately instead of waiting out the rival timeout"
 [ -f "$out/.wallcron-wasm.lock/owner" ] \
     || fail "rival timeout disturbed the rival lock"
 rm -rf "$out/.wallcron-wasm.lock"
@@ -1406,18 +1426,21 @@ rm -rf "$out/.wallcron-wasm.lock"
 # failing. A pausing date holds token generation open.
 mkdir -p "$out/.wallcron-wasm.lock" "$work/pausedatebin"
 printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
-cat > "$work/pausedatebin/date" <<PAUSE_DATE
+cat > "$work/pausedatebin/date" <<'PAUSE_DATE'
 #!/bin/sh
-touch "$work/token-generating"
+touch "$TOKEN_GENERATING_MARKER"
 attempts=0
-while [ ! -e "$work/token-release" ] && [ "\$attempts" -lt 300 ]; do
-    attempts=\$((attempts + 1))
+while [ ! -e "$TOKEN_RELEASE_MARKER" ] && [ "$attempts" -lt 300 ]; do
+    attempts=$((attempts + 1))
     sleep 0.1
 done
-exec /bin/date "\$@"
+exec /bin/date "$@"
 PAUSE_DATE
 chmod +x "$work/pausedatebin/date"
-rm -f "$work/token-generating" "$work/token-release"
+rm -f "$work/token-generating" "$work/token-release" "$work/rival-seen"
+TOKEN_GENERATING_MARKER=$work/token-generating
+TOKEN_RELEASE_MARKER=$work/token-release
+export TOKEN_GENERATING_MARKER TOKEN_RELEASE_MARKER
 (
     attempts=0
     while [ ! -e "$work/token-generating" ] && [ "$attempts" -lt 300 ]; do
@@ -1432,6 +1455,8 @@ PATH="$work/falsemkdirbin:$work/pausedatebin:$PATH" \
     "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
     || fail "build failed when the rival released during token generation"
 wait "$vanish_pid" || true
+[ -e "$work/rival-seen" ] \
+    || fail "vanished-rival build never saw the false mkdir success"
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "vanished-rival build left the lock behind"
 

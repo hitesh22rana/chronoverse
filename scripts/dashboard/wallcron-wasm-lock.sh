@@ -215,36 +215,73 @@ wasm_lock_acquire() {
                 # would hang for the full timeout. A rival's
                 # write is a single short printf, so a brief
                 # recheck separates its in-progress write from
-                # our partial one.
-                _wasm_lock_owner_content=$(cat "$wasm_lock_dir/owner" 2> /dev/null) || _wasm_lock_owner_content=
+                # our partial one. A rival suspended mid-write
+                # past the recheck is indistinguishable from
+                # our partial write and fails closed, the safe
+                # side of that bound. The recheck second is
+                # charged to the shared timeout budget.
+                _wasm_lock_owner_content=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; cat "$wasm_lock_dir/owner" 2> /dev/null) || _wasm_lock_owner_content=
                 if [ "$_wasm_lock_owner_existed" -eq 0 ]; then
                     case "$wasm_lock_token" in
                         "$_wasm_lock_owner_content"*)
-                            sleep 1
-                            _wasm_lock_owner_content=$(cat "$wasm_lock_dir/owner" 2> /dev/null) || _wasm_lock_owner_content=
+                            wasm_lock_run sleep 1
+                            _wasm_lock_waited=$((_wasm_lock_waited + 1))
+                            _wasm_lock_owner_content=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; cat "$wasm_lock_dir/owner" 2> /dev/null) || _wasm_lock_owner_content=
                             ;;
                     esac
                 fi
-                case "$wasm_lock_token" in
-                    "$_wasm_lock_owner_content"*)
-                        if [ "$_wasm_lock_owner_existed" -eq 0 ]; then
-                            echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
-                            echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
-                            wasm_lock_dir=
-                            wasm_lock_token=
-                            wasm_lock_defer_end
-                            return 1
-                        fi
-                        ;;
-                esac
-                # Rival recorded ownership first (or a planted
-                # regular owner, indistinguishable from one):
-                # wait for its release below, then retry,
-                # instead of failing a build that should simply
-                # serialize. Claiming inside a third party's
-                # freshly created empty lock directory is the
-                # mirror case: exclusion still holds through
-                # the owner claim, and that party waits here.
+                if [ ! -e "$wasm_lock_dir" ] && [ ! -L "$wasm_lock_dir" ]; then
+                    # The rival completed and released during
+                    # the recheck: the lock is free, retry
+                    # instead of misreading the vanished owner
+                    # as our own partial write.
+                    wasm_lock_dir=
+                    wasm_lock_token=
+                elif [ ! -e "$wasm_lock_dir/owner" ] && [ ! -L "$wasm_lock_dir/owner" ]; then
+                    # Owner gone but directory present: rival
+                    # mid-release, or released and recreated
+                    # empty by a new creator still generating
+                    # its token. Wait and retry like the
+                    # directory-gone case above.
+                    wasm_lock_dir=
+                    wasm_lock_token=
+                elif [ ! -f "$wasm_lock_dir/owner" ] || [ -L "$wasm_lock_dir/owner" ]; then
+                    echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
+                    echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
+                    wasm_lock_dir=
+                    wasm_lock_token=
+                    wasm_lock_defer_end
+                    return 1
+                else
+                    case "$wasm_lock_token" in
+                        "$_wasm_lock_owner_content"*)
+                            if [ "$_wasm_lock_owner_existed" -eq 0 ]; then
+                                echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
+                                echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
+                                wasm_lock_dir=
+                                wasm_lock_token=
+                                wasm_lock_defer_end
+                                return 1
+                            fi
+                            ;;
+                    esac
+                    # Rival recorded ownership first (or a planted
+                    # regular owner, indistinguishable from one):
+                    # wait for its release below, then retry,
+                    # instead of failing a build that should simply
+                    # serialize. Claiming inside a third party's
+                    # freshly created empty lock directory is the
+                    # mirror case: exclusion still holds through
+                    # the owner claim, and that party waits here.
+                    wasm_lock_dir=
+                    wasm_lock_token=
+                fi
+            elif [ "$_wasm_lock_owner_existed" -eq 1 ] && [ ! -e "$wasm_lock_dir/owner" ] && [ ! -L "$wasm_lock_dir/owner" ]; then
+                # The rival owner vanished between the existed
+                # check and now, mid-release or already
+                # recreated empty by a new creator: wait and
+                # retry instead of failing, and never rmdir a
+                # directory that may be another creator's.
                 wasm_lock_dir=
                 wasm_lock_token=
             else

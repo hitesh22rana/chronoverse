@@ -48,6 +48,24 @@ wasm_lock_defer_signals=0
 wasm_lock_pending_signal=
 wasm_lock_defer_depth=0
 
+# Exits with 128+signal-number for signals whose numbers differ
+# between Linux and macOS (USR1, USR2), resolving the number
+# through kill -l instead of hardcoding it. Exiting, rather
+# than re-raising under the default disposition, is what runs
+# the caller's EXIT trap under dash, which does not run it
+# when the process dies by a signal; that trap is what
+# releases the lock and removes temporary files.
+wasm_lock_exit_signal() {
+    _wasm_lock_number=1
+    while [ "$_wasm_lock_number" -le 31 ]; do
+        if [ "$(kill -l "$_wasm_lock_number" 2> /dev/null)" = "$1" ]; then
+            exit $((128 + _wasm_lock_number))
+        fi
+        _wasm_lock_number=$((_wasm_lock_number + 1))
+    done
+    exit 1
+}
+
 wasm_lock_defer_begin() {
     [ "$wasm_lock_defer_signals" -eq 1 ] || return 0
     wasm_lock_defer_depth=$((wasm_lock_defer_depth + 1))
@@ -92,16 +110,15 @@ wasm_lock_defer_end() {
     trap 'exit 141' PIPE
     trap 'exit 131' QUIT
     trap 'exit 143' TERM
-    # USR1, USR2, ALRM and XFSZ have no portable 128+n status
-    # (USR numbers differ between Linux and macOS), so restore
-    # the default disposition and re-raise: the process dies by
-    # the signal it deferred, and the exit handler still runs.
-    trap - USR1 USR2 ALRM XFSZ
+    trap 'wasm_lock_exit_signal USR1' USR1
+    trap 'wasm_lock_exit_signal USR2' USR2
+    trap 'wasm_lock_exit_signal ALRM' ALRM
+    trap 'wasm_lock_exit_signal XFSZ' XFSZ
     if [ -n "$wasm_lock_pending_signal" ]; then
         _wasm_lock_signal=$wasm_lock_pending_signal
         wasm_lock_pending_signal=
         case "$_wasm_lock_signal" in
-            USR1 | USR2 | ALRM | XFSZ) kill -"$_wasm_lock_signal" $$ ;;
+            USR1 | USR2 | ALRM | XFSZ) wasm_lock_exit_signal "$_wasm_lock_signal" ;;
             *) exit "$_wasm_lock_signal" ;;
         esac
     fi

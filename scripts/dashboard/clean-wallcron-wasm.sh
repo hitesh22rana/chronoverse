@@ -160,10 +160,10 @@ trap 'exit 130' INT
 trap 'exit 141' PIPE
 trap 'exit 131' QUIT
 trap 'exit 143' TERM
-trap 'trap - USR1; kill -USR1 $$' USR1
-trap 'trap - USR2; kill -USR2 $$' USR2
-trap 'trap - ALRM; kill -ALRM $$' ALRM
-trap 'trap - XFSZ; kill -XFSZ $$' XFSZ
+trap 'wasm_lock_exit_signal USR1' USR1
+trap 'wasm_lock_exit_signal USR2' USR2
+trap 'wasm_lock_exit_signal ALRM' ALRM
+trap 'wasm_lock_exit_signal XFSZ' XFSZ
 # Lock ownership transitions defer signals and honour them
 # once ownership is settled, instead of stranding the lock.
 wasm_lock_defer_signals=1

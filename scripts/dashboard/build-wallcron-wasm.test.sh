@@ -72,10 +72,10 @@ trap 'exit 130' INT
 trap 'exit 141' PIPE
 trap 'exit 131' QUIT
 trap 'exit 143' TERM
-trap 'trap - USR1; kill -USR1 $$' USR1
-trap 'trap - USR2; kill -USR2 $$' USR2
-trap 'trap - ALRM; kill -ALRM $$' ALRM
-trap 'trap - XFSZ; kill -XFSZ $$' XFSZ
+trap 'exit 1' USR1
+trap 'exit 1' USR2
+trap 'exit 1' ALRM
+trap 'exit 1' XFSZ
 out="$work/wasm"
 mkdir -p "$out" "$work/bin" "$work/goroot/lib/wasm"
 printf 'fake wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
@@ -1249,5 +1249,41 @@ wait "$usr1_pid" || usr1_status=$?
 [ "$usr1_status" -ne 0 ] || fail "cleanup USR1 case exited 0"
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "cleanup USR1 stranded the lock"
+
+
+# USR1 during acquire deferral and in the main body must exit
+# through the EXIT trap and release, not die by the signal
+# under dash with the lock stranded.
+rm -f "$work/signal-fired" "$work/signal-release"
+SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" \
+    PATH="$work/sigdatebin:$PATH" \
+    "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+usr1_pid=$!
+attempts=0
+while [ ! -e "$work/signal-fired" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "cleanup acquire USR1 case never fired"
+    sleep 0.1
+done
+kill -USR1 "$usr1_pid"
+touch "$work/signal-release"
+usr1_status=0
+wait "$usr1_pid" || usr1_status=$?
+[ "$usr1_status" -ne 0 ] || fail "cleanup acquire USR1 exited 0"
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "cleanup acquire USR1 stranded the lock"
+usr1_status=0
+sh -c '
+    . "$1/wallcron-wasm-lock.sh"
+    trap "wasm_lock_release" EXIT
+    trap "wasm_lock_exit_signal USR1" USR1
+    wasm_lock_defer_signals=1
+    wasm_lock_acquire "$2" usr1-test || exit 1
+    kill -USR1 $$
+    sleep 5
+' sh "$script_dir" "$out" > /dev/null 2>&1 || usr1_status=$?
+[ "$usr1_status" -ne 0 ] || fail "main-body USR1 exited 0"
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "main-body USR1 stranded the lock"
 
 echo "build-wallcron-wasm.test: all cases passed"

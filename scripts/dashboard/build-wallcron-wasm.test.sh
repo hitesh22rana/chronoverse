@@ -136,6 +136,36 @@ for bad_manifest in \
     rm -rf "$work/badmanifest"
 done
 
+# Near-generated manifests that a lenient JSON reader would
+# serve differently also refuse, and the referenced asset
+# survives: an extra key naming another asset, a duplicated key
+# in tighter spacing, an escaped duplicate key, and an asset
+# name embedded in the version value.
+for variant in note duplicate escaped; do
+    mkdir -p "$work/badmanifest"
+    {
+        printf '{\n'
+        printf '  "wallcronVersion": "v1.0.0",\n'
+        printf '  "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm",\n'
+        printf '  "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"'
+        case "$variant" in
+            note) printf ',\n  "note": "wallcron.bbbbbbbbbbbbbbbb.wasm"\n' ;;
+            duplicate) printf ',\n  "wasm":"/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"\n' ;;
+            escaped) printf ',\n  "\\u0077asm": "/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"\n' ;;
+            *) printf '\n' ;;
+        esac
+        printf '}\n'
+    } > "$work/badmanifest/manifest.json"
+    printf 'referenced\n' > "$work/badmanifest/wallcron.aaaaaaaaaaaaaaaa.wasm"
+    touch -t 202001010000 "$work/badmanifest/wallcron.aaaaaaaaaaaaaaaa.wasm"
+    if "$script_dir/clean-wallcron-wasm.sh" "$work/badmanifest" > /dev/null 2>&1; then
+        fail "cleanup accepted a $variant manifest variant"
+    fi
+    [ -f "$work/badmanifest/wallcron.aaaaaaaaaaaaaaaa.wasm" ] \
+        || fail "cleanup deleted the referenced asset under a $variant manifest"
+    rm -rf "$work/badmanifest"
+done
+
 # A rebuild republishing a previously expired hash while cleanup
 # is deleting it must not lose the binary: publication and
 # cleanup are serialized, so the build waits, cleanup removes the

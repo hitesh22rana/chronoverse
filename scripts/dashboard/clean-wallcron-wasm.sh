@@ -52,26 +52,50 @@ if [ ! -f "$manifest" ]; then
     echo "clean-wallcron-wasm: no manifest at $manifest; refusing to guess which assets are served" >&2
     exit 1
 fi
-# The manifest must match the exact generated contract the worker
-# validates: one version and one 16-hex hashed asset path of each
-# kind, under /wasm/. Anything else (empty or wrong-length hash,
-# another directory, a duplicated key) means the manifest cannot
-# be trusted to say what is served, so cleanup refuses rather
-# than guessing from a substring.
-# Count occurrences, not matching lines: a duplicated key on one
-# line is still a duplicated key.
-wasm_refs=$(grep -oE '"wasm": "/wasm/wallcron\.[0-9a-f]{16}\.wasm"' "$manifest" | wc -l)
-exec_refs=$(grep -oE '"wasmExec": "/wasm/wasm_exec\.[0-9a-f]{16}\.js"' "$manifest" | wc -l)
-version_refs=$(grep -oE '"wallcronVersion": "v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*"' "$manifest" | wc -l)
-wasm_refs=$(printf '%s' "$wasm_refs" | tr -d ' ')
-exec_refs=$(printf '%s' "$exec_refs" | tr -d ' ')
-version_refs=$(printf '%s' "$version_refs" | tr -d ' ')
-if [ "$wasm_refs" != 1 ] || [ "$exec_refs" != 1 ] || [ "$version_refs" != 1 ]; then
-    echo "clean-wallcron-wasm: $manifest does not match the generated manifest contract; refusing to clean" >&2
+# The manifest must be exactly the file the build generates:
+# five lines, one version and one 16-hex hashed asset path of
+# each kind under /wasm/, nothing else. Cleanup is destructive,
+# so it does not parse JSON leniently the way the worker can:
+# an extra key, a duplicated key in any spacing or escaped
+# spelling, or an asset name embedded in another value would
+# make a substring extraction name the wrong current asset and
+# delete the referenced one. Anything but the generated shape
+# refuses; rebuilding regenerates a valid manifest.
+manifest_assets=$(awk '
+    NR == 1 { if ($0 != "{") bad = 1; next }
+    NR == 2 {
+        if ($0 !~ /^  "wallcronVersion": "v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?",$/) bad = 1
+        next
+    }
+    NR == 3 {
+        if ($0 ~ /^  "wasm": "\/wasm\/wallcron\.[0-9a-f]+\.wasm",$/) {
+            match($0, /wallcron\.[0-9a-f]+\.wasm/)
+            if (RLENGTH != 30) bad = 1
+            wasm = substr($0, RSTART, RLENGTH)
+        } else bad = 1
+        next
+    }
+    NR == 4 {
+        if ($0 ~ /^  "wasmExec": "\/wasm\/wasm_exec\.[0-9a-f]+\.js"$/) {
+            match($0, /wasm_exec\.[0-9a-f]+\.js/)
+            if (RLENGTH != 29) bad = 1
+            exec_name = substr($0, RSTART, RLENGTH)
+        } else bad = 1
+        next
+    }
+    NR == 5 { if ($0 != "}") bad = 1; next }
+    { bad = 1 }
+    END {
+        if (bad || NR != 5) exit 1
+        print wasm
+        print exec_name
+    }
+' "$manifest") || {
+    echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
     exit 1
-fi
-current_wasm=$(grep -oE 'wallcron\.[0-9a-f]{16}\.wasm' "$manifest")
-current_exec=$(grep -oE 'wasm_exec\.[0-9a-f]{16}\.js' "$manifest")
+}
+current_wasm=$(printf '%s\n' "$manifest_assets" | sed -n '1p')
+current_exec=$(printf '%s\n' "$manifest_assets" | sed -n '2p')
 
 removed=0
 for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do

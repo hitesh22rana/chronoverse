@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd/wallcron-wasm ./cmd/wallcron-wasm
 COPY internal/pkg/schedulepreview ./internal/pkg/schedulepreview
 COPY internal/pkg/schedulemessage ./internal/pkg/schedulemessage
-COPY scripts/dashboard/build-wallcron-wasm.sh ./scripts/dashboard/build-wallcron-wasm.sh
+COPY scripts/dashboard/build-wallcron-wasm.sh scripts/dashboard/wallcron-wasm-lock.sh ./scripts/dashboard/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     ./scripts/dashboard/build-wallcron-wasm.sh /out/wasm

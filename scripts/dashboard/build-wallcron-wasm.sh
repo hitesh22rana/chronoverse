@@ -28,6 +28,9 @@ if [ $# -ge 1 ] && [ -n "$1" ]; then
 else
     out_dir=
 fi
+script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+# shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
+. "$script_dir/wallcron-wasm-lock.sh"
 cd "$(dirname "$0")/../.."
 out_dir=${out_dir:-dashboard/public/wasm}
 mkdir -p "$out_dir"
@@ -87,14 +90,16 @@ hash_file() {
 tmp_wasm="$out_dir/.wallcron.wasm.tmp.$$"
 tmp_exec="$out_dir/.wasm_exec.js.tmp.$$"
 tmp_manifest="$out_dir/.manifest.json.tmp.$$"
-trap 'rm -f "$tmp_wasm" "$tmp_exec" "$tmp_manifest"' EXIT INT TERM
+trap 'wasm_lock_release; rm -f "$tmp_wasm" "$tmp_exec" "$tmp_manifest"' EXIT INT TERM
 # -s -w keeps the download as small as a Go WebAssembly binary with
 # embedded timezone data gets; it is lazy-loaded in a worker, off the
-# main thread, only when a schedule form first previews.
+# main thread, only when a schedule form first previews. Compilation
+# and hashing happen outside the publication lock below: they only
+# touch this process's temporary files, and holding the lock across
+# a Go build would block cleanup for no reason.
 CGO_ENABLED=0 GOOS=js GOARCH=wasm go build -trimpath -ldflags "-s -w" \
     -o "$tmp_wasm" ./cmd/wallcron-wasm
 wasm_name="wallcron.$(hash_file "$tmp_wasm").wasm"
-mv "$tmp_wasm" "$out_dir/$wasm_name"
 
 # wasm_exec.js must match the Go toolchain that built the binary, so
 # it is copied from GOROOT at build time, never committed or pinned.
@@ -104,7 +109,6 @@ goroot=$(go env GOROOT)
 exec_src="$goroot/lib/wasm/wasm_exec.js"
 exec_name="wasm_exec.$(hash_file "$exec_src").js"
 cp "$exec_src" "$tmp_exec"
-mv "$tmp_exec" "$out_dir/$exec_name"
 
 # The manifest is written to a temporary file in the same directory
 # and renamed over manifest.json, so a reader never sees a partial
@@ -113,7 +117,18 @@ mv "$tmp_exec" "$out_dir/$exec_name"
 # the worker fetches the manifest from /wasm/manifest.json.
 printf '{\n  "wallcronVersion": "%s",\n  "wasm": "/wasm/%s",\n  "wasmExec": "/wasm/%s"\n}\n' \
     "$version" "$wasm_name" "$exec_name" > "$tmp_manifest"
+
+# Publication is serialized against cleanup (and other builds)
+# through the shared lock: cleanup decides from the manifest which
+# assets are unreferenced, so it must not interleave with a build
+# republishing an asset name cleanup has already judged expired.
+# Assets move first and the manifest last, so the manifest a reader
+# can fetch always names assets that are already in place.
+wasm_lock_acquire "$out_dir" build-wallcron-wasm
+mv "$tmp_wasm" "$out_dir/$wasm_name"
+mv "$tmp_exec" "$out_dir/$exec_name"
 mv "$tmp_manifest" "$out_dir/manifest.json"
+wasm_lock_release
 trap - EXIT INT TERM
 
 # Hashed assets from earlier builds are retained, never deleted

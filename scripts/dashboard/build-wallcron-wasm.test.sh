@@ -93,4 +93,78 @@ if "$script_dir/clean-wallcron-wasm.sh" "$work/empty" > /dev/null 2>&1; then
     fail "cleanup succeeded without a manifest"
 fi
 
+# A rebuild republishing a previously expired hash while cleanup
+# is deleting it must not lose the binary: publication and
+# cleanup are serialized, so the build waits, cleanup removes the
+# old copy, and the build then publishes the asset and a manifest
+# naming it. The fake rm pauses cleanup inside its deletion of
+# the expired asset to force the interleaving.
+FAKE_WASM=repub
+export FAKE_WASM
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null
+repub=$(grep -o 'wallcron\.[0-9a-f]*\.wasm' "$out/manifest.json")
+FAKE_WASM=other
+export FAKE_WASM
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null
+cp "$out/manifest.json" "$work/manifest.other"
+touch -t 202001010000 "$out/$repub"
+mkdir -p "$work/slowbin"
+cat > "$work/slowbin/rm" <<'SLOW_RM'
+#!/bin/sh
+for arg in "$@"; do
+    case "$arg" in
+        */"$SLOW_RM_TARGET")
+            touch "$SLOW_RM_MARKER"
+            sleep 3
+            ;;
+    esac
+done
+exec /bin/rm "$@"
+SLOW_RM
+chmod +x "$work/slowbin/rm"
+SLOW_RM_TARGET=$repub SLOW_RM_MARKER="$work/cleanup-paused" \
+    PATH="$work/slowbin:$PATH" \
+    "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+cleanup_pid=$!
+attempts=0
+while [ ! -e "$work/cleanup-paused" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || fail "cleanup never reached the expired asset"
+    sleep 0.1
+done
+FAKE_WASM=repub
+export FAKE_WASM
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+build_pid=$!
+sleep 1
+kill -0 "$build_pid" 2> /dev/null \
+    || fail "build published while cleanup held the bundle"
+cmp -s "$out/manifest.json" "$work/manifest.other" \
+    || fail "manifest changed while cleanup held the bundle"
+wait "$cleanup_pid" || fail "cleanup failed during the republication race"
+wait "$build_pid" || fail "build failed after cleanup released the bundle"
+grep -q "$repub" "$out/manifest.json" \
+    || fail "manifest does not name the republished asset"
+[ -f "$out/$repub" ] \
+    || fail "cleanup deleted the freshly republished, referenced binary"
+
+# A leftover lock (a holder killed before its trap ran) fails
+# both scripts closed with the manifest untouched, rather than
+# being stolen from a possibly live holder.
+cp "$out/manifest.json" "$work/manifest.locked"
+mkdir "$out/.wallcron-wasm.lock"
+if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=1 \
+    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "build succeeded despite a leftover bundle lock"
+fi
+if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=1 \
+    "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "cleanup succeeded despite a leftover bundle lock"
+fi
+cmp -s "$out/manifest.json" "$work/manifest.locked" \
+    || fail "locked-out build replaced the manifest"
+rmdir "$out/.wallcron-wasm.lock"
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "build did not recover after the leftover lock was removed"
+
 echo "build-wallcron-wasm.test: all cases passed"

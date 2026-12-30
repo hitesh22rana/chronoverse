@@ -4456,6 +4456,11 @@ the preview worker and never need it. The build retains every hashed
 asset it has published, so a reader holding an earlier manifest never
 finds its binary deleted; `make dashboard/wasm-clean` reclaims assets
 the current manifest does not name once they are older than seven days.
+Publication and cleanup serialize through a lock directory in the
+bundle output, so cleanup cannot delete an asset a rebuild has just
+republished; if a killed process leaves that lock behind, both
+scripts fail with its path instead of guessing, and removing the
+directory by hand once nothing is running unblocks them.
 `make dashboard/wasm-smoke` runs the built bundle in Node against fold,
 gap, skipped-day, no-occurrence and invalid cases, and
 `make dashboard/wasm-scripts-test` tests the build and cleanup scripts

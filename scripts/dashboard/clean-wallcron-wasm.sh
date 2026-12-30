@@ -32,8 +32,21 @@ case "$retention_days" in
         exit 1
         ;;
 esac
+script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+# shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
+. "$script_dir/wallcron-wasm-lock.sh"
 cd "$(dirname "$0")/../.."
 out_dir=${out_dir:-dashboard/public/wasm}
+if [ ! -d "$out_dir" ]; then
+    echo "clean-wallcron-wasm: no bundle directory at $out_dir; refusing to guess which assets are served" >&2
+    exit 1
+fi
+# The whole read-decide-delete sequence runs under the shared
+# publication lock, so a concurrent build cannot republish an
+# asset name (and point the manifest at it) between cleanup
+# judging it expired and cleanup deleting it.
+trap 'wasm_lock_release' EXIT INT TERM
+wasm_lock_acquire "$out_dir" clean-wallcron-wasm
 manifest="$out_dir/manifest.json"
 if [ ! -f "$manifest" ]; then
     echo "clean-wallcron-wasm: no manifest at $manifest; refusing to guess which assets are served" >&2
@@ -61,4 +74,6 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
         echo "clean-wallcron-wasm: removed $asset"
     fi
 done
+wasm_lock_release
+trap - EXIT INT TERM
 echo "clean-wallcron-wasm: removed $removed asset(s) older than $retention_days day(s) from $out_dir"

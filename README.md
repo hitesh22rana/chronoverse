@@ -272,14 +272,14 @@ Dashboard commands live in `dashboard/`:
 
 ```sh
 npm ci
-npm run wasm
+make -C .. dashboard/wasm
 npm run dev:port
 npm test
 npm run build
 npm run lint
 ```
 
-`npm run wasm` builds the schedule preview bundle (wallcron from
+`make -C .. dashboard/wasm` builds the schedule preview bundle (wallcron from
 `go.mod`, compiled to WebAssembly into the gitignored
 `dashboard/public/wasm/`); the dashboard image and CI build it
 automatically, and without it the form preview is advisory-unavailable

@@ -343,7 +343,7 @@ jobs:
         run: make -C .. dashboard/wasm
 
       - name: Smoke-test schedule preview bundle
-        run: npm run wasm:smoke
+        run: make -C .. dashboard/wasm-smoke
 
       - name: Run schedule preview wasm tests with coverage
         run: make -C .. dashboard/wasm-coverage

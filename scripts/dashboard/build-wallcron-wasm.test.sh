@@ -119,6 +119,20 @@ fail() {
     exit 1
 }
 
+# CI runners can inherit SIGPIPE ignored, and a shell cannot
+# trap a signal that was ignored on entry, so PIPE cases launch
+# through a wrapper that restores the default disposition first.
+# Without python3 there is no portable reset, so PIPE cases skip.
+pipe_launcher=
+if command -v python3 > /dev/null 2>&1; then
+    cat > "$work/reset-pipe" <<'RESET_PIPE'
+#!/bin/sh
+exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+RESET_PIPE
+    chmod +x "$work/reset-pipe"
+    pipe_launcher=$work/reset-pipe
+fi
+
 # Whether ln -s really creates a symlink here. Default Git Bash
 # on Windows copies the target instead, which used to fail the
 # planted-symlink case on the test's own assertion while the
@@ -819,13 +833,22 @@ signal_transition_case() {
         cp "$work/sigbin/cat" "$work/sigcatbin/cat"
         sig_path="$work/sigcatbin:$PATH"
     fi
+    if [ "$3" = PIPE ] && [ -z "$pipe_launcher" ]; then
+        echo "build-wallcron-wasm.test: note: no python3 to reset SIGPIPE, $1 $2 PIPE case skipped"
+        return 0
+    fi
     if [ "$1" = build ]; then
+        sig_script="$script_dir/build-wallcron-wasm.sh"
+    else
+        sig_script="$script_dir/clean-wallcron-wasm.sh"
+    fi
+    if [ "$3" = PIPE ]; then
         SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" PATH="$sig_path" \
-            "$script_dir/build-wallcron-wasm.sh" "$sig_out" \
+            "$pipe_launcher" "$sig_script" "$sig_out" \
             > /dev/null 2>&1 &
     else
         SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" PATH="$sig_path" \
-            "$script_dir/clean-wallcron-wasm.sh" "$sig_out" \
+            "$sig_script" "$sig_out" \
             > /dev/null 2>&1 &
     fi
     signal_pid=$!
@@ -981,40 +1004,45 @@ touch -t 202001010000 "$work/intended/dashboard/public/wasm/wallcron.bbbbbbbbbbb
 [ -f "$work/alternate/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
     || fail "bare-name cleanup deleted in the PATH checkout"
 
-# PIPE after a transition, and while waiting on a contended
-# lock, exits 141 promptly instead of being recorded and
-# erased by the next transition.
-mkdir "$out/.wallcron-wasm.lock"
-"$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
-pipe_pid=$!
-sleep 1
-kill -PIPE "$pipe_pid"
-pipe_status=0
-wait "$pipe_pid" || pipe_status=$?
-rmdir "$out/.wallcron-wasm.lock"
-[ "$pipe_status" -eq 141 ] \
-    || fail "PIPE while waiting for the lock exited $pipe_status, want 141"
-printf 'expired\n' > "$work/sigout/wallcron.ffffffffffffffff.wasm"
-touch -t 202001010000 "$work/sigout/wallcron.ffffffffffffffff.wasm"
-rm -f "$work/cleanup-signalled"
-SLOW_RM_TARGET=wallcron.ffffffffffffffff.wasm \
-    SLOW_RM_MARKER="$work/cleanup-signalled" \
-    PATH="$work/slowbin:$PATH" \
-    "$script_dir/clean-wallcron-wasm.sh" "$work/sigout" > /dev/null 2>&1 &
-pipe_pid=$!
-attempts=0
-while [ ! -e "$work/cleanup-signalled" ]; do
-    attempts=$((attempts + 1))
-    [ "$attempts" -lt 300 ] || fail "cleanup never reached the post-transition PIPE asset"
-    sleep 0.1
-done
-kill -PIPE "$pipe_pid"
-pipe_status=0
-wait "$pipe_pid" || pipe_status=$?
-[ "$pipe_status" -eq 141 ] \
-    || fail "post-transition PIPE exited $pipe_status, want 141"
-[ ! -e "$work/sigout/.wallcron-wasm.lock" ] \
-    || fail "post-transition PIPE stranded the lock"
+if [ -n "$pipe_launcher" ]; then
+    # PIPE after a transition, and while waiting on a contended
+    # lock, exits 141 promptly instead of being recorded and
+    # erased by the next transition.
+    mkdir "$out/.wallcron-wasm.lock"
+    "$pipe_launcher" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
+    pipe_pid=$!
+    sleep 1
+    kill -PIPE "$pipe_pid"
+    pipe_status=0
+    wait "$pipe_pid" || pipe_status=$?
+    rmdir "$out/.wallcron-wasm.lock"
+    [ "$pipe_status" -eq 141 ] \
+        || fail "PIPE while waiting for the lock exited $pipe_status, want 141"
+    printf 'expired\n' > "$work/sigout/wallcron.ffffffffffffffff.wasm"
+    touch -t 202001010000 "$work/sigout/wallcron.ffffffffffffffff.wasm"
+    rm -f "$work/cleanup-signalled"
+    SLOW_RM_TARGET=wallcron.ffffffffffffffff.wasm \
+        SLOW_RM_MARKER="$work/cleanup-signalled" \
+        PATH="$work/slowbin:$PATH" \
+        "$pipe_launcher" "$script_dir/clean-wallcron-wasm.sh" "$work/sigout" > /dev/null 2>&1 &
+    pipe_pid=$!
+    attempts=0
+    while [ ! -e "$work/cleanup-signalled" ]; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 300 ] || fail "cleanup never reached the post-transition PIPE asset"
+        sleep 0.1
+    done
+    kill -PIPE "$pipe_pid"
+    pipe_status=0
+    wait "$pipe_pid" || pipe_status=$?
+    [ "$pipe_status" -eq 141 ] \
+        || fail "post-transition PIPE exited $pipe_status, want 141"
+    [ ! -e "$work/sigout/.wallcron-wasm.lock" ] \
+        || fail "post-transition PIPE stranded the lock"
+
+else
+    echo "build-wallcron-wasm.test: note: no python3 to reset SIGPIPE, PIPE lock cases skipped"
+fi
 
 # Group delivery: the transition child receives the signal too.
 # It runs with the deferred signals ignored, so it completes,

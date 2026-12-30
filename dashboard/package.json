@@ -20,7 +20,7 @@
     "lint": "eslint . --ext .js,.jsx,.ts,.tsx",
     "lint:fix": "eslint . --ext .js,.jsx,.ts,.tsx --fix",
     "wasm": "make -C .. dashboard/wasm",
-    "wasm:smoke": "node scripts/wallcron-wasm-smoke.mjs"
+    "wasm:smoke": "make -C .. dashboard/wasm-smoke"
   },
   "dependencies": {
     "@alwatr/parse-duration": "10.4.0",

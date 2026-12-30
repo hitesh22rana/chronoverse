@@ -24,7 +24,7 @@ COPY internal/pkg/schedulemessage ./internal/pkg/schedulemessage
 COPY scripts/dashboard/build-wallcron-wasm.sh scripts/dashboard/wallcron-wasm-lock.sh ./scripts/dashboard/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    ./scripts/dashboard/build-wallcron-wasm.sh /out/wasm
+    env -u SHELLOPTS -u BASHOPTS ./scripts/dashboard/build-wallcron-wasm.sh /out/wasm
 
 FROM base AS deps
 WORKDIR /app

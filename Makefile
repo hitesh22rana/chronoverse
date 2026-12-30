@@ -1,7 +1,40 @@
-GO_BIN?=$(shell pwd)/.bin
-PROTOC_GEN_GO_VERSION?=$(shell go list -m -f '{{.Version}}' google.golang.org/protobuf)
+# A bash-as-sh recipe shell imports exported SHELLOPTS, BASHOPTS
+# and BASH_FUNC_<name>%% functions; noexec would parse recipes
+# without running them and report success, and an exported
+# function would shadow a recipe command. The list below covers
+# every shadowable command name the recipes invoke directly.
+# Clear them before any recipe shell starts; the wasm recipes
+# also strip the options for the script child, and the scripts
+# unset inherited functions themselves. Lazy $(shell) version
+# discovery inherits the caller environment, so it unsets the
+# go and env functions itself; noexec there fails closed with
+# an empty version instead of silently succeeding.
+override SHELLOPTS :=
+override BASHOPTS :=
+override BASH_FUNC_env%% :=
+override BASH_FUNC_node%% :=
+override BASH_FUNC_mkdir%% :=
+override BASH_FUNC_go%% :=
+override BASH_FUNC_pwd%% :=
+override BASH_FUNC_test%% :=
+override BASH_FUNC_printf%% :=
+override BASH_FUNC_echo%% :=
+override BASH_FUNC_[%% :=
+override BASH_FUNC_buf%% :=
+override BASH_FUNC_rm%% :=
+override BASH_FUNC_kubectl%% :=
+override BASH_FUNC_python3%% :=
+override BASH_FUNC_command%% :=
+override BASH_FUNC_true%% :=
+
+GO_BIN?=$(CURDIR)/.bin
+ifndef PROTOC_GEN_GO_VERSION
+PROTOC_GEN_GO_VERSION=$(shell unset -f go env 2>/dev/null; go list -m -f '{{.Version}}' google.golang.org/protobuf)
+endif
 PROTOC_GEN_GO_GRPC_VERSION?=v1.6.2
-MOCKGEN_VERSION?=$(shell go list -m -f '{{.Version}}' go.uber.org/mock)
+ifndef MOCKGEN_VERSION
+MOCKGEN_VERSION=$(shell unset -f go env 2>/dev/null; go list -m -f '{{.Version}}' go.uber.org/mock)
+endif
 BUF_VERSION?=v1.76.0
 GOLANGCI_LINT_VERSION?=v2.16.0
 export PATH := $(GO_BIN):$(PATH)
@@ -43,7 +76,7 @@ GO_PACKAGES_REQUIRES=cmd internal pkg
 # go list can succeed without matching packages; reject empty trees too, then
 # reject any package ./... reports that no required tree covers, ignoring the
 # Go files node_modules carries. One line lets $(eval) capture the whole snapshot.
-GO_PACKAGES_DISCOVER=packages=''; for tree in $(GO_PACKAGES_REQUIRES); do found=$$(go list ./$$tree/...) || exit 1; if [ -z "$$found" ]; then printf 'make: Go package discovery failed: ./%s/... resolved no packages\n' "$$tree" >&2; exit 1; fi; packages="$$packages $$found"; done; packages=$$(printf '%s' "$$packages" | tr '\n' ' '); all=$$(go list ./...) || exit 1; for stray in $$(printf '%s\n' "$$all" | grep -v /node_modules/); do case " $$packages " in *" $$stray "*) ;; *) printf 'make: Go package discovery missed %s: add its tree to GO_PACKAGES_REQUIRES in the Makefile\n' "$$stray" >&2; exit 1 ;; esac; done; printf '%s' "$$packages"
+GO_PACKAGES_DISCOVER=unset -f '[' go grep printf tr 2>/dev/null; packages=''; for tree in $(GO_PACKAGES_REQUIRES); do found=$$(go list ./$$tree/...) || exit 1; if [ -z "$$found" ]; then printf 'make: Go package discovery failed: ./%s/... resolved no packages\n' "$$tree" >&2; exit 1; fi; packages="$$packages $$found"; done; packages=$$(printf '%s' "$$packages" | tr '\n' ' '); all=$$(go list ./...) || exit 1; for stray in $$(printf '%s\n' "$$all" | grep -v /node_modules/); do case " $$packages " in *" $$stray "*) ;; *) printf 'make: Go package discovery missed %s: add its tree to GO_PACKAGES_REQUIRES in the Makefile\n' "$$stray" >&2; exit 1 ;; esac; done; printf '%s' "$$packages"
 # Capture once per recipe for both package arguments and COVERPKG.
 define discover-go-packages
 $(eval GO_PACKAGES := $(shell $(GO_PACKAGES_DISCOVER)))
@@ -106,7 +139,7 @@ coverage/tooling:
 # Unit tests mock the worker and do not need it.
 .PHONY: dashboard/wasm
 dashboard/wasm:
-	@./scripts/dashboard/build-wallcron-wasm.sh
+	@env -u SHELLOPTS -u BASHOPTS ./scripts/dashboard/build-wallcron-wasm.sh
 
 # The build retains every content-addressed asset it publishes,
 # so a reader holding an earlier manifest never finds its binary
@@ -115,14 +148,14 @@ dashboard/wasm:
 # window (7 days).
 .PHONY: dashboard/wasm-clean
 dashboard/wasm-clean:
-	@./scripts/dashboard/clean-wallcron-wasm.sh
+	@env -u SHELLOPTS -u BASHOPTS ./scripts/dashboard/clean-wallcron-wasm.sh
 
 # Tests the bundle build and cleanup scripts with a fake Go
 # toolchain: hashing failures fail closed, published assets are
 # retained, and cleanup respects the manifest and retention.
 .PHONY: dashboard/wasm-scripts-test
 dashboard/wasm-scripts-test:
-	@sh ./scripts/dashboard/build-wallcron-wasm.test.sh
+	@env -u SHELLOPTS -u BASHOPTS sh ./scripts/dashboard/build-wallcron-wasm.test.sh
 
 # Runs the built bundle in Node against fold, gap, skipped-day,
 # no-occurrence and invalid cases. Needs dashboard/wasm first.

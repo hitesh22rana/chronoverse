@@ -368,15 +368,19 @@ rm -rf "$work/sigout/.wallcron-wasm.lock"
 
 # The build trap preserves a signal status the same way, even
 # though it also removes claimed temporary files: TERM lands
-# while the manifest rename is paused under the lock, the trap
-# release cannot verify ownership, and the exit stays 143 with
-# the lock left behind and the previous manifest intact.
+# while the first asset rename is paused under the lock, before
+# the manifest rename can run, the trap release cannot verify
+# ownership, and the exit stays 143 with the lock left behind.
+# The signalled build would publish a different manifest (a
+# different fake wasm), so the byte comparison below proves the
+# previous manifest was not replaced, not merely rewritten with
+# identical content.
 mkdir -p "$work/slowmvbin"
 real_mv_early=$(command -v mv)
 cat > "$work/slowmvbin/mv" <<FAKE_SLOW_MV
 #!/bin/sh
 case "\$2" in
-    */manifest.json)
+    */wallcron.*.wasm)
         touch "$work/build-signalled"
         sleep 5
         ;;
@@ -386,13 +390,15 @@ FAKE_SLOW_MV
 chmod +x "$work/slowmvbin/mv"
 cp "$work/sigout/manifest.json" "$work/manifest.buildsignal"
 rm -f "$work/build-signalled"
+FAKE_WASM=signalbuild
+export FAKE_WASM
 PATH="$work/catbin:$work/slowmvbin:$PATH" \
     "$script_dir/build-wallcron-wasm.sh" "$work/sigout" > /dev/null 2>&1 &
 signal_pid=$!
 attempts=0
 while [ ! -e "$work/build-signalled" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 100 ] || fail "build never reached the manifest rename"
+    [ "$attempts" -lt 100 ] || fail "build never reached the asset rename"
     sleep 0.1
 done
 kill -TERM "$signal_pid"
@@ -407,6 +413,8 @@ cmp -s "$work/sigout/manifest.json" "$work/manifest.buildsignal" \
 rm -rf "$work/sigout/.wallcron-wasm.lock"
 "$script_dir/build-wallcron-wasm.sh" "$work/sigout" > /dev/null \
     || fail "build did not recover after the signal-plus-release failure"
+FAKE_WASM=repub
+export FAKE_WASM
 
 # Lock failure modes fail fast with their real cause: a regular
 # file at the lock path is not contention, and an absurd timeout

@@ -163,7 +163,7 @@ wasm_lock_acquire() {
                 wasm_lock_defer_end
                 return 1
             fi
-            if [ -e "$_wasm_lock_path" ] && [ ! -d "$_wasm_lock_path" ]; then
+            if [ ! -d "$_wasm_lock_path" ] && [ -e "$_wasm_lock_path" ]; then
                 echo "$2: $_wasm_lock_path exists and is not a lock directory; remove it and retry" >&2
                 wasm_lock_defer_end
                 return 1
@@ -172,9 +172,17 @@ wasm_lock_acquire() {
                 if _wasm_lock_error=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; mkdir "$_wasm_lock_path" 2>&1); then
                     _wasm_lock_created=1
                 elif [ ! -d "$_wasm_lock_path" ]; then
-                    echo "$2: could not create the bundle lock: $_wasm_lock_error" >&2
-                    wasm_lock_defer_end
-                    return 1
+                    # A rival created and released during the
+                    # retry mkdir: one more attempt separates
+                    # that from a genuine create error, which
+                    # fails again here with its real cause.
+                    if _wasm_lock_error=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; mkdir "$_wasm_lock_path" 2>&1); then
+                        _wasm_lock_created=1
+                    elif [ ! -d "$_wasm_lock_path" ]; then
+                        echo "$2: could not create the bundle lock: $_wasm_lock_error" >&2
+                        wasm_lock_defer_end
+                        return 1
+                    fi
                 fi
             fi
         fi
@@ -246,12 +254,22 @@ wasm_lock_acquire() {
                     wasm_lock_dir=
                     wasm_lock_token=
                 elif [ ! -f "$wasm_lock_dir/owner" ] || [ -L "$wasm_lock_dir/owner" ]; then
-                    echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
-                    echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
-                    wasm_lock_dir=
-                    wasm_lock_token=
-                    wasm_lock_defer_end
-                    return 1
+                    if { [ ! -e "$wasm_lock_dir" ] && [ ! -L "$wasm_lock_dir" ]; } \
+                        || { [ ! -e "$wasm_lock_dir/owner" ] && [ ! -L "$wasm_lock_dir/owner" ]; }; then
+                        # Vanished between the checks above and
+                        # this one: retry like the owner-gone
+                        # case; a still-present owner fails
+                        # closed below.
+                        wasm_lock_dir=
+                        wasm_lock_token=
+                    else
+                        echo "$2: could not record ownership of the bundle lock at $wasm_lock_dir" >&2
+                        echo "$2: could not remove the unowned bundle lock at $wasm_lock_dir; remove it by hand once no build or cleanup is running" >&2
+                        wasm_lock_dir=
+                        wasm_lock_token=
+                        wasm_lock_defer_end
+                        return 1
+                    fi
                 else
                     case "$wasm_lock_token" in
                         "$_wasm_lock_owner_content"*)

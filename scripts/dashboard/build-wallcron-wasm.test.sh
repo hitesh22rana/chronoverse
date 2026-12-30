@@ -1460,6 +1460,51 @@ wait "$vanish_pid" || true
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "vanished-rival build left the lock behind"
 
+# Owner gone but lock directory present after the rival read:
+# acquisition waits and retries instead of failing. A cat shim
+# deletes the rival owner during the read; a background rmdir
+# then releases the directory.
+mkdir -p "$out/.wallcron-wasm.lock" "$work/ownergonebin"
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
+cat > "$work/ownergonebin/cat" <<'OWNER_GONE_CAT'
+#!/bin/sh
+case "$1" in
+    */.wallcron-wasm.lock/owner)
+        content=$(/bin/cat "$1")
+        printf '%s
+' "$content"
+        if [ "$content" = rival-owner ]; then
+            rm -f "$1"
+            touch "$OWNER_GONE_MARKER"
+        fi
+        exit 0
+        ;;
+esac
+exec /bin/cat "$@"
+OWNER_GONE_CAT
+chmod +x "$work/ownergonebin/cat"
+rm -f "$work/owner-gone" "$work/rival-seen"
+OWNER_GONE_MARKER=$work/owner-gone
+export OWNER_GONE_MARKER
+(
+    attempts=0
+    while [ ! -e "$work/owner-gone" ] && [ "$attempts" -lt 300 ]; do
+        attempts=$((attempts + 1))
+        sleep 0.1
+    done
+    sleep 2
+    rmdir "$out/.wallcron-wasm.lock" 2> /dev/null || true
+) &
+ownergone_pid=$!
+PATH="$work/falsemkdirbin:$work/ownergonebin:$PATH" \
+    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "build failed when the rival owner vanished mid-read"
+wait "$ownergone_pid" || true
+[ -e "$work/owner-gone" ] \
+    || fail "owner-gone build never drove the vanishing owner read"
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "owner-gone build left the lock behind"
+
 # Own partial owner write (file-size limit with XFSZ ignored in
 # the claim) fails closed immediately, not as a rival wait.
 partial_status=0

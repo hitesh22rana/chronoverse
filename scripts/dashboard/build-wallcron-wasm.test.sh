@@ -49,12 +49,12 @@ while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
     case "$script_link" in
         /*) script_path=$script_link ;;
         *)
-            script_link_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || break
+            script_link_dir=$(CDPATH= cd -P -- "$(dirname -- "$script_path")" && pwd -P) || break
             script_path=$script_link_dir/$script_link
             ;;
     esac
 done
-script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P)
+script_dir=$(CDPATH= cd -P -- "$(dirname -- "$script_path")" && pwd -P)
 work=$(mktemp -d)
 case "$work" in
     /*) ;;
@@ -1036,6 +1036,125 @@ if mkdir "$newline_dir" "$work/newline-wasm" 2> /dev/null \
         || fail "relative build did not publish into the requested directory"
     cmp -s "$work/newline-wasm/relative/manifest.json" "$out/manifest.json" \
         || fail "relative build published into the sibling directory"
+fi
+
+# link -> real/sub, so link/../out is real/out, not the out
+# beside link that a logical cd in canonicalization chose
+# for build publication and cleanup deletion. Cover relative
+# and absolute arguments (different construction branches),
+# ../out from a cwd reached through link, and a spoofed PWD
+# retained for shells that preserve it (dash and bash reset
+# an inode-mismatched PWD at startup). The beside-link and
+# decoy manifests use valid generated shape, so choosing
+# either wrong target is detectable: the build overwrites
+# its manifest and cleanup deletes its planted expired asset.
+if [ "$symlink_supported" -eq 1 ]; then
+    for dotdot_mode in relative absolute cwd-link pwd-spoof; do
+        dotdot_base="$work/dotdot-$dotdot_mode"
+        mkdir -p "$dotdot_base/real/sub" "$dotdot_base/out" \
+            "$dotdot_base/decoy/out"
+        ln -s "$dotdot_base/real/sub" "$dotdot_base/link"
+        [ -L "$dotdot_base/link" ] \
+            || fail "symlink probe passed but dotdot-$dotdot_mode link is no symlink"
+        for dotdot_sibling in "$dotdot_base/out" "$dotdot_base/decoy/out"; do
+            printf '{\n  "wallcronVersion": "v1.0.0",\n  "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm",\n  "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"\n}\n' \
+                > "$dotdot_sibling/manifest.json"
+            printf 'expired\n' \
+                > "$dotdot_sibling/wallcron.bbbbbbbbbbbbbbbb.wasm"
+            touch -t 202001010000 \
+                "$dotdot_sibling/wallcron.bbbbbbbbbbbbbbbb.wasm"
+        done
+        cp "$dotdot_base/out/manifest.json" \
+            "$dotdot_base/sibling-manifest.before"
+        case "$dotdot_mode" in
+            relative)
+                dotdot_cwd=$dotdot_base
+                dotdot_arg=link/../out
+                dotdot_pwd=$dotdot_base
+                ;;
+            absolute)
+                dotdot_cwd=$work
+                dotdot_arg=$dotdot_base/link/../out
+                dotdot_pwd=$work
+                ;;
+            cwd-link)
+                dotdot_cwd=$dotdot_base/link
+                dotdot_arg=../out
+                dotdot_pwd=$dotdot_base/link
+                ;;
+            pwd-spoof)
+                dotdot_cwd=$dotdot_base
+                dotdot_arg=link/../out
+                dotdot_pwd=$dotdot_base/decoy
+                ;;
+        esac
+        (cd -- "$dotdot_cwd" && PWD="$dotdot_pwd" \
+            "$script_dir/build-wallcron-wasm.sh" "$dotdot_arg" > /dev/null) \
+            || fail "dotdot $dotdot_mode build failed"
+        [ -f "$dotdot_base/real/out/manifest.json" ] \
+            || fail "dotdot $dotdot_mode build did not publish into real/out"
+        cmp -s "$dotdot_base/out/manifest.json" \
+            "$dotdot_base/sibling-manifest.before" \
+            || fail "dotdot $dotdot_mode build published into the sibling out"
+        cmp -s "$dotdot_base/decoy/out/manifest.json" \
+            "$dotdot_base/sibling-manifest.before" \
+            || fail "dotdot $dotdot_mode build published into the decoy out"
+        printf 'expired\n' \
+            > "$dotdot_base/real/out/wallcron.cccccccccccccccc.wasm"
+        touch -t 202001010000 \
+            "$dotdot_base/real/out/wallcron.cccccccccccccccc.wasm"
+        (cd -- "$dotdot_cwd" && PWD="$dotdot_pwd" \
+            "$script_dir/clean-wallcron-wasm.sh" "$dotdot_arg" 0 > /dev/null) \
+            || fail "dotdot $dotdot_mode cleanup failed"
+        [ ! -e "$dotdot_base/real/out/wallcron.cccccccccccccccc.wasm" ] \
+            || fail "dotdot $dotdot_mode cleanup left real/out untouched"
+        [ -f "$dotdot_base/out/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+            || fail "dotdot $dotdot_mode cleanup deleted from the sibling out"
+        [ -f "$dotdot_base/decoy/out/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+            || fail "dotdot $dotdot_mode cleanup deleted from the decoy out"
+    done
+
+    # The same collapse in script self-resolution would select
+    # the enclosing decoy tree: invoking through
+    # link/../scripts/dashboard must act on the real tree.
+    mkdir -p "$work/dotdot-tree/real/sub" \
+        "$work/dotdot-tree/real/scripts/dashboard" \
+        "$work/dotdot-tree/real/dashboard/public/wasm" \
+        "$work/dotdot-tree/scripts/dashboard" \
+        "$work/dotdot-tree/dashboard/public/wasm"
+    ln -s real/sub "$work/dotdot-tree/link"
+    [ -L "$work/dotdot-tree/link" ] \
+        || fail "symlink probe passed but dotdot-tree link is no symlink"
+    for dotdot_tree in "$work/dotdot-tree/real" "$work/dotdot-tree"; do
+        cp "$script_dir/build-wallcron-wasm.sh" \
+            "$script_dir/clean-wallcron-wasm.sh" \
+            "$script_dir/wallcron-wasm-lock.sh" \
+            "$dotdot_tree/scripts/dashboard/"
+        printf '{\n  "wallcronVersion": "v1.0.0",\n  "wasm": "/wasm/wallcron.aaaaaaaaaaaaaaaa.wasm",\n  "wasmExec": "/wasm/wasm_exec.aaaaaaaaaaaaaaaa.js"\n}\n' \
+            > "$dotdot_tree/dashboard/public/wasm/manifest.json"
+        printf 'expired\n' \
+            > "$dotdot_tree/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+        touch -t 202001010000 \
+            "$dotdot_tree/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm"
+    done
+    cp "$work/dotdot-tree/dashboard/public/wasm/manifest.json" \
+        "$work/dotdot-tree/sibling-manifest.before"
+    (cd "$work/dotdot-tree" && \
+        sh link/../scripts/dashboard/clean-wallcron-wasm.sh "" 0 > /dev/null) \
+        || fail "cleanup invoked through symlink/../scripts failed"
+    [ ! -e "$work/dotdot-tree/real/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+        || fail "cleanup invoked through symlink/../scripts left the real tree untouched"
+    [ -f "$work/dotdot-tree/dashboard/public/wasm/wallcron.bbbbbbbbbbbbbbbb.wasm" ] \
+        || fail "cleanup invoked through symlink/../scripts deleted in the sibling tree"
+    rm -f "$work/dotdot-tree/real/dashboard/public/wasm/manifest.json"
+    (cd "$work/dotdot-tree" && \
+        sh link/../scripts/dashboard/build-wallcron-wasm.sh > /dev/null) \
+        || fail "build invoked through symlink/../scripts failed"
+    [ -f "$work/dotdot-tree/real/dashboard/public/wasm/manifest.json" ] \
+        || fail "build invoked through symlink/../scripts did not publish in the real tree"
+    cmp -s "$work/dotdot-tree/dashboard/public/wasm/manifest.json" \
+        "$work/dotdot-tree/sibling-manifest.before" \
+        || fail "build invoked through symlink/../scripts published in the sibling tree"
 fi
 
 # A relative output directory from the root joins with one

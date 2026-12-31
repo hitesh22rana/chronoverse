@@ -602,8 +602,19 @@ fi
     _wasm_lock_path=/dev/null
     wasm_lock_classify
     [ "$_wasm_lock_kind" = invalid ] || exit 1
+    if [ "$symlink_supported" -eq 1 ]; then
+        ln -s /dev/null "$out/device-link"
+        _wasm_lock_path=$out/device-link
+        wasm_lock_classify
+        [ "$_wasm_lock_kind" = symlink ] || exit 1
+        rm -f "$out/device-link"
+    fi
     for device_path in /dev/*; do
-        if [ -b "$device_path" ]; then
+        # A symlink to a block device (such as /dev/root on
+        # runners with no earlier real node in glob order)
+        # classifies as symlink, by design, so only a real
+        # block node proves the invalid verdict here.
+        if [ -b "$device_path" ] && [ ! -L "$device_path" ]; then
             _wasm_lock_path=$device_path
             wasm_lock_classify
             [ "$_wasm_lock_kind" = invalid ] || exit 1

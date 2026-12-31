@@ -255,6 +255,15 @@ wasm_lock_read_owner() {
     fi
 }
 
+# Sets _wasm_lock_parent to the lock path's parent
+# directory. Stripping the final component of a root lock
+# path leaves empty, which is the root itself, not a
+# missing parent.
+wasm_lock_parent_dir() {
+    _wasm_lock_parent=${_wasm_lock_path%/*}
+    [ -n "$_wasm_lock_parent" ] || _wasm_lock_parent=/
+}
+
 # wasm_lock_acquire <output-dir> <caller-label>
 # One shared timeout budget covers contention waits and absent
 # retries alike, so the documented "fails closed after the
@@ -392,8 +401,9 @@ wasm_lock_acquire() {
                     wasm_lock_defer_end
                     continue
                 fi
+                wasm_lock_parent_dir
                 if [ -z "$wasm_lock_pending_signal" ] \
-                    && { [ ! -d "${_wasm_lock_path%/*}" ] \
+                    && { [ ! -d "$_wasm_lock_parent" ] \
                         || [ "$_wasm_lock_waited" -ge "$_wasm_lock_timeout" ]; }; then
                     echo "$2: could not create the bundle lock at $_wasm_lock_path; check that the output directory exists and is writable" >&2
                     wasm_lock_defer_end

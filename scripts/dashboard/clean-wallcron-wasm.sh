@@ -476,4 +476,4 @@ while [ "${#retention_display}" -gt 1 ]; do
         *) break ;;
     esac
 done
-echo "clean-wallcron-wasm: removed $removed asset(s) older than $retention_display day(s) from $out_dir"
+echo "clean-wallcron-wasm: removed $removed asset(s) older than $retention_display day(s) from ${out_dir:-/}"

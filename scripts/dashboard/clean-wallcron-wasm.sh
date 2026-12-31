@@ -36,7 +36,7 @@ export LC_ALL
 # checkout, and an exported IFS can split expansions the script
 # expects whole; neither may steer publication or cleanup.
 unset CDPATH IFS
-# The lock directory and owner file must stay inspectable and
+# The lock file must stay inspectable and
 # removable by hand after a hard kill, whatever the caller umask.
 umask 022
 # Bash as sh (macOS, Git Bash) imports exported BASHOPTS and

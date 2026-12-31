@@ -221,7 +221,7 @@ fi
 # short, long and uppercase hashes, an unrelated file, a
 # directory and a symlink wearing an asset name.
 for keep in wasm_exec.backup.js wallcron.abc.wasm \
-    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.BBBBBBBBBBBBBBBB.wasm \
+    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.EEEEEEEEEEEEEEEE.wasm \
     unrelated.txt; do
     printf 'keep\n' > "$out/$keep"
     touch -t 202001010000 "$out/$keep"
@@ -234,7 +234,7 @@ if [ "$symlink_supported" -eq 1 ]; then
 fi
 "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null
 for keep in wasm_exec.backup.js wallcron.abc.wasm \
-    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.BBBBBBBBBBBBBBBB.wasm \
+    wallcron.aaaaaaaaaaaaaaaaa.wasm wallcron.EEEEEEEEEEEEEEEE.wasm \
     unrelated.txt wallcron.cccccccccccccccc.wasm; do
     [ -e "$out/$keep" ] || fail "cleanup deleted non-asset $keep"
 done
@@ -371,7 +371,7 @@ grep -q "$repub" "$out/manifest.json" \
 # both scripts closed with the manifest untouched, rather than
 # being stolen from a possibly live holder.
 cp "$out/manifest.json" "$work/manifest.locked"
-mkdir "$out/.wallcron-wasm.lock"
+printf 'leftover-owner\n' > "$out/.wallcron-wasm.lock"
 if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=1 \
     "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
     fail "build succeeded despite a leftover bundle lock"
@@ -382,7 +382,7 @@ if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=1 \
 fi
 cmp -s "$out/manifest.json" "$work/manifest.locked" \
     || fail "locked-out build replaced the manifest"
-rmdir "$out/.wallcron-wasm.lock"
+rm -f "$out/.wallcron-wasm.lock"
 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
     || fail "build did not recover after the leftover lock was removed"
 
@@ -413,7 +413,7 @@ done
 # inside a deletion; the lock is released and the exit is a
 # failure, not success.
 cp "$out/manifest.json" "$work/manifest.signal"
-mkdir "$out/.wallcron-wasm.lock"
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock"
 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1 &
 signal_pid=$!
 sleep 1
@@ -421,7 +421,7 @@ kill -TERM "$signal_pid"
 if wait "$signal_pid"; then
     fail "build reported success after TERM while waiting for the lock"
 fi
-rmdir "$out/.wallcron-wasm.lock"
+rm -f "$out/.wallcron-wasm.lock"
 cmp -s "$out/manifest.json" "$work/manifest.signal" \
     || fail "signalled build replaced the manifest"
 
@@ -454,7 +454,7 @@ mkdir -p "$work/catbin"
 cat > "$work/catbin/cat" <<'FAKE_CAT_EARLY'
 #!/bin/sh
 case "$1" in
-    */.wallcron-wasm.lock/owner) exit 1 ;;
+    */.wallcron-wasm.lock) exit 1 ;;
 esac
 exec "$REAL_CAT" "$@"
 FAKE_CAT_EARLY
@@ -478,9 +478,9 @@ signal_status=0
 wait "$signal_pid" || signal_status=$?
 [ "$signal_status" -eq 143 ] \
     || fail "trap release failure overwrote the signal exit status ($signal_status)"
-[ -d "$work/sigout/.wallcron-wasm.lock" ] \
+[ -f "$work/sigout/.wallcron-wasm.lock" ] \
     || fail "signalled cleanup released an unverified lock"
-rm -rf "$work/sigout/.wallcron-wasm.lock"
+rm -f "$work/sigout/.wallcron-wasm.lock"
 
 # The build trap preserves a signal status the same way, even
 # though it also removes claimed temporary files: TERM lands
@@ -525,24 +525,68 @@ signal_status=0
 wait "$signal_pid" || signal_status=$?
 [ "$signal_status" -eq 143 ] \
     || fail "build trap release failure overwrote the signal exit status ($signal_status)"
-[ -d "$work/sigout/.wallcron-wasm.lock" ] \
+[ -f "$work/sigout/.wallcron-wasm.lock" ] \
     || fail "signalled build released an unverified lock"
 cmp -s "$work/sigout/manifest.json" "$work/manifest.buildsignal" \
     || fail "signalled build replaced the manifest"
-rm -rf "$work/sigout/.wallcron-wasm.lock"
+rm -f "$work/sigout/.wallcron-wasm.lock"
 "$script_dir/build-wallcron-wasm.sh" "$work/sigout" > /dev/null \
     || fail "build did not recover after the signal-plus-release failure"
 FAKE_WASM=repub
 export FAKE_WASM
 
-# Lock failure modes fail fast with their real cause: a regular
-# file at the lock path is not contention, and an absurd timeout
-# is rejected instead of overflowing the wait comparison.
-printf 'not a lock\n' > "$out/.wallcron-wasm.lock"
-if "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
-    fail "build succeeded with a regular file at the lock path"
+# Lock failure modes: a directory at the lock path is a holder
+# from the previous lock design, so it is waited on and
+# acquisition proceeds once it is removed, serializing a
+# mixed-version run instead of corrupting it. A fifo fails fast
+# without being opened: noclobber only protects regular files,
+# and a bare exclusive-create redirection onto a fifo blocks.
+# An empty regular lock file is a rival mid-claim or a partial
+# claim, indistinguishable to a waiter, so it is waited out to
+# the timeout and left intact. An absurd timeout is rejected
+# instead of overflowing the wait comparison.
+mkdir "$out/.wallcron-wasm.lock"
+(
+    sleep 2
+    rmdir "$out/.wallcron-wasm.lock"
+) &
+interop_pid=$!
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "build failed instead of waiting out a previous-design lock directory"
+wait "$interop_pid" || true
+if command -v mkfifo > /dev/null 2>&1; then
+    mkfifo "$out/.wallcron-wasm.lock"
+    lock_start=$(date +%s)
+    if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=30 \
+        "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+        fail "build succeeded with a fifo at the lock path"
+    fi
+    [ $(( $(date +%s) - lock_start )) -lt 10 ] \
+        || fail "fifo at the lock path blocked or waited instead of failing fast"
+    rm -f "$out/.wallcron-wasm.lock"
 fi
+: > "$out/.wallcron-wasm.lock"
+lock_start=$(date +%s)
+if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=2 \
+    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "build succeeded past an empty lock file"
+fi
+[ $(( $(date +%s) - lock_start )) -ge 2 ] \
+    || fail "empty lock file failed fast instead of being waited out"
+[ -f "$out/.wallcron-wasm.lock" ] \
+    || fail "empty lock file was disturbed while waiting"
 rm -f "$out/.wallcron-wasm.lock"
+# A token that cannot be generated fails closed before any
+# claim: a broken od must not produce a predictable token or a
+# lock file.
+mkdir -p "$work/odbin"
+printf '#!/bin/sh\nexit 1\n' > "$work/odbin/od"
+chmod +x "$work/odbin/od"
+if PATH="$work/odbin:$PATH" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "cleanup succeeded with a broken od"
+fi
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "broken-od cleanup left a lock file behind"
 if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=99999999999999999999999 \
     "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
     fail "build accepted an absurd lock timeout"
@@ -609,7 +653,7 @@ mkdir -p "$work/catbin"
 cat > "$work/catbin/cat" <<'FAKE_CAT'
 #!/bin/sh
 case "$1" in
-    */.wallcron-wasm.lock/owner)
+    */.wallcron-wasm.lock)
         if [ "$CAT_FAIL_MODE" = token ]; then
             "$REAL_CAT" "$1"
         fi
@@ -624,46 +668,66 @@ for mode in empty token; do
         "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
         fail "build reported success when the lock owner read failed ($mode)"
     fi
-    [ -d "$out/.wallcron-wasm.lock" ] \
+    [ -f "$out/.wallcron-wasm.lock" ] \
         || fail "build released an unverified lock ($mode owner read)"
-    rm -rf "$out/.wallcron-wasm.lock"
+    rm -f "$out/.wallcron-wasm.lock"
     if CAT_FAIL_MODE=$mode PATH="$work/catbin:$PATH" \
         "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
         fail "cleanup reported success when the lock owner read failed ($mode)"
     fi
-    [ -d "$out/.wallcron-wasm.lock" ] \
+    [ -f "$out/.wallcron-wasm.lock" ] \
         || fail "cleanup released an unverified lock ($mode owner read)"
-    rm -rf "$out/.wallcron-wasm.lock"
+    rm -f "$out/.wallcron-wasm.lock"
 done
 # Recovery once the read failure is gone.
 "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
     || fail "build did not recover after lock owner read failures"
 
 # Release semantics directly: a token that is no longer ours and
-# a missing owner file both refuse and leave the lock, while a
-# lock directory already gone releases cleanly.
+# a lock file replaced by a directory both refuse and leave the
+# path untouched, while a lock file already gone releases
+# cleanly. The handoff case is the regression the single-file
+# lock exists for: a rival claiming the instant the holder
+# removes the file cannot turn the holder's release into a
+# failure, because removal is the release's last step.
 (
     . "$script_dir/wallcron-wasm-lock.sh"
     wasm_lock_acquire "$out" lock-unit-test
-    printf 'someone-else\n' > "$out/.wallcron-wasm.lock/owner"
+    printf 'someone-else\n' > "$out/.wallcron-wasm.lock"
     if wasm_lock_release; then
         echo "release succeeded with a foreign owner token" >&2
         exit 1
     fi
-    [ -d "$out/.wallcron-wasm.lock" ] || exit 1
-    rm -rf "$out/.wallcron-wasm.lock"
+    [ -f "$out/.wallcron-wasm.lock" ] || exit 1
+    rm -f "$out/.wallcron-wasm.lock"
     wasm_lock_acquire "$out" lock-unit-test
-    rm -f "$out/.wallcron-wasm.lock/owner"
+    rm -f "$out/.wallcron-wasm.lock"
+    mkdir "$out/.wallcron-wasm.lock"
     if wasm_lock_release; then
-        echo "release succeeded with no owner file" >&2
+        echo "release succeeded with a directory at the lock path" >&2
         exit 1
     fi
     [ -d "$out/.wallcron-wasm.lock" ] || exit 1
-    rm -rf "$out/.wallcron-wasm.lock"
+    rmdir "$out/.wallcron-wasm.lock"
     wasm_lock_acquire "$out" lock-unit-test
-    rm -rf "$out/.wallcron-wasm.lock"
+    rm -f "$out/.wallcron-wasm.lock"
     wasm_lock_release || exit 1
 ) || fail "lock release semantics are wrong"
+(
+    . "$script_dir/wallcron-wasm-lock.sh"
+    wasm_lock_acquire "$out" lock-handoff-test
+    (
+        . "$script_dir/wallcron-wasm-lock.sh"
+        wasm_lock_acquire "$out" lock-handoff-rival || exit 1
+        wasm_lock_release || exit 1
+    ) &
+    rival_pid=$!
+    sleep 1
+    wasm_lock_release || exit 1
+    wait "$rival_pid" || exit 1
+) || fail "lock release handoff to a waiting rival failed"
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "lock handoff left the lock behind"
 
 # The runtime is staged before it is hashed, so a toolchain
 # replacement landing during the copy cannot publish different
@@ -792,12 +856,16 @@ grep -q 'wallcron.aaaaaaaaaaaaaaaa.wasm' \
 
 # A signal during a lock ownership transition must not strand
 # the lock. Acquisition: the fake date signals the script while
-# the token is generated, after mkdir created the lock and
-# before ownership is recorded. Normal release: the fake cat
-# signals during the owner read, after ownership state was
-# cleared for the exit handler. Either way the transition
-# finishes, the exit status is the signal's, and no lock
-# remains. Build and cleanup, both transitions.
+# the token is generated, before anything is claimed, so the
+# exit owns nothing. Normal release: the fake cat signals during
+# the ownership read, after ownership state was cleared for the
+# exit handler, and the deferred transition finishes the
+# release. Either way the exit status is the signal's and no
+# lock remains. Build and cleanup, both transitions. Under
+# bash-as-sh the acquisition cases also cover the Git Bash
+# hazard of a signal during token generation: each command
+# substitution is its own assignment, so the trap is honoured
+# with the signal status instead of a shell error.
 mkdir -p "$work/sigbin"
 cat > "$work/sigbin/date" <<'FAKE_DATE'
 #!/bin/sh
@@ -810,7 +878,7 @@ FAKE_DATE
 cat > "$work/sigbin/cat" <<'FAKE_SIGNAL_CAT'
 #!/bin/sh
 case "$1" in
-    */.wallcron-wasm.lock/owner)
+    */.wallcron-wasm.lock)
         if [ ! -e "$SIGNAL_MARKER" ]; then
             touch "$SIGNAL_MARKER"
             while [ ! -e "$SIGNAL_RELEASE" ]; do sleep 0.1; done
@@ -966,9 +1034,10 @@ if [ "$symlink_supported" -eq 1 ]; then
     rm -f "$out/.wallcron-wasm.lock"
 fi
 
-# A planted owner symlink is refused exclusively: the target is
-# never truncated. The fake date pauses acquisition after mkdir
-# so the plant lands inside the lock directory.
+# A symlink planted at the lock path while the token is being
+# generated is refused by the exclusive claim: the target is
+# never truncated and the plant is left in place. The fake date
+# pauses acquisition before the claim so the plant lands first.
 printf 'victim\n' > "$work/owner-victim"
 rm -f "$work/signal-fired" "$work/signal-release"
 SIGNAL_MARKER="$work/signal-fired" SIGNAL_RELEASE="$work/signal-release" PATH="$work/sigdatebin:$PATH" \
@@ -977,26 +1046,24 @@ plant_pid=$!
 attempts=0
 while [ ! -e "$work/signal-fired" ]; do
     attempts=$((attempts + 1))
-    [ "$attempts" -lt 300 ] || fail "owner-plant cleanup never reached token generation"
+    [ "$attempts" -lt 300 ] || fail "lock-plant cleanup never reached token generation"
     sleep 0.1
 done
 if [ "$symlink_supported" -eq 1 ]; then
-    ln -s "$work/owner-victim" "$out/.wallcron-wasm.lock/owner"
+    ln -s "$work/owner-victim" "$out/.wallcron-wasm.lock"
 fi
 touch "$work/signal-release"
 if wait "$plant_pid"; then
     [ "$symlink_supported" -eq 0 ] \
-        || fail "cleanup succeeded through a planted owner symlink"
+        || fail "cleanup succeeded through a planted lock symlink"
 fi
 [ "$(cat "$work/owner-victim")" = "victim" ] \
-    || fail "planted owner symlink target was truncated"
+    || fail "planted lock symlink target was truncated"
 if [ "$symlink_supported" -eq 1 ]; then
-    [ -L "$out/.wallcron-wasm.lock/owner" ] \
-        || fail "planted owner symlink was deleted"
-    [ -d "$out/.wallcron-wasm.lock" ] \
-        || fail "lock with a planted owner was deleted"
+    [ -L "$out/.wallcron-wasm.lock" ] \
+        || fail "planted lock symlink was deleted"
 fi
-rm -rf "$out/.wallcron-wasm.lock"
+rm -f "$out/.wallcron-wasm.lock"
 
 signal_transition_case build acquire PIPE 141
 signal_transition_case clean release PIPE 141
@@ -1018,7 +1085,7 @@ if [ -n "$pipe_launcher" ]; then
     # PIPE after a transition, and while waiting on a contended
     # lock, exits 141 promptly instead of being recorded and
     # erased by the next transition.
-    mkdir "$out/.wallcron-wasm.lock"
+    printf 'rival-owner\n' > "$out/.wallcron-wasm.lock"
     mkdir -p "$work/waitsleepbin"
     cat > "$work/waitsleepbin/sleep" <<'WAIT_SLEEP'
 #!/bin/sh
@@ -1042,7 +1109,7 @@ WAIT_SLEEP
     kill -PIPE "$pipe_pid"
     pipe_status=0
     wait "$pipe_pid" || pipe_status=$?
-    rmdir "$out/.wallcron-wasm.lock"
+    rm -f "$out/.wallcron-wasm.lock"
     [ "$pipe_status" -eq 141 ] \
         || fail "PIPE while waiting for the lock exited $pipe_status, want 141"
     printf 'expired\n' > "$work/sigout/wallcron.ffffffffffffffff.wasm"
@@ -1079,7 +1146,7 @@ if command -v setsid > /dev/null 2>&1; then
     cat > "$work/groupbin/cat" <<'GROUP_CAT'
 #!/bin/sh
 case "$1" in
-    */.wallcron-wasm.lock/owner)
+    */.wallcron-wasm.lock)
         touch "$SIGNAL_MARKER"
         while [ ! -e "$SIGNAL_RELEASE" ]; do sleep 0.1; done
         ;;
@@ -1129,11 +1196,11 @@ if [ -n "$bash_as_sh" ]; then
         > "$work/nomatch/manifest.json"
     env BASHOPTS=failglob "$bash_as_sh" "$script_dir/clean-wallcron-wasm.sh" "$work/nomatch" > /dev/null \
         || fail "cleanup failed under exported BASHOPTS=failglob"
-    printf 'keep\n' > "$work/nomatch/wallcron.BBBBBBBBBBBBBBBB.wasm"
-    touch -t 202001010000 "$work/nomatch/wallcron.BBBBBBBBBBBBBBBB.wasm"
+    printf 'keep\n' > "$work/nomatch/wallcron.EEEEEEEEEEEEEEEE.wasm"
+    touch -t 202001010000 "$work/nomatch/wallcron.EEEEEEEEEEEEEEEE.wasm"
     env BASHOPTS=nocasematch "$bash_as_sh" "$script_dir/clean-wallcron-wasm.sh" "$work/nomatch" > /dev/null \
         || fail "cleanup failed under exported BASHOPTS=nocasematch"
-    [ -f "$work/nomatch/wallcron.BBBBBBBBBBBBBBBB.wasm" ] \
+    [ -f "$work/nomatch/wallcron.EEEEEEEEEEEEEEEE.wasm" ] \
         || fail "nocasematch cleanup deleted an uppercase non-asset"
     printf 'expired\n' > "$work/nomatch/wallcron.bbbbbbbbbbbbbbbb.wasm"
     touch -t 202001010000 "$work/nomatch/wallcron.bbbbbbbbbbbbbbbb.wasm"
@@ -1202,13 +1269,9 @@ while [ ! -e "$work/signal-fired" ]; do
     [ "$attempts" -lt 300 ] || fail "cleanup umask case never reached the owner read"
     sleep 0.1
 done
-case "$(ls -ld "$out/.wallcron-wasm.lock")" in
-    drwxr-xr-x*) ;;
-    *) fail "cleanup lock directory inherited a strict umask" ;;
-esac
-case "$(ls -l "$out/.wallcron-wasm.lock/owner")" in
+case "$(ls -l "$out/.wallcron-wasm.lock")" in
     -rw-r--r--*) ;;
-    *) fail "cleanup lock owner inherited a strict umask" ;;
+    *) fail "cleanup lock file inherited a strict umask" ;;
 esac
 touch "$work/signal-release"
 wait "$umask_pid" || fail "cleanup under a strict umask failed"
@@ -1306,6 +1369,43 @@ RETRY_MARKER="$work/retry-fired" PATH="$work/retrybin:$PATH" \
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "release retry stranded the lock"
 
+# The mirror retry case: the first rm removes our lock and is
+# then killed by the pending signal, a rival claims a new lock
+# file, and the retry must re-verify ownership instead of
+# deleting the rival's lock. The fake rm performs exactly that
+# sequence on its first call.
+mkdir -p "$work/swapbin"
+cat > "$work/swapbin/rm" <<'FAKE_SWAP_RM'
+#!/bin/sh
+if [ ! -e "$RETRY_MARKER" ]; then
+    touch "$RETRY_MARKER"
+    for swap_path in "$@"; do :; done
+    /bin/rm -f "$swap_path"
+    printf 'rival-owner\n' > "$swap_path"
+    kill -TERM "$RETRY_PARENT"
+    exit 143
+fi
+exec /bin/rm "$@"
+FAKE_SWAP_RM
+chmod +x "$work/swapbin/rm"
+rm -f "$work/retry-fired"
+retry_status=0
+RETRY_MARKER="$work/retry-fired" PATH="$work/swapbin:$PATH" \
+    sh -c '
+        . "$1/wallcron-wasm-lock.sh"
+        trap "exit 143" TERM
+        wasm_lock_defer_signals=1
+        wasm_lock_acquire "$2" retry-test || exit 1
+        RETRY_PARENT=$$
+        export RETRY_PARENT
+        wasm_lock_release
+    ' sh "$script_dir" "$out" > /dev/null 2>&1 || retry_status=$?
+[ "$retry_status" -eq 143 ] \
+    || fail "release swap retry exited $retry_status, want 143"
+[ "$(cat "$out/.wallcron-wasm.lock")" = "rival-owner" ] \
+    || fail "release retry deleted a rival lock claimed after the first removal"
+rm -f "$out/.wallcron-wasm.lock"
+
 # USR1 while the lock is held exits through the handler and
 # releases, instead of stranding the lock by default death.
 rm -f "$work/signal-fired" "$work/signal-release"
@@ -1363,69 +1463,49 @@ sh -c '
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "main-body USR1 stranded the lock"
 
-# Simultaneous creation where mkdir reports success to both
-# creators (uutils): a regular owner already recorded is
-# contention to wait out, not a failure. Simulate the rival by
-# planting its owner, then releasing while the build waits.
-mkdir -p "$out/.wallcron-wasm.lock" "$work/falsemkdirbin"
-printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
-cat > "$work/falsemkdirbin/mkdir" <<'FALSE_MKDIR'
-#!/bin/sh
-case "$1" in
-    */.wallcron-wasm.lock)
-        if [ -d "$1" ]; then
-            touch "$RIVAL_SEEN_MARKER"
-            exit 0
-        fi
-        ;;
-esac
-exec /bin/mkdir "$@"
-FALSE_MKDIR
-chmod +x "$work/falsemkdirbin/mkdir"
-rm -f "$work/rival-seen" "$work/rival-released"
-RIVAL_SEEN_MARKER=$work/rival-seen
-export RIVAL_SEEN_MARKER
+# A rival holder is contention to wait out, not a failure: the
+# exclusive claim fails while the rival lock file exists, and
+# acquisition proceeds once the rival releases. Simultaneous
+# creators need no special case, because the kernel admits
+# exactly one exclusive create; the concurrent-creators case
+# below proves serialization directly.
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock"
 (
-    attempts=0
-    while [ ! -e "$work/rival-seen" ] && [ "$attempts" -lt 300 ]; do
-        attempts=$((attempts + 1))
-        sleep 0.1
-    done
     sleep 2
-    rm -rf "$out/.wallcron-wasm.lock"
+    rm -f "$out/.wallcron-wasm.lock"
     touch "$work/rival-released"
 ) &
 rival_pid=$!
-PATH="$work/falsemkdirbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
-    || fail "build failed instead of waiting out a simultaneous creator"
+rm -f "$work/rival-released"
+"$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
+    || fail "build failed instead of waiting out a rival holder"
 [ -e "$work/rival-released" ] \
-    || fail "simultaneous-creation build finished before the rival released"
+    || fail "rival-wait build finished before the rival released"
 wait "$rival_pid" || true
 [ ! -e "$out/.wallcron-wasm.lock" ] \
-    || fail "simultaneous-creation build left the lock behind"
+    || fail "rival-wait build left the lock behind"
 
 # Rival that never releases: acquisition times out on the shared
 # budget and leaves the rival lock intact.
-mkdir -p "$out/.wallcron-wasm.lock"
-printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock"
 rival_status=0
 rival_started=$(date +%s)
 WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=2 \
-    PATH="$work/falsemkdirbin:$PATH" \
     "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1 || rival_status=$?
 [ "$rival_status" -ne 0 ] \
     || fail "build proceeded past a rival that never released"
 [ $(($(date +%s) - rival_started)) -ge 2 ] \
     || fail "build failed immediately instead of waiting out the rival timeout"
-[ -f "$out/.wallcron-wasm.lock/owner" ] \
+[ "$(cat "$out/.wallcron-wasm.lock")" = "rival-owner" ] \
     || fail "rival timeout disturbed the rival lock"
-rm -rf "$out/.wallcron-wasm.lock"
+rm -f "$out/.wallcron-wasm.lock"
 
-# Rival releasing during token generation: the lock directory
-# vanishes before the claim, and acquisition retries instead of
-# failing. A pausing date holds token generation open.
-mkdir -p "$out/.wallcron-wasm.lock" "$work/pausedatebin"
-printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
+# Rival releasing during token generation: the lock file
+# vanishes before the claim, and acquisition claims cleanly
+# instead of failing. A pausing date holds token generation
+# open.
+mkdir -p "$work/pausedatebin"
+printf 'rival-owner\n' > "$out/.wallcron-wasm.lock"
 cat > "$work/pausedatebin/date" <<'PAUSE_DATE'
 #!/bin/sh
 touch "$TOKEN_GENERATING_MARKER"
@@ -1437,7 +1517,7 @@ done
 exec /bin/date "$@"
 PAUSE_DATE
 chmod +x "$work/pausedatebin/date"
-rm -f "$work/token-generating" "$work/token-release" "$work/rival-seen"
+rm -f "$work/token-generating" "$work/token-release"
 TOKEN_GENERATING_MARKER=$work/token-generating
 TOKEN_RELEASE_MARKER=$work/token-release
 export TOKEN_GENERATING_MARKER TOKEN_RELEASE_MARKER
@@ -1447,66 +1527,50 @@ export TOKEN_GENERATING_MARKER TOKEN_RELEASE_MARKER
         attempts=$((attempts + 1))
         sleep 0.1
     done
-    rm -rf "$out/.wallcron-wasm.lock"
+    rm -f "$out/.wallcron-wasm.lock"
     touch "$work/token-release"
 ) &
 vanish_pid=$!
-PATH="$work/falsemkdirbin:$work/pausedatebin:$PATH" \
+PATH="$work/pausedatebin:$PATH" \
     "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
     || fail "build failed when the rival released during token generation"
 wait "$vanish_pid" || true
-[ -e "$work/rival-seen" ] \
-    || fail "vanished-rival build never saw the false mkdir success"
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "vanished-rival build left the lock behind"
 
-# Owner gone but lock directory present after the rival read:
-# acquisition waits and retries instead of failing. A cat shim
-# deletes the rival owner during the read; a background rmdir
-# then releases the directory.
-mkdir -p "$out/.wallcron-wasm.lock" "$work/ownergonebin"
-printf 'rival-owner\n' > "$out/.wallcron-wasm.lock/owner"
-cat > "$work/ownergonebin/cat" <<'OWNER_GONE_CAT'
-#!/bin/sh
-case "$1" in
-    */.wallcron-wasm.lock/owner)
-        content=$(/bin/cat "$1")
-        printf '%s
-' "$content"
-        if [ "$content" = rival-owner ]; then
-            rm -f "$1"
-            touch "$OWNER_GONE_MARKER"
-        fi
-        exit 0
-        ;;
-esac
-exec /bin/cat "$@"
-OWNER_GONE_CAT
-chmod +x "$work/ownergonebin/cat"
-rm -f "$work/owner-gone" "$work/rival-seen"
-OWNER_GONE_MARKER=$work/owner-gone
-export OWNER_GONE_MARKER
-(
-    attempts=0
-    while [ ! -e "$work/owner-gone" ] && [ "$attempts" -lt 300 ]; do
-        attempts=$((attempts + 1))
-        sleep 0.1
-    done
-    sleep 2
-    rmdir "$out/.wallcron-wasm.lock" 2> /dev/null || true
-) &
-ownergone_pid=$!
-PATH="$work/falsemkdirbin:$work/ownergonebin:$PATH" \
-    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null \
-    || fail "build failed when the rival owner vanished mid-read"
-wait "$ownergone_pid" || true
-[ -e "$work/owner-gone" ] \
-    || fail "owner-gone build never drove the vanishing owner read"
+# Concurrent creators serialize: eight processes claim the same
+# lock, each records entry and exit around a short hold, and no
+# two holds overlap. This is the simultaneous-creator case the
+# exclusive create arbitrates, including release handing off to
+# the next creator without either side failing.
+rm -f "$work/lock-order"
+creator_pids=
+creator_index=0
+while [ "$creator_index" -lt 8 ]; do
+    creator_index=$((creator_index + 1))
+    sh -c '
+        . "$1/wallcron-wasm-lock.sh"
+        wasm_lock_acquire "$2" creator-test || exit 1
+        printf "enter %s\n" "$3" >> "$4"
+        sleep 0.2
+        printf "exit %s\n" "$3" >> "$4"
+        wasm_lock_release || exit 1
+    ' sh "$script_dir" "$out" "$creator_index" "$work/lock-order" &
+    creator_pids="$creator_pids $!"
+done
+for creator_pid in $creator_pids; do
+    wait "$creator_pid" || fail "a concurrent lock creator failed"
+done
+[ "$(grep -c '^enter ' "$work/lock-order")" -eq 8 ] \
+    || fail "concurrent creators did not all acquire the lock"
+awk '/^enter / { if (held) exit 1; held = 1 } /^exit / { held = 0 } END { if (held) exit 1 }' \
+    "$work/lock-order" \
+    || fail "concurrent creators held the lock at the same time"
 [ ! -e "$out/.wallcron-wasm.lock" ] \
-    || fail "owner-gone build left the lock behind"
+    || fail "concurrent creators left the lock behind"
 
-# Own partial owner write (file-size limit with XFSZ ignored in
-# the claim) fails closed immediately, not as a rival wait.
+# Own partial claim write (file-size limit with XFSZ ignored in
+# the claim) fails closed after the recheck, not as a rival wait.
 partial_status=0
 partial_output=$(sh -c '
     . "$1/wallcron-wasm-lock.sh"
@@ -1516,11 +1580,11 @@ partial_output=$(sh -c '
     WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=30 wasm_lock_acquire "$2" partial-test
 ' sh "$script_dir" "$out" 2>&1) || partial_status=$?
 [ "$partial_status" -ne 0 ] \
-    || fail "partial owner write acquired the lock"
+    || fail "partial claim write acquired the lock"
 case "$partial_output" in
     *"could not record ownership"*) ;;
-    *) fail "partial owner write was not reported as a claim failure: $partial_output" ;;
+    *) fail "partial claim write was not reported as a claim failure: $partial_output" ;;
 esac
-rm -rf "$out/.wallcron-wasm.lock"
+rm -f "$out/.wallcron-wasm.lock"
 
 echo "build-wallcron-wasm.test: all cases passed"

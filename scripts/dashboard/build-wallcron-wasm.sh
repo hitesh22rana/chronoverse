@@ -83,7 +83,10 @@ canonical_dir() {
         -) canonical_target=./- ;;
         *) canonical_target=$1 ;;
     esac
-    canonical_path=$(CDPATH= cd -- "$canonical_target" && pwd -P && printf x) || return 1
+    # cd itself must be physical: with link -> real/sub, a
+    # logical cd collapses link/../out textually to the out
+    # beside link before pwd -P runs, not real/out.
+    canonical_path=$(CDPATH= cd -P -- "$canonical_target" && pwd -P && printf x) || return 1
     case "$canonical_path" in
         *"$newline"x) ;;
         *) return 1 ;;
@@ -226,7 +229,7 @@ canonical_dir "$script_dir_name" || {
 script_dir=$canonical_path
 # shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
 . "$script_dir/wallcron-wasm-lock.sh"
-cd -- "$script_dir/../.."
+cd -P -- "$script_dir/../.."
 out_dir=${out_dir:-dashboard/public/wasm}
 mkdir -p "$out_dir"
 # Canonicalize once so a symlinked output path flipped later

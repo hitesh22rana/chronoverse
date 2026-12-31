@@ -61,6 +61,44 @@ if [ "$(command -v shopt 2> /dev/null)" = shopt ]; then
     set +o pipefail 2> /dev/null || true
 fi
 
+# Command substitution strips trailing newlines, so capturing
+# pwd, readlink or dirname output directly resolves a
+# directory whose name ends in a newline to its sibling
+# without one: cleanup invoked on the requested directory
+# would delete from the sibling, and the build would publish
+# there. The captures below append a sentinel inside the
+# substitution, so no trailing newline is stripped, then
+# remove the sentinel and exactly one terminator newline.
+# The producer status is preserved: the sentinel prints only
+# when the producer succeeded. Each capture is one command
+# substitution in its own assignment, as token generation
+# requires under Git Bash.
+newline='
+'
+canonical_dir() {
+    # A bare "-" is cd's OLDPWD shorthand even after --, and
+    # it prints the directory it lands in; name the directory
+    # literally instead.
+    case "$1" in
+        -) canonical_target=./- ;;
+        *) canonical_target=$1 ;;
+    esac
+    canonical_path=$(CDPATH= cd -- "$canonical_target" && pwd -P && printf x) || return 1
+    case "$canonical_path" in
+        *"$newline"x) ;;
+        *) return 1 ;;
+    esac
+    canonical_path=${canonical_path%"$newline"x}
+}
+capture_line() {
+    captured_line=$("$@" && printf x) || return 1
+    case "$captured_line" in
+        *"$newline"x) ;;
+        *) return 1 ;;
+    esac
+    captured_line=${captured_line%"$newline"x}
+}
+
 # Resolve a relative output directory against the caller's working
 # directory before changing to the repository root, so the script
 # writes where the caller named, not where it happens to live.
@@ -77,7 +115,13 @@ esac
 if [ $# -ge 1 ] && [ -n "$1" ]; then
     case "$1" in
         /*) out_dir=$1 ;;
-        *) out_dir=$(pwd -P)/$1 ;;
+        *)
+            canonical_dir . || {
+                echo "build-wallcron-wasm: could not resolve the current directory" >&2
+                exit 1
+            }
+            out_dir=$canonical_path/$1
+            ;;
     esac
 else
     out_dir=
@@ -98,11 +142,22 @@ case "$script_path" in
         if [ -f "./$script_path" ]; then
             script_path=./$script_path
         else
-            # Capture checked on its own: a command -v that
-            # printed a partial path and then failed must not
-            # concatenate it with the fallback name.
-            script_found=$(command -v -- "$script_path") || script_found=
-            [ -n "$script_found" ] && script_path=$script_found
+            # Capture checked on its own and fail closed: a
+            # command -v that printed a partial path and then
+            # failed must not fall back to guessing the
+            # caller's directory as this script's checkout.
+            capture_line command -v -- "$script_path" || {
+                echo "build-wallcron-wasm: could not resolve script path $script_path" >&2
+                exit 1
+            }
+            case "$captured_line" in
+                */*) ;;
+                *)
+                    echo "build-wallcron-wasm: could not resolve script path $script_path" >&2
+                    exit 1
+                    ;;
+            esac
+            script_path=$captured_line
         fi
         ;;
 esac
@@ -113,10 +168,11 @@ while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
     # failure inside a nested substitution used to be masked
     # by cd -- "" succeeding as a no-op in the caller's
     # directory, resolving this script to the wrong checkout.
-    script_link=$(readlink -- "$script_path") || {
+    capture_line readlink -- "$script_path" || {
         echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
         exit 1
     }
+    script_link=$captured_line
     case "$script_link" in
         /*) script_path=$script_link ;;
         "")
@@ -127,19 +183,20 @@ while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
             # Join onto the physical containing directory: a
             # symlinked directory component of different depth
             # makes the textual join land in the wrong tree.
-            script_link_dir_name=$(dirname -- "$script_path") || {
+            capture_line dirname -- "$script_path" || {
                 echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
                 exit 1
             }
+            script_link_dir_name=$captured_line
             [ -n "$script_link_dir_name" ] || {
                 echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
                 exit 1
             }
-            script_link_dir=$(CDPATH= cd -- "$script_link_dir_name" && pwd -P) || {
+            canonical_dir "$script_link_dir_name" || {
                 echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
                 exit 1
             }
-            script_path=$script_link_dir/$script_link
+            script_path=$canonical_path/$script_link
             ;;
     esac
 done
@@ -147,15 +204,20 @@ if [ -L "$script_path" ]; then
     echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
     exit 1
 fi
-script_dir_name=$(dirname -- "$script_path") || {
+capture_line dirname -- "$script_path" || {
     echo "build-wallcron-wasm: could not resolve script directory for $script_path" >&2
     exit 1
 }
+script_dir_name=$captured_line
 [ -n "$script_dir_name" ] || {
     echo "build-wallcron-wasm: could not resolve script directory for $script_path" >&2
     exit 1
 }
-script_dir=$(CDPATH= cd -- "$script_dir_name" && pwd -P)
+canonical_dir "$script_dir_name" || {
+    echo "build-wallcron-wasm: could not resolve script directory for $script_path" >&2
+    exit 1
+}
+script_dir=$canonical_path
 # shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
 . "$script_dir/wallcron-wasm-lock.sh"
 cd -- "$script_dir/../.."
@@ -163,7 +225,11 @@ out_dir=${out_dir:-dashboard/public/wasm}
 mkdir -p "$out_dir"
 # Canonicalize once so a symlinked output path flipped later
 # cannot split staging, lock and publication across inodes.
-out_dir=$(CDPATH= cd -- "$out_dir" && pwd -P)
+canonical_dir "$out_dir" || {
+    echo "build-wallcron-wasm: could not resolve output directory $out_dir" >&2
+    exit 1
+}
+out_dir=$canonical_path
 
 command -v go > /dev/null 2>&1 || {
     echo "build-wallcron-wasm: go is not installed; the dashboard preview bundle needs the Go version in go.mod" >&2
@@ -372,11 +438,21 @@ wasm_name="wallcron.$(hash_file "$tmp_wasm").wasm"
 # the asset a previous manifest still references. Hashing the
 # staged copy makes the published name describe the published bytes
 # whatever happens to GOROOT afterwards.
-goroot=$(go env GOROOT)
-[ -n "$goroot" ] || {
-    echo "build-wallcron-wasm: go env GOROOT returned nothing" >&2
+capture_line go env GOROOT || {
+    echo "build-wallcron-wasm: go env GOROOT failed" >&2
     exit 1
 }
+goroot=$captured_line
+# Absolute in POSIX form, or a Windows drive or UNC path
+# from a native Go under Git Bash, which MSYS path handling
+# resolves for the file check and copy below.
+case "$goroot" in
+    /* | [A-Za-z]:[/\\]* | \\\\*) ;;
+    *)
+        echo "build-wallcron-wasm: go env GOROOT returned nothing" >&2
+        exit 1
+        ;;
+esac
 exec_src="$goroot/lib/wasm/wasm_exec.js"
 if [ ! -f "$exec_src" ] || [ -L "$exec_src" ]; then
     echo "build-wallcron-wasm: $exec_src is not a regular file" >&2

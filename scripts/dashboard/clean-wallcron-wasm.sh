@@ -62,6 +62,44 @@ if [ "$(command -v shopt 2> /dev/null)" = shopt ]; then
     set +o pipefail 2> /dev/null || true
 fi
 
+# Command substitution strips trailing newlines, so capturing
+# pwd, readlink or dirname output directly resolves a
+# directory whose name ends in a newline to its sibling
+# without one: cleanup invoked on the requested directory
+# would delete from the sibling, and the build would publish
+# there. The captures below append a sentinel inside the
+# substitution, so no trailing newline is stripped, then
+# remove the sentinel and exactly one terminator newline.
+# The producer status is preserved: the sentinel prints only
+# when the producer succeeded. Each capture is one command
+# substitution in its own assignment, as token generation
+# requires under Git Bash.
+newline='
+'
+canonical_dir() {
+    # A bare "-" is cd's OLDPWD shorthand even after --, and
+    # it prints the directory it lands in; name the directory
+    # literally instead.
+    case "$1" in
+        -) canonical_target=./- ;;
+        *) canonical_target=$1 ;;
+    esac
+    canonical_path=$(CDPATH= cd -- "$canonical_target" && pwd -P && printf x) || return 1
+    case "$canonical_path" in
+        *"$newline"x) ;;
+        *) return 1 ;;
+    esac
+    canonical_path=${canonical_path%"$newline"x}
+}
+capture_line() {
+    captured_line=$("$@" && printf x) || return 1
+    case "$captured_line" in
+        *"$newline"x) ;;
+        *) return 1 ;;
+    esac
+    captured_line=${captured_line%"$newline"x}
+}
+
 if [ $# -gt 2 ]; then
     echo "clean-wallcron-wasm: usage: clean-wallcron-wasm.sh [output-dir] [retention-days]" >&2
     exit 1
@@ -75,7 +113,13 @@ esac
 if [ $# -ge 1 ] && [ -n "$1" ]; then
     case "$1" in
         /*) out_dir=$1 ;;
-        *) out_dir=$(pwd -P)/$1 ;;
+        *)
+            canonical_dir . || {
+                echo "clean-wallcron-wasm: could not resolve the current directory" >&2
+                exit 1
+            }
+            out_dir=$canonical_path/$1
+            ;;
     esac
 else
     out_dir=
@@ -103,11 +147,22 @@ case "$script_path" in
         if [ -f "./$script_path" ]; then
             script_path=./$script_path
         else
-            # Capture checked on its own: a command -v that
-            # printed a partial path and then failed must not
-            # concatenate it with the fallback name.
-            script_found=$(command -v -- "$script_path") || script_found=
-            [ -n "$script_found" ] && script_path=$script_found
+            # Capture checked on its own and fail closed: a
+            # command -v that printed a partial path and then
+            # failed must not fall back to guessing the
+            # caller's directory as this script's checkout.
+            capture_line command -v -- "$script_path" || {
+                echo "clean-wallcron-wasm: could not resolve script path $script_path" >&2
+                exit 1
+            }
+            case "$captured_line" in
+                */*) ;;
+                *)
+                    echo "clean-wallcron-wasm: could not resolve script path $script_path" >&2
+                    exit 1
+                    ;;
+            esac
+            script_path=$captured_line
         fi
         ;;
 esac
@@ -118,10 +173,11 @@ while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
     # failure inside a nested substitution used to be masked
     # by cd -- "" succeeding as a no-op in the caller's
     # directory, resolving this script to the wrong checkout.
-    script_link=$(readlink -- "$script_path") || {
+    capture_line readlink -- "$script_path" || {
         echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
         exit 1
     }
+    script_link=$captured_line
     case "$script_link" in
         /*) script_path=$script_link ;;
         "")
@@ -132,19 +188,20 @@ while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
             # Join onto the physical containing directory: a
             # symlinked directory component of different depth
             # makes the textual join land in the wrong tree.
-            script_link_dir_name=$(dirname -- "$script_path") || {
+            capture_line dirname -- "$script_path" || {
                 echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
                 exit 1
             }
+            script_link_dir_name=$captured_line
             [ -n "$script_link_dir_name" ] || {
                 echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
                 exit 1
             }
-            script_link_dir=$(CDPATH= cd -- "$script_link_dir_name" && pwd -P) || {
+            canonical_dir "$script_link_dir_name" || {
                 echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
                 exit 1
             }
-            script_path=$script_link_dir/$script_link
+            script_path=$canonical_path/$script_link
             ;;
     esac
 done
@@ -152,15 +209,20 @@ if [ -L "$script_path" ]; then
     echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
     exit 1
 fi
-script_dir_name=$(dirname -- "$script_path") || {
+capture_line dirname -- "$script_path" || {
     echo "clean-wallcron-wasm: could not resolve script directory for $script_path" >&2
     exit 1
 }
+script_dir_name=$captured_line
 [ -n "$script_dir_name" ] || {
     echo "clean-wallcron-wasm: could not resolve script directory for $script_path" >&2
     exit 1
 }
-script_dir=$(CDPATH= cd -- "$script_dir_name" && pwd -P)
+canonical_dir "$script_dir_name" || {
+    echo "clean-wallcron-wasm: could not resolve script directory for $script_path" >&2
+    exit 1
+}
+script_dir=$canonical_path
 # shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
 . "$script_dir/wallcron-wasm-lock.sh"
 cd -- "$script_dir/../.."
@@ -171,7 +233,11 @@ if [ ! -d "$out_dir" ]; then
 fi
 # Canonicalize once so a symlinked output path flipped later
 # cannot split manifest reading and deletion across inodes.
-out_dir=$(CDPATH= cd -- "$out_dir" && pwd -P)
+canonical_dir "$out_dir" || {
+    echo "clean-wallcron-wasm: could not resolve output directory $out_dir" >&2
+    exit 1
+}
+out_dir=$canonical_path
 # The whole read-decide-delete sequence runs under the shared
 # publication lock, so a concurrent build cannot republish an
 # asset name (and point the manifest at it) between cleanup
@@ -306,6 +372,40 @@ esac
     exit 1
 }
 
+# Judges one asset's age against the retention window:
+# returns 0 when eligible, 1 when too fresh or already gone,
+# and 2 when the age cannot be checked. Both age checks (the
+# first judgement and the recheck immediately before
+# deleting) go through here, so a find that fails or prints
+# garbage on either pass fails closed the same way instead of
+# the second pass silently skipping an eligible asset and
+# reporting success. An asset that vanished is already gone,
+# not a reason to abort cleanup partway; any other shape
+# still present, or malformed find output, is an error.
+# Retention 0 means every unreferenced asset, however fresh:
+# find -mtime +0 would still keep anything under a day old.
+check_asset_age() {
+    case "$retention_days" in
+        *[!0]*) ;;
+        *) return 0 ;;
+    esac
+    if ! eligible=$(find "$asset" -mtime "+$retention_days" -print); then
+        if [ -f "$asset" ] && [ ! -L "$asset" ]; then
+            echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
+            return 2
+        fi
+        return 1
+    fi
+    case "$eligible" in
+        "") return 1 ;;
+        "$asset") return 0 ;;
+        *)
+            echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
+            return 2
+            ;;
+    esac
+}
+
 removed=0
 for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     # Only exact generated asset names are deletion candidates:
@@ -336,31 +436,12 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     # Only assets older than the retention window: find's -mtime
     # counts whole days, so this keeps anything touched within
     # the window, including a concurrent build's fresh assets.
-    # Retention 0 means every unreferenced asset, however fresh:
-    # find -mtime +0 would still keep anything under a day old.
-    case "$retention_days" in
-        *[!0]*)
-            if ! eligible=$(find "$asset" -mtime "+$retention_days" -print); then
-                # An asset that vanished since the glob is
-                # already gone, not a reason to abort cleanup
-                # partway; any other shape still present fails
-                # closed.
-                if [ -f "$asset" ] && [ ! -L "$asset" ]; then
-                    echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
-                    exit 1
-                fi
-                continue
-            fi
-            ;;
-        *) eligible=$asset ;;
-    esac
-    case "$eligible" in
-        "") continue ;;
-        "$asset") ;;
-        *)
-            echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
-            exit 1
-            ;;
+    age_status=0
+    check_asset_age || age_status=$?
+    case "$age_status" in
+        0) ;;
+        1) continue ;;
+        *) exit 1 ;;
     esac
     # Recheck shape and age immediately before deleting: an
     # asset that disappeared, was swapped for a symlink or
@@ -368,13 +449,14 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     # glob is not cleanup's to remove, and must not be
     # counted as removed.
     [ -f "$asset" ] && [ ! -L "$asset" ] || continue
-    case "$retention_days" in
-        *[!0]*)
-            eligible=$(find "$asset" -mtime "+$retention_days" -print) || continue
-            [ "$eligible" = "$asset" ] || continue
-            [ -f "$asset" ] && [ ! -L "$asset" ] || continue
-            ;;
+    age_status=0
+    check_asset_age || age_status=$?
+    case "$age_status" in
+        0) ;;
+        1) continue ;;
+        *) exit 1 ;;
     esac
+    [ -f "$asset" ] && [ ! -L "$asset" ] || continue
     rm -f "$asset"
     removed=$((removed + 1))
     echo "clean-wallcron-wasm: removed $asset"

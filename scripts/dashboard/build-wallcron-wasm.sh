@@ -457,8 +457,12 @@ goroot=$captured_line
 # resolves for the file check and copy below.
 case "$goroot" in
     /* | [A-Za-z]:[/\\]* | \\\\*) ;;
-    *)
+    "")
         echo "build-wallcron-wasm: go env GOROOT returned nothing" >&2
+        exit 1
+        ;;
+    *)
+        echo "build-wallcron-wasm: go env GOROOT returned a non-absolute path: $goroot" >&2
         exit 1
         ;;
 esac

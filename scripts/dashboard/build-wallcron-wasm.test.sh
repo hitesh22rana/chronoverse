@@ -1181,10 +1181,20 @@ esac
     [ "$_wasm_lock_parent" = /no-such-bundle-dir ] || exit 1
 ) || fail "root lock parent is not the root directory"
 
-# An empty GOROOT fails before copying any runtime.
+# An empty or relative GOROOT fails before copying any
+# runtime, with a diagnostic naming which.
 if FAKE_GOROOT= "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
     fail "build succeeded with an empty GOROOT"
 fi
+goroot_status=0
+goroot_output=$(FAKE_GOROOT=relative/go \
+    "$script_dir/build-wallcron-wasm.sh" "$out" 2>&1) || goroot_status=$?
+[ "$goroot_status" -ne 0 ] \
+    || fail "build succeeded with a relative GOROOT"
+case "$goroot_output" in
+    *"returned a non-absolute path: relative/go"*) ;;
+    *) fail "relative GOROOT was not the non-absolute diagnostic: $goroot_output" ;;
+esac
 cmp -s "$out/manifest.json" "$work/manifest.before-resolve" \
     || fail "empty-GOROOT build replaced the manifest"
 

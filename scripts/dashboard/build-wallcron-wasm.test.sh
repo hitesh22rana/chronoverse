@@ -87,8 +87,18 @@ printf 'fake wasm_exec\n' > "$work/goroot/lib/wasm/wasm_exec.js"
 cat > "$work/bin/go" <<'FAKE_GO'
 #!/bin/sh
 case "$1" in
-    list) echo "${FAKE_VERSION:-v1.0.0}" ;;
-    env) echo "$FAKE_GOROOT" ;;
+    list)
+        echo "${FAKE_VERSION:-v1.0.0}"
+        [ "${FAKE_GO_FAIL_AFTER_PRINT:-}" != list ] || exit 1
+        ;;
+    env)
+        if [ "${FAKE_GO_NO_TERMINATOR:-}" = env ]; then
+            printf '%s' "$FAKE_GOROOT"
+        else
+            echo "$FAKE_GOROOT"
+        fi
+        [ "${FAKE_GO_FAIL_AFTER_PRINT:-}" != env ] || exit 1
+        ;;
     build)
         while [ $# -gt 0 ]; do
             if [ "$1" = "-o" ]; then printf 'fake wasm %s\n' "$FAKE_WASM" > "$2"; fi
@@ -565,6 +575,42 @@ if command -v mkfifo > /dev/null 2>&1; then
         || fail "fifo at the lock path blocked or waited instead of failing fast"
     rm -f "$out/.wallcron-wasm.lock"
 fi
+# A socket at the lock path is invalid and fails fast like
+# a fifo, and device nodes classify invalid in the unit
+# check, so the claim never opens one.
+if command -v python3 > /dev/null 2>&1; then
+    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' \
+        "$out/.wallcron-wasm.lock" 2> /dev/null || true
+    if [ -S "$out/.wallcron-wasm.lock" ]; then
+        lock_start=$(date +%s)
+        socket_status=0
+        socket_output=$(WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=30 \
+            "$script_dir/build-wallcron-wasm.sh" "$out" 2>&1) || socket_status=$?
+        [ "$socket_status" -ne 0 ] \
+            || fail "build succeeded with a socket at the lock path"
+        [ $(( $(date +%s) - lock_start )) -lt 10 ] \
+            || fail "socket at the lock path waited instead of failing fast"
+        case "$socket_output" in
+            *"exists and is not a lock file"*) ;;
+            *) fail "socket lock was not the invalid diagnostic: $socket_output" ;;
+        esac
+        rm -f "$out/.wallcron-wasm.lock"
+    fi
+fi
+(
+    . "$script_dir/wallcron-wasm-lock.sh"
+    _wasm_lock_path=/dev/null
+    wasm_lock_classify
+    [ "$_wasm_lock_kind" = invalid ] || exit 1
+    for device_path in /dev/*; do
+        if [ -b "$device_path" ]; then
+            _wasm_lock_path=$device_path
+            wasm_lock_classify
+            [ "$_wasm_lock_kind" = invalid ] || exit 1
+            break
+        fi
+    done
+) || fail "device nodes do not classify as invalid locks"
 : > "$out/.wallcron-wasm.lock"
 lock_start=$(date +%s)
 if WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=2 \
@@ -595,16 +641,81 @@ fi
 printf '#!/bin/sh\nprintf " 00 11 22 33 44 55 66 77\\n"\nexit 1\n' > "$work/odbin/od"
 chmod +x "$work/odbin/od"
 cp "$out/manifest.json" "$work/manifest.before-od"
-if PATH="$work/odbin:$PATH" "$script_dir/clean-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
-    fail "cleanup accepted a token from an od that failed after printing"
-fi
-if PATH="$work/odbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
-    fail "build accepted a token from an od that failed after printing"
-fi
+od_status=0
+od_output=$(PATH="$work/odbin:$PATH" "$script_dir/clean-wallcron-wasm.sh" "$out" 2>&1) \
+    || od_status=$?
+[ "$od_status" -ne 0 ] \
+    || fail "cleanup accepted a token from an od that failed after printing"
+case "$od_output" in
+    *"could not generate a random token"*) ;;
+    *) fail "failed-od cleanup was not the token diagnostic: $od_output" ;;
+esac
+od_status=0
+od_output=$(PATH="$work/odbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" 2>&1) \
+    || od_status=$?
+[ "$od_status" -ne 0 ] \
+    || fail "build accepted a token from an od that failed after printing"
+case "$od_output" in
+    *"could not generate a random token"*) ;;
+    *) fail "failed-od build was not the token diagnostic: $od_output" ;;
+esac
 [ ! -e "$out/.wallcron-wasm.lock" ] \
     || fail "failed-od scripts left a lock file behind"
 cmp -s "$out/manifest.json" "$work/manifest.before-od" \
     || fail "failed-od build replaced the manifest"
+
+# Each od call site fails closed on its own: the build's
+# temporary-name generation and its lock-token generation
+# are isolated by a stateful fake that fails only the
+# configured invocation, with the invocation count proving
+# which site was reached. Malformed random output shapes
+# fail the same way in cleanup.
+cat > "$work/odbin/od" <<'STATEFUL_OD'
+#!/bin/sh
+count=0
+[ ! -f "$OD_COUNT" ] || count=$(cat "$OD_COUNT")
+count=$((count + 1))
+printf '%s\n' "$count" > "$OD_COUNT"
+printf ' 00 11 22 33 44 55 66 77\n'
+[ "$count" -ne "$OD_FAIL_AT" ] || exit 1
+STATEFUL_OD
+chmod +x "$work/odbin/od"
+for od_fail_at in 1 2; do
+    rm -f "$work/od-count"
+    od_status=0
+    od_output=$(OD_COUNT="$work/od-count" OD_FAIL_AT=$od_fail_at \
+        PATH="$work/odbin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" 2>&1) \
+        || od_status=$?
+    [ "$od_status" -ne 0 ] \
+        || fail "build succeeded with od failing at invocation $od_fail_at"
+    case "$od_output" in
+        *"could not generate a random token"*) ;;
+        *) fail "od invocation $od_fail_at was not the token diagnostic: $od_output" ;;
+    esac
+    [ "$(cat "$work/od-count")" -eq "$od_fail_at" ] \
+        || fail "od invocation count did not prove call site $od_fail_at"
+    [ ! -e "$out/.wallcron-wasm.lock" ] \
+        || fail "od-failure build left a lock file behind"
+done
+cmp -s "$out/manifest.json" "$work/manifest.before-od" \
+    || fail "od-failure builds replaced the manifest"
+for bad_od_output in ' 00 11 22 33 44 55 66' ' 00 11 22 33 44 55 66 77 88' \
+    ' 00 11 22 33 44 55 66 7A' ' 00 11 22 33 44 55 66 77 garbage'; do
+    printf '#!/bin/sh\nprintf "%%s\\n" "$FAKE_OD_OUTPUT"\n' > "$work/odbin/od"
+    chmod +x "$work/odbin/od"
+    od_status=0
+    od_output=$(FAKE_OD_OUTPUT="$bad_od_output" \
+        PATH="$work/odbin:$PATH" "$script_dir/clean-wallcron-wasm.sh" "$out" 2>&1) \
+        || od_status=$?
+    [ "$od_status" -ne 0 ] \
+        || fail "cleanup accepted malformed od output: $bad_od_output"
+    case "$od_output" in
+        *"could not generate a random token"*) ;;
+        *) fail "malformed od output was not the token diagnostic: $od_output" ;;
+    esac
+done
+[ ! -e "$out/.wallcron-wasm.lock" ] \
+    || fail "malformed-od cleanups left a lock file behind"
 
 # No production pipeline remains for a consumer status to mask
 # a producer failure: broken grep, sed and tr on PATH change
@@ -705,6 +816,46 @@ if [ "$symlink_supported" -eq 1 ]; then
         || fail "failing-readlink cleanup touched the manifest"
 fi
 
+# A producer that prints a plausible value and then fails,
+# or prints it without its terminator newline, fails closed
+# the same way: the sentinel capture requires the terminator
+# and preserves the producer status.
+printf '#!/bin/sh\nprintf "%%s\\n" "$FAKE_DIRNAME"\nexit 1\n' > "$work/dirnamebin/dirname"
+chmod +x "$work/dirnamebin/dirname"
+if FAKE_DIRNAME="$script_dir" PATH="$work/dirnamebin:$PATH" \
+    "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+    fail "build succeeded with a dirname that failed after printing"
+fi
+printf '#!/bin/sh\nprintf "%%s" "$FAKE_DIRNAME"\n' > "$work/dirnamebin/dirname"
+chmod +x "$work/dirnamebin/dirname"
+dirname_status=0
+dirname_output=$(FAKE_DIRNAME="$script_dir" PATH="$work/dirnamebin:$PATH" \
+    "$script_dir/build-wallcron-wasm.sh" "$out" 2>&1) || dirname_status=$?
+[ "$dirname_status" -ne 0 ] \
+    || fail "build succeeded with a dirname missing its terminator"
+case "$dirname_output" in
+    *"could not resolve script directory"*) ;;
+    *) fail "unterminated dirname was not the resolve diagnostic: $dirname_output" ;;
+esac
+cmp -s "$out/manifest.json" "$work/manifest.before-resolve" \
+    || fail "producer-failure builds touched the manifest"
+if [ "$symlink_supported" -eq 1 ]; then
+    printf '#!/bin/sh\nprintf "%%s\\n" "$FAKE_READLINK"\nexit 1\n' > "$work/readlinkbin/readlink"
+    chmod +x "$work/readlinkbin/readlink"
+    if FAKE_READLINK="$script_dir/clean-wallcron-wasm.sh" \
+        PATH="$work/readlinkbin:$PATH" "$work/clean-link.sh" "$out" > /dev/null 2>&1; then
+        fail "cleanup succeeded with a readlink that failed after printing"
+    fi
+    printf '#!/bin/sh\nprintf "%%s" "$FAKE_READLINK"\n' > "$work/readlinkbin/readlink"
+    chmod +x "$work/readlinkbin/readlink"
+    if FAKE_READLINK="$script_dir/clean-wallcron-wasm.sh" \
+        PATH="$work/readlinkbin:$PATH" "$work/clean-link.sh" "$out" > /dev/null 2>&1; then
+        fail "cleanup succeeded with a readlink missing its terminator"
+    fi
+    cmp -s "$out/manifest.json" "$work/manifest.before-resolve" \
+        || fail "producer-failure cleanups touched the manifest"
+fi
+
 # Empty or malformed extraction output never unprotects the
 # referenced assets: awk exiting 0 with no output refuses,
 # and find printing garbage instead of the asset path
@@ -722,6 +873,14 @@ if PATH="$work/awkbin:$PATH" "$script_dir/clean-wallcron-wasm.sh" "$work/emptyaw
 fi
 [ -f "$work/emptyawk/$current" ] \
     || fail "empty-awk cleanup deleted the referenced asset"
+printf '#!/bin/sh\necho wallcron.aaaaaaaaaaaaaaaa.wasm\necho wasm_exec.bbbbbbbbbbbbbbbb.js\nexit 1\n' \
+    > "$work/awkbin/awk"
+chmod +x "$work/awkbin/awk"
+if PATH="$work/awkbin:$PATH" "$script_dir/clean-wallcron-wasm.sh" "$work/emptyawk" > /dev/null 2>&1; then
+    fail "cleanup succeeded with an awk that failed after printing"
+fi
+[ -f "$work/emptyawk/$current" ] \
+    || fail "failed-awk cleanup deleted the referenced asset"
 printf 'fresh\n' > "$work/garbagefind/wallcron.eeeeeeeeeeeeeeee.wasm"
 printf '#!/bin/sh\necho garbage\n' > "$work/findgarbagebin/find"
 chmod +x "$work/findgarbagebin/find"
@@ -731,12 +890,192 @@ fi
 [ -f "$work/garbagefind/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
     || fail "garbage-find cleanup deleted a fresh asset"
 
+# The age recheck immediately before deleting fails closed
+# exactly like the first check: a find that works once and
+# then fails, or prints garbage on the second pass, must not
+# silently skip an eligible asset and report success.
+REAL_FIND=$(command -v find)
+export REAL_FIND
+for second_find_mode in fail garbage print-fail vanish-fail swap-fail; do
+    mkdir -p "$work/secondfind-$second_find_mode" "$work/secondfindbin-$second_find_mode"
+    cp "$out/manifest.json" "$work/secondfind-$second_find_mode/manifest.json"
+    printf 'old\n' > "$work/secondfind-$second_find_mode/wallcron.eeeeeeeeeeeeeeee.wasm"
+    touch -t 202001010000 "$work/secondfind-$second_find_mode/wallcron.eeeeeeeeeeeeeeee.wasm"
+    cat > "$work/secondfindbin-$second_find_mode/find" <<'SECOND_FIND'
+#!/bin/sh
+if [ -e "$FIND_MARKER" ]; then
+    case "$FIND_MODE" in
+        fail) exit 1 ;;
+        print-fail) printf '%s\n' "$1"; exit 1 ;;
+        vanish-fail) rm -f "$1"; exit 1 ;;
+        swap-fail) rm -f "$1"; mkdir "$1"; exit 1 ;;
+        *) echo garbage ;;
+    esac
+    exit 0
+fi
+touch "$FIND_MARKER"
+exec "$REAL_FIND" "$@"
+SECOND_FIND
+    chmod +x "$work/secondfindbin-$second_find_mode/find"
+    rm -f "$work/find-marker-$second_find_mode"
+    second_status=0
+    second_output=$(FIND_MARKER="$work/find-marker-$second_find_mode" \
+        FIND_MODE=$second_find_mode \
+        PATH="$work/secondfindbin-$second_find_mode:$PATH" \
+        "$script_dir/clean-wallcron-wasm.sh" "$work/secondfind-$second_find_mode" 7 2>&1) \
+        || second_status=$?
+    case "$second_find_mode" in
+        vanish-fail | swap-fail)
+            # The vanished-asset exception is preserved: an
+            # asset gone or swapped for a directory by the
+            # recheck is skipped, not an error, and the
+            # replacement is left untouched.
+            [ "$second_status" -eq 0 ] \
+                || fail "cleanup failed when the second find $second_find_mode: $second_output"
+            case "$second_output" in
+                *"removed 0 asset"*) ;;
+                *) fail "second-find $second_find_mode counted a removal: $second_output" ;;
+            esac
+            ;;
+        *)
+            [ "$second_status" -ne 0 ] \
+                || fail "cleanup succeeded when the second find $second_find_mode"
+            case "$second_output" in
+                *"could not check the age"*) ;;
+                *) fail "second-find $second_find_mode was not the age diagnostic: $second_output" ;;
+            esac
+            [ -f "$work/secondfind-$second_find_mode/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
+                || fail "second-find $second_find_mode cleanup deleted the asset anyway"
+            ;;
+    esac
+done
+
+# The first age check fails closed the same way when find
+# fails, or prints the eligible path and then fails, while
+# the asset is still present.
+for first_find_mode in fail print-fail; do
+    mkdir -p "$work/firstfind-$first_find_mode" "$work/firstfindbin-$first_find_mode"
+    cp "$out/manifest.json" "$work/firstfind-$first_find_mode/manifest.json"
+    printf 'old\n' > "$work/firstfind-$first_find_mode/wallcron.eeeeeeeeeeeeeeee.wasm"
+    touch -t 202001010000 "$work/firstfind-$first_find_mode/wallcron.eeeeeeeeeeeeeeee.wasm"
+    case "$first_find_mode" in
+        fail) printf '#!/bin/sh\nexit 1\n' > "$work/firstfindbin-$first_find_mode/find" ;;
+        *) printf '#!/bin/sh\nprintf "%%s\\n" "$1"\nexit 1\n' > "$work/firstfindbin-$first_find_mode/find" ;;
+    esac
+    chmod +x "$work/firstfindbin-$first_find_mode/find"
+    first_status=0
+    first_output=$(PATH="$work/firstfindbin-$first_find_mode:$PATH" \
+        "$script_dir/clean-wallcron-wasm.sh" "$work/firstfind-$first_find_mode" 7 2>&1) \
+        || first_status=$?
+    [ "$first_status" -ne 0 ] \
+        || fail "cleanup succeeded when the first find $first_find_mode"
+    case "$first_output" in
+        *"could not check the age"*) ;;
+        *) fail "first-find $first_find_mode was not the age diagnostic: $first_output" ;;
+    esac
+    [ -f "$work/firstfind-$first_find_mode/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
+        || fail "first-find $first_find_mode cleanup deleted the asset anyway"
+done
+
+# A directory name ending in a newline is a different
+# directory from its sibling without one, and command
+# substitution stripping trailing newlines must not resolve
+# one to the other: cleanup deletes only from the requested
+# directory, the build publishes only there, and a relative
+# output directory resolves against a caller directory whose
+# name ends in a newline. Filesystems that forbid newline in
+# names (NTFS) skip the case.
+newline_dir="$work/newline-wasm
+"
+if mkdir "$newline_dir" "$work/newline-wasm" 2> /dev/null \
+    && [ -d "$newline_dir" ]; then
+    for nl_target in "$newline_dir" "$work/newline-wasm"; do
+        cp "$out/manifest.json" "$nl_target/manifest.json"
+        printf 'old\n' > "$nl_target/wallcron.eeeeeeeeeeeeeeee.wasm"
+        touch -t 202001010000 "$nl_target/wallcron.eeeeeeeeeeeeeeee.wasm"
+    done
+    "$script_dir/clean-wallcron-wasm.sh" "$newline_dir" 0 > /dev/null \
+        || fail "cleanup failed on a trailing-newline directory"
+    [ ! -e "$newline_dir/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
+        || fail "cleanup left the requested trailing-newline directory untouched"
+    [ -f "$work/newline-wasm/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
+        || fail "cleanup deleted from the sibling of a trailing-newline directory"
+    rm -f "$newline_dir/manifest.json"
+    "$script_dir/build-wallcron-wasm.sh" "$newline_dir" > /dev/null \
+        || fail "build failed on a trailing-newline directory"
+    [ -f "$newline_dir/manifest.json" ] \
+        || fail "build did not publish into the requested trailing-newline directory"
+    cmp -s "$work/newline-wasm/manifest.json" "$out/manifest.json" \
+        || fail "build published into the sibling of a trailing-newline directory"
+    mkdir -p "$newline_dir/relative" "$work/newline-wasm/relative"
+    cp "$out/manifest.json" "$newline_dir/relative/manifest.json"
+    cp "$out/manifest.json" "$work/newline-wasm/relative/manifest.json"
+    printf 'old\n' > "$newline_dir/relative/wallcron.eeeeeeeeeeeeeeee.wasm"
+    printf 'old\n' > "$work/newline-wasm/relative/wallcron.eeeeeeeeeeeeeeee.wasm"
+    (cd -- "$newline_dir" && "$script_dir/clean-wallcron-wasm.sh" relative 0 > /dev/null) \
+        || fail "relative cleanup failed from a trailing-newline directory"
+    [ ! -e "$newline_dir/relative/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
+        || fail "relative cleanup left the requested directory untouched"
+    [ -f "$work/newline-wasm/relative/wallcron.eeeeeeeeeeeeeeee.wasm" ] \
+        || fail "relative cleanup deleted from the sibling directory"
+    rm -f "$newline_dir/relative/manifest.json"
+    (cd -- "$newline_dir" && "$script_dir/build-wallcron-wasm.sh" relative > /dev/null) \
+        || fail "relative build failed from a trailing-newline directory"
+    [ -f "$newline_dir/relative/manifest.json" ] \
+        || fail "relative build did not publish into the requested directory"
+    cmp -s "$work/newline-wasm/relative/manifest.json" "$out/manifest.json" \
+        || fail "relative build published into the sibling directory"
+fi
+
 # An empty GOROOT fails before copying any runtime.
 if FAKE_GOROOT= "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
     fail "build succeeded with an empty GOROOT"
 fi
 cmp -s "$out/manifest.json" "$work/manifest.before-resolve" \
     || fail "empty-GOROOT build replaced the manifest"
+
+# A go that prints the version or GOROOT and then fails, or
+# prints GOROOT without its terminator, fails the build
+# closed with the manifest untouched.
+for go_failure in list env; do
+    if FAKE_GO_FAIL_AFTER_PRINT=$go_failure \
+        "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+        fail "build succeeded with go $go_failure failing after printing"
+    fi
+done
+goroot_status=0
+goroot_output=$(FAKE_GO_NO_TERMINATOR=env \
+    "$script_dir/build-wallcron-wasm.sh" "$out" 2>&1) || goroot_status=$?
+[ "$goroot_status" -ne 0 ] \
+    || fail "build succeeded with GOROOT missing its terminator"
+case "$goroot_output" in
+    *"go env GOROOT failed"*) ;;
+    *) fail "unterminated GOROOT was not the GOROOT diagnostic: $goroot_output" ;;
+esac
+cmp -s "$out/manifest.json" "$work/manifest.before-resolve" \
+    || fail "producer-failure builds replaced the manifest"
+# A Windows GOROOT from a native Go under Git Bash is not
+# rejected as empty: it reaches the runtime file check.
+goroot_status=0
+goroot_output=$(FAKE_GOROOT='C:\\Go' \
+    "$script_dir/build-wallcron-wasm.sh" "$out" 2>&1) || goroot_status=$?
+[ "$goroot_status" -ne 0 ] \
+    || fail "build succeeded with a nonexistent Windows GOROOT"
+case "$goroot_output" in
+    *"is not a regular file"*) ;;
+    *) fail "Windows GOROOT was rejected before the file check: $goroot_output" ;;
+esac
+if command -v sha256sum > /dev/null 2>&1; then
+    mkdir -p "$work/shabin"
+    printf '#!/bin/sh\necho "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  -"\nexit 1\n' \
+        > "$work/shabin/sha256sum"
+    chmod +x "$work/shabin/sha256sum"
+    if PATH="$work/shabin:$PATH" "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
+        fail "build succeeded with a sha256sum that failed after printing"
+    fi
+    cmp -s "$out/manifest.json" "$work/manifest.before-resolve" \
+        || fail "failed-hash build replaced the manifest"
+fi
 
 # A lock parent that does not exist fails fast with the
 # create diagnostic instead of waiting out the timeout.
@@ -879,6 +1218,25 @@ done
     fi
     [ -d "$out/.wallcron-wasm.lock" ] || exit 1
     rmdir "$out/.wallcron-wasm.lock"
+    # The owner content must be exactly the token and its
+    # terminator: an extra blank line, or no terminator,
+    # refuses release and leaves the file untouched.
+    wasm_lock_acquire "$out" lock-unit-test
+    printf '%s\n\n' "$wasm_lock_token" > "$out/.wallcron-wasm.lock"
+    if wasm_lock_release; then
+        echo "release succeeded with a blank line after the owner token" >&2
+        exit 1
+    fi
+    [ -f "$out/.wallcron-wasm.lock" ] || exit 1
+    rm -f "$out/.wallcron-wasm.lock"
+    wasm_lock_acquire "$out" lock-unit-test
+    printf '%s' "$wasm_lock_token" > "$out/.wallcron-wasm.lock"
+    if wasm_lock_release; then
+        echo "release succeeded with no terminator after the owner token" >&2
+        exit 1
+    fi
+    [ -f "$out/.wallcron-wasm.lock" ] || exit 1
+    rm -f "$out/.wallcron-wasm.lock"
     wasm_lock_acquire "$out" lock-unit-test
     rm -f "$out/.wallcron-wasm.lock"
     wasm_lock_release || exit 1
@@ -1192,6 +1550,15 @@ if [ "$symlink_supported" -eq 1 ]; then
         || fail "build through a symlinked script file failed"
     [ -f "$work/linkout2/manifest.json" ] \
         || fail "build through a symlinked script file published nothing"
+    # A script symlink inside a directory named "-" resolves
+    # literally, not through cd's OLDPWD shorthand.
+    mkdir -p "$work/-/dashreal/scripts/dashboard" "$work/dashout"
+    cp "$script_dir/clean-wallcron-wasm.sh" "$script_dir/wallcron-wasm-lock.sh" \
+        "$work/-/dashreal/scripts/dashboard/"
+    cp "$out/manifest.json" "$work/dashout/manifest.json"
+    ln -s dashreal/scripts/dashboard/clean-wallcron-wasm.sh "$work/-/clean-link.sh"
+    (cd -- "$work" && OLDPWD=/ sh -- -/clean-link.sh "$work/dashout" > /dev/null) \
+        || fail "cleanup through a symlink in a dash directory failed"
     # A symlinked lock path fails fast, not after the timeout.
     ln -s "$work" "$out/.wallcron-wasm.lock"
     lock_start=$(date +%s)
@@ -1741,24 +2108,43 @@ awk '/^enter / { if (held) exit 1; held = 1 } /^exit / { held = 0 } END { if (he
 
 # Exact classification interleavings. Classification is pure
 # shell builtins, so no PATH fake can pause inside it; an
-# instrumented copy of the lock script with one barrier call
-# inserted between the two observations drives the swaps
+# instrumented copy of the lock script with a barrier call
+# before each individual filesystem test drives the swaps
 # deterministically in dash, bash-as-sh and Git Bash alike.
-# The copy is proven to differ from production only by that
-# inserted line, and the anchor must match exactly once.
+# The copy is proven to differ from production only by those
+# barrier calls, every anchor must match, and every case
+# asserts the barrier actually fired, so a barrier that never
+# runs cannot satisfy a case vacuously.
 awk '
-    { print }
-    $0 == "        _wasm_lock_kind_first=$_wasm_lock_kind" {
-        print "        wasm_lock_test_barrier"
+    $0 == "    if [ -L \"$_wasm_lock_path\" ]; then" {
+        print "    if wasm_lock_test_barrier L && [ -L \"$_wasm_lock_path\" ]; then"
         inserted++
+        next
     }
-    END { if (inserted != 1) exit 1 }
+    $0 == "    elif [ -d \"$_wasm_lock_path\" ]; then" {
+        print "    elif wasm_lock_test_barrier d && [ -d \"$_wasm_lock_path\" ]; then"
+        inserted++
+        next
+    }
+    $0 == "    elif [ -f \"$_wasm_lock_path\" ]; then" {
+        print "    elif wasm_lock_test_barrier f && [ -f \"$_wasm_lock_path\" ]; then"
+        inserted++
+        next
+    }
+    $0 ~ /^    elif \[ -p / {
+        print "    elif wasm_lock_test_barrier p && " substr($0, 10)
+        inserted++
+        next
+    }
+    { print }
+    END { if (inserted != 4) exit 1 }
 ' "$script_dir/wallcron-wasm-lock.sh" > "$work/wallcron-wasm-lock.instrumented.sh" \
-    || fail "classification barrier anchor did not match exactly once"
-grep -v 'wasm_lock_test_barrier' "$work/wallcron-wasm-lock.instrumented.sh" \
+    || fail "classification barrier anchors did not each match exactly once"
+sed 's/wasm_lock_test_barrier [A-Za-z] && //g' \
+    "$work/wallcron-wasm-lock.instrumented.sh" \
     > "$work/wallcron-wasm-lock.stripped.sh"
 cmp -s "$work/wallcron-wasm-lock.stripped.sh" "$script_dir/wallcron-wasm-lock.sh" \
-    || fail "instrumented lock copy differs from production beyond the barrier"
+    || fail "instrumented lock copy differs from production beyond the barriers"
 classify_case() {
     # $1: initial shape, $2: barrier action, $3: expected status
     rm -rf "$work/classify"
@@ -1772,58 +2158,127 @@ classify_case() {
     esac
     classify_status=0
     classify_output=$(BARRIER_ACTION=$2 CLASSIFY_DIR=$work/classify sh -c '
+        barrier_p_count=0
+        barrier_l_count=0
         wasm_lock_test_barrier() {
-            [ ! -e "$CLASSIFY_DIR/barrier-fired" ] || return 0
-            touch "$CLASSIFY_DIR/barrier-fired"
+            printf "%s\n" "$1" >> "$CLASSIFY_DIR/barrier-fired"
             case "$BARRIER_ACTION" in
-                remove) rm -rf "$CLASSIFY_DIR/.wallcron-wasm.lock" ;;
-                fifo)
-                    rm -rf "$CLASSIFY_DIR/.wallcron-wasm.lock"
-                    mkfifo "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                remove-at-L)
+                    if [ "$1" = L ]; then
+                        rm -rf "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                    fi
                     ;;
-                rival) printf "rival-owner\n" > "$CLASSIFY_DIR/.wallcron-wasm.lock" ;;
+                remove-at-d)
+                    if [ "$1" = d ]; then
+                        rm -rf "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                    fi
+                    ;;
+                remove-at-f)
+                    if [ "$1" = f ]; then
+                        rm -rf "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                    fi
+                    ;;
+                remove-at-p)
+                    if [ "$1" = p ]; then
+                        rm -rf "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                    fi
+                    ;;
+                fifo-at-f)
+                    if [ "$1" = f ]; then
+                        rm -rf "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                        mkfifo "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                    fi
+                    ;;
+                rival-at-f)
+                    if [ "$1" = f ]; then
+                        printf "rival-owner\n" > "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                    fi
+                    ;;
+                double-handoff)
+                    # Absent for the type tests, then a rival
+                    # exclusively creates a regular lock just
+                    # before the invalid-type tests; it
+                    # releases and a second rival does the
+                    # same on the next classification. The
+                    # residual exists-but-not-a-file verdict
+                    # fabricated an invalid lock from exactly
+                    # this, twice agreeing.
+                    if [ "$1" = p ]; then
+                        barrier_p_count=$((barrier_p_count + 1))
+                        if [ "$barrier_p_count" -le 2 ]; then
+                            (set -C; printf "rival-%s\n" "$barrier_p_count" \
+                                > "$CLASSIFY_DIR/.wallcron-wasm.lock")
+                        fi
+                    elif [ "$1" = L ]; then
+                        barrier_l_count=$((barrier_l_count + 1))
+                        if [ "$barrier_l_count" -eq 2 ]; then
+                            rm -f "$CLASSIFY_DIR/.wallcron-wasm.lock"
+                        fi
+                    fi
+                    ;;
             esac
+            return 0
         }
         . "$1"
         WALLCRON_WASM_LOCK_TIMEOUT_SECONDS=1 wasm_lock_acquire "$3" classify-test || exit 1
         wasm_lock_release || exit 1
     ' sh "$work/wallcron-wasm-lock.instrumented.sh" unused "$work/classify" \
         2>&1) || classify_status=$?
+    [ -s "$work/classify/barrier-fired" ] \
+        || fail "classification $1 then $2 never fired the barrier"
     [ "$classify_status" -eq "$3" ] \
         || fail "classification $1 then $2 exited $classify_status, expected $3: $classify_output"
     case "$1 $2" in
-        "file fifo")
+        "file fifo-at-f")
             case "$classify_output" in
                 *"exists and is not a lock file"*) ;;
                 *) fail "classification file then fifo did not fail fast as invalid: $classify_output" ;;
             esac
             ;;
-        "absent rival")
+        "absent rival-at-f" | "absent double-handoff")
             case "$classify_output" in
                 *"timed out waiting for the bundle lock"*) ;;
-                *) fail "classification absent then rival did not wait out the timeout: $classify_output" ;;
+                *) fail "classification $1 then $2 did not wait out the timeout: $classify_output" ;;
+            esac
+            case "$classify_output" in
+                *"exists and is not a lock file"*)
+                    fail "classification $1 then $2 fabricated an invalid lock: $classify_output"
+                    ;;
             esac
             ;;
     esac
+    if [ "$2" = double-handoff ]; then
+        # L d f p, claim fails and reclassifies L d f p,
+        # then L d f sees the second rival, waits, and
+        # reclassifies twice more at the timeout. The
+        # exact barrier sequence proves both handoffs landed
+        # inside classification, not beside it.
+        [ "$(grep -c '' "$work/classify/barrier-fired")" -eq 17 ] \
+            || fail "double-handoff barrier sequence was not the exact interleaving"
+        [ "$(cat "$work/classify/.wallcron-wasm.lock")" = rival-2 ] \
+            || fail "double-handoff disturbed the second rival lock"
+    fi
     rm -rf "$work/classify"
 }
-# A rival releasing between the observations is claimed, not
+# A rival releasing inside classification is claimed, not
 # misreported as an invalid lock. The same holds when a fifo,
 # a dangling symlink or a previous-design directory is
-# removed in the window, and a regular file swapped for a
-# fifo in the window fails fast as invalid instead of being
-# waited on as a rival. An absent path claimed by a rival in
-# the window is waited out to the timeout.
-classify_case file remove 0
-classify_case dir remove 0
+# removed at its own test, and a regular file swapped for a
+# fifo before the regular-file test fails fast as invalid
+# instead of being waited on as a rival. An absent path
+# claimed by a rival inside classification, once or through
+# two successive handoffs, is waited out to the timeout.
+classify_case file remove-at-f 0
+classify_case dir remove-at-d 0
 if command -v mkfifo > /dev/null 2>&1; then
-    classify_case fifo remove 0
-    classify_case file fifo 1
+    classify_case fifo remove-at-p 0
+    classify_case file fifo-at-f 1
 fi
 if [ "$symlink_supported" -eq 1 ]; then
-    classify_case symlink remove 0
+    classify_case symlink remove-at-L 0
 fi
-classify_case absent rival 1
+classify_case absent rival-at-f 1
+classify_case absent double-handoff 1
 
 # Own partial claim write (file-size limit with XFSZ ignored in
 # the claim) fails closed after the recheck, not as a rival wait.

@@ -1040,6 +1040,16 @@ case "$root_output" in
     *"no bundle directory at /no-such-bundle-dir"*) ;;
     *) fail "root-relative join was not single-slash: $root_output" ;;
 esac
+(
+    . "$script_dir/wallcron-wasm-lock.sh"
+    _wasm_lock_path=/.wallcron-wasm.lock
+    wasm_lock_parent_dir
+    [ "$_wasm_lock_parent" = / ] || exit 1
+    [ -d "$_wasm_lock_parent" ] || exit 1
+    _wasm_lock_path=/no-such-bundle-dir/.wallcron-wasm.lock
+    wasm_lock_parent_dir
+    [ "$_wasm_lock_parent" = /no-such-bundle-dir ] || exit 1
+) || fail "root lock parent is not the root directory"
 
 # An empty GOROOT fails before copying any runtime.
 if FAKE_GOROOT= "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then

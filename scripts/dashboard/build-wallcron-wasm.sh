@@ -98,31 +98,72 @@ case "$script_path" in
         if [ -f "./$script_path" ]; then
             script_path=./$script_path
         else
-            script_path=$(command -v -- "$script_path" || printf '%s' "$script_path")
+            # Capture checked on its own: a command -v that
+            # printed a partial path and then failed must not
+            # concatenate it with the fallback name.
+            script_found=$(command -v -- "$script_path") || script_found=
+            [ -n "$script_found" ] && script_path=$script_found
         fi
         ;;
 esac
 script_links=0
 while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
     script_links=$((script_links + 1))
-    script_link=$(readlink -- "$script_path") || break
+    # Each capture is its own checked assignment: a dirname
+    # failure inside a nested substitution used to be masked
+    # by cd -- "" succeeding as a no-op in the caller's
+    # directory, resolving this script to the wrong checkout.
+    script_link=$(readlink -- "$script_path") || {
+        echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+        exit 1
+    }
     case "$script_link" in
         /*) script_path=$script_link ;;
+        "")
+            echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+            exit 1
+            ;;
         *)
             # Join onto the physical containing directory: a
             # symlinked directory component of different depth
             # makes the textual join land in the wrong tree.
-            script_link_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || break
+            script_link_dir_name=$(dirname -- "$script_path") || {
+                echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+                exit 1
+            }
+            [ -n "$script_link_dir_name" ] || {
+                echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+                exit 1
+            }
+            script_link_dir=$(CDPATH= cd -- "$script_link_dir_name" && pwd -P) || {
+                echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+                exit 1
+            }
             script_path=$script_link_dir/$script_link
             ;;
     esac
 done
-script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P)
+if [ -L "$script_path" ]; then
+    echo "build-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+    exit 1
+fi
+script_dir_name=$(dirname -- "$script_path") || {
+    echo "build-wallcron-wasm: could not resolve script directory for $script_path" >&2
+    exit 1
+}
+[ -n "$script_dir_name" ] || {
+    echo "build-wallcron-wasm: could not resolve script directory for $script_path" >&2
+    exit 1
+}
+script_dir=$(CDPATH= cd -- "$script_dir_name" && pwd -P)
 # shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
 . "$script_dir/wallcron-wasm-lock.sh"
 cd -- "$script_dir/../.."
 out_dir=${out_dir:-dashboard/public/wasm}
 mkdir -p "$out_dir"
+# Canonicalize once so a symlinked output path flipped later
+# cannot split staging, lock and publication across inodes.
+out_dir=$(CDPATH= cd -- "$out_dir" && pwd -P)
 
 command -v go > /dev/null 2>&1 || {
     echo "build-wallcron-wasm: go is not installed; the dashboard preview bundle needs the Go version in go.mod" >&2
@@ -130,18 +171,71 @@ command -v go > /dev/null 2>&1 || {
 }
 
 version=$(go list -m -f '{{.Version}}' github.com/hitesh22rana/wallcron)
-# Exactly the shape cleanup accepts in the manifest, so the
-# build can never publish a manifest cleanup refuses forever.
+# A shape cleanup accepts in the manifest, so the build can
+# never publish a manifest cleanup refuses forever.
 case "$version" in
     *[!0-9A-Za-z.+-]* | "")
         echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
         exit 1
         ;;
 esac
-if ! printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
-    echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
-    exit 1
-fi
+# Validate the version shape in shell rather than through a
+# pipeline: a
+# producer that printed a valid-looking prefix and then
+# failed would otherwise be masked by the consumer's status
+# and publish a manifest naming the wrong version. The shape
+# is v<digits>.<digits>.<digits> with optional prerelease and
+# build parts, each a dot-separated list of nonempty
+# alphanumeric-or-hyphen identifiers.
+version_core=$version
+case "$version_core" in
+    *+*)
+        version_build=${version_core#*+}
+        version_core=${version_core%%+*}
+        case "$version_build" in
+            "" | .* | *. | *..* | *[!0-9A-Za-z.-]*)
+                echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+esac
+case "$version_core" in
+    *-*)
+        version_pre=${version_core#*-}
+        version_core=${version_core%%-*}
+        case "$version_pre" in
+            "" | .* | *. | *..* | *[!0-9A-Za-z.-]*)
+                echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+esac
+case "$version_core" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *)
+        echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
+        exit 1
+        ;;
+esac
+version_rest=${version_core#v}
+version_major=${version_rest%%.*}
+version_rest=${version_rest#*.}
+version_minor=${version_rest%%.*}
+version_patch=${version_rest#*.}
+case "$version_major$version_minor$version_patch" in
+    *[!0-9]* | "")
+        echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
+        exit 1
+        ;;
+esac
+case "$version_patch" in
+    *.*)
+        echo "build-wallcron-wasm: unexpected wallcron version '$version' from go.mod" >&2
+        exit 1
+        ;;
+esac
 
 # The first 16 hex digits of the file's SHA-256. The file is hashed
 # through stdin, never by name: on Windows under Git Bash,
@@ -174,9 +268,15 @@ hash_file() {
     printf '%.16s' "$digest"
 }
 
-tmp_wasm="$out_dir/.wallcron.wasm.tmp.$$"
-tmp_exec="$out_dir/.wasm_exec.js.tmp.$$"
-tmp_manifest="$out_dir/.manifest.json.tmp.$$"
+# Temporary names carry a random component as well as the
+# pid: two builds with the same pid in different namespaces
+# sharing an output directory must not refuse each other
+# before the publication lock can serialize them.
+wasm_lock_random_hex build-wallcron-wasm || exit 1
+tmp_suffix="$$.$_wasm_lock_random"
+tmp_wasm="$out_dir/.wallcron.wasm.tmp.$tmp_suffix"
+tmp_exec="$out_dir/.wasm_exec.js.tmp.$tmp_suffix"
+tmp_manifest="$out_dir/.manifest.json.tmp.$tmp_suffix"
 # Signal traps exit: a handler that only cleans up would return
 # to the script, which would keep publishing or deleting with no
 # lock held and still report success.
@@ -273,7 +373,15 @@ wasm_name="wallcron.$(hash_file "$tmp_wasm").wasm"
 # staged copy makes the published name describe the published bytes
 # whatever happens to GOROOT afterwards.
 goroot=$(go env GOROOT)
+[ -n "$goroot" ] || {
+    echo "build-wallcron-wasm: go env GOROOT returned nothing" >&2
+    exit 1
+}
 exec_src="$goroot/lib/wasm/wasm_exec.js"
+if [ ! -f "$exec_src" ] || [ -L "$exec_src" ]; then
+    echo "build-wallcron-wasm: $exec_src is not a regular file" >&2
+    exit 1
+fi
 cp "$exec_src" "$tmp_exec"
 exec_name="wasm_exec.$(hash_file "$tmp_exec").js"
 
@@ -292,24 +400,39 @@ printf '{\n  "wallcronVersion": "%s",\n  "wasm": "/wasm/%s",\n  "wasmExec": "/wa
 # Assets move first and the manifest last, so the manifest a reader
 # can fetch always names assets that are already in place.
 wasm_lock_acquire "$out_dir" build-wallcron-wasm
-for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name" "$out_dir/manifest.json"; do
-    if [ -d "$dest" ]; then
-        echo "build-wallcron-wasm: $dest is a directory; refusing to publish into it" >&2
-        exit 1
-    fi
-done
 # Each claimed flag clears before its rename and is restored if
 # the rename fails, so an exit after publication never removes
 # whatever later appears at a temporary name this process no
 # longer owns, even if a signal lands while mv is in flight.
+if [ -d "$out_dir/$wasm_name" ]; then
+    echo "build-wallcron-wasm: $out_dir/$wasm_name is a directory; refusing to publish into it" >&2
+    exit 1
+fi
 wasm_lock_defer_begin
 claimed_wasm=0
 wasm_lock_run mv "$tmp_wasm" "$out_dir/$wasm_name" || { claimed_wasm=1; wasm_lock_defer_end; exit 1; }
 wasm_lock_defer_end
+if [ -d "$out_dir/$exec_name" ]; then
+    echo "build-wallcron-wasm: $out_dir/$exec_name is a directory; refusing to publish into it" >&2
+    exit 1
+fi
 wasm_lock_defer_begin
 claimed_exec=0
 wasm_lock_run mv "$tmp_exec" "$out_dir/$exec_name" || { claimed_exec=1; wasm_lock_defer_end; exit 1; }
 wasm_lock_defer_end
+# Verify both assets before the manifest names them, so a
+# destination swapped for a directory in the move window is
+# caught before a broken manifest goes live.
+for dest in "$out_dir/$wasm_name" "$out_dir/$exec_name"; do
+    if [ ! -f "$dest" ] || [ -L "$dest" ]; then
+        echo "build-wallcron-wasm: $dest is not a regular file after publication" >&2
+        exit 1
+    fi
+done
+if [ -d "$out_dir/manifest.json" ]; then
+    echo "build-wallcron-wasm: $out_dir/manifest.json is a directory; refusing to publish into it" >&2
+    exit 1
+fi
 wasm_lock_defer_begin
 claimed_manifest=0
 wasm_lock_run mv "$tmp_manifest" "$out_dir/manifest.json" || { claimed_manifest=1; wasm_lock_defer_end; exit 1; }

@@ -103,26 +103,64 @@ case "$script_path" in
         if [ -f "./$script_path" ]; then
             script_path=./$script_path
         else
-            script_path=$(command -v -- "$script_path" || printf '%s' "$script_path")
+            # Capture checked on its own: a command -v that
+            # printed a partial path and then failed must not
+            # concatenate it with the fallback name.
+            script_found=$(command -v -- "$script_path") || script_found=
+            [ -n "$script_found" ] && script_path=$script_found
         fi
         ;;
 esac
 script_links=0
 while [ -L "$script_path" ] && [ "$script_links" -lt 40 ]; do
     script_links=$((script_links + 1))
-    script_link=$(readlink -- "$script_path") || break
+    # Each capture is its own checked assignment: a dirname
+    # failure inside a nested substitution used to be masked
+    # by cd -- "" succeeding as a no-op in the caller's
+    # directory, resolving this script to the wrong checkout.
+    script_link=$(readlink -- "$script_path") || {
+        echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+        exit 1
+    }
     case "$script_link" in
         /*) script_path=$script_link ;;
+        "")
+            echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+            exit 1
+            ;;
         *)
             # Join onto the physical containing directory: a
             # symlinked directory component of different depth
             # makes the textual join land in the wrong tree.
-            script_link_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || break
+            script_link_dir_name=$(dirname -- "$script_path") || {
+                echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+                exit 1
+            }
+            [ -n "$script_link_dir_name" ] || {
+                echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+                exit 1
+            }
+            script_link_dir=$(CDPATH= cd -- "$script_link_dir_name" && pwd -P) || {
+                echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+                exit 1
+            }
             script_path=$script_link_dir/$script_link
             ;;
     esac
 done
-script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P)
+if [ -L "$script_path" ]; then
+    echo "clean-wallcron-wasm: could not resolve symlinked script path $script_path" >&2
+    exit 1
+fi
+script_dir_name=$(dirname -- "$script_path") || {
+    echo "clean-wallcron-wasm: could not resolve script directory for $script_path" >&2
+    exit 1
+}
+[ -n "$script_dir_name" ] || {
+    echo "clean-wallcron-wasm: could not resolve script directory for $script_path" >&2
+    exit 1
+}
+script_dir=$(CDPATH= cd -- "$script_dir_name" && pwd -P)
 # shellcheck source=scripts/dashboard/wallcron-wasm-lock.sh
 . "$script_dir/wallcron-wasm-lock.sh"
 cd -- "$script_dir/../.."
@@ -131,6 +169,9 @@ if [ ! -d "$out_dir" ]; then
     echo "clean-wallcron-wasm: no bundle directory at $out_dir; refusing to guess which assets are served" >&2
     exit 1
 fi
+# Canonicalize once so a symlinked output path flipped later
+# cannot split manifest reading and deletion across inodes.
+out_dir=$(CDPATH= cd -- "$out_dir" && pwd -P)
 # The whole read-decide-delete sequence runs under the shared
 # publication lock, so a concurrent build cannot republish an
 # asset name (and point the manifest at it) between cleanup
@@ -169,7 +210,7 @@ trap 'wasm_lock_exit_signal XFSZ' XFSZ
 wasm_lock_defer_signals=1
 wasm_lock_acquire "$out_dir" clean-wallcron-wasm
 manifest="$out_dir/manifest.json"
-if [ ! -f "$manifest" ]; then
+if [ ! -f "$manifest" ] || [ -L "$manifest" ]; then
     echo "clean-wallcron-wasm: no manifest at $manifest; refusing to guess which assets are served" >&2
     exit 1
 fi
@@ -215,8 +256,55 @@ manifest_assets=$(awk '
     echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
     exit 1
 }
-current_wasm=$(printf '%s\n' "$manifest_assets" | sed -n '1p')
-current_exec=$(printf '%s\n' "$manifest_assets" | sed -n '2p')
+# Split the two asset names in shell rather than through a
+# pipeline: a producer failure after a partial first line
+# would otherwise be masked by the consumer's status and
+# cleanup could judge the referenced asset unreferenced.
+manifest_newline='
+'
+current_wasm=${manifest_assets%%"$manifest_newline"*}
+current_exec=${manifest_assets#*"$manifest_newline"}
+# Revalidate the extracted names against the exact generated
+# shape: an awk that exited 0 with empty or malformed output
+# must not leave the referenced assets unprotected.
+case "$current_wasm" in
+    wallcron.*.wasm) ;;
+    *)
+        echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
+        exit 1
+        ;;
+esac
+current_hash=${current_wasm#wallcron.}
+current_hash=${current_hash%.wasm}
+case "$current_hash" in
+    *[!0-9a-f]* | "")
+        echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
+        exit 1
+        ;;
+esac
+[ "${#current_hash}" -eq 16 ] || {
+    echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
+    exit 1
+}
+case "$current_exec" in
+    wasm_exec.*.js) ;;
+    *)
+        echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
+        exit 1
+        ;;
+esac
+current_hash=${current_exec#wasm_exec.}
+current_hash=${current_hash%.js}
+case "$current_hash" in
+    *[!0-9a-f]* | "")
+        echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
+        exit 1
+        ;;
+esac
+[ "${#current_hash}" -eq 16 ] || {
+    echo "clean-wallcron-wasm: $manifest is not the generated manifest shape; refusing to clean" >&2
+    exit 1
+}
 
 removed=0
 for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
@@ -253,17 +341,43 @@ for asset in "$out_dir"/wallcron.*.wasm "$out_dir"/wasm_exec.*.js; do
     case "$retention_days" in
         *[!0]*)
             if ! eligible=$(find "$asset" -mtime "+$retention_days" -print); then
-                echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
-                exit 1
+                # An asset that vanished since the glob is
+                # already gone, not a reason to abort cleanup
+                # partway; any other shape still present fails
+                # closed.
+                if [ -f "$asset" ] && [ ! -L "$asset" ]; then
+                    echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
+                    exit 1
+                fi
+                continue
             fi
             ;;
         *) eligible=$asset ;;
     esac
-    if [ -n "$eligible" ]; then
-        rm -f "$asset"
-        removed=$((removed + 1))
-        echo "clean-wallcron-wasm: removed $asset"
-    fi
+    case "$eligible" in
+        "") continue ;;
+        "$asset") ;;
+        *)
+            echo "clean-wallcron-wasm: could not check the age of $asset; refusing to continue" >&2
+            exit 1
+            ;;
+    esac
+    # Recheck shape and age immediately before deleting: an
+    # asset that disappeared, was swapped for a symlink or
+    # directory, or was replaced by a fresh file since the
+    # glob is not cleanup's to remove, and must not be
+    # counted as removed.
+    [ -f "$asset" ] && [ ! -L "$asset" ] || continue
+    case "$retention_days" in
+        *[!0]*)
+            eligible=$(find "$asset" -mtime "+$retention_days" -print) || continue
+            [ "$eligible" = "$asset" ] || continue
+            [ -f "$asset" ] && [ ! -L "$asset" ] || continue
+            ;;
+    esac
+    rm -f "$asset"
+    removed=$((removed + 1))
+    echo "clean-wallcron-wasm: removed $asset"
 done
 wasm_lock_release || exit 1
 trap - EXIT HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ

@@ -89,6 +89,12 @@ canonical_dir() {
         *) return 1 ;;
     esac
     canonical_path=${canonical_path%"$newline"x}
+    # The root is represented as empty so every join below
+    # stays single-slash: "//name" is a UNC path under Git
+    # Bash/MSYS, not root-relative.
+    case "$canonical_path" in
+        /) canonical_path= ;;
+    esac
 }
 capture_line() {
     captured_line=$("$@" && printf x) || return 1
@@ -452,6 +458,9 @@ case "$goroot" in
         echo "build-wallcron-wasm: go env GOROOT returned nothing" >&2
         exit 1
         ;;
+esac
+case "$goroot" in
+    /) goroot= ;;
 esac
 exec_src="$goroot/lib/wasm/wasm_exec.js"
 if [ ! -f "$exec_src" ] || [ -L "$exec_src" ]; then

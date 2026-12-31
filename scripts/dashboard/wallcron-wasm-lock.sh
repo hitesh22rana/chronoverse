@@ -268,7 +268,10 @@ wasm_lock_acquire() {
             return 1
             ;;
     esac
-    _wasm_lock_path=$1/.wallcron-wasm.lock
+    case "$1" in
+        /) _wasm_lock_path=/.wallcron-wasm.lock ;;
+        *) _wasm_lock_path=$1/.wallcron-wasm.lock ;;
+    esac
     # The token is generated before anything is claimed, so a
     # signal here owns nothing and exits through the caller's
     # trap. Each command substitution is its own assignment:

@@ -90,6 +90,12 @@ canonical_dir() {
         *) return 1 ;;
     esac
     canonical_path=${canonical_path%"$newline"x}
+    # The root is represented as empty so every join below
+    # stays single-slash: "//name" is a UNC path under Git
+    # Bash/MSYS, not root-relative.
+    case "$canonical_path" in
+        /) canonical_path= ;;
+    esac
 }
 capture_line() {
     captured_line=$("$@" && printf x) || return 1

@@ -140,6 +140,103 @@ wasm_lock_defer_end() {
 }
 
 
+# Classifies the lock path from two consecutive observations
+# that agree. One observation is a sequence of test builtins,
+# and a rival releasing between them used to compose a state
+# that never existed: -e saw the holder's regular file, then
+# ! -f and ! -d saw its absence, and acquisition reported an
+# invalid lock instead of claiming. Repeating the observation
+# until it is stable makes a disappearance, appearance or type
+# change a reclassification, never a verdict from mixed states.
+# The bound keeps a path being flipped by hand from spinning
+# here: after it, the path is treated as contention and the
+# shared timeout budget decides, exactly as for a rival holder.
+# Sets _wasm_lock_kind to absent, file, dir, symlink, invalid
+# or contended. A symlink is reported whatever it points at,
+# including nothing, so it is never followed; dir is a holder
+# from the previous lock design; invalid is a fifo, socket,
+# device or anything else that must not be opened.
+wasm_lock_observe() {
+    if [ -L "$_wasm_lock_path" ]; then
+        _wasm_lock_kind=symlink
+    elif [ -d "$_wasm_lock_path" ]; then
+        _wasm_lock_kind=dir
+    elif [ -f "$_wasm_lock_path" ]; then
+        _wasm_lock_kind=file
+    elif [ -e "$_wasm_lock_path" ]; then
+        _wasm_lock_kind=invalid
+    else
+        _wasm_lock_kind=absent
+    fi
+}
+
+wasm_lock_classify() {
+    _wasm_lock_classify_attempts=0
+    while :; do
+        wasm_lock_observe
+        _wasm_lock_kind_first=$_wasm_lock_kind
+        wasm_lock_observe
+        if [ "$_wasm_lock_kind" = "$_wasm_lock_kind_first" ]; then
+            return 0
+        fi
+        _wasm_lock_classify_attempts=$((_wasm_lock_classify_attempts + 1))
+        if [ "$_wasm_lock_classify_attempts" -ge 100 ]; then
+            _wasm_lock_kind=contended
+            return 0
+        fi
+    done
+}
+
+# Sets _wasm_lock_random to 16 lowercase hex digits from
+# /dev/urandom, or fails closed. Shared by the lock token and
+# the build temporary names, both of which must not collide
+# across pid namespaces sharing an output directory.
+wasm_lock_random_hex() {
+    # Capture od on its own and check its status before
+    # transforming the output: in a pipeline the assignment
+    # status is the last stage's, so an od that printed a
+    # complete-looking value and then failed was accepted,
+    # breaking the fail-closed contract above. The transform
+    # is shell-only, removing the spaces and line breaks od
+    # separates bytes with, so no second command can mask or
+    # be masked. Each command substitution stays its own
+    # assignment for the Git Bash signal property above.
+    _wasm_lock_random_raw=$(od -An -N8 -tx1 /dev/urandom 2> /dev/null) || {
+        echo "$1: could not generate a random token" >&2
+        return 1
+    }
+    if [ "${#_wasm_lock_random_raw}" -gt 64 ]; then
+        echo "$1: could not generate a random token" >&2
+        return 1
+    fi
+    _wasm_lock_random=$_wasm_lock_random_raw
+    _wasm_lock_newline='
+'
+    while case "$_wasm_lock_random" in
+        *' '* | *"$_wasm_lock_newline"*) true ;;
+        *) false ;;
+    esac; do
+        case "$_wasm_lock_random" in
+            *' '*)
+                _wasm_lock_random=${_wasm_lock_random%% *}${_wasm_lock_random#* }
+                ;;
+            *)
+                _wasm_lock_random=${_wasm_lock_random%%"$_wasm_lock_newline"*}${_wasm_lock_random#*"$_wasm_lock_newline"}
+                ;;
+        esac
+    done
+    case "$_wasm_lock_random" in
+        *[!0-9a-f]* | "")
+            echo "$1: could not generate a random token" >&2
+            return 1
+            ;;
+    esac
+    if [ "${#_wasm_lock_random}" -ne 16 ]; then
+        echo "$1: could not generate a random token" >&2
+        return 1
+    fi
+}
+
 # wasm_lock_acquire <output-dir> <caller-label>
 # One shared timeout budget covers contention waits and absent
 # retries alike, so the documented "fails closed after the
@@ -166,20 +263,16 @@ wasm_lock_acquire() {
     # short random read fails closed before any claim instead of
     # falling back to a predictable token.
     _wasm_lock_date=$(date +%s 2> /dev/null || echo 0)
-    _wasm_lock_random=$(od -An -N8 -tx1 /dev/urandom 2> /dev/null | tr -d ' \n')
-    case "$_wasm_lock_random" in
-        *[!0-9a-f]* | "")
-            echo "$2: could not generate a lock ownership token" >&2
-            return 1
+    case "$_wasm_lock_date" in
+        *[!0-9]* | "" | ?????????????????????*)
+            _wasm_lock_date=0
             ;;
     esac
-    if [ "${#_wasm_lock_random}" -ne 16 ]; then
-        echo "$2: could not generate a lock ownership token" >&2
-        return 1
-    fi
+    wasm_lock_random_hex "$2" || return 1
     _wasm_lock_claim_token="$$ $_wasm_lock_date $_wasm_lock_random"
     _wasm_lock_waited=0
     _wasm_lock_absent_retries=0
+    _wasm_lock_timeout_rechecked=0
     while :; do
         # Defer across the claim: the window between creating
         # the lock file and recording ownership in this process
@@ -200,18 +293,18 @@ wasm_lock_acquire() {
         # this check and the claim can still block the claim;
         # that needs write access to the bundle directory, which
         # already permits deleting the bundle.
-        if [ -L "$_wasm_lock_path" ]; then
+        wasm_lock_classify
+        if [ "$_wasm_lock_kind" = symlink ]; then
             echo "$2: $_wasm_lock_path is a symlink, not a lock file; remove it and retry" >&2
             wasm_lock_defer_end
             return 1
         fi
-        if [ -e "$_wasm_lock_path" ] && [ ! -f "$_wasm_lock_path" ] \
-            && [ ! -d "$_wasm_lock_path" ]; then
+        if [ "$_wasm_lock_kind" = invalid ]; then
             echo "$2: $_wasm_lock_path exists and is not a lock file; remove it and retry" >&2
             wasm_lock_defer_end
             return 1
         fi
-        if [ ! -e "$_wasm_lock_path" ]; then
+        if [ "$_wasm_lock_kind" = absent ]; then
             # Open and write are separate steps with distinct
             # failures: exit 2 means the exclusive create lost
             # or was impossible and nothing of ours exists, exit
@@ -240,23 +333,48 @@ wasm_lock_acquire() {
                 wasm_lock_defer_end
                 return 1
             fi
-            if [ ! -e "$_wasm_lock_path" ] && [ ! -L "$_wasm_lock_path" ]; then
-                # The claim failed and no lock is there: either a
-                # rival claimed and released between the type
-                # check and the claim, or the create itself is
-                # impossible (missing parent, permission). A few
-                # immediate retries separate the vanished rival,
-                # which then claims cleanly, from the genuine
-                # create error, which fails every retry. A
-                # recorded signal is honoured instead of
-                # retrying, so the exit stays prompt.
+            wasm_lock_classify
+            if [ "$_wasm_lock_kind" = symlink ] \
+                || [ "$_wasm_lock_kind" = invalid ]; then
+                # Something unclaimable appeared between the
+                # classification and the claim. Reclassify at
+                # the top of the loop so the verdict comes from
+                # a stable observation of what is there now,
+                # not from the claim failure; the retry bound
+                # below keeps a flipping path on the timeout
+                # budget instead of spinning here.
                 _wasm_lock_absent_retries=$((_wasm_lock_absent_retries + 1))
                 if [ "$_wasm_lock_absent_retries" -le 3 ] \
                     && [ -z "$wasm_lock_pending_signal" ]; then
                     wasm_lock_defer_end
                     continue
                 fi
-                if [ -z "$wasm_lock_pending_signal" ]; then
+            elif [ "$_wasm_lock_kind" = absent ]; then
+                # The claim failed and no lock is there: either a
+                # rival claimed and released between the type
+                # check and the claim, or the create itself is
+                # impossible (missing parent, permission). A few
+                # immediate retries handle the single vanished
+                # rival. Beyond that, repeated handoffs charge
+                # the shared timeout budget through the
+                # contention wait below instead of failing on a
+                # fixed count before the deadline: a queue of
+                # rivals each claiming and releasing inside this
+                # window is contention, not a create error. A
+                # missing parent fails fast, since waiting
+                # cannot create it; a permission error waits out
+                # the budget and then reports the same
+                # diagnostic. A recorded signal is honoured
+                # instead of retrying, so the exit stays prompt.
+                _wasm_lock_absent_retries=$((_wasm_lock_absent_retries + 1))
+                if [ "$_wasm_lock_absent_retries" -le 3 ] \
+                    && [ -z "$wasm_lock_pending_signal" ]; then
+                    wasm_lock_defer_end
+                    continue
+                fi
+                if [ -z "$wasm_lock_pending_signal" ] \
+                    && { [ ! -d "${_wasm_lock_path%/*}" ] \
+                        || [ "$_wasm_lock_waited" -ge "$_wasm_lock_timeout" ]; }; then
                     echo "$2: could not create the bundle lock at $_wasm_lock_path; check that the output directory exists and is writable" >&2
                     wasm_lock_defer_end
                     return 1
@@ -268,6 +386,29 @@ wasm_lock_acquire() {
             # classifies what is actually there.
         fi
         if [ "$_wasm_lock_waited" -ge "$_wasm_lock_timeout" ]; then
+            # Reclassify before the timeout verdict: a rival
+            # that released after the claim attempt above, or
+            # an unclaimable path that replaced it, must not
+            # be reported as a timeout from a stale
+            # observation. Absent claims at the top of the
+            # loop (bounded by the absent-retry diagnostic if
+            # creation is genuinely impossible); symlink and
+            # invalid fail there with their own verdict. The
+            # reclassification happens at most once, so a path
+            # flipping at the deadline cannot busy-loop past
+            # the budget.
+            if [ "$_wasm_lock_timeout_rechecked" -eq 0 ]; then
+                _wasm_lock_timeout_rechecked=1
+                wasm_lock_classify
+                case "$_wasm_lock_kind" in
+                    absent | symlink | invalid)
+                        if [ -z "$wasm_lock_pending_signal" ]; then
+                            wasm_lock_defer_end
+                            continue
+                        fi
+                        ;;
+                esac
+            fi
             echo "$2: timed out waiting for the bundle lock at $_wasm_lock_path; if no build or cleanup is running, remove that file and retry" >&2
             wasm_lock_defer_end
             return 1
@@ -323,11 +464,12 @@ wasm_lock_release() {
     _wasm_lock_expected=$wasm_lock_token
     wasm_lock_path=
     wasm_lock_token=
-    if [ ! -e "$_wasm_lock_path" ] && [ ! -L "$_wasm_lock_path" ]; then
+    wasm_lock_classify
+    if [ "$_wasm_lock_kind" = absent ]; then
         wasm_lock_defer_end
         return 0
     fi
-    if [ ! -f "$_wasm_lock_path" ] || [ -L "$_wasm_lock_path" ]; then
+    if [ "$_wasm_lock_kind" != file ]; then
         echo "wallcron-wasm-lock: cannot verify ownership of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
         _wasm_lock_release_status=1
     else
@@ -351,8 +493,14 @@ wasm_lock_release() {
                 || _wasm_lock_read_status=$?
         fi
         if [ "$_wasm_lock_read_status" -ne 0 ]; then
-            echo "wallcron-wasm-lock: could not read the owner of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
-            _wasm_lock_release_status=1
+            # A read that failed because the lock disappeared
+            # under it has nothing left to release; any other
+            # shape still present fails closed unverified.
+            wasm_lock_classify
+            if [ "$_wasm_lock_kind" != absent ]; then
+                echo "wallcron-wasm-lock: could not read the owner of the bundle lock at $_wasm_lock_path; leaving it in place" >&2
+                _wasm_lock_release_status=1
+            fi
         elif [ "$_wasm_lock_owner" != "$_wasm_lock_expected" ]; then
             echo "wallcron-wasm-lock: bundle lock at $_wasm_lock_path no longer records this process as owner; leaving it in place" >&2
             _wasm_lock_release_status=1
@@ -366,19 +514,48 @@ wasm_lock_release() {
             # means our lock is already gone and the release
             # has taken effect. Only our own token still
             # present is removed again.
-            if [ -z "$wasm_lock_pending_signal" ]; then
+            wasm_lock_classify
+            if [ "$_wasm_lock_kind" = absent ]; then
+                # The removal took effect and only its report
+                # failed; there is nothing left to release.
+                :
+            elif [ -z "$wasm_lock_pending_signal" ]; then
                 echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
                 _wasm_lock_release_status=1
-            elif [ -f "$_wasm_lock_path" ] && [ ! -L "$_wasm_lock_path" ]; then
+            elif [ "$_wasm_lock_kind" = file ]; then
                 # Classify before reading, as everywhere else: a
                 # fifo swapped in here would block the read, and
                 # a directory is a previous-design holder. Either
                 # means our file is already gone, so the release
                 # has taken effect and the path stays untouched.
-                _wasm_lock_owner=
-                _wasm_lock_read_status=0
-                _wasm_lock_owner=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; cat "$_wasm_lock_path" 2> /dev/null) \
-                    || _wasm_lock_read_status=$?
+                # A read that fails because a rival claimed and
+                # released again under it reclassifies the same
+                # way instead of failing a release that already
+                # took effect; a regular file still present gets
+                # one more read before failing closed.
+                _wasm_lock_retry_attempts=0
+                while :; do
+                    _wasm_lock_retry_attempts=$((_wasm_lock_retry_attempts + 1))
+                    _wasm_lock_owner=
+                    _wasm_lock_read_status=0
+                    _wasm_lock_owner=$(trap '' HUP INT PIPE QUIT TERM USR1 USR2 ALRM XFSZ; cat "$_wasm_lock_path" 2> /dev/null) \
+                        || _wasm_lock_read_status=$?
+                    if [ "$_wasm_lock_read_status" -eq 0 ]; then
+                        break
+                    fi
+                    wasm_lock_classify
+                    if [ "$_wasm_lock_kind" = contended ]; then
+                        break
+                    fi
+                    if [ "$_wasm_lock_kind" != file ]; then
+                        _wasm_lock_read_status=0
+                        _wasm_lock_owner=
+                        break
+                    fi
+                    if [ "$_wasm_lock_retry_attempts" -ge 2 ]; then
+                        break
+                    fi
+                done
                 if [ "$_wasm_lock_read_status" -ne 0 ]; then
                     echo "wallcron-wasm-lock: could not verify the bundle lock at $_wasm_lock_path after a failed removal; leaving it in place" >&2
                     _wasm_lock_release_status=1
@@ -387,6 +564,9 @@ wasm_lock_release() {
                     echo "wallcron-wasm-lock: could not remove the bundle lock at $_wasm_lock_path; remove it by hand once no build or cleanup is running" >&2
                     _wasm_lock_release_status=1
                 fi
+            elif [ "$_wasm_lock_kind" = contended ]; then
+                echo "wallcron-wasm-lock: could not verify the bundle lock at $_wasm_lock_path after a failed removal; leaving it in place" >&2
+                _wasm_lock_release_status=1
             fi
         fi
     fi

@@ -1027,6 +1027,20 @@ if mkdir "$newline_dir" "$work/newline-wasm" 2> /dev/null \
         || fail "relative build published into the sibling directory"
 fi
 
+# A relative output directory from the root joins with one
+# slash: "//name" is a UNC path under Git Bash/MSYS, which
+# Linux execution would mask, so assert the constructed
+# form in the diagnostic.
+root_status=0
+root_output=$(cd / && "$script_dir/clean-wallcron-wasm.sh" no-such-bundle-dir 2>&1) \
+    || root_status=$?
+[ "$root_status" -ne 0 ] \
+    || fail "cleanup succeeded for a missing root-relative directory"
+case "$root_output" in
+    *"no bundle directory at /no-such-bundle-dir"*) ;;
+    *) fail "root-relative join was not single-slash: $root_output" ;;
+esac
+
 # An empty GOROOT fails before copying any runtime.
 if FAKE_GOROOT= "$script_dir/build-wallcron-wasm.sh" "$out" > /dev/null 2>&1; then
     fail "build succeeded with an empty GOROOT"

@@ -662,7 +662,7 @@ components:
         accepted, including across a century boundary, as are sparse pinned
         dates such as 0 0 29 2 */7 (February 29 on a Sunday, decades
         between occurrences). The expression is trimmed with internal whitespace
-        collapsed to single spaces, and the 256-character limit applies to
+        collapsed to single spaces, and the 256-byte limit (UTF-8 bytes) applies to
         that normalized form only: there is intentionally no raw maxLength,
         so surrounding or repeated whitespace that normalization removes
         does not count toward the limit. Equivalent spellings of the same
@@ -737,16 +737,13 @@ components:
         server-aligned catalog generated from the shared timezone
         manifest for tzdata 2026f under the deployment image's tzdata
         build profile, not from the browser's Intl data: a zone the server knows but an older browser
-        does not (such as America/Coyhaique, added in tzdata 2025b) remains
-        selectable and submittable, and only its preview is unavailable,
-        with an advisory saying so. A stored zone from a server on tzdata
+        does not (such as America/Coyhaique, added in tzdata 2025b) remains selectable and submittable, and its preview resolves from the preview bundle's embedded timezone data even when the browser's Intl data cannot. A stored zone from a server on tzdata
         newer than the catalog is retained in the form so it stays
         visible, but saving with it is rejected (InvalidArgument, HTTP
         400) while the server's wallcron catalog does not know it; it
         becomes savable again once wallcron and the catalog catch up.
         Unknown names that were never stored still reject in the form.
-        The dashboard preview uses browser timezone data and may differ around a timezone-rule change;
-        server validation on create and update is authoritative.
+        The dashboard preview runs the same wallcron engine as the server, compiled to WebAssembly with embedded timezone data, and may differ around a timezone-rule change because the server reads its deployment image's tzdata package; server validation on create and update is authoritative.
       example: America/New_York
     TimezoneUpdateRequest:
       type: string
@@ -778,16 +775,13 @@ components:
         server-aligned catalog generated from the shared timezone
         manifest for tzdata 2026f under the deployment image's tzdata
         build profile, not from the browser's Intl data: a zone the server knows but an older browser
-        does not (such as America/Coyhaique, added in tzdata 2025b) remains
-        selectable and submittable, and only its preview is unavailable,
-        with an advisory saying so. A stored zone from a server on tzdata
+        does not (such as America/Coyhaique, added in tzdata 2025b) remains selectable and submittable, and its preview resolves from the preview bundle's embedded timezone data even when the browser's Intl data cannot. A stored zone from a server on tzdata
         newer than the catalog is retained in the form so it stays
         visible, but saving with it is rejected (InvalidArgument, HTTP
         400) while the server's wallcron catalog does not know it; it
         becomes savable again once wallcron and the catalog catch up.
         Unknown names that were never stored still reject in the form.
-        The dashboard preview uses browser timezone data and may differ around a timezone-rule change;
-        server validation on create and update is authoritative.
+        The dashboard preview runs the same wallcron engine as the server, compiled to WebAssembly with embedded timezone data, and may differ around a timezone-rule change because the server reads its deployment image's tzdata package; server validation on create and update is authoritative.
       example: America/New_York
     CronExpressionResponse:
       type: string

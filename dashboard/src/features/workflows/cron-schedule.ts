@@ -1,34 +1,47 @@
 import { canonicalTimezones, timezoneAliasEntries } from "./timezone-catalog"
 
 /**
- * Client-side mirror of the server cron contract: a standard five-field
- * expression (minute hour day-of-month month day-of-week) or one of the
- * @yearly/@annually/@monthly/@weekly/@daily/@midnight/@hourly descriptors,
- * evaluated as wall-clock time in an IANA timezone. @every, TZ=/CRON_TZ=
- * prefixes and a seconds field are rejected, as are steps over 10000,
- * schedules with no calendar occurrence (e.g. February 30) and the
- * timezones "Local", "Factory" and "localtime". Timezone names are
- * validated against the server-aligned catalog in timezone-catalog.ts,
- * never against the browser's Intl data, which can lag the server's
- * and not know a zone the server accepts; Intl decides only whether
- * the browser can preview a schedule. Whether a schedule with
- * a calendar occurrence ever occurs in its timezone depends on that
- * zone's transition rules, and the browser's timezone data can lag the
- * server's, so that judgement is the server's alone: the form warns but
- * does not block on it. Descriptors are exact-case. A day
- * field starting with "*" carries the Vixie star bit, stepped or not:
- * when either day field is a star field both must match, and only when
- * both are restricted does either matching suffice. Day-of-week 7 is
- * Sunday, canonicalized to 0: ranges step positionally through 7
- * ("5-7/2" is Friday and Sunday), while "*" and a single value with a
- * step run over the canonical 0-6 span from the canonical start, so
+ * Presentation parsing for the server cron contract: a standard
+ * five-field expression (minute hour day-of-month month day-of-week)
+ * or one of the @yearly/@annually/@monthly/@weekly/@daily/@midnight/
+ * @hourly descriptors, evaluated as wall-clock time in an IANA
+ * timezone. This module owns only what the form needs synchronously:
+ * syntax validation with field-level messages, preset and cadence
+ * labels, the day-rule explanation, timezone catalog membership and
+ * canonicalization, and the timezone-independent calendar-occurrence
+ * check (February 30 never occurs anywhere) that the form schema
+ * blocks on. Occurrence semantics in a timezone (the next run,
+ * spring-forward gaps, fall-back folds, whether a schedule ever
+ * occurs in its zone) are not reimplemented here: the form preview
+ * computes them with the wallcron library compiled to WebAssembly
+ * and run in a worker (see schedule-preview-client.ts), the same
+ * engine and version the server uses. The preview is advisory
+ * because the bundle embeds Go timezone data while the server reads
+ * its deployment image's tzdata package, so around a timezone-rule
+ * change they can disagree and the server decides on save.
+ *
+ * @every, TZ=/CRON_TZ= prefixes and a seconds field are rejected, as
+ * are steps over 10000, schedules with no calendar occurrence and
+ * the timezones "Local", "Factory" and "localtime". Timezone names
+ * are validated against the server-aligned catalog in
+ * timezone-catalog.ts, never against the browser's Intl data, which
+ * can lag the server's and not know a zone the server accepts.
+ * Descriptors are exact-case. A day field starting with "*" carries
+ * the Vixie star bit, stepped or not: when either day field is a
+ * star field both must match, and only when both are restricted
+ * does either matching suffice. Day-of-week 7 is Sunday,
+ * canonicalized to 0: ranges step positionally through 7 ("5-7/2"
+ * is Friday and Sunday), while "*" and a single value with a step
+ * run over the canonical 0-6 span from the canonical start, so
  * "7/2" means the same as "SUN/2" and "0/2", "1/2" is
  * Monday/Wednesday/Friday with no Sunday, and "5/2" is Friday alone.
- * An ambiguous fall-back wall time fires
- * at both of its instants when the minute or hour field starts with
- * "*" (stepped or not), and only at its first instant when both are
- * fixed spellings, so a star field is not equivalent to a range or
- * list spelling the same value set.
+ * An ambiguous fall-back wall time fires at both of its instants
+ * when the minute or hour field starts with "*" (stepped or not),
+ * and only at its first instant when both are fixed spellings, so a
+ * star field is not equivalent to a range or list spelling the same
+ * value set. The label and preset equivalence below depends on that
+ * fold distinction, which is why the star bits are parsed here even
+ * though occurrence itself is computed by wallcron.
  */
 
 // A Map, not a plain object: the lookup key is user input, and a plain
@@ -142,20 +155,36 @@ function matchesEveryDay(parsed: ParsedCron): boolean {
 }
 
 /**
- * The Vixie day rule: when both day fields are restricted (neither starts
- * with "*") a day matches if either field does; when either is a star
- * field, stepped or not, both must match.
+ * Field-separating whitespace: JavaScript \s plus U+0085 (next
+ * line), which Go's strings.Fields splits on but \s does not, so
+ * an API-created expression using it stays editable here. The one
+ * asymmetry is U+FEFF: \s and trim remove a pasted byte-order
+ * mark before submission, while the server grammar itself does
+ * not split on it, so the normalized form is what gets submitted
+ * and previewed either way.
  */
-function cronDayMatches(parsed: ParsedCron, dayOfMonthMatch: boolean, dayOfWeekMatch: boolean): boolean {
-    return parsed.dayOfMonthStar || parsed.dayOfWeekStar
-        ? dayOfMonthMatch && dayOfWeekMatch
-        : dayOfMonthMatch || dayOfWeekMatch
+const cronWhitespaceRun = /[\s\u0085]+/
+
+function collapseCronWhitespace(expression: string): string {
+    return expression.split(cronWhitespaceRun).filter(Boolean).join(" ")
 }
 
-/** Expands a descriptor and collapses whitespace; other input is returned trimmed. */
+/**
+ * The whitespace normalization submission applies to an expression:
+ * trimmed, with every whitespace run collapsed to one space. The
+ * preview request and the form schema share it, so an expression
+ * pasted with a byte-order mark or other Unicode whitespace
+ * previews as the expression that will actually be submitted
+ * instead of failing in the worker and succeeding on save.
+ */
+export function normalizeCronExpressionInput(expression: string): string {
+    return collapseCronWhitespace(expression)
+}
+
+/** Expands a descriptor and collapses whitespace. */
 function normalizeCronExpression(expression: string): string {
-    const trimmed = expression.trim()
-    return cronDescriptors.get(trimmed) ?? trimmed.split(/\s+/).filter(Boolean).join(" ")
+    const collapsed = collapseCronWhitespace(expression)
+    return cronDescriptors.get(collapsed) ?? collapsed
 }
 
 function parseFieldValue(token: string, spec: FieldSpec): number | null {
@@ -163,11 +192,19 @@ function parseFieldValue(token: string, spec: FieldSpec): number | null {
         const value = Number(token)
         return value >= spec.min && value <= (spec.inputMax ?? spec.max) ? value : null
     }
-    if (spec.names && /^[A-Za-z]+$/.test(token)) {
-        // ASCII-only folding, matching the server: Unicode uppercase would
-        // also fold "ſun" to SUN and "frı" to FRI, which the server rejects.
-        const index = spec.names.indexOf(token.toUpperCase())
-        if (index !== -1) return spec.min + index
+    if (spec.names) {
+        // Folding matches the server's Go Unicode lowercase, whose
+        // only non-ASCII fold into these names is U+0130 (İ) to i,
+        // so "FRİ" is Friday there and must parse here for an
+        // API-created workflow to stay editable. JavaScript
+        // lowercase would expand İ to i plus a combining dot, so
+        // it is folded explicitly first; the long s in "ſun" and
+        // the dotless ı in "frı" stay rejected on both sides.
+        const folded = token.replaceAll("İ", "I")
+        if (/^[A-Za-z]+$/.test(folded)) {
+            const index = spec.names.indexOf(folded.toUpperCase())
+            if (index !== -1) return spec.min + index
+        }
     }
     return null
 }
@@ -254,13 +291,26 @@ function isStarField(field: string): boolean {
     return field.startsWith("*")
 }
 
+/**
+ * Whether a whitespace-normalized expression exceeds the server
+ * limit of 256 UTF-8 bytes. Shared by syntax validation and the
+ * presentation parser so preset and label equivalence never
+ * describe an expression the server and preview reject: a long
+ * FRİ list can be within 256 UTF-16 units, parse as a preset, and
+ * still be over the byte limit.
+ */
+function exceedsCronExpressionByteLimit(collapsed: string): boolean {
+    return new TextEncoder().encode(collapsed).length > 256
+}
+
 /** Parses an expression, or returns null when the server would reject it. */
 export function parseCronExpression(expression: string): ParsedCron | null {
-    const trimmed = expression.trim()
-    if (!trimmed || trimmed.startsWith("@") && !cronDescriptors.has(trimmed)) return null
-    if (/^(TZ|CRON_TZ)=/i.test(trimmed)) return null
+    const collapsed = collapseCronWhitespace(expression)
+    if (exceedsCronExpressionByteLimit(collapsed)) return null
+    if (!collapsed || collapsed.startsWith("@") && !cronDescriptors.has(collapsed)) return null
+    if (/^(TZ|CRON_TZ)=/i.test(collapsed)) return null
 
-    const normalized = normalizeCronExpression(trimmed)
+    const normalized = normalizeCronExpression(collapsed)
     const fields = normalized.split(" ")
     if (fields.length !== 5) return null
 
@@ -336,17 +386,19 @@ const cronHelp = "Use five fields (minute hour day-of-month month day-of-week) o
  * and in-zone occurrence depends on the timezone (see validateCronExpression).
  */
 export function validateCronExpressionSyntax(expression: string): string | null {
-    const trimmed = expression.trim()
-    if (!trimmed) return "Cron expression is required"
-    if (trimmed.split(/\s+/).join(" ").length > 256) return "Cron expression must be at most 256 characters"
-    if (/^(TZ|CRON_TZ)=/i.test(trimmed)) {
+    const collapsed = collapseCronWhitespace(expression)
+    if (!collapsed) return "Cron expression is required"
+    if (exceedsCronExpressionByteLimit(collapsed)) {
+        return "Cron expression must be at most 256 bytes"
+    }
+    if (/^(TZ|CRON_TZ)=/i.test(collapsed)) {
         return "Set the timezone in the timezone field instead of a TZ= prefix"
     }
-    if (trimmed.startsWith("@every")) return "@every is not supported; use a five-field cron expression"
-    if (trimmed.startsWith("@") && !cronDescriptors.has(trimmed)) {
+    if (/^@every/i.test(collapsed)) return "@every is not supported; use a five-field cron expression"
+    if (collapsed.startsWith("@") && !cronDescriptors.has(collapsed)) {
         return `Unknown descriptor. ${cronHelp}`
     }
-    const fields = normalizeCronExpression(trimmed).split(" ").filter(Boolean)
+    const fields = normalizeCronExpression(collapsed).split(" ").filter(Boolean)
     if (fields.length === 6) return "Seconds are not supported; use five fields without a seconds field"
     if (fields.length !== 5) return `Cron expression must have five fields. ${cronHelp}`
     for (let index = 0; index < fields.length; index++) {
@@ -368,31 +420,32 @@ export function cronScheduleNeverOccursMessage(timezone: string): string {
 }
 
 /**
- * The advisory message for a schedule the browser's timezone data shows
- * no occurrence of in its timezone (every occurrence inside a
- * spring-forward gap, as far as that data knows). Not definitive: the
- * server's timezone data can be newer and show an occurrence the browser
- * misses, so saving stays allowed and the server decides.
+ * The advisory message for a schedule the preview shows no
+ * occurrence of in its timezone (every occurrence inside a
+ * spring-forward gap, as far as the preview's embedded timezone
+ * data knows). Not definitive: the server's timezone data can
+ * differ and show an occurrence the preview misses, so saving stays
+ * allowed and the server decides.
  */
 export function cronScheduleOccurrenceWarningMessage(timezone: string): string {
-    return `Your browser's timezone data shows no occurrence of this schedule in ${timezone}, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.`
+    return `The schedule preview shows no occurrence of this schedule in ${timezone}, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.`
 }
 
 /**
- * The advisory message for a catalog timezone the browser's Intl data
- * cannot resolve (the zone was added in a newer tzdata than the
- * browser's): the browser cannot preview the schedule, but the zone is
- * valid for the server, so saving stays allowed.
+ * The advisory message when the preview itself could not be
+ * computed (the worker or its WebAssembly bundle failed to load, or
+ * timed out): the schedule may still be valid, so saving stays
+ * allowed and the server confirms it on save.
  */
 export function cronSchedulePreviewUnavailableMessage(timezone: string): string {
-    return `Your browser's timezone data does not know ${timezone}, so it cannot preview this schedule. You can still save; the server confirms the schedule on save.`
+    return `The schedule preview is unavailable for ${timezone}. You can still save; the server confirms the schedule on save.`
 }
 
 /**
  * The advisory message for a retained stored timezone outside the
  * catalog: submission stays allowed in case a newer server knows it,
- * but this server may reject it, unlike a catalog zone the browser
- * merely cannot preview.
+ * but this server may reject it, unlike a catalog zone whose
+ * preview merely failed to load.
  */
 export function cronScheduleRetainedTimezoneMessage(timezone: string): string {
     return `${timezone} is not in the supported timezone list, so the server may reject this schedule on save. Select a listed timezone to resolve this.`
@@ -406,8 +459,8 @@ export function cronScheduleRetainedTimezoneMessage(timezone: string): string {
  * "0 0 31 4 1" (Mondays in April). A schedule with a matching date can
  * still never occur in a particular timezone when every occurrence
  * falls in a spring-forward gap there, but that depends on the zone's
- * transition rules, which the browser's timezone data may not have
- * caught up with. Under the OR rule (both day fields restricted) a
+ * transition rules; the wallcron preview judges it advisedly and
+ * the server decides on save. Under the OR rule (both day fields restricted) a
  * weekday match alone suffices, and every month contains every weekday,
  * so a calendar occurrence always exists. Under the AND rule the
  * candidate dates (allowed month, allowed day-of-month that exists in
@@ -441,10 +494,10 @@ export function hasCronCalendarOccurrence(expression: string): boolean {
  * schedule whose every occurrence falls in a spring-forward gap in its
  * timezone (e.g. 02:30 on the first Sunday of October in
  * Australia/Sydney, which is when that zone springs forward) is not
- * rejected here, because the browser's timezone data can lag the
- * server's and show no occurrence for a schedule the server accepts;
- * the server is authoritative on save and rejects a schedule that
- * genuinely never occurs in its timezone.
+ * rejected here, because the preview's embedded timezone data can
+ * differ from the server's and show no occurrence for a schedule
+ * the server accepts; the server is authoritative on save and
+ * rejects a schedule that genuinely never occurs in its timezone.
  */
 export function validateCronExpression(expression: string, timezone = "UTC", retainedTimezone?: string): string | null {
     const syntaxError = validateCronExpressionSyntax(expression)
@@ -495,30 +548,6 @@ export function validateTimezone(timezone: string, retainedTimezone?: string): s
     return isValidTimezone(timezone, retainedTimezone)
         ? null
         : "Enter a valid IANA timezone (e.g. America/New_York, Europe/London or UTC)"
-}
-
-const previewableTimezones = new Map<string, boolean>()
-
-/**
- * Whether the browser's Intl data can resolve `timezone` (empty means
- * UTC; aliases resolve to their canonical zone first), and so whether
- * a next-occurrence preview can be computed at all. This gates preview
- * only, never submission: a catalog zone Intl does not know yet is
- * still valid for the server.
- */
-export function canBrowserPreviewTimezone(timezone: string): boolean {
-    const zone = canonicalizeTimezone(timezone)
-    const cached = previewableTimezones.get(zone)
-    if (cached !== undefined) return cached
-    let previewable: boolean
-    try {
-        new Intl.DateTimeFormat("en-US", { timeZone: zone })
-        previewable = true
-    } catch {
-        previewable = false
-    }
-    previewableTimezones.set(zone, previewable)
-    return previewable
 }
 
 /**
@@ -697,295 +726,4 @@ function describeFixedTimeSchedule(
             : `yearly on ${monthLabels[months[0] - 1]} ${daysOfMonth[0]} at ${fixedTime}`
     }
     return null
-}
-
-type WallTime = { year: number; month: number; day: number; hour: number; minute: number }
-
-const formatters = new Map<string, Intl.DateTimeFormat>()
-
-function wallFormatter(timezone: string): Intl.DateTimeFormat {
-    let formatter = formatters.get(timezone)
-    if (!formatter) {
-        formatter = new Intl.DateTimeFormat("en-US", {
-            timeZone: timezone,
-            hourCycle: "h23",
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit",
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit",
-        })
-        formatters.set(timezone, formatter)
-    }
-    return formatter
-}
-
-function wallTimeAt(instantMs: number, formatter: Intl.DateTimeFormat): WallTime & { second: number } {
-    // Assigned field by field rather than through a parts object: offset
-    // probes are the hot path of a long occurrence search, and this runs
-    // several times per matching date. Literal parts carry no field.
-    let year = 0
-    let month = 0
-    let day = 0
-    let hour = 0
-    let minute = 0
-    let second = 0
-    for (const part of formatter.formatToParts(new Date(instantMs))) {
-        if (part.type === "year") year = Number(part.value)
-        else if (part.type === "month") month = Number(part.value)
-        else if (part.type === "day") day = Number(part.value)
-        // Some engines report midnight as hour 24 even with hourCycle h23.
-        else if (part.type === "hour") hour = Number(part.value) % 24
-        else if (part.type === "minute") minute = Number(part.value)
-        else if (part.type === "second") second = Number(part.value)
-    }
-    return { year, month, day, hour, minute, second }
-}
-
-const wallAsUtcMs = (wall: WallTime) => Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute)
-
-function offsetAt(instantMs: number, formatter: Intl.DateTimeFormat): number {
-    const sampled = wallTimeAt(instantMs, formatter)
-    return wallAsUtcMs(sampled) + sampled.second * 1000 - instantMs
-}
-
-type DayTransition = { atMs: number; offsetBefore: number; offset: number }
-type DayOffsetSegments = { initialOffset: number; transitions: DayTransition[] }
-
-/** A transition date's segments relative to its midnight, for reuse. */
-type CachedDayOffsetSegments = {
-    sampleKey: string
-    initialOffset: number
-    transitions: { atOffsetMs: number; offsetBefore: number; offset: number }[]
-}
-
-/**
- * The transition inside (startMs, endMs], where the sampled offsets at the
- * ends differ, found by binary search to the second: the first instant
- * whose offset is no longer startOffset. One transition per sample
- * interval is assumed, as the sampled fixed-day check already assumed (a
- * pair of transitions inside one interval, returning to the sampled
- * offset, would look like no transition at all); the closest tzdata
- * transitions are days apart, never twice inside one 28-hour interval.
- */
-function findDayTransition(
-    startMs: number,
-    startOffset: number,
-    endMs: number,
-    endOffset: number,
-    formatter: Intl.DateTimeFormat,
-): DayTransition {
-    let loSec = startMs / 1000
-    let hiSec = endMs / 1000
-    while (hiSec - loSec > 1) {
-        const midSec = Math.floor((loSec + hiSec) / 2)
-        if (offsetAt(midSec * 1000, formatter) === startOffset) loSec = midSec
-        else hiSec = midSec
-    }
-    return { atMs: hiSec * 1000, offsetBefore: startOffset, offset: endOffset }
-}
-
-/**
- * Offset segments covering a local date, from samples 16 hours before to
- * 40 hours after its midnight-as-UTC, a window covering every instant
- * that date's wall times can map to. Resolving candidates from segments
- * is arithmetic, so a transition date costs one binary search instead of
- * formatting every candidate: an all-gap schedule such as every minute
- * of 02:00 on the first Sunday of October in Australia/Sydney matches
- * every year of the 400-year search, and formatting each of its 60 gap
- * minutes in each of those years blocked the form for seconds.
- *
- * The previous matching date's segments are reused only when they verify
- * against this date: the sampled offsets must match and each cached
- * transition must still fall at the same offset from midnight, checked
- * the second before it and at it. That is the common case for a schedule
- * pinned to a transition date, whose structure repeats yearly. A date
- * where the structure moved (a rule change, the other DST transition, an
- * ordinary date) fails verification and is sampled afresh, so a moved
- * transition is never assumed to have stayed put.
- */
-function dayOffsetSegments(
-    dayStartMs: number,
-    formatter: Intl.DateTimeFormat,
-    cached: CachedDayOffsetSegments | null,
-): { segments: DayOffsetSegments; cached: CachedDayOffsetSegments | null } {
-    const sampleTimes = [
-        dayStartMs - 16 * 3_600_000,
-        dayStartMs + 12 * 3_600_000,
-        dayStartMs + 40 * 3_600_000,
-    ]
-    const sampleOffsets = sampleTimes.map((sample) => offsetAt(sample, formatter))
-    if (cached && sampleOffsets.join(",") === cached.sampleKey && cached.transitions.every((transition) =>
-        offsetAt(dayStartMs + transition.atOffsetMs - 1000, formatter) === transition.offsetBefore
-        && offsetAt(dayStartMs + transition.atOffsetMs, formatter) === transition.offset)) {
-        return {
-            segments: {
-                initialOffset: cached.initialOffset,
-                transitions: cached.transitions.map((transition) => ({
-                    atMs: dayStartMs + transition.atOffsetMs,
-                    offsetBefore: transition.offsetBefore,
-                    offset: transition.offset,
-                })),
-            },
-            cached,
-        }
-    }
-    const transitions: DayTransition[] = []
-    for (let index = 0; index < 2; index++) {
-        if (sampleOffsets[index] !== sampleOffsets[index + 1]) {
-            transitions.push(findDayTransition(
-                sampleTimes[index], sampleOffsets[index],
-                sampleTimes[index + 1], sampleOffsets[index + 1], formatter,
-            ))
-        }
-    }
-    const segments = { initialOffset: sampleOffsets[0], transitions }
-    if (transitions.length === 0) return { segments, cached }
-    return {
-        segments,
-        cached: {
-            sampleKey: sampleOffsets.join(","),
-            initialOffset: sampleOffsets[0],
-            transitions: transitions.map((transition) => ({
-                atOffsetMs: transition.atMs - dayStartMs,
-                offsetBefore: transition.offsetBefore,
-                offset: transition.offset,
-            })),
-        },
-    }
-}
-
-/**
- * The instants whose wall-clock time equals wallMs (a wall time read as
- * UTC), earliest first: none inside a spring-forward gap, one ordinarily,
- * and two for an ambiguous fall-back wall time. Each offset segment
- * contributes its candidate instant only when that instant actually
- * falls inside the segment, which is what makes a gap wall time match
- * no segment and a repeated one match both sides of the transition.
- * A schedule whose minute and hour fields are both fixed spellings
- * fires only at the first instant, so it keeps just that one; a
- * minute- or hour-star schedule fires at both.
- */
-function instantsForWallTime(
-    wallMs: number,
-    segments: DayOffsetSegments,
-    repeatsAmbiguous: boolean,
-): number[] {
-    const instants: number[] = []
-    let offset = segments.initialOffset
-    let segmentStartMs = Number.NEGATIVE_INFINITY
-    for (const transition of segments.transitions) {
-        const instant = wallMs - offset
-        if (instant >= segmentStartMs && instant < transition.atMs) instants.push(instant)
-        offset = transition.offset
-        segmentStartMs = transition.atMs
-    }
-    const instant = wallMs - offset
-    if (instant >= segmentStartMs) instants.push(instant)
-    return repeatsAmbiguous ? instants : instants.slice(0, 1)
-}
-
-/**
- * The next occurrence strictly after `from`, evaluated as wall-clock time in
- * `timezone` (empty means UTC). Nonexistent local times in a spring-forward
- * gap are skipped. An ambiguous fall-back time occurs at both of its
- * instants when the minute or hour field starts with "*", and once, at
- * its first instant only, when both are fixed spellings, even when
- * `from` is anchored inside the second pass through the repeated wall
- * time, mirroring the server. A star schedule's search starts on the
- * wall date before `from`'s, whose second-fold occurrence can still
- * lie ahead when the ambiguous interval crosses midnight
- * (America/Goose_Bay fell back 00:01 to 23:01 in 2010, so an
- * every-minute schedule anchored at 00:00 first-fold next fires at
- * 23:01 second-fold on the previous date), and candidates are
- * compared as instants across overlapping wall dates, not returned
- * from the first date that has one: at Goose Bay the next date's
- * 00:00 first-fold (03:00Z) precedes the previous date's 23:01
- * second-fold (03:01Z). The search keeps the earliest candidate and
- * continues until a wall date whose earliest possible instant cannot
- * beat it: IANA offsets lie within a day of UTC, so no candidate on a
- * date starting (as UTC) at least a day after the best candidate can
- * precede it. Returns null for an invalid
- * expression/timezone, a timezone the browser's Intl data cannot resolve,
- * or when nothing matches within a full 400-year
- * Gregorian cycle (146097 days, after which dates and weekdays repeat
- * exactly), so only truly impossible schedules such as February 31 miss:
- * the sparsest real gap, February 29 Sundays under the star AND rule,
- * is forty years. Months outside the month set are
- * skipped wholesale, so even an impossible February-only schedule scans
- * only its February days across the cycle.
- */
-export function nextCronRun(expression: string, timezone: string, from: Date = new Date()): Date | null {
-    const parsed = parseCronExpression(expression)
-    const zone = canonicalizeTimezone(timezone)
-    // A zone the browser's Intl data cannot resolve has no computable
-    // preview here; that is not a never-occurs judgement. Catalog
-    // membership is not required to preview: a stored zone newer than
-    // the catalog previews fine when Intl knows it, and a name Intl
-    // cannot resolve (garbage included) simply has no preview.
-    if (!parsed || !canBrowserPreviewTimezone(zone)) return null
-
-    const formatter = wallFormatter(zone)
-    const months = new Set(parsed.months)
-    const daysOfMonth = new Set(parsed.daysOfMonth)
-    const daysOfWeek = new Set(parsed.daysOfWeek)
-    const fromMs = from.getTime()
-    const start = wallTimeAt(fromMs, formatter)
-    const repeatsAmbiguous = repeatsAmbiguousWallTimes(parsed)
-
-    const startDayMs = Date.UTC(start.year, start.month - 1, start.day)
-    let cachedSegments: CachedDayOffsetSegments | null = null
-    let best: number | null = null
-    // A star schedule starts one wall date earlier (see above); the
-    // offset starts at -1 so the horizon still ends one Gregorian
-    // cycle after `from`'s wall date.
-    for (let dayOffset = repeatsAmbiguous ? -1 : 0; dayOffset <= 146097;) {
-        const date = new Date(startDayMs + dayOffset * 86_400_000)
-        const year = date.getUTCFullYear()
-        const month = date.getUTCMonth() + 1
-        const day = date.getUTCDate()
-        if (best !== null && date.getTime() - 86_400_000 >= best) {
-            // Every candidate on this and later wall dates is at or
-            // after best (see the bound above), so best is the
-            // earliest occurrence. Adjacent dates that overlap best
-            // in instant order have already been compared.
-            break
-        }
-        if (!months.has(month)) {
-            // Jump to the first of the next allowed month, wrapping the
-            // year, so a February-only schedule scans only Februarys.
-            let jumpMonths = 1
-            while (!months.has((month - 1 + jumpMonths) % 12 + 1)) jumpMonths++
-            dayOffset += Math.round((Date.UTC(year, month - 1 + jumpMonths, 1) - date.getTime()) / 86_400_000)
-            continue
-        }
-        dayOffset++
-
-        if (!cronDayMatches(parsed, daysOfMonth.has(day), daysOfWeek.has(date.getUTCDay()))) continue
-
-        const dayStartMs = date.getTime()
-        const daySegments = dayOffsetSegments(dayStartMs, formatter, cachedSegments)
-        cachedSegments = daySegments.cached
-        for (const hour of parsed.hours) {
-            for (const minute of parsed.minutes) {
-                const wallMs = dayStartMs + (hour * 60 + minute) * 60_000
-                // No wall-clock cutoff against `from`: a star schedule's
-                // second instant of an ambiguous wall time is still ahead
-                // when `from` sits in the first pass past that wall time
-                // (01:00 EST follows 01:59 EDT), and a fixed schedule's
-                // first instant is already past when `from` sits in the
-                // second pass. Comparing instants alone decides both.
-                // Every candidate of the day is scanned because a later
-                // wall time's first instant can precede an earlier wall
-                // time's second instant inside the fold.
-                for (const instant of instantsForWallTime(wallMs, daySegments.segments, repeatsAmbiguous)) {
-                    if (instant > fromMs && (best === null || instant < best)) best = instant
-                }
-            }
-        }
-    }
-    // The horizon ended or the bound above stopped the search: best
-    // is the earliest candidate found, or null when there was none.
-    return best === null ? null : new Date(best)
 }

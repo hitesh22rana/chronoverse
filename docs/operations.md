@@ -515,16 +515,10 @@ manifest and the catalog when the image tzdata version moves, and
 upgrade wallcron only if its catalog no longer matches the regenerated
 manifest, since a tzdata release that changes transition rules without
 changing catalog names may need no wallcron upgrade; see
-`scripts/timezone/README.md`); only its preview
-uses browser timezone data and may differ from the server around a
-timezone-rule change, and a zone the browser does not know yet still
-saves, with an advisory instead of a preview. Form validation
+`scripts/timezone/README.md`); its preview runs the same wallcron engine as the server, compiled to WebAssembly with embedded timezone data, and may differ from the server around a timezone-rule change because the server reads its deployment image's tzdata package; a zone the browser's Intl data does not know yet still previews from that embedded data and saves. Form validation
 hard-blocks only syntax errors, an invalid timezone, and
-timezone-independent impossible calendar dates; a calendar-possible
-schedule that the browser's timezone data shows never occurring in its
-zone (for example, every occurrence in a spring-forward gap) draws only
-an advisory, non-blocking warning and can still be saved, because the
-browser's data can lag the server's. Server validation on create and
+timezone-independent impossible calendar dates; a calendar-possible schedule that the schedule preview shows never occurring in its zone (for example, every occurrence in a spring-forward gap) draws only
+an advisory, non-blocking warning and can still be saved, because the preview's embedded timezone data can differ from the server's. Server validation on create and
 update is authoritative and rejects the schedule on save if it never
 runs in its zone.
 

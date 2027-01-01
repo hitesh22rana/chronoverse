@@ -15,24 +15,14 @@ import {
     SelectValue,
 } from "@/components/ui/select"
 import {
-    canBrowserPreviewTimezone,
     canonicalizeTimezone,
     cronPresets,
-    cronScheduleNeverOccursMessage,
-    cronScheduleOccurrenceWarningMessage,
-    cronSchedulePreviewUnavailableMessage,
-    cronScheduleRetainedTimezoneMessage,
-    cronDayRuleExplanation,
-    describeCronExpression,
-    hasCronCalendarOccurrence,
-    isValidTimezone,
     presetForCronExpression,
     timezoneOptions,
-    validateCronExpressionSyntax,
-    validateTimezone,
     type CronPreset,
 } from "./cron-schedule"
-import { formatNextCronOccurrence } from "./workflow-schedule"
+import { schedulePreviewText, syncSchedulePreview } from "./schedule-preview-text"
+import { useSchedulePreview } from "./use-schedule-preview"
 import { useMinuteTick } from "./use-minute-tick"
 
 const numberFields = {
@@ -78,7 +68,21 @@ export function WorkflowNumberField({ name }: { name: keyof typeof numberFields 
  * schedule, as on the workflow card and details, so the preview claims
  * neither that it runs nor a next occurrence.
  */
-export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean }) {
+export function WorkflowScheduleFields({
+    runnable = true,
+    previewActive = true,
+}: {
+    runnable?: boolean
+    /**
+     * Whether the schedule step or tab is the visible one. The
+     * create dialog mounts every step and the update dialog
+     * force-mounts both tabs, so without this the preview worker
+     * and its WebAssembly bundle would load while the user is
+     * still on an earlier step. Inactive fields send no preview
+     * request; activating them previews as usual.
+     */
+    previewActive?: boolean
+}) {
     const form = useFormContext()
     const [cronExpression = "", timezone = ""] = useWatch({
         control: form.control,
@@ -113,41 +117,13 @@ export function WorkflowScheduleFields({ runnable = true }: { runnable?: boolean
 
     const now = useMinuteTick()
 
-    const preview = useMemo(() => {
-        if (validateCronExpressionSyntax(cronExpression) || validateTimezone(timezone, defaultTimezone)) return null
-        const zone = canonicalizeTimezone(timezone)
-        // A schedule with no next occurrence here must not be previewed
-        // as running, but only a calendar-impossible one (February 30)
-        // is definitively never-running, and the schema reports that as
-        // a field error on submit. One whose occurrences all fall in a
-        // spring-forward gap in this zone, as far as the browser's
-        // timezone data knows, gets an advisory warning instead: that
-        // data can lag the server's, so saving stays allowed and the
-        // server confirms or rejects the schedule on save.
-        if (!hasCronCalendarOccurrence(cronExpression)) {
-            return cronScheduleNeverOccursMessage(zone)
-        }
-        // A retained stored zone outside the catalog may be rejected
-        // by the server, so it gets its own advisory before the
-        // browser-preview check below.
-        if (!isValidTimezone(timezone)) {
-            return cronScheduleRetainedTimezoneMessage(zone)
-        }
-        // A catalog zone this browser's Intl data cannot resolve (added
-        // in a newer tzdata than the browser's) cannot be previewed,
-        // but it is valid for the server and saving stays allowed.
-        if (!canBrowserPreviewTimezone(zone)) {
-            return cronSchedulePreviewUnavailableMessage(zone)
-        }
-        const next = formatNextCronOccurrence(cronExpression, zone, now)
-        if (!next) return cronScheduleOccurrenceWarningMessage(zone)
-        const schedule = `${describeCronExpression(cronExpression)} (${zone})`
-        const dayRule = cronDayRuleExplanation(cronExpression)
-        const dayRuleText = dayRule ? ` ${dayRule}` : ""
-        return runnable
-            ? `Runs ${schedule}. Next cron occurrence: ${next} (${zone}).${dayRuleText} Preview uses your browser's timezone data; the server confirms the schedule on save.`
-            : `Configured schedule: ${schedule}.${dayRuleText}`
-    }, [cronExpression, timezone, defaultTimezone, now, runnable])
+    const { zone, expression, sync } = syncSchedulePreview(cronExpression, timezone, defaultTimezone)
+    const previewState = useSchedulePreview(
+        previewActive && sync.kind === "request" ? expression : null,
+        zone,
+        now,
+    )
+    const preview = schedulePreviewText(sync, previewState, expression, zone, runnable)
 
     const choosePreset = (value: CronPreset) => {
         const expression = cronPresets.find((candidate) => candidate.value === value)?.expression

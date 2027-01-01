@@ -20,7 +20,7 @@ read the output and decide what to do about it, see
 | --- | --- | --- |
 | `test` | `make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out` | `coverage-unit` |
 | `integration` (4 shards) | `make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out INTEGRATION_PACKAGES=<shard packages>` | `coverage-integration-<shard>`, `coverage-command-native` (native shard) |
-| `dashboard` | `cd dashboard && npm run test:coverage` | `coverage-dashboard` |
+| `dashboard` | `cd dashboard && npm run test:coverage`, plus `make dashboard/wasm-coverage` for the js/wasm command | `coverage-dashboard`, `coverage-wasm` |
 | `static-site` | `cd static && npm run test:coverage` when that script exists | `coverage-static` |
 | `coverage` | `make coverage/tooling`, then `python scripts/coverage/crap_report.py ...` | `crap-report`, including raw Python LCOV/JSON |
 
@@ -79,7 +79,13 @@ same command still accumulate their counters together. Each command writes an at
 `<command>/coverage.out` using `go tool covdata textfmt`. CI retains those profiles
 separately and requires one for every tracked `cmd/*/main.go` before scoring.
 Repeat `--go-native <profile>` when invoking the scorer directly; `make coverage/crap`
-includes available native profiles automatically. Native hits supplement, rather than
+includes available native profiles automatically. The schedule preview command (`cmd/wallcron-wasm`) is js/wasm-only, so
+native package discovery cannot see it and no native process runs it.
+The dashboard job runs its tests under Node through
+`make dashboard/wasm-coverage` and uploads the atomic profile as
+`coverage-wasm`; the coverage job downloads it into the native command
+profile tree, where the same per-command requirement scores it.
+Native hits supplement, rather than
 replace, the unit and integration profiles. Missing files, incompatible block shapes
 and mismatched modes fail the merge; a passing subprocess cannot silently discard
 its coverage. Without coverage collection the tests still verify their
@@ -103,7 +109,8 @@ make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out
 # 2. Integration coverage.
 make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out
 
-# 3. Dashboard coverage.
+# 3. Dashboard coverage, including the js/wasm command profile.
+make dashboard/wasm-coverage
 cd dashboard && npm ci && npm run test:coverage && cd ..
 
 # 4. Tooling coverage (coverage.py is pinned in CI).

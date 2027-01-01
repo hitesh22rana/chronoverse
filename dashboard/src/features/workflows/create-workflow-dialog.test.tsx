@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Mounted create-wizard tests use real form validation and UI components;
- * only transport, navigation and toast boundaries are mocked.
+ * only transport, navigation, toast and preview-worker boundaries are mocked.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -10,6 +10,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { CreateWorkflowDialog } from "./create-workflow-dialog"
 import { browserTimezone } from "./cron-schedule"
+
+// The schedule preview hook is the WebAssembly worker boundary; the
+// hook, client and worker have their own tests, so dialog tests
+// answer previews synchronously as a successful next occurrence.
+vi.mock("./use-schedule-preview", () => ({
+    useSchedulePreview: (expression: string | null, timezone: string, after: Date) =>
+        !expression
+            ? { status: "idle" }
+            : expression.includes("*/100")
+                ? { status: "error", errorKind: "no_occurrence", message: "never" }
+                : { status: "success", next: new Date(after.getTime() + 86_400_000), timezone, nextOffsetSeconds: 0 },
+}))
 
 const mocks = vi.hoisted(() => ({
     fetchApi: vi.fn(),

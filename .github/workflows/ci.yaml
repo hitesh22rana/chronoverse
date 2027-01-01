@@ -41,6 +41,11 @@ jobs:
       - name: Run linters
         run: make lint
 
+      # Native package discovery cannot see the js/wasm-only preview
+      # command, so lint it under its own build tags.
+      - name: Lint schedule preview wasm command
+        run: GOOS=js GOARCH=wasm ./.bin/golangci-lint run ./cmd/wallcron-wasm/...
+
   build:
     permissions:
       contents: read
@@ -319,6 +324,39 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The schedule preview bundle is wallcron compiled to
+      # WebAssembly, built from go.mod so the preview engine version
+      # always matches the server's. Unit tests mock the worker, but
+      # the build below must serve the real bundle, the smoke test
+      # proves it answers in Node, and the wasm coverage profile is
+      # what the whole-scope gate scores cmd/wallcron-wasm from.
+      - name: Set up Go for the schedule preview bundle
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Test schedule preview bundle scripts
+        run: make -C .. dashboard/wasm-scripts-test
+
+      - name: Build schedule preview bundle
+        run: make -C .. dashboard/wasm
+
+      - name: Smoke-test schedule preview bundle
+        run: make -C .. dashboard/wasm-smoke
+
+      - name: Run schedule preview wasm tests with coverage
+        run: make -C .. dashboard/wasm-coverage
+
+      - name: Upload schedule preview wasm coverage profile
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-wasm
+          path: target/coverage-inputs/command-native/wallcron-wasm/coverage.out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
       - name: Lint
         run: npm run lint
 
@@ -432,6 +470,15 @@ jobs:
         with:
           name: coverage-command-native
           path: target/coverage-inputs/command-native
+
+      # The js/wasm command's profile joins the native command
+      # profiles, so the cmd/*/main.go loop below requires and
+      # scores it exactly like a native command.
+      - name: Download schedule preview wasm coverage profile
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: coverage-wasm
+          path: target/coverage-inputs/command-native/wallcron-wasm
 
       - name: Download dashboard coverage report
         uses: actions/download-artifact@v8.0.2

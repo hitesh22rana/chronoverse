@@ -584,6 +584,7 @@ class IntegrationShardTests(unittest.TestCase):
                 "coverage-command-native",
                 "coverage-integration-${{ matrix.shard }}",
                 "coverage-dashboard",
+                "coverage-wasm",
                 "coverage-static",
                 "crap-report",
             },
@@ -1398,7 +1399,15 @@ class SetupGoEnvTests(unittest.TestCase):
 
     def test_makefile_subsets(self):
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-        self.assertIn("GO_BIN?=$(shell pwd)/.bin", makefile)
+        self.assertIn("GO_BIN?=$(CURDIR)/.bin", makefile)
+        for name in (
+            "env", "node", "mkdir", "go", "pwd", "test", "printf",
+            "echo", "[", "buf", "rm", "kubectl", "python3",
+            "command", "true",
+        ):
+            self.assertIn(f"override BASH_FUNC_{name}%% :=", makefile)
+        self.assertIn("override SHELLOPTS :=", makefile)
+        self.assertIn("override BASHOPTS :=", makefile)
         self.assertIn("tools: tools/generate tools/lint tools/mockgen", makefile)
         self.assertIn("mockgen: tools/mockgen", makefile)
         generate = makefile.split("\ntools/generate:\n", 1)[1].split(
@@ -1425,13 +1434,13 @@ class SetupGoEnvTests(unittest.TestCase):
                 self.assertIn("GOBIN=${GO_BIN} go install ", line)
                 self.assertNotIn("@latest", line)
         self.assertIn(
-            "PROTOC_GEN_GO_VERSION?=$(shell go list -m -f '{{.Version}}' "
-            "google.golang.org/protobuf)",
+            "PROTOC_GEN_GO_VERSION=$(shell unset -f go env 2>/dev/null; "
+            "go list -m -f '{{.Version}}' google.golang.org/protobuf)",
             makefile,
         )
         self.assertIn(
-            "MOCKGEN_VERSION?=$(shell go list -m -f '{{.Version}}' "
-            "go.uber.org/mock)",
+            "MOCKGEN_VERSION=$(shell unset -f go env 2>/dev/null; "
+            "go list -m -f '{{.Version}}' go.uber.org/mock)",
             makefile,
         )
         for subset in ("generate", "lint", "mockgen"):

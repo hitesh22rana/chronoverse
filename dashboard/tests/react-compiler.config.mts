@@ -13,6 +13,7 @@ export default mergeConfig(config, defineConfig({
             "src/features/logs/use-job-logs-mounted.test.tsx",
             "src/features/workflows/use-workflow-details.test.tsx",
             "src/features/workflows/use-workflows.test.tsx",
+            "src/features/workflows/use-schedule-preview.test.tsx",
             "src/features/jobs/use-workflow-jobs.test.tsx",
             "src/features/notifications/use-notifications.test.tsx",
             "src/features/notifications/notifications-drawer.test.tsx",

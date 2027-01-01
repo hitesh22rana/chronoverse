@@ -249,7 +249,7 @@ function CreateWorkflowForm({ open, onOpenChange }: CreateWorkflowDialogProps) {
                                 </div>
                                 <div hidden={step !== 2}>
                                     <div className="flex flex-col gap-6">
-                                        <WorkflowScheduleFields />
+                                        <WorkflowScheduleFields previewActive={step === 2} />
 
                                         <WorkflowNumberField name="maxConsecutiveJobFailuresAllowed" />
 

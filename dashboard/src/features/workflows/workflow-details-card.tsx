@@ -41,8 +41,8 @@ export function WorkflowDetailsCard({
     // Authoritative quiescence comes from the server: it records
     // schedule_quiesced_at when a worker finds no future occurrence for
     // the current generation and clears it when scheduling resumes.
-    // There is deliberately no next-occurrence line: a browser-computed
-    // preview is not the queued job, and the jobs list shows the real
+    // There is deliberately no next-occurrence line: a preview-computed
+    // occurrence is not the queued job, and the jobs list shows the real
     // next scheduled run.
     const scheduleQuiesced = runnable && Boolean(workflow.schedule_quiesced_at)
     // One line, never the same schedule twice: the named cadence when it

@@ -5,7 +5,7 @@ import nextTypescript from "eslint-config-next/typescript";
 export default defineConfig([
   ...nextVitals,
   ...nextTypescript,
-  globalIgnores([".next/**", "coverage/**", "dist/**", "eslint.config.mjs", "postcss.config.mjs"]),
+  globalIgnores([".next/**", "coverage/**", "dist/**", "eslint.config.mjs", "postcss.config.mjs", "public/wasm/**"]),
   {
     files: ["**/*.{js,mjs,cjs,jsx,ts,tsx}"],
     rules: {

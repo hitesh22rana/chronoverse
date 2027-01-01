@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest"
 import {
-    canBrowserPreviewTimezone,
     canonicalizeTimezone,
     cronPresets,
     cronScheduleOccurrenceWarningMessage,
@@ -10,7 +9,6 @@ import {
     describeCronExpression,
     hasCronCalendarOccurrence,
     isValidTimezone,
-    nextCronRun,
     parseCronExpression,
     presetForCronExpression,
     timezoneOptions,
@@ -18,7 +16,8 @@ import {
     validateCronExpressionSyntax,
     validateTimezone,
 } from "./cron-schedule"
-import { formatNextCronOccurrence } from "./workflow-schedule"
+import { formatCronOccurrence } from "./workflow-schedule"
+import cronExpressionCases from "./cron-expression-cases.json"
 
 it("accepts five-field expressions with lists, ranges, steps and names", () => {
     for (const expression of [
@@ -85,23 +84,47 @@ it("accepts day-of-week 7 as Sunday, canonicalized to 0", () => {
     expect(presetForCronExpression("0 0 * * 7")).toBe("weekly")
     expect(presetForCronExpression("0 0 * * 0-7")).toBe("daily")
     expect(presetForCronExpression("0 0 * * 1-7")).toBe("daily")
+    // Go Unicode lowercase folds U+0130 (İ) to i, so the server
+    // accepts this Friday spelling and the dashboard must too, or
+    // an API-created workflow becomes uneditable here. U+0085
+    // separates fields in Go whitespace likewise.
+    expect(parseCronExpression("0 9 * * FRİ")?.daysOfWeek).toEqual([5])
+    expect(parseCronExpression("0 9 * * MON-FRİ")?.daysOfWeek).toEqual([1, 2, 3, 4, 5])
+    expect(validateCronExpression("0\u00859 * * *")).toBeNull()
+    expect(parseCronExpression("\u0085@daily")?.expression).toBe("0 0 * * *")
     expect(describeCronExpression("0 9 * * 7")).toBe("weekly on Sunday at 09:00")
     expect(describeCronExpression("0 9 * * 6,7")).toBe("weekends at 09:00")
     expect(describeCronExpression("0 9 * * 0,7")).toBe("weekly on Sunday at 09:00")
-    // 2026-01-01 is a Thursday: the next Sunday is January 4, and a
-    // Friday-to-Sunday range runs Friday, Saturday, then Sunday via 7.
-    expect(nextCronRun("0 0 * * 7", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-04T00:00:00.000Z")
-    expect(nextCronRun("0 0 * * 5-7", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-02T00:00:00.000Z")
-    expect(nextCronRun("0 0 * * 5-7", "UTC", new Date("2026-01-03T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-04T00:00:00.000Z")
 })
 
 it("rejects @every, timezone prefixes, seconds and malformed expressions", () => {
     expect(validateCronExpression("")).toBe("Cron expression is required")
     expect(validateCronExpression("   ")).toBe("Cron expression is required")
     expect(validateCronExpression("@every 5m")).toMatch(/@every is not supported/)
+    expect(validateCronExpression("@EVERY 5m")).toMatch(/@every is not supported/)
+    // The 256 limit counts UTF-8 bytes like the server: this list
+    // is 252 UTF-16 units but 282 bytes, so it must reject here
+    // rather than pass the form and fail on save.
+    const dottedList = `0 9 * * ${Array.from({ length: 60 }, () => "FRİ").join(",")}`
+    expect(dottedList.length).toBeLessThanOrEqual(256)
+    expect(validateCronExpression(dottedList)).toBe("Cron expression must be at most 256 bytes")
+    // Presentation agrees at the boundary: the full-cover weekday
+    // spellings in the shared fixture are daily at 255 and 256
+    // normalized bytes, and custom (unparseable here, rejected by
+    // wallcron) at 257, never a daily preset the form then refuses.
+    const boundary = (step: string) =>
+        `0 0 1-31 * ${[...Array.from({ length: 46 }, () => "FRİ"), `FRİ/${step}`, "SUN-SAT"].join(",")}`
+    for (const [step, bytes] of [["1", 255], ["12", 256]] as const) {
+        expect(new TextEncoder().encode(boundary(step)).length).toBe(bytes)
+        expect(parseCronExpression(boundary(step))).not.toBeNull()
+        expect(presetForCronExpression(boundary(step))).toBe("daily")
+        expect(validateCronExpressionSyntax(boundary(step))).toBeNull()
+    }
+    expect(new TextEncoder().encode(boundary("123")).length).toBe(257)
+    expect(parseCronExpression(boundary("123"))).toBeNull()
+    expect(presetForCronExpression(boundary("123"))).toBe("custom")
+    expect(validateCronExpressionSyntax(boundary("123")))
+        .toBe("Cron expression must be at most 256 bytes")
     expect(validateCronExpression("@reboot")).toMatch(/Unknown descriptor/)
     // Descriptors are exact-case.
     expect(validateCronExpression("@Daily")).toMatch(/Unknown descriptor/)
@@ -130,8 +153,10 @@ it("rejects @every, timezone prefixes, seconds and malformed expressions", () =>
         "1- * * * *",
         "a * * * *",
         "0 0 ? * *",
-        // Name folding is ASCII-only: Unicode uppercase would fold the
-        // long s in "ſun" to SUN and the dotless i in "frı" to FRI.
+        // Name folding matches Go lowercase: only U+0130 folds into
+        // these names. Unicode uppercase would also fold the long
+        // s in "ſun" to SUN and the dotless i in "frı" to FRI,
+        // which the server rejects.
         "0 0 * * ſun",
         "0 0 * * frı",
         "0 0 * ſep *",
@@ -182,25 +207,25 @@ it("rejects schedules with no calendar occurrence, unless the day OR rule rescue
     expect(hasCronCalendarOccurrence("not cron")).toBe(false)
 })
 
-it("does not reject schedules that never occur in their timezone per browser data", () => {
+it("does not reject schedules that never occur in their timezone per preview data", () => {
     // October 1 is a Sunday only in years when it is the first Sunday of
     // October, which is exactly when Australia/Sydney springs forward
     // 02:00 -> 03:00, so 02:30 that day never occurs in that zone. That
-    // judgement rests on timezone data, which can lag the server's: a
-    // browser with older data can show no occurrence for a schedule the
-    // server accepts, so validation must not block it. The calendar
-    // occurrence exists, the preview warns advisedly, and the server
+    // judgement rests on timezone data: the preview's embedded data
+    // can differ from the server's and show no occurrence for a
+    // schedule the server accepts, so validation must not block it.
+    // The calendar occurrence exists, the preview warns advisedly,
+    // and the server
     // rejects it on save if it genuinely never occurs there.
     const expression = "30 2 */100 10 */7"
     expect(validateCronExpressionSyntax(expression)).toBeNull()
     expect(hasCronCalendarOccurrence(expression)).toBe(true)
     expect(validateCronExpression(expression)).toBeNull()
     expect(validateCronExpression(expression, "UTC")).toBeNull()
-    expect(nextCronRun(expression, "Australia/Sydney")).toBeNull()
     expect(validateCronExpression(expression, "Australia/Sydney")).toBeNull()
     expect(validateCronExpression(expression, "australia/sydney")).toBeNull()
     expect(cronScheduleOccurrenceWarningMessage("Australia/Sydney")).toBe(
-        "Your browser's timezone data shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
+        "The schedule preview shows no occurrence of this schedule in Australia/Sydney, so it may never run there. You can still save; the server confirms the schedule on save and rejects it if it never runs there.",
     )
     // The same wall time on an ordinary Sydney day does occur, and an
     // invalid zone is a timezone error, not a never-runs claim.
@@ -217,39 +242,11 @@ it("does not reject an all-gap schedule whose every minute falls in the spring-f
     // 1-7 AND Sunday under the stepped star field) is inside Sydney's
     // 02:00 -> 03:00 spring-forward gap, every year of the search. The
     // dates occur on the calendar, so this is timezone-dependent and
-    // left to the server, not blocked by browser timezone data.
+    // left to the server, not blocked by preview timezone data.
     const expression = "* 2 1-7 10 */7"
-    expect(nextCronRun(expression, "Australia/Sydney", new Date("2026-01-01T00:00:00Z"))).toBeNull()
     expect(hasCronCalendarOccurrence(expression)).toBe(true)
     expect(validateCronExpression(expression, "Australia/Sydney")).toBeNull()
     expect(validateCronExpression(expression, "UTC")).toBeNull()
-})
-
-it("reuses a transition date's offset structure only when it still verifies", () => {
-    // Moldova moved its spring-forward from 02:00 to 03:00 local between
-    // 2021 and 2022, so 02:30 on the last Sunday of March is in the gap
-    // in 2021 and occurs in 2022: the cached 2021 transition must not be
-    // assumed to have stayed at the same time of day.
-    expect(nextCronRun("30 2 25-31 3 */7", "Europe/Chisinau", new Date("2021-03-01T00:00:00Z"))?.toISOString())
-        .toBe("2022-03-27T00:30:00.000Z")
-    // New Brunswick moved its spring-forward the other way, from 02:00 in
-    // 1992 to 00:01 in 1993, so the transition is already past where the
-    // cached structure expects it; 02:30 occurs after the 1993 gap.
-    expect(nextCronRun("30 2 1-7 4 */7", "America/Moncton", new Date("1992-03-01T00:00:00Z"))?.toISOString())
-        .toBe("1993-04-04T05:30:00.000Z")
-    // October 1 is Sydney's spring-forward Sunday in 2023 (02:30 in the
-    // gap) and an ordinary Tuesday in 2024, when 02:30 occurs.
-    expect(nextCronRun("30 2 1 10 *", "Australia/Sydney", new Date("2023-09-01T00:00:00Z"))?.toISOString())
-        .toBe("2024-09-30T16:30:00.000Z")
-    // The other transition: the first Sunday of October 2026 is in the
-    // gap, and the first Sunday of April 2027 falls back, so 02:30 is
-    // ambiguous and fires at its first instant (AEDT, UTC+11).
-    expect(nextCronRun("30 2 1-7 4,10 */7", "Australia/Sydney", new Date("2026-09-01T00:00:00Z"))?.toISOString())
-        .toBe("2027-04-03T15:30:00.000Z")
-    // The Saturday before spring-forward is an ordinary date even though
-    // the transition falls inside the sampled window around it.
-    expect(nextCronRun("30 2 1-7 10 */6", "Australia/Sydney", new Date("2026-09-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-10-02T16:30:00.000Z")
 })
 
 it("treats prototype-chain names as ordinary invalid expressions", () => {
@@ -261,14 +258,14 @@ it("treats prototype-chain names as ordinary invalid expressions", () => {
         expect(presetForCronExpression(expression), expression).toBe("custom")
         expect(describeCronExpression(expression), expression)
             .toBe(`on cron schedule "${expression}"`)
-        expect(nextCronRun(expression, "UTC"), expression).toBeNull()
     }
 })
 
 it("validates IANA timezones, treating empty as UTC and rejecting Local", () => {
-    expect(canBrowserPreviewTimezone("UTC")).toBe(true)
     expect(cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
-        .toContain("does not know America/Coyhaique")
+        .toContain("preview is unavailable for America/Coyhaique")
+    expect(cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
+        .toContain("You can still save")
     expect(cronScheduleRetainedTimezoneMessage("America/New_Zone"))
         .toContain("server may reject")
     expect(cronScheduleRetainedTimezoneMessage("America/New_Zone"))
@@ -524,224 +521,12 @@ it("describes common schedules and quotes uncommon ones", () => {
     expect(describeCronExpression("0 9 */31 * 0-6")).toBe("monthly on day 1 at 09:00")
 })
 
-it("finds the next run strictly after the given instant", () => {
-    expect(nextCronRun("*/15 * * * *", "UTC", new Date("2026-01-01T00:07:30Z"))?.toISOString())
-        .toBe("2026-01-01T00:15:00.000Z")
-    // Exactly on an occurrence moves to the following one.
-    expect(nextCronRun("0 0 * * *", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-02T00:00:00.000Z")
-    expect(nextCronRun("@daily", "", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-02T00:00:00.000Z")
-    expect(nextCronRun("0 0 29 2 *", "UTC", new Date("2025-03-01T00:00:00Z"))?.toISOString())
-        .toBe("2028-02-29T00:00:00.000Z")
-    expect(nextCronRun("0 0 31 2 *", "UTC", new Date("2026-01-01T00:00:00Z"))).toBeNull()
-    // February 29 across the non-leap century year 2100 is almost eight
-    // years out.
-    expect(nextCronRun("0 0 29 2 *", "UTC", new Date("2096-03-01T00:00:00Z"))?.toISOString())
-        .toBe("2104-02-29T00:00:00.000Z")
-    // February 29 Sundays (*/7 is Sundays only, a star field, so AND):
-    // 2032, 2060, 2088, then a forty-year gap to 2128. The preview must
-    // find these instead of going blank beyond a short horizon.
-    expect(nextCronRun("0 0 29 2 */7", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2032-02-29T00:00:00.000Z")
-    expect(nextCronRun("0 0 29 2 */7", "UTC", new Date("2032-03-01T00:00:00Z"))?.toISOString())
-        .toBe("2060-02-29T00:00:00.000Z")
-    expect(nextCronRun("0 0 29 2 */7", "UTC", new Date("2088-03-01T00:00:00Z"))?.toISOString())
-        .toBe("2128-02-29T00:00:00.000Z")
-    // Plain SUN is restricted, so it ORs instead: February Sundays or
-    // February 29, starting with Sunday 2026-02-01. Only the stepped
-    // star field above ANDs to February 29 Sundays.
-    expect(nextCronRun("0 0 29 2 SUN", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-02-01T00:00:00.000Z")
-    // Months outside the set are skipped to the next allowed month,
-    // adjacent or wrapping the year: February 30 never occurs, so this
-    // lands on March 30, and a January-only schedule wraps to January.
-    expect(nextCronRun("0 0 30 2,3 *", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-03-30T00:00:00.000Z")
-    expect(nextCronRun("0 0 1 1 *", "UTC", new Date("2026-06-01T00:00:00Z"))?.toISOString())
-        .toBe("2027-01-01T00:00:00.000Z")
-    expect(nextCronRun("not cron", "UTC")).toBeNull()
-    expect(nextCronRun("* * * * *", "Not/AZone")).toBeNull()
-})
-
-it("applies the day-of-month/day-of-week OR rule", () => {
-    // 2026-01-01 is a Thursday; the 1st has passed, so the next match is
-    // Monday 2026-01-05, before February 1.
-    expect(nextCronRun("0 0 1 * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-05T00:00:00.000Z")
-    // With day-of-week unrestricted, only the day of month decides.
-    expect(nextCronRun("0 0 1 * *", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-02-01T00:00:00.000Z")
-    // "*/1" carries the star bit, so it is unrestricted too: Mondays only,
-    // not every day under the OR rule.
-    expect(nextCronRun("0 0 */1 * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-05T00:00:00.000Z")
-})
-
-it("applies the AND rule when either day field starts with a star, stepped or not", () => {
-    // 2026-01-01 is a Thursday. Odd dates that are Mondays: January 5
-    // and 19, then February 9 (not January 3, the first odd date, and not
-    // January 12, an even Monday).
-    expect(nextCronRun("0 0 */2 * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-05T00:00:00.000Z")
-    expect(nextCronRun("0 0 */2 * MON", "UTC", new Date("2026-01-05T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-19T00:00:00.000Z")
-    expect(nextCronRun("0 0 */2 * MON", "UTC", new Date("2026-01-19T00:00:00Z"))?.toISOString())
-        .toBe("2026-02-09T00:00:00.000Z")
-    // The 1st of the month on a Sunday/Tuesday/Thursday/Saturday (*/2):
-    // February 1 2026 is a Sunday; March 1 too, then August 1 (Saturday).
-    expect(nextCronRun("0 0 1 * */2", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-02-01T00:00:00.000Z")
-    expect(nextCronRun("0 0 1 * */2", "UTC", new Date("2026-03-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-08-01T00:00:00.000Z")
-    // Both stepped stars AND: odd dates on Sunday/Wednesday/Saturday
-    // (*/3) start January 3 (Saturday), 7 (Wednesday), 11 (Sunday).
-    expect(nextCronRun("0 0 */2 * */3", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-03T00:00:00.000Z")
-    expect(nextCronRun("0 0 */2 * */3", "UTC", new Date("2026-01-03T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-07T00:00:00.000Z")
-    expect(nextCronRun("0 0 */2 * */3", "UTC", new Date("2026-01-07T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-11T00:00:00.000Z")
-    // Only a leading star carries the bit: "15,*" is restricted, so with
-    // Mondays it ORs to every day, while "*,15" ANDs to Mondays only.
-    expect(parseCronExpression("0 0 15,* * MON")?.dayOfMonthStar).toBe(false)
-    expect(parseCronExpression("0 0 *,15 * MON")?.dayOfMonthStar).toBe(true)
-    expect(nextCronRun("0 0 15,* * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-02T00:00:00.000Z")
-    expect(nextCronRun("0 0 *,15 * MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-05T00:00:00.000Z")
-    // February 1 (*/31 is the 1st only) on a Monday: 2027, then 2038.
-    expect(nextCronRun("0 0 */31 2 MON", "UTC", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2027-02-01T00:00:00.000Z")
-    expect(nextCronRun("0 0 */31 2 MON", "UTC", new Date("2027-02-01T00:00:00Z"))?.toISOString())
-        .toBe("2038-02-01T00:00:00.000Z")
-})
-
-it("evaluates wall-clock time in the workflow timezone across DST", () => {
-    // Friday 2026-03-06 10:00 EST; DST starts that Sunday, so Monday 09:00
-    // EDT is 13:00Z rather than 14:00Z.
-    expect(nextCronRun("0 9 * * MON-FRI", "America/New_York", new Date("2026-03-06T15:00:00Z"))?.toISOString())
-        .toBe("2026-03-09T13:00:00.000Z")
-    // Midnight in Kolkata is 18:30Z the previous day.
-    expect(nextCronRun("@daily", "Asia/Kolkata", new Date("2026-01-01T00:00:00Z"))?.toISOString())
-        .toBe("2026-01-01T18:30:00.000Z")
-})
-
-it("skips spring-forward gaps and splits ambiguous fall-back times by star fields", () => {
-    // Pacific/Apia skipped 2011-12-30 entirely. A December 30 schedule
-    // is omitted that year, not shifted forward onto December 31, so
-    // the next run is December 30, 2012 (2012-12-29T10:00Z at +14).
-    // The server seam table pins the same case.
-    expect(nextCronRun("0 0 30 12 *", "Pacific/Apia", new Date("2011-12-29T11:00:00Z"))?.toISOString())
-        .toBe("2012-12-29T10:00:00.000Z")
-    // 02:30 does not exist in New York on 2026-03-08.
-    expect(nextCronRun("30 2 * * *", "America/New_York", new Date("2026-03-08T05:00:00Z"))?.toISOString())
-        .toBe("2026-03-09T06:30:00.000Z")
-    // 01:30 happens twice in New York on 2026-11-01 (EDT, then EST).
-    // With both fields fixed it fires once, at the first instant: from
-    // inside the first pass the next run is the following day, not the
-    // second 01:30.
-    expect(nextCronRun("30 1 * * *", "America/New_York", new Date("2026-11-01T05:15:00Z"))?.toISOString())
-        .toBe("2026-11-01T05:30:00.000Z")
-    expect(nextCronRun("30 1 * * *", "America/New_York", new Date("2026-11-01T05:45:00Z"))?.toISOString())
-        .toBe("2026-11-02T06:30:00.000Z")
-    // Anchored inside the second pass (01:15 EST), the second 01:30 still
-    // never fires: the ambiguous time occurs at its first instant only.
-    expect(nextCronRun("30 1 * * *", "America/New_York", new Date("2026-11-01T06:15:00Z"))?.toISOString())
-        .toBe("2026-11-02T06:30:00.000Z")
-    // A minute and hour star fires at both instants of every ambiguous
-    // wall time: after 01:59 EDT comes 01:00 EST, and the second pass
-    // runs minute by minute like the first.
-    expect(nextCronRun("* * * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:00:00.000Z")
-    expect(nextCronRun("* * * * *", "America/New_York", new Date("2026-11-01T06:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:31:00.000Z")
-    expect(nextCronRun("* * * * *", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T05:31:00.000Z")
-    // A stepped minute star repeats too, including from inside the
-    // first pass past the repeated wall time (01:57 EDT -> 01:00 EST).
-    expect(nextCronRun("*/5 * * * *", "America/New_York", new Date("2026-11-01T05:57:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:00:00.000Z")
-    expect(nextCronRun("*/5 * * * *", "America/New_York", new Date("2026-11-01T06:02:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:05:00.000Z")
-    // An hour star with a fixed minute repeats as well: 01:00 fires in
-    // both EDT and EST, as @hourly (which expands to it) does.
-    expect(nextCronRun("0 * * * *", "America/New_York", new Date("2026-11-01T04:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T05:00:00.000Z")
-    expect(nextCronRun("0 * * * *", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:00:00.000Z")
-    expect(nextCronRun("@hourly", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:00:00.000Z")
-    expect(nextCronRun("0 * * * *", "America/New_York", new Date("2026-11-01T06:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T07:00:00.000Z")
-    // A minute star with a fixed hour repeats that hour's wall times.
-    expect(nextCronRun("*/30 1 * * *", "America/New_York", new Date("2026-11-01T05:45:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:00:00.000Z")
-    // The same value sets spelled as ranges with neither field a star
-    // fire once: the repeated hour is skipped entirely, from either
-    // pass, unlike the star spellings above.
-    expect(nextCronRun("0 0-23 * * *", "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T07:00:00.000Z")
-    expect(nextCronRun("0-59 0-23 * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
-        .toBe("2026-11-01T07:00:00.000Z")
-    expect(nextCronRun("0-59 0-23 * * *", "America/New_York", new Date("2026-11-01T06:30:00Z"))?.toISOString())
-        .toBe("2026-11-01T07:00:00.000Z")
-    // One star on either field is enough to repeat, even when the
-    // other field spells the full range.
-    expect(nextCronRun("0-59 * * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:00:00.000Z")
-    expect(nextCronRun("* 0-23 * * *", "America/New_York", new Date("2026-11-01T05:59:00Z"))?.toISOString())
-        .toBe("2026-11-01T06:00:00.000Z")
-})
-
-it("fires fixed ambiguous times once in half-hour and three-quarter-hour DST zones", () => {
-    // Lord Howe falls back 30 minutes on 2026-04-05 (02:00 +11 -> 01:30
-    // +10:30), so 01:45 is ambiguous: first 14:45Z, second 15:15Z.
-    expect(nextCronRun("45 1 * * *", "Australia/Lord_Howe", new Date("2026-04-04T14:00:00Z"))?.toISOString())
-        .toBe("2026-04-04T14:45:00.000Z")
-    // Anchored in the second pass (01:30 +10:30), no second 01:45.
-    expect(nextCronRun("45 1 * * *", "Australia/Lord_Howe", new Date("2026-04-04T15:00:00Z"))?.toISOString())
-        .toBe("2026-04-05T15:15:00.000Z")
-    // Chatham falls back an hour on 2026-04-05 (03:45 +13:45 -> 02:45
-    // +12:45), so 03:15 is ambiguous: first 13:30Z, second 14:30Z.
-    expect(nextCronRun("15 3 * * *", "Pacific/Chatham", new Date("2026-04-04T13:00:00Z"))?.toISOString())
-        .toBe("2026-04-04T13:30:00.000Z")
-    expect(nextCronRun("15 3 * * *", "Pacific/Chatham", new Date("2026-04-04T14:00:00Z"))?.toISOString())
-        .toBe("2026-04-05T14:30:00.000Z")
-    // A star schedule repeats the half-hour fold on Lord Howe too:
-    // after 01:59 +11 comes 01:30 +10:30, not 02:00.
-    expect(nextCronRun("* * * * *", "Australia/Lord_Howe", new Date("2026-04-04T14:59:00Z"))?.toISOString())
-        .toBe("2026-04-04T15:00:00.000Z")
-})
-
-it("orders next runs across wall dates overlapping at a midnight-crossing fold", () => {
-    // America/Goose_Bay fell back 2010-11-07 00:01 ADT (-03:00) to
-    // 23:01 AST (-04:00) on November 6, so 23:01-23:59 on November 6
-    // and 00:00 on November 7 repeat, and the two wall dates overlap
-    // in instant order: Nov 7 00:00 first-fold (03:00Z) precedes
-    // Nov 6 23:01 second-fold (03:01Z). The earliest instant across
-    // both dates wins, so the every-minute cadence runs straight
-    // through the fold. The server parser pins the same anchors and
-    // expectations.
-    // Nov 6 23:59-03:00, first pass; next is Nov 7 00:00-03:00,
-    // first pass, not Nov 6 23:01-04:00, second pass.
-    expect(nextCronRun("* * * * *", "America/Goose_Bay", new Date("2010-11-07T02:59:00Z"))?.toISOString())
-        .toBe("2010-11-07T03:00:00.000Z")
-    // Nov 7 00:00-03:00, first pass; next is Nov 6 23:01-04:00,
-    // second pass, on the previous wall date.
-    expect(nextCronRun("* * * * *", "America/Goose_Bay", new Date("2010-11-07T03:00:00Z"))?.toISOString())
-        .toBe("2010-11-07T03:01:00.000Z")
-    // Nov 6 23:59-04:00, second pass; next is Nov 7 00:00-04:00,
-    // second pass.
-    expect(nextCronRun("* * * * *", "America/Goose_Bay", new Date("2010-11-07T03:59:00Z"))?.toISOString())
-        .toBe("2010-11-07T04:00:00.000Z")
-})
-
 it("validates and canonicalizes catalog zones Intl cannot resolve", async () => {
     // America/Coyhaique was added in tzdata 2025b; a browser on older
     // data throws for it in Intl. It is in the server-aligned catalog,
     // so validation, canonicalization and the picker must not consult
-    // Intl: only preview capability does.
+    // Intl. The preview resolves it from embedded timezone data and
+    // returns its UTC offset, so rendering needs no Intl rules.
     const original = Intl.DateTimeFormat
     ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
         locales?: string | string[],
@@ -760,15 +545,6 @@ it("validates and canonicalizes catalog zones Intl cannot resolve", async () => 
         expect(fresh.validateCronExpression("0 0 * * *", "America/Coyhaique")).toBeNull()
         expect(fresh.canonicalizeTimezone("america/coyhaique")).toBe("America/Coyhaique")
         expect(fresh.timezoneOptions("America/Coyhaique")).toContain("America/Coyhaique")
-        // Preview is the only casualty, and it must say so rather than
-        // claim the schedule never runs.
-        expect(fresh.canBrowserPreviewTimezone("America/Coyhaique")).toBe(false)
-        expect(fresh.canBrowserPreviewTimezone("Europe/London")).toBe(true)
-        expect(fresh.nextCronRun("0 0 * * *", "America/Coyhaique")).toBeNull()
-        expect(fresh.cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
-            .toContain("cannot preview this schedule")
-        expect(fresh.cronSchedulePreviewUnavailableMessage("America/Coyhaique"))
-            .toContain("You can still save")
     } finally {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
         vi.resetModules()
@@ -811,34 +587,68 @@ it("falls back to UTC when the browser reports no or an unknown timezone", async
     }
 })
 
-it("formats next cron occurrences from the stored fields", () => {
-    const from = new Date("2026-01-01T00:00:00Z")
-    expect(formatNextCronOccurrence("0 9 * * *", "UTC", from)).toContain("09:00")
-    expect(formatNextCronOccurrence("0 9 * * *", "America/New_York", from)).toContain("09:00")
-    // A sparse schedule still previews its occurrence decades out.
-    expect(formatNextCronOccurrence("0 0 29 2 */7", "UTC", new Date("2032-03-01T00:00:00Z")))
-        .toContain("2060")
-    // A schedule that never occurs has no next occurrence to format.
-    expect(formatNextCronOccurrence("0 0 30 2 *", "UTC", from)).toBeNull()
+it("formats cron occurrences as wall-clock time in the workflow timezone", () => {
+    expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC", 0)).toContain("09:00")
+    expect(formatCronOccurrence(new Date("2026-01-01T09:00:00Z"), "UTC", 0)).toContain("(UTC)")
+    const newYork = formatCronOccurrence(
+        new Date("2026-01-01T14:00:00Z"), "America/New_York", -5 * 3600,
+    )
+    expect(newYork).toContain("09:00")
+    expect(newYork).toContain("(America/New_York)")
+    // A sparse schedule's occurrence decades out formats the same way.
+    expect(formatCronOccurrence(new Date("2060-02-29T00:00:00Z"), "UTC", 0)).toContain("2060")
 })
 
-it("falls back to an ISO timestamp when the display formatter cannot be built", () => {
-    const from = new Date("2026-01-01T00:00:00Z")
-    // Warm the validity and wall-clock formatter caches nextCronRun relies
-    // on, so only building the display formatter can fail below. London in
-    // January is GMT, so the next 09:00 run is 09:00Z.
-    expect(isValidTimezone("Europe/London")).toBe(true)
-    expect(nextCronRun("0 9 * * *", "Europe/London", from)?.toISOString())
-        .toBe("2026-01-01T09:00:00.000Z")
+it("renders from the preview offset when Intl rules for the zone are stale", async () => {
+    // America/Asuncion stayed on permanent daylight time from
+    // tzdata 2024b, so the preview computes 09:00 there as
+    // 12:00 UTC with a -03:00 offset. A browser whose Intl data
+    // predates that change recognizes the zone but renders the
+    // instant as 08:00. The stub reproduces that stale rendering
+    // for any non-UTC zone; the offset must win.
+    const original = Intl.DateTimeFormat
+    ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions,
+    ) {
+        if (options?.timeZone && options.timeZone !== "UTC") {
+            const stale = new original(locales, { ...options, timeZone: "UTC" })
+            return {
+                format: (date: Date) => stale.format(new Date(date.getTime() - 4 * 3600_000)),
+            }
+        }
+        return new original(locales, options)
+    }
+    vi.resetModules()
+    try {
+        const fresh = await import("./workflow-schedule")
+        const rendered = fresh.formatCronOccurrence(
+            new Date("2027-07-01T12:00:00Z"), "America/Asuncion", -3 * 3600,
+        )
+        expect(rendered).toContain("09:00")
+        expect(rendered).toContain("(America/Asuncion)")
+    } finally {
+        ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+        vi.resetModules()
+    }
+})
+
+it("falls back to an ISO wall time when the display formatter cannot be built", async () => {
+    // With no locale data at all, the shifted instant's ISO form
+    // is still the schedule zone's wall time and keeps its label.
     const original = Intl.DateTimeFormat
     ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = function () {
         throw new Error("missing locale data")
     }
+    vi.resetModules()
     try {
-        expect(formatNextCronOccurrence("0 9 * * *", "Europe/London", from))
-            .toBe("2026-01-01T09:00:00.000Z")
+        const fresh = await import("./workflow-schedule")
+        expect(fresh.formatCronOccurrence(
+            new Date("2026-01-01T00:00:00Z"), "Australia/Sydney", 11 * 3600,
+        )).toBe("2026-01-01T11:00:00 (Australia/Sydney)")
     } finally {
         ;(Intl as { DateTimeFormat: unknown }).DateTimeFormat = original
+        vi.resetModules()
     }
 })
 
@@ -847,4 +657,19 @@ it("explains the AND/OR day rule only when both day fields participate", () => {
     expect(cronDayRuleExplanation("0 0 1 * MON")).toContain("OR")
     expect(cronDayRuleExplanation("0 9 * * MON-FRI")).toBeNull()
     expect(cronDayRuleExplanation("not cron")).toBeNull()
+})
+
+it("agrees with the wallcron grammar on the shared differential cases", () => {
+    // The same fixture is pinned to wallcron.Parse by
+    // TestCronExpressionCasesMatchWallcron in
+    // internal/pkg/schedulepreview, so the presentation parser
+    // and the engine cannot drift apart on these expressions.
+    for (const expression of cronExpressionCases.valid) {
+        expect(validateCronExpressionSyntax(expression), expression).toBeNull()
+        expect(parseCronExpression(expression), expression).not.toBeNull()
+    }
+    for (const expression of cronExpressionCases.invalid) {
+        expect(validateCronExpressionSyntax(expression), expression).not.toBeNull()
+        expect(parseCronExpression(expression), expression).toBeNull()
+    }
 })

@@ -223,5 +223,34 @@ class PostPushTests(unittest.TestCase):
         self.assertEqual(failures[0]["kind"], "data_race")
 
 
+class AttributionTests(unittest.TestCase):
+    def test_long_verbose_test_keeps_own_location(self):
+        log = ("=== RUN   TestA\n" + "log line\n" * 35
+               + "    internal/a/a_test.go:10: boom\n--- FAIL: TestA (1s)\n"
+               "=== RUN   TestB\n    internal/b/b_test.go:20: boom\n"
+               "--- FAIL: TestB (1s)\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual(failures[0]["file"], "internal/a/a_test.go")
+        self.assertEqual(failures[1]["file"], "internal/b/b_test.go")
+
+    def test_verbose_failure_without_run_boundary(self):
+        log = "--- FAIL: TestA (0s)\n=== RUN   TestB\n"
+        failures, _ = failure_report.parse_log(log)
+        self.assertIsNone(failures[0]["file"])
+
+    def test_same_parent_name_other_package_kept(self):
+        log = ("    --- FAIL: TestA/sub (0s)\n--- FAIL: TestA (0s)\n"
+               "FAIL\tpkg1\t0.1s\n--- FAIL: TestA (0s)\nFAIL\tpkg2\t0.1s\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual([f["name"] for f in failures],
+                         ["TestA/sub", "TestA"])
+
+    def test_silent_package_after_build_failure_kept(self):
+        log = ("# pkg1\npkg1/x.go:1: undefined\nFAIL\tpkg1 [build failed]\n"
+               "FAIL\tpkg2\t0.2s\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertIn("pkg2", [f["name"] for f in failures])
+
+
 if __name__ == "__main__":
     unittest.main()

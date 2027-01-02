@@ -9,6 +9,7 @@ cannot turn a red job green.
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import os
 from pathlib import Path
@@ -24,27 +25,27 @@ PACKAGE_FAILURE = re.compile(r"^FAIL\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$")
 LOCATION = re.compile(r"([^\s:]+\.go):(\d+)\b")
 
 
-def _location(lines: list[str], index: int, forward: bool) -> tuple[str, int] | None:
+def _location(lines: list[str], index: int, forward: bool,
+              verbose: bool = False) -> tuple[str, int] | None:
     if forward:
         window = lines[index:index + 31]
-    else:
+    elif verbose:
         # Verbose output puts the location before --- FAIL, bounded by
-        # === RUN. Non-verbose unit output puts it after, bounded by the
-        # next test result. An earlier test's location must never be
-        # attributed to this failure either way.
+        # === RUN however long the test ran.
         window = []
-        saw_run = False
-        for line in reversed(lines[max(0, index - 30):index]):
-            if line.startswith("=== RUN"):
-                saw_run = True
+        for line in reversed(lines[max(0, index - 500):index]):
+            if line.startswith("=== RUN") or TEST_FAILURE.match(line):
                 break
             window.append(line)
-        if not saw_run:
-            window = []
-            for line in lines[index + 1:index + 31]:
-                if TEST_FAILURE.match(line) or PACKAGE_RESULT.match(line):
-                    break
-                window.append(line)
+    else:
+        # Non-verbose unit output puts the location after --- FAIL,
+        # bounded by the next test result.
+        window = []
+        for line in lines[index + 1:index + 31]:
+            if (TEST_FAILURE.match(line) or PACKAGE_RESULT.match(line)
+                    or line.startswith("=== RUN")):
+                break
+            window.append(line)
     for line in window:
         match = LOCATION.search(line)
         if not match:
@@ -93,6 +94,7 @@ def _failure(kind: str, name: str, lines: list[str], index: int,
 def parse_log(text: str) -> tuple[list[dict], list[dict]]:
     """Extract failures and completed package timings from a go test log."""
     lines = text.splitlines()
+    verbose = any(line.startswith("=== RUN") for line in lines)
     failures = []
     slowest = []
     failed_packages = []
@@ -107,7 +109,7 @@ def parse_log(text: str) -> tuple[list[dict], list[dict]]:
         test = TEST_FAILURE.match(line)
         if test:
             failures.append(_failure("test_failure", test.group(1), lines,
-                                     index, _location(lines, index, False)))
+                                     index, _location(lines, index, False, verbose)))
             _failure_indexes.append(index)
             continue
         if DATA_RACE.match(line):
@@ -138,19 +140,28 @@ def parse_log(text: str) -> tuple[list[dict], list[dict]]:
     # A failed package with no parsed failure in its segment (TestMain
     # exit, binary crash) still gets a structured entry, even when
     # another package produced a parsed failure.
-    result_indexes = [i for i, line in enumerate(lines)
-                      if PACKAGE_RESULT.match(line)]
-    boundaries = [-1] + result_indexes
+    boundaries = [-1] + [i for i, line in enumerate(lines)
+                         if PACKAGE_RESULT.match(line)
+                         or PACKAGE_FAILURE.match(line)]
     for index, package in failed_packages:
         start = max(b for b in boundaries if b < index)
         if not any(start < at < index for at in _failure_indexes):
             failures.append(_failure("package_failure", package, lines,
                                      index, None))
-    # Parent and subtest both print --- FAIL; count the leaf only.
-    names = [f["name"] for f in failures if f["kind"] == "test_failure"]
-    failures = [f for f in failures if not (
+            _failure_indexes.append(index)
+    # Parent and subtest both print --- FAIL; count the leaf only,
+    # scoped to the package segment so a same-named test in another
+    # package is not dropped.
+    def segment(at: int) -> int:
+        return bisect.bisect_right(boundaries, at)
+
+    leaves = [(segment(at), f["name"]) for f, at
+              in zip(failures, _failure_indexes)
+              if f["kind"] == "test_failure"]
+    failures = [f for f, at in zip(failures, _failure_indexes) if not (
         f["kind"] == "test_failure"
-        and any(other.startswith(f["name"] + "/") for other in names))]
+        and any(seg == segment(at) and other.startswith(f["name"] + "/")
+                for seg, other in leaves))]
     slowest.sort(key=lambda row: row["seconds"], reverse=True)
     return failures, slowest[:10]
 

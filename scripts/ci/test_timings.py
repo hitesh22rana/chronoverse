@@ -39,7 +39,7 @@ def run(run_id, conclusion="success", attempt=1, status="completed",
                 {"name": "Run tests",
                  "started_at": "2027-01-01T00:02:40Z",
                  "completed_at": "2027-01-01T00:05:20Z"},
-                {"name": "Mystery", "started_at": None, "completed_at": None},
+                {"name": "Mystery", "conclusion": "skipped", "started_at": None, "completed_at": None},
             ],
         }],
     }
@@ -56,8 +56,39 @@ class PercentileTests(unittest.TestCase):
     def test_duration_edges(self):
         self.assertIsNone(timings.duration(None, "2027-01-01T00:00:00Z"))
         self.assertIsNone(timings.duration("2027-01-01T00:00:00Z", None))
-        self.assertEqual(timings.duration("2027-01-01T00:01:00Z",
-                                          "2027-01-01T00:00:00Z"), 0)
+        self.assertIsNone(timings.duration("2027-01-01T00:01:00Z",
+                                           "2027-01-01T00:00:00Z"))
+
+    def test_retry_after_on_service_unavailable(self):
+        for value, seconds in [("12", 12), ("Fri, 01 Jan 2100 00:00:00 GMT", 60),
+                               ("bad", 1)]:
+            error = timings.urllib.error.HTTPError(
+                "https://example.test", 503, "busy", {"Retry-After": value}, None)
+            self.assertEqual(timings._retry_delay(error), seconds)
+
+    def test_budget_boundary(self):
+        self.assertEqual(timings.stats(list(range(1, 11))),
+                         {"n": 10, "p50": 5, "p95": 10})
+        runs = [run(i) for i in range(1, 11)]
+        runs[-1]["updated_at"] = runs[-1]["created_at"]
+        self.assertEqual(timings.budget_warnings(timings.summarize(runs), 1, 2), [])
+
+    def test_job_name_stays_in_one_cell(self):
+        sample = run(1)
+        sample["jobs"][0]["name"] = "a\n::warning::fake|<b>"
+        md = timings.markdown(timings.summarize([sample]), [])
+        self.assertNotIn("\n::warning", md)
+        self.assertNotIn("<b>", md)
+
+    def test_incomplete_bucket(self):
+        sample = run(1)
+        step = sample["jobs"][0]["steps"][-1]
+        step["completed_at"] = None
+        for conclusion, n in [("success", 0), ("skipped", 1)]:
+            step["conclusion"] = conclusion
+            passing = timings.summarize([sample])["groups"]["passing"]
+            self.assertEqual(passing["step_runner_seconds"]["test"]["n"], n)
+            self.assertEqual(passing["jobs"]["test"]["execution_seconds"]["n"], 1)
 
     def test_classify_step(self):
         self.assertEqual(timings.classify_step("Check out code"), "checkout")
@@ -118,20 +149,37 @@ class FetchTests(unittest.TestCase):
         pages = [
             {"total_count": 3, "workflow_runs": [run(1), run(2)]},
             {"total_count": 3, "workflow_runs": [run(3)]},
-            {"jobs": [{"name": "test"}]},
-            {"jobs": []},
-            {"jobs": []},
+            {"total_count": 1, "jobs": [{"id": 11, "name": "test"}]},
+            {"total_count": 0, "jobs": []},
+            {"total_count": 0, "jobs": []},
         ]
         with mock.patch.object(timings, "get_json",
                                side_effect=pages) as get:
             runs = timings.fetch_runs("owner/repo", "ci.yaml", 3, "token")
         self.assertEqual([r["id"] for r in runs], [1, 2, 3])
-        self.assertEqual(runs[0]["jobs"], [{"name": "test"}])
+        self.assertEqual(runs[0]["jobs"], [{"id": 11, "name": "test"}])
         self.assertIn("page=2", get.call_args_list[1].args[0])
+        self.assertIn("/attempts/1/jobs?", get.call_args_list[2].args[0])
+
+    def test_incomplete_pages(self):
+        first = {"total_count": 2, "workflow_runs": [run(1)]}
+        one = {"total_count": 1, "workflow_runs": [run(1)]}
+        jobs = {"total_count": 2, "jobs": [{"id": 7}]}
+        for pages in (
+            [{}], [first, first, dict(first, workflow_runs=[])], [first, dict(first, workflow_runs=[])],
+            [dict(one, total_count=0)], [dict(one, total_count=-1)],
+            [dict(one, workflow_runs=[run(0)])],
+            [dict(one, workflow_runs=[run(1, status="")])],
+            [one, {}], [one, jobs, jobs], [one, jobs, dict(jobs, jobs=[])],
+        ):
+            with self.subTest(pages=pages), mock.patch.object(
+                    timings, "get_json", side_effect=pages), \
+                    self.assertRaises((ValueError, KeyError)):
+                timings.fetch_runs("o/r", "ci.yaml", 150, "")
 
     def test_fetch_runs_stops_on_empty_page(self):
         with mock.patch.object(timings, "get_json",
-                               return_value={"workflow_runs": []}):
+                               return_value={"total_count": 0, "workflow_runs": []}):
             self.assertEqual(timings.fetch_runs("o/r", "ci.yaml", 150, ""), [])
 
     def test_get_json_headers(self):
@@ -211,14 +259,15 @@ class MissingTimestampTests(unittest.TestCase):
 
     def test_fetch_stops_at_limit(self):
         pages = [{"total_count": 5, "workflow_runs": [run(1), run(2)]},
-                 {"jobs": []}, {"jobs": []}]
+                 {"total_count": 0, "jobs": []}, {"total_count": 0, "jobs": []}]
         with mock.patch.object(timings, "get_json", side_effect=pages):
             runs = timings.fetch_runs("o/r", "ci.yaml", 2, "")
         self.assertEqual(len(runs), 2)
 
     def test_fetch_skips_dropped_runs_jobs(self):
-        pages = [{"workflow_runs": [run(1), run(2, conclusion="cancelled")]},
-                 {"jobs": []}]
+        pages = [{"total_count": 2, "workflow_runs": [
+            run(1), run(2, conclusion="cancelled")]},
+            {"total_count": 0, "jobs": []}]
         with mock.patch.object(timings, "get_json", side_effect=pages) as get:
             runs = timings.fetch_runs("o/r", "ci.yaml", 2, "")
         self.assertEqual(get.call_count, 2)
@@ -228,23 +277,31 @@ class MissingTimestampTests(unittest.TestCase):
 
 class PaginationAndWarningTests(unittest.TestCase):
     def test_jobs_paginate_past_100(self):
-        pages = [{"workflow_runs": [run(1)]},
-                 {"jobs": [{"name": f"job-{i}"} for i in range(100)]},
-                 {"jobs": [{"name": "last"}]}]
+        pages = [{"total_count": 1, "workflow_runs": [run(1)]},
+                 {"total_count": 101, "jobs": [
+                     {"id": i + 1, "name": f"job-{i}"} for i in range(100)]},
+                 {"total_count": 101, "jobs": [{"id": 101, "name": "last"}]}]
         with mock.patch.object(timings, "get_json", side_effect=pages):
             runs = timings.fetch_runs("o/r", "ci.yaml", 1, "")
         self.assertEqual(len(runs[0]["jobs"]), 101)
 
     def test_main_prints_budget_warnings(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
             output = Path(tmp) / "timings.json"
             with mock.patch.object(timings, "fetch_runs",
-                                   return_value=[run(1)] * 10):
+                                   return_value=[run(i) for i in range(10)]):
                 status = timings.main([
                     "--repo", "o/r", "--json-output", str(output),
                     "--budget-p50", "1", "--budget-p95", "2"])
             self.assertEqual(status, 0)
-
+            warnings = json.loads(output.read_text())["budget_warnings"]
+            self.assertEqual(len(warnings), 2)
+            for warning in warnings:
+                self.assertIn(f"::warning title=CI timing budget::{warning}",
+                              stdout.getvalue())
 
 class SiblingTests(unittest.TestCase):
     def test_skipped_and_cancelled_jobs_excluded(self):
@@ -339,6 +396,47 @@ class RateLimitTests(unittest.TestCase):
             timings._retry_delay(self._error(429, {"Retry-After": "9999"})),
             60.0)
         self.assertIsNone(timings._retry_delay(self._error(404, {})))
+
+
+
+
+class NativeReviewSiblingTests(unittest.TestCase):
+    def test_shifted_duplicate_run_is_deduped(self):
+        pages = [
+            {"total_count": 3, "workflow_runs": [run(3), run(2)]},
+            {"total_count": 4, "workflow_runs": [run(2), run(1)]},
+            {"total_count": 0, "jobs": []},
+            {"total_count": 0, "jobs": []},
+            {"total_count": 0, "jobs": []},
+        ]
+        with mock.patch.object(timings, "get_json", side_effect=pages):
+            runs = timings.fetch_runs("o/r", "ci.yaml", 3, "")
+        self.assertEqual([r["id"] for r in runs], [3, 2, 1])
+
+    def test_cancelled_and_nameless_steps_mark_bucket_incomplete(self):
+        sample = run(1)
+        cancelled = dict(sample["jobs"][0], conclusion="cancelled")
+        sample["jobs"].append(cancelled)
+        passing = timings.summarize([sample])["groups"]["passing"]
+        self.assertEqual(passing["step_runner_seconds"]["test"]["n"], 0)
+        sample = run(2)
+        sample["jobs"][0]["steps"][0].pop("name")
+        passing = timings.summarize([sample])["groups"]["passing"]
+        self.assertEqual(passing["step_runner_seconds"]["test"]["n"], 0)
+
+    def test_unwritable_summary_still_prints(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            output = Path(tmp) / "timings.json"
+            with mock.patch.object(timings, "fetch_runs", return_value=[]):
+                status = timings.main([
+                    "--repo", "o/r", "--json-output", str(output),
+                    "--summary-file", str(Path(tmp) / "missing" / "s.md")])
+            self.assertEqual(status, 0)
+            self.assertIn("Could not write the job summary", stdout.getvalue())
+            self.assertTrue(output.exists())
 
 
 if __name__ == "__main__":

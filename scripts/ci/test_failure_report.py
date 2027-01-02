@@ -70,6 +70,10 @@ class ParseLogTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        import io
+        self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
     def test_truncation_is_counted(self):
         log = "".join(f"--- FAIL: Test{i} (0.00s)\n" for i in range(5))
         report = failure_report.build_report("test", "", "abc", "make test",
@@ -118,6 +122,8 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(report["exit_code"], 1)
             self.assertIn("Slowest completed packages",
                           summary.read_text(encoding="utf-8"))
+            self.assertIn("::error file=internal/thing_test.go,line=42,",
+                          self.stdout.getvalue())
 
     def test_main_verbose_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -462,6 +468,55 @@ class DottedWorkspaceTests(unittest.TestCase):
         failures, _ = failure_report.parse_log(
             log, workspace="/home/runner/work/repo/repo")
         self.assertEqual(failures[0]["file"], "v1.2/b.go")
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, log, 10, "/home/runner/work/repo/repo")
+        self.assertEqual(report["failures"][0]["file"], "v1.2/b.go")
+
+    def test_parallel_owner(self):
+        for marker in ("RUN", "CONT", "NAME"):
+            log = (f"=== {marker}  TestB\n    b_test.go:7: internal/b/b.go:99\n"
+                   "--- FAIL: TestA (0s)\n--- PASS: TestB (0s)\n")
+            failures, _ = failure_report.parse_log(log, verbose=True)
+            self.assertIsNone(failures[0]["file"])
+
+    def test_invalid_locations(self):
+        for path in ("a/../../b.go:3", "internal/x.go:0", "runtime/panic.go:9",
+                     "internal/x.go:123456789012345", "thing.go:2"):
+            for log in (f"--- FAIL: TestA (0s)\n    {path}: err", f"{path}: err"):
+                failures, _ = failure_report.parse_log(log)
+                self.assertIsNone(failures[0]["file"])
+
+    def test_summary_cells(self):
+        log = "panic: ![a](https://example.org/log)\nok\t<b>\t1.0s\n"
+        report = failure_report.build_report("test", "", "a", "make test", 1, log, 10)
+        summary = failure_report.markdown(report)
+        self.assertNotIn("![", summary)
+        self.assertNotIn("<b>", summary)
+
+
+
+
+class NativeReviewSiblingTests(unittest.TestCase):
+    def test_unwritable_summary_still_annotates(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            output = Path(tmp) / "failure.json"
+            status = failure_report.main([
+                "--job", "test", "--sha", "abc", "--repro", "make test",
+                "--exit-code", "1", "--json-output", str(output),
+                "--summary-file", str(Path(tmp) / "missing" / "s.md")])
+            self.assertEqual(status, 0)
+            self.assertIn("Could not write the job summary", stdout.getvalue())
+            self.assertIn("::error", stdout.getvalue())
+
+    def test_markdown_header_fields_are_encoded(self):
+        report = failure_report.build_report(
+            "a|b", "![x](y)", "s`h", "make `x`", 1, "", 10)
+        text = failure_report.markdown(report)
+        self.assertNotIn("![x]", text)
+        self.assertNotIn("a|b", text)
 
 
 if __name__ == "__main__":

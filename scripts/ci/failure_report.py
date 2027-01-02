@@ -55,11 +55,10 @@ def _relative(path: str | None, workspace: str) -> str | None:
         proven = True
     # A basename or parent-relative path cannot be resolved to a repo
     # file by GitHub; annotating it would point nowhere.
-    if path.startswith("/") or path.startswith("../") or "/" not in path:
+    parts = path.split("/")
+    if len(parts) < 2 or any(part in ("", ".", "..") for part in parts):
         return None
-    # A module path (github.com/owner/repo/internal/x.go) is not a repo
-    # path; annotating it points nowhere.
-    if not proven and "." in path.split("/", 1)[0]:
+    if not proven and ("." in parts[0] or parts[0] in {"testing", "runtime"}):
         return None
     return path
 
@@ -78,11 +77,15 @@ def _location(lines: list[str], index: int, forward: bool,
         # the previous test boundary however long the test ran. A
         # missing location beats a wrong one.
         window = []
+        owner = None
         for at in range(index - 1, -1, -1):
             line = lines[at]
             if _is_boundary(line):
+                owner = re.match(r"^\s*=== (?:RUN|CONT|NAME)\s+(\S+)", line)
                 break
             window.append(line)
+        if not owner or owner[1] != TEST_FAILURE.match(lines[index])[1]:
+            return None
     else:
         # Non-verbose unit output puts the location after --- FAIL,
         # bounded by the next test boundary.
@@ -104,9 +107,10 @@ def _location(lines: list[str], index: int, forward: bool,
                     workspace.rstrip("/") + "/")):
                 continue
             relative = _relative(path, workspace)
-            if relative is None:
+            number = match.group(2)
+            if relative is None or len(number) > 9 or int(number) == 0:
                 continue
-            return relative, int(match.group(2))
+            return relative, int(number)
     return None
 
 
@@ -172,9 +176,12 @@ def parse_log(text: str, verbose: bool = False,
             continue
         build = BUILD_ERROR.match(line)
         if build:
+            path = _relative(build.group(1), workspace)
+            number = build.group(2)
+            location = ((path, int(number)) if path and len(number) <= 9
+                        and int(number) > 0 else None)
             failures.append(_failure(
-                "build_error", build.group(3), lines, index,
-                (build.group(1), int(build.group(2)))))
+                "build_error", build.group(3), lines, index, location))
             _failure_indexes.append(index)
             continue
         package = PACKAGE_FAILURE.match(line)
@@ -200,19 +207,17 @@ def parse_log(text: str, verbose: bool = False,
     # Parent and subtest both print --- FAIL; count the leaf only,
     # scoped to the package segment so a same-named test in another
     # package is not dropped.
-    def segment(at: int) -> int:
-        return bisect.bisect_right(boundaries, at)
-
     ancestors = set()
     for failure, at in zip(failures, _failure_indexes):
         if failure["kind"] != "test_failure":
             continue
         parts = failure["name"].split("/")
+        segment = bisect.bisect_right(boundaries, at)
         for depth in range(1, len(parts)):
-            ancestors.add((segment(at), "/".join(parts[:depth])))
+            ancestors.add((segment, "/".join(parts[:depth])))
     paired = [(at, f) for f, at in zip(failures, _failure_indexes) if not (
         f["kind"] == "test_failure"
-        and (segment(at), f["name"]) in ancestors)]
+        and (bisect.bisect_right(boundaries, at), f["name"]) in ancestors)]
     failures = [f for _, f in sorted(paired, key=lambda pair: pair[0])]
     slowest.sort(key=lambda row: row["seconds"], reverse=True)
     return failures, slowest[:10]
@@ -222,10 +227,7 @@ def build_report(job: str, shard: str, sha: str, repro: str,
                  exit_code: int | None, text: str, max_annotations: int,
                  workspace: str = "", verbose: bool = False) -> dict:
     failures, slowest = parse_log(text, verbose, workspace)
-    for failure in failures:
-        failure["file"] = _relative(failure["file"], workspace)
-        if failure["file"] is None:
-            failure["line"] = None
+    max_annotations = min(max_annotations, 10)
     return {
         "schema_version": SCHEMA_VERSION,
         "job": job,
@@ -271,22 +273,26 @@ def annotations(report: dict) -> list[str]:
     return lines
 
 
+def _cell(value: str) -> str:
+    return re.sub(r"[^\w .-]", lambda m: f"&#{ord(m[0])};", value)
+
+
 def markdown(report: dict) -> str:
-    shard = f" ({report['shard']})" if report["shard"] else ""
+    shard = f" ({_cell(report['shard'])})" if report["shard"] else ""
     code = (f"Exit code {report['exit_code']} at"
             if report["exit_code"] is not None else "Failed at")
     lines = [
-        f"### Failure report: {report['job']}{shard}",
+        f"### Failure report: {_cell(report['job'])}{shard}",
         "",
-        f"{code} `{report['sha']}`. "
-        f"Reproduce locally: `{report['repro']}`",
+        f"{code} `{_cell(report['sha'])}`. "
+        f"Reproduce locally: `{_cell(report['repro'])}`",
         "",
     ]
     if report["failures"]:
         lines += ["| Kind | Failure | Location |", "|---|---|---|"]
         for failure in report["failures"][:report["max_annotations"]]:
-            name = failure["name"].replace("|", "\\|")
-            location = (f"`{failure['file']}:{failure['line']}`"
+            name = _cell(failure["name"])
+            location = (_cell(f"{failure['file']}:{failure['line']}")
                         if failure["file"] else "")
             lines.append(f"| {failure['kind']} | {name} | {location} |")
         if report["annotations_truncated"]:
@@ -298,13 +304,12 @@ def markdown(report: dict) -> str:
                             "in the full log."
                             if report["failures_truncated"] else "."))
     else:
-        lines.append("No structured failure was parsed from the log; "
-                     "see the full log artifact.")
+        lines.append("No structured failure was parsed. See the Actions job log.")
     if report["slowest_packages"]:
         lines += ["", "Slowest completed packages:", "",
                   "| Package | Elapsed |", "|---|---:|"]
         for row in report["slowest_packages"]:
-            package = row["package"].replace("|", "\\|")
+            package = _cell(row["package"])
             lines.append(f"| {package} | {row['seconds']}s |")
     return "\n".join(lines) + "\n"
 
@@ -347,8 +352,11 @@ def main(argv: list[str] | None = None) -> int:
                          encoding="utf-8")
     temporary.replace(args.json_output)
     if args.summary_file:
-        with args.summary_file.open("a", encoding="utf-8") as summary:
-            summary.write(markdown(report))
+        try:
+            with args.summary_file.open("a", encoding="utf-8") as summary:
+                summary.write(markdown(report))
+        except OSError:
+            print("::warning title=Failure reporter::Could not write the job summary")
     for line in annotations(report):
         print(line)
     return 0

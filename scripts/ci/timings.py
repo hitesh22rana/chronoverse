@@ -47,7 +47,7 @@ def duration(start: str | None, end: str | None) -> float | None:
     begin, finish = parse_time(start), parse_time(end)
     if begin is None or finish is None:
         return None
-    return max(0.0, (finish - begin).total_seconds())
+    return (finish - begin).total_seconds() if finish >= begin else None
 
 
 def percentile(values: list[float], percent: int) -> float | None:
@@ -101,8 +101,12 @@ def _collect(group: dict, run: dict) -> None:
         group["queue"].append(queue)
     buckets = {bucket: 0.0 for bucket in BUCKETS}
     measured_steps = False
+    complete = True
     for job in run.get("jobs", []):
-        if job.get("conclusion") in ("skipped", "cancelled"):
+        if job.get("conclusion") == "cancelled":
+            complete = False
+            continue
+        if job.get("conclusion") == "skipped":
             continue
         name = job.get("name") or "unknown"
         execution = duration(job.get("started_at"), job.get("completed_at"))
@@ -111,12 +115,22 @@ def _collect(group: dict, run: dict) -> None:
         waiting = duration(job.get("created_at"), job.get("started_at"))
         if waiting is not None:
             group["job_queue"].setdefault(name, []).append(waiting)
-        for step in job.get("steps") or []:
+        steps = job.get("steps")
+        if not steps:
+            complete = False
+        for step in steps or []:
+            if step.get("conclusion") == "skipped":
+                continue
             seconds = duration(step.get("started_at"), step.get("completed_at"))
-            if seconds is not None:
-                measured_steps = True
-                buckets[classify_step(step.get("name", ""))] += seconds
-    if measured_steps:
+            if seconds is None:
+                complete = False
+                continue
+            if not step.get("name"):
+                complete = False
+                continue
+            measured_steps = True
+            buckets[classify_step(step["name"])] += seconds
+    if measured_steps and complete:
         for bucket, seconds in buckets.items():
             group["steps"][bucket].append(seconds)
 
@@ -199,16 +213,18 @@ def markdown(report: dict, warnings: list[str]) -> str:
             f"(n={wall['n']}); "
             f"queue p50 {_seconds(queue['p50'])}, p95 {_seconds(queue['p95'])} "
             f"(n={queue['n']}). "
-            "Per-job wait includes dependency (`needs`) wait, not only "
-            "runner queueing.",
+            "Wall spans run_started_at to updated_at. Run queue spans "
+            "created_at to run_started_at. Job wait spans job creation to "
+            "job start and excludes dependencies resolved before creation.",
             "",
             "| Job | Exec n | Execution p50 | Execution p95 | Wait n | Wait p50 | Wait p95 |",
             "|---|---:|---:|---:|---:|---:|---:|",
         ]
         for job, values in group["jobs"].items():
             execution, waiting = values["execution_seconds"], values["wait_seconds"]
+            label = re.sub(r"[^\w .-]", lambda m: f"&#{ord(m[0])};", job)
             lines.append(
-                f"| {job.replace('|', chr(92) + '|')} | {execution['n']} | "
+                f"| {label} | {execution['n']} | "
                 f"{_seconds(execution['p50'])} | {_seconds(execution['p95'])} | "
                 f"{waiting['n']} | {_seconds(waiting['p50'])} | "
                 f"{_seconds(waiting['p95'])} |")
@@ -225,18 +241,23 @@ def markdown(report: dict, warnings: list[str]) -> str:
 
 def _retry_delay(error: urllib.error.HTTPError) -> float | None:
     """Seconds to wait before one retry, or None to fail fast."""
-    if error.code >= 500:
-        return 0.0
+    from email.utils import parsedate_to_datetime
+
     headers = error.headers or {}
     retry_after = headers.get("Retry-After")
     rate_limited = error.code == 429 or (
         error.code == 403 and (retry_after is not None
                                or headers.get("X-RateLimit-Remaining") == "0"))
-    if not rate_limited:
+    if not rate_limited and error.code < 500:
         return None
     try:
-        return min(max(float(retry_after), 0.0), 60.0)
-    except (TypeError, ValueError):
+        value = (retry_after or "").strip()
+        if value.isascii() and value.isdigit():
+            return min(float(value), 60.0)
+        retry_at = parsedate_to_datetime(value)
+        delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+        return min(max(delay, 0.0), 60.0)
+    except (TypeError, ValueError, OverflowError):
         return 1.0
 
 
@@ -265,37 +286,50 @@ def get_json(url: str, token: str) -> dict:
             return json.load(response)
 
 
-def fetch_runs(repo: str, workflow: str, limit: int, token: str) -> list[dict]:
-    runs = []
+def _pages(url: str, key: str, token: str, limit: int | None = None) -> list[dict]:
+    rows = []
+    seen = set()
     page = 1
-    while len(runs) < limit:
-        url = (f"https://api.github.com/repos/{repo}/actions/workflows/"
-               f"{workflow}/runs?event=pull_request&per_page=100&page={page}")
-        payload = get_json(url, token)
-        batch = payload.get("workflow_runs", [])
+    while True:
+        payload = get_json(f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}", token)
+        total = payload["total_count"]
+        batch = payload[key]
+        if type(total) is not int or total < 0 or not isinstance(batch, list):
+            raise ValueError(f"Invalid {key} response")
+        expected = total if limit is None else min(limit, total)
+        if len(batch) > total or (limit is None and len(rows) + len(batch) > total):
+            raise ValueError(f"Inconsistent {key} count")
+        for row in batch:
+            if len(rows) == expected:
+                break
+            identifier = row["id"]
+            if type(identifier) is not int or identifier <= 0:
+                raise ValueError(f"Invalid {key} ID on page {page}")
+            if identifier in seen:
+                if limit is None:
+                    raise ValueError(f"Repeated {key} ID on page {page}")
+                continue
+            seen.add(identifier)
+            rows.append(row)
+        if len(rows) == expected:
+            return rows
         if not batch:
-            break
-        runs.extend(batch[:limit - len(runs)])
-        if len(batch) < 100 and len(runs) >= payload.get("total_count", 0):
-            break
+            raise ValueError(f"Incomplete {key} sample")
         page += 1
+
+
+def fetch_runs(repo: str, workflow: str, limit: int, token: str) -> list[dict]:
+    root = f"https://api.github.com/repos/{repo}/actions"
+    runs = _pages(f"{root}/workflows/{workflow}/runs?event=pull_request",
+                  "workflow_runs", token, limit)
     dropped = {"rerun": 0, "unfinished": 0, "cancelled": 0, "other": 0}
     for run in runs:
-        if not run.get("id") or not _run_group(run, dropped):
-            run["jobs"] = []
-            continue
-        jobs = []
-        page = 1
-        while True:
-            url = (f"https://api.github.com/repos/{repo}/actions/runs/"
-                   f"{run['id']}/jobs?per_page=100&page={page}")
-            payload = get_json(url, token)
-            batch = payload.get("jobs", [])
-            jobs.extend(batch)
-            if len(batch) < 100 or len(jobs) >= payload.get("total_count", len(jobs) + 1):
-                break
-            page += 1
-        run["jobs"] = jobs
+        if not run["status"] or not run["run_attempt"]:
+            raise ValueError("Missing run status or attempt")
+        run["jobs"] = []
+        if _run_group(run, dropped):
+            run["jobs"] = _pages(
+                f"{root}/runs/{run['id']}/attempts/1/jobs", "jobs", token)
     return runs
 
 
@@ -338,8 +372,11 @@ def main(argv: list[str] | None = None) -> int:
                                 encoding="utf-8")
     text = markdown(report, warnings)
     if args.summary_file:
-        with args.summary_file.open("a", encoding="utf-8") as summary:
-            summary.write(text)
+        try:
+            with args.summary_file.open("a", encoding="utf-8") as summary:
+                summary.write(text)
+        except OSError:
+            print("::warning title=CI timings::Could not write the job summary")
     print(text)
     for warning in warnings:
         print(f"::warning title=CI timing budget::{warning}")

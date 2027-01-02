@@ -113,7 +113,7 @@ make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.o
 make dashboard/wasm-coverage
 cd dashboard && npm ci && npm run test:coverage && cd ..
 
-# 4. Tooling coverage (coverage.py is pinned in CI).
+# 4. Tooling coverage (coverage.py and PyYAML are pinned in CI).
 make coverage/tooling PYTHON=/path/to/venv/bin/python
 
 # 5. Run static test:coverage when installed; absent input is reported unmeasured.
@@ -137,6 +137,7 @@ untracked dependency tree would otherwise show up in `git status`:
 CRAPPER_VENV="${HOME}/.venvs/chronoverse-crapper"
 python3 -m venv "$CRAPPER_VENV"
 "$CRAPPER_VENV/bin/python" -m pip install \
+  "coverage==7.18.0" "PyYAML==6.0.5" \
   "crapper @ git+https://github.com/unclebob/crapper@$(sed -n 's/^CRAPPER_REVISION = "\([0-9a-f]\{40\}\)"$/\1/p' scripts/coverage/crap_report.py)"
 
 make coverage/crap PYTHON="$CRAPPER_VENV/bin/python"
@@ -417,13 +418,15 @@ wall, queue and per-job execution at p50/p95 (nearest-rank), passing and
 failing runs separately, with cancelled, unfinished and rerun attempts
 dropped and counted. The `CI timings` workflow runs weekly and on manual
 dispatch, off the pull request critical path, and publishes the table to
-its job summary plus a `ci-timings` JSON artifact. Pull requests run it
-only when `scripts/ci/` itself changes. Timing budgets warn in the
-summary and as an annotation only, and only once at least ten passing runs are in the sample;
-queue and runner variance would make a hard timing gate flaky, and a
-flaky gate trains reruns. Per-job wait includes dependency (`needs`)
-wait, not only runner queueing, and wall time ends at the run's
-`updated_at`, an approximation of completion. The JSON artifact carries
+its job summary plus a `ci-timings` JSON artifact. Pull requests to main
+run it for changes under `scripts/ci/` or to the timings workflow.
+Budgets warn once at least ten passing wall times are available.
+The sample weights runs, including repeated pushes, and groups jobs by
+display name across workflow changes. Check for changes in job scope
+before comparing distributions. Job wait runs from job creation to start.
+Dependencies can finish before creation. Run queue spans creation to
+`run_started_at`, where wall time begins. Wall time ends at `updated_at`,
+an approximation of completion. The JSON artifact carries
 its generation time, the sample date range, the budget values and any
 budget warnings, so it stands alone without the job summary. A transient
 rate limit or 5xx from the Actions API is retried once, honoring

@@ -1,5 +1,6 @@
 """Provenance, trust boundaries and idempotent PR publishing tests."""
 
+import contextlib
 import hashlib
 import io
 import json
@@ -441,6 +442,9 @@ class RemoteTransportContracts(unittest.TestCase):
 
 
 class CommandContracts(unittest.TestCase):
+    def setUp(self):
+        self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
     def test_real_prepare_and_baseline_cli_artifacts(self):
         import os
         import subprocess

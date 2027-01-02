@@ -62,18 +62,47 @@ def _working_directory(text: str) -> str | None:
     return block.group(1).strip().strip("'\"") if block else None
 
 
-def _invocations_ok(name: str, code: str) -> bool:
-    """Every failure_report.py invocation carries exactly its args.
+REPRO = {
+    "lint": "make lint", "build": "make build/all",
+    "proto-generated": "make generate", "test": "make test/short",
+    "integration": "make test/integration",
+    "dashboard": "cd dashboard && npm run test:coverage",
+    "static-site": "cd static && npm run check",
+}
+LOGS = {"test": "target/unit-tests.log",
+        "integration": "target/integration-tests.log"}
+INLINE_SUFFIX = (' || echo "::warning title=Failure reporter::'
+                 'failure_report.py failed; the original test result '
+                 'stands" exit "$status"')
 
-    Argument tokens are matched with a boundary and a non-empty
-    value, exactly once each, against an allowlist, so --shard
-    cannot mask a deleted --sha, a duplicate --json-output cannot
-    redirect the report away from the upload, and an unknown or
-    renamed argument cannot crash the reporter in argparse only
-    when a job fails. Test and integration run the reporter inline
-    (with the original exit code) and again as a fallback; every
-    other job runs it once.
+
+def _expected(name: str, inline: bool) -> str:
+    parts = [f"--job {name}"]
+    if name == "integration":
+        parts += ["--verbose", '--shard "$SHARD"']
+    parts += ['--sha "$GITHUB_SHA"', f'--repro "{REPRO[name]}"']
+    if inline:
+        parts.append('--exit-code "$status"')
+    if name in LOGS:
+        parts.append(f"--log {LOGS[name]}")
+    parts += [f"--json-output target/failure-{name}.json",
+              '--summary-file "$GITHUB_STEP_SUMMARY"']
+    return " ".join(parts)
+
+
+def _invocations_ok(name: str, code: str) -> bool:
+    """Every failure_report.py invocation matches its expected form.
+
+    The invocations are fully determined by job name and position
+    (inline with the original exit code, then fallback, for test
+    and integration; once elsewhere), so they are compared exactly
+    rather than parsed. A stray token, an emptied value, a renamed
+    or duplicated argument, or a copy-pasted block with one value
+    not updated all fail closed. A new job must add a REPRO entry,
+    which is the conscious decision this guard exists to force.
     """
+    if name not in REPRO:
+        return False
     joined = code.replace("\\\n", " ")
     # Folded run blocks put arguments on following lines, so an
     # invocation runs until the next named step.
@@ -81,47 +110,12 @@ def _invocations_ok(name: str, code: str) -> bool:
         r"^\s*python (?:\.\./)?scripts/ci/failure_report\.py(?=\s|$)"
         r"(.*?)(?=^\s*- name:|\Z)",
         joined, re.MULTILINE | re.DOTALL)
-    expected = 2 if name in ("test", "integration") else 1
-    if len(invocations) != expected:
+    if len(invocations) != (2 if name in LOGS else 1):
         return False
-    allowed = {"--job", "--shard", "--sha", "--repro", "--exit-code",
-               "--log", "--json-output", "--summary-file", "--verbose"}
-    value = r"""(?:\s+|=)("[^"]+"|'[^']+'|(?!--)\S+)"""
-    logs = {"test": "target/unit-tests.log",
-            "integration": "target/integration-tests.log"}
     for position, invocation in enumerate(invocations):
-        # Arguments end where the shell command does.
-        invocation = invocation.split("||", 1)[0]
-        tokens = re.findall(r"--[A-Za-z][A-Za-z0-9-]*", invocation)
-        if not set(tokens) <= allowed:
-            return False
-        values = {}
-        for arg in allowed - {"--verbose"}:
-            found = re.findall(rf"{arg}(?=[\s=]){value}", invocation)
-            values[arg] = [item.strip("'\"") for item in found]
-        required = ["--job", "--sha", "--repro", "--json-output",
-                    "--summary-file"]
-        if name in logs:
-            required.append("--log")
-        if name == "integration":
-            required.append("--shard")
-        if any(len(values[arg]) != 1 for arg in required):
-            return False
-        optional = allowed - set(required) - {"--verbose", "--exit-code"}
-        if any(values[arg] for arg in optional):
-            return False
-        # Only the inline invocation carries the original exit code.
-        exit_codes = 1 if name in logs and position == 0 else 0
-        if len(values["--exit-code"]) != exit_codes:
-            return False
-        if values["--job"] != [name]:
-            return False
-        if values["--summary-file"] != ["$GITHUB_STEP_SUMMARY"]:
-            return False
-        if name in logs and values["--log"] != [logs[name]]:
-            return False
-        verbose = len(re.findall(r"--verbose(?=[\s=]|$)", invocation))
-        if verbose != (1 if name == "integration" else 0):
+        inline = name in LOGS and position == 0
+        suffix = INLINE_SUFFIX if inline else (" fi" if name in LOGS else "")
+        if " ".join(invocation.split()) != _expected(name, inline) + suffix:
             return False
     # A working directory on any step containing an invocation
     # resolves the script, log and output paths under it.
@@ -426,6 +420,17 @@ class WorkflowGuardTests(unittest.TestCase):
                          "- name: Run tests\n"
                          "        working-directory: dashboard\n"
                          "        shell: bash", 1),
+        ]
+        mutations += [
+            text.replace("--job lint", "--job lint extra", 1),
+            text.replace("--job lint", "--job lint -x", 1),
+            text.replace('--sha "$GITHUB_SHA"', '--sha ""', 1),
+            text.replace('--sha "$GITHUB_SHA"', '--sha "$GITHUB_REF"', 1),
+            text.replace('--shard "$SHARD"', '--shard "$MATRIX"', 1),
+            text.replace('--exit-code "$status"', "--exit-code 0", 1),
+            text.replace('--repro "make lint"', '--repro "make build/all"', 1),
+            text.replace("--json-output target/failure-test.json",
+                         "--json-output target/other.json", 1),
         ]
         for mutated in mutations:
             self.assertNotEqual(uncovered(mutated), [], mutated[:200])

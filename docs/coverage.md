@@ -113,7 +113,7 @@ make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.o
 make dashboard/wasm-coverage
 cd dashboard && npm ci && npm run test:coverage && cd ..
 
-# 4. Tooling coverage (coverage.py is pinned in CI).
+# 4. Tooling coverage (coverage.py and PyYAML are pinned in CI).
 make coverage/tooling PYTHON=/path/to/venv/bin/python
 
 # 5. Run static test:coverage when installed; absent input is reported unmeasured.
@@ -137,6 +137,7 @@ untracked dependency tree would otherwise show up in `git status`:
 CRAPPER_VENV="${HOME}/.venvs/chronoverse-crapper"
 python3 -m venv "$CRAPPER_VENV"
 "$CRAPPER_VENV/bin/python" -m pip install \
+  "coverage==7.18.0" "PyYAML==6.0.5" \
   "crapper @ git+https://github.com/unclebob/crapper@$(sed -n 's/^CRAPPER_REVISION = "\([0-9a-f]\{40\}\)"$/\1/p' scripts/coverage/crap_report.py)"
 
 make coverage/crap PYTHON="$CRAPPER_VENV/bin/python"
@@ -253,7 +254,7 @@ Python tooling, minus tests,
 and generated code: files carrying Go's generated-code marker (`// Code generated ... DO NOT
 EDIT.`) and everything under `pkg/proto/` are left out. crapper's own skip list removes
 build output, dependency trees, and report directories. The source directories
-`scripts/coverage/`, `scripts/test/`, and `scripts/timezone/` are explicitly distinguished from generated
+`scripts/ci/`, `scripts/coverage/`, `scripts/test/`, and `scripts/timezone/` are explicitly distinguished from generated
 coverage output and test suites; test filenames and nested test/output directories remain excluded.
 `git ls-files` is the starting
 set, so untracked output never enters. The snapshot and the inventory are built from that
@@ -409,3 +410,41 @@ The completion report therefore marks those totals and infrastructure/unsupporte
 language contract evidence unavailable. Even a clean function inventory does not
 establish repository completion; the gate covers the measured function inventory
 only.
+
+## CI timings and failure reports
+
+`scripts/ci/timings.py` measures pull request CI from Actions run history:
+wall, queue and per-job execution at p50/p95 (nearest-rank), passing and
+failing runs separately, with cancelled, unfinished and rerun attempts
+dropped and counted. The `CI timings` workflow runs weekly and on manual
+dispatch, off the pull request critical path, and publishes the table to
+its job summary plus a `ci-timings` JSON artifact. Pull requests to main
+run it for changes under `scripts/ci/` or to the timings workflow.
+Budgets warn once at least ten passing wall times are available.
+The sample weights runs, including repeated pushes, and groups jobs by
+display name across workflow changes. Check for changes in job scope
+before comparing distributions. Job wait runs from job creation to start.
+Dependencies can finish before creation. Run queue spans creation to
+`run_started_at`, where wall time begins. Wall time ends at `updated_at`,
+an approximation of completion. The JSON artifact carries
+its generation time, the sample date range, the budget values and any
+budget warnings, so it stands alone without the job summary. A transient
+rate limit or 5xx from the Actions API is retried once, honoring
+`Retry-After` up to a cap; other 4xx responses fail fast.
+
+`scripts/ci/failure_report.py` turns a failed job into a structured
+report: versioned JSON artifact, `file:line` annotations where the log
+carries a repo-relative location, a summary table and a local repro
+command for the job's main check. Unit and integration jobs parse their
+test logs and preserve the original exit code, with the workflow stating
+whether the log is verbose (`go test -v`) rather than the reporter
+sniffing log text that test output could contain; a reporter crash there
+degrades to a warning and never masks the result. The other non-release
+jobs report the job, SHA and repro command on failure or cancellation,
+without a fabricated exit code. A checkout failure leaves no reporter
+script on disk, so that one case still produces no structured report. The coverage job already publishes its own
+structured report and `integration-complete` is a single test over shard
+results, so both are exempt by explicit name, as are the release jobs; a
+guard test fails if any other non-release job is added without the
+reporter as its last two steps, so a failure in any later step is still
+reported.

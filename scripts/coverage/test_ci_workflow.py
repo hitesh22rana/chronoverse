@@ -587,6 +587,13 @@ class IntegrationShardTests(unittest.TestCase):
                 "coverage-wasm",
                 "coverage-static",
                 "crap-report",
+                "failure-lint",
+                "failure-build",
+                "failure-proto-generated",
+                "failure-test",
+                "failure-integration-${{ matrix.shard }}",
+                "failure-dashboard",
+                "failure-static-site",
             },
         )
         with self.assertRaises(ValueError):

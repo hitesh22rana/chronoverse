@@ -162,7 +162,16 @@ jobs:
         run: |
           mkdir -p target
           status=0
-          make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out 2>&1 | tee target/unit-tests.log || status=$?
+          token="chronoverse-$RANDOM-$RANDOM-$RANDOM"
+          echo "::stop-commands::$token"
+          make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out 2>&1 | tee target/unit-tests.log || {
+            results=("${PIPESTATUS[@]}")
+            status=${results[0]}
+            if [ "$status" -eq 0 ]; then
+              status=${results[1]}
+            fi
+          }
+          echo "::$token::"
           if [ "$status" -eq 0 ]; then
             exit 0
           fi
@@ -292,12 +301,21 @@ jobs:
           started=$SECONDS
           mkdir -p target
           status=0
-          make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out 2>&1 | tee target/integration-tests.log || status=$?
+          token="chronoverse-$RANDOM-$RANDOM-$RANDOM"
+          echo "::stop-commands::$token"
+          make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out 2>&1 | tee target/integration-tests.log || {
+            results=("${PIPESTATUS[@]}")
+            status=${results[0]}
+            if [ "$status" -eq 0 ]; then
+              status=${results[1]}
+            fi
+          }
+          echo "::$token::"
           if [ "$status" -eq 0 ]; then
-            echo "Integration tests ($SHARD): $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
+            echo "Integration tests ($SHARD): $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY" || echo "::warning::Could not write the integration summary"
             exit 0
           fi
-          echo "Integration tests ($SHARD) failed after $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
+          echo "Integration tests ($SHARD) failed after $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY" || echo "::warning::Could not write the integration summary"
           python scripts/ci/failure_report.py --job integration --verbose \
             --shard "$SHARD" --sha "$GITHUB_SHA" \
             --repro "make test/integration" \
@@ -311,7 +329,6 @@ jobs:
         if: ${{ always() }}
         run: |
           python - <<'PYTHON'
-          import html
           import os
           from pathlib import Path
           import re
@@ -319,14 +336,19 @@ jobs:
           log = Path("target/integration-tests.log")
           rows = re.findall(r"^(?:ok|FAIL)\s+(\S+)\s+(\d+(?:\.\d+)?)s(?:\s|$)", log.read_text(errors="replace") if log.exists() else "", re.MULTILINE)
           slowest = sorted(rows, key=lambda row: float(row[1]), reverse=True)[:10]
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write("\n### Slowest integration packages\n\nPackage times include test setup and cleanup, but exclude compilation; concurrent durations overlap.\n\n| Package | Elapsed |\n|---|---:|\n")
-              for package, seconds in slowest:
-                  summary.write("| " + html.escape(package).replace("|", "\\|") + " | " + seconds + "s |\n")
-                  message = (package + ": " + seconds + "s").replace("%", "%25")
-                  print("::notice title=Integration package timing::" + message)
-              if not slowest:
-                  summary.write("\nNo completed package timings were available.\n")
+          lines = ["\n### Slowest integration packages\n\nPackage times include test setup and cleanup, but exclude compilation; concurrent durations overlap.\n\n| Package | Elapsed |\n|---|---:|\n"]
+          for package, seconds in slowest:
+              cell = re.sub(r"[^\w .-]", lambda m: f"&#{ord(m[0])};", package)
+              lines.append("| " + cell + " | " + seconds + "s |\n")
+              message = (package + ": " + seconds + "s").replace("%", "%25")
+              print("::notice title=Integration package timing::" + message)
+          if not slowest:
+              lines.append("\nNo completed package timings were available.\n")
+          try:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  summary.writelines(lines)
+          except OSError:
+                  print("::warning::Could not write the integration summary")
           PYTHON
 
       - name: Upload native command coverage profiles
@@ -564,7 +586,7 @@ jobs:
         run: |
           python -m pip install --upgrade --disable-pip-version-check pip certifi
           python -m pip install --disable-pip-version-check \
-            "crapper @ git+https://github.com/unclebob/crapper@fdd0c01387e4211c74b23c2cdd11c06d90883838" "coverage==7.18.0" "tree-sitter-language-pack==1.29.0"
+            "crapper @ git+https://github.com/unclebob/crapper@fdd0c01387e4211c74b23c2cdd11c06d90883838" "coverage==7.18.0" "tree-sitter-language-pack==1.29.0" "PyYAML==6.0.5"
           python -c "import crapper; print(crapper.__version__)"
 
       - name: Test the coverage script

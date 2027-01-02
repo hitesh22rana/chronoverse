@@ -222,7 +222,7 @@ def markdown(report: dict, warnings: list[str]) -> str:
         ]
         for job, values in group["jobs"].items():
             execution, waiting = values["execution_seconds"], values["wait_seconds"]
-            label = re.sub(r"[^\w .-]", lambda m: f"&#{ord(m[0])};", job)
+            label = re.sub(r"[^\w .-]|_", lambda m: f"&#{ord(m[0])};", job)
             lines.append(
                 f"| {label} | {execution['n']} | "
                 f"{_seconds(execution['p50'])} | {_seconds(execution['p95'])} | "

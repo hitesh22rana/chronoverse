@@ -274,7 +274,9 @@ def annotations(report: dict) -> list[str]:
 
 
 def _cell(value: str) -> str:
-    return re.sub(r"[^\w .-]", lambda m: f"&#{ord(m[0])};", value)
+    # Underscore is a word character but also markdown emphasis, so it
+    # is encoded like every other formatting character.
+    return re.sub(r"[^\w .-]|_", lambda m: f"&#{ord(m[0])};", value)
 
 
 def markdown(report: dict) -> str:
@@ -284,8 +286,11 @@ def markdown(report: dict) -> str:
     lines = [
         f"### Failure report: {_cell(report['job'])}{shard}",
         "",
-        f"{code} `{_cell(report['sha'])}`. "
-        f"Reproduce locally: `{_cell(report['repro'])}`",
+        # HTML code, not a markdown code span: entities inside a code
+        # span render literally, so `cd dashboard && ...` would show
+        # its encoded ampersands instead of the command.
+        f"{code} <code>{_cell(report['sha'])}</code>. "
+        f"Reproduce locally: <code>{_cell(report['repro'])}</code>",
         "",
     ]
     if report["failures"]:

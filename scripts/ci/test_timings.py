@@ -79,6 +79,10 @@ class PercentileTests(unittest.TestCase):
         md = timings.markdown(timings.summarize([sample]), [])
         self.assertNotIn("\n::warning", md)
         self.assertNotIn("<b>", md)
+        sample["jobs"][0]["name"] = "__bold__"
+        md = timings.markdown(timings.summarize([sample]), [])
+        self.assertNotIn("__bold__", md)
+        self.assertIn("&#95;&#95;bold&#95;&#95;", md)
 
     def test_incomplete_bucket(self):
         sample = run(1)

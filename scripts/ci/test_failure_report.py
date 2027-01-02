@@ -518,6 +518,34 @@ class NativeReviewSiblingTests(unittest.TestCase):
         self.assertNotIn("![x]", text)
         self.assertNotIn("a|b", text)
 
+    def test_repro_and_sha_render_as_html_code(self):
+        # Entities inside a markdown code span render literally, so the
+        # summary must use HTML code for the encoded command to read as
+        # the command. Every workflow repro carries an encoded
+        # character: a slash, or && and a colon for the JS jobs.
+        for repro, encoded in (
+                ("make test/short", "make test&#47;short"),
+                ("cd dashboard && npm run test:coverage",
+                 "cd dashboard &#38;&#38; npm run test&#58;coverage"),
+                ("cd static && npm run check",
+                 "cd static &#38;&#38; npm run check")):
+            with self.subTest(repro=repro):
+                report = failure_report.build_report(
+                    "test", "", "abc`def", repro, 1, "", 10)
+                text = failure_report.markdown(report)
+                self.assertIn(f"<code>{encoded}</code>", text)
+                self.assertIn("<code>abc&#96;def</code>", text)
+                self.assertNotIn("`", text)
+
+    def test_summary_fields_do_not_render_emphasis(self):
+        log = ("panic: __bold__\n"
+               "ok\tgithub.com/example/b_c\t1.0s\n")
+        report = failure_report.build_report(
+            "__job__", "__shard__", "abc", "make test", 1, log, 10)
+        text = failure_report.markdown(report)
+        self.assertNotIn("__", text)
+        self.assertIn("&#95;&#95;bold&#95;&#95;", text)
+
 
 if __name__ == "__main__":
     unittest.main()

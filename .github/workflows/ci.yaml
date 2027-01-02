@@ -338,7 +338,7 @@ jobs:
           slowest = sorted(rows, key=lambda row: float(row[1]), reverse=True)[:10]
           lines = ["\n### Slowest integration packages\n\nPackage times include test setup and cleanup, but exclude compilation; concurrent durations overlap.\n\n| Package | Elapsed |\n|---|---:|\n"]
           for package, seconds in slowest:
-              cell = re.sub(r"[^\w .-]", lambda m: f"&#{ord(m[0])};", package)
+              cell = re.sub(r"[^\w .-]|_", lambda m: f"&#{ord(m[0])};", package)
               lines.append("| " + cell + " | " + seconds + "s |\n")
               message = (package + ": " + seconds + "s").replace("%", "%25")
               print("::notice title=Integration package timing::" + message)

@@ -184,6 +184,7 @@ jobs:
           if [ ! -f target/failure-test.json ]; then
             python scripts/ci/failure_report.py --job test \
               --sha "$GITHUB_SHA" --repro "make test/short" \
+              --log target/unit-tests.log \
               --json-output target/failure-test.json \
               --summary-file "$GITHUB_STEP_SUMMARY"
           fi
@@ -315,6 +316,7 @@ jobs:
             python scripts/ci/failure_report.py --job integration \
               --shard "$SHARD" --sha "$GITHUB_SHA" \
               --repro "make test/integration" \
+              --log target/integration-tests.log \
               --json-output target/failure-integration.json \
               --summary-file "$GITHUB_STEP_SUMMARY"
           fi

@@ -95,7 +95,7 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(report["groups"]["failing"]["runs"], 2)
         text = timings.markdown(report, [])
         self.assertIn("Passing runs (2)", text)
-        self.assertIn("| test | 300s |", text)
+        self.assertIn("| test | 2 | 300s |", text)
 
     def test_empty_and_budget_warnings(self):
         report = timings.summarize([])
@@ -282,6 +282,30 @@ class SiblingTests(unittest.TestCase):
             with self.assertRaises(timings.urllib.error.HTTPError):
                 timings.get_json("https://example.test", "")
         self.assertEqual(urlopen.call_count, 1)
+
+
+class RetryTests(unittest.TestCase):
+    def test_5xx_retried_4xx_not(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"ok": true}'
+        error = timings.urllib.error.HTTPError(
+            "https://example.test", 502, "bad gateway", {}, None)
+        with mock.patch.object(timings.urllib.request, "urlopen",
+                               side_effect=[error, response]) as urlopen:
+            self.assertEqual(timings.get_json("https://example.test", ""),
+                             {"ok": True})
+        self.assertEqual(urlopen.call_count, 2)
+
+    def test_read_reset_retried_and_classify_tools(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"ok": true}'
+        with mock.patch.object(timings.urllib.request, "urlopen",
+                               side_effect=[ConnectionResetError(), response]):
+            self.assertEqual(timings.get_json("https://example.test", ""),
+                             {"ok": True})
+        self.assertEqual(timings.classify_step("Restore tools directory"),
+                         "cache")
+        self.assertEqual(timings.classify_step("Validate inputs"), "setup")
 
 
 if __name__ == "__main__":

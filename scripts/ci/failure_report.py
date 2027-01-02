@@ -17,6 +17,7 @@ import re
 SCHEMA_VERSION = 1
 TEST_FAILURE = re.compile(r"^\s*--- FAIL: (\S+)")
 PANIC = re.compile(r"^(panic|fatal error): (.+)")
+DATA_RACE = re.compile(r"^WARNING: DATA RACE")
 BUILD_ERROR = re.compile(r"^([^\s:]+\.go):(\d+)(?::\d+)?: (.+)")
 PACKAGE_RESULT = re.compile(r"^(ok|FAIL)\s+(\S+)\s+(\d+(?:\.\d+)?)s(?:\s|$)")
 PACKAGE_FAILURE = re.compile(r"^FAIL\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$")
@@ -27,13 +28,23 @@ def _location(lines: list[str], index: int, forward: bool) -> tuple[str, int] | 
     if forward:
         window = lines[index:index + 31]
     else:
-        # Only lines since this test started: an earlier test's location
-        # must not be attributed to this failure.
+        # Verbose output puts the location before --- FAIL, bounded by
+        # === RUN. Non-verbose unit output puts it after, bounded by the
+        # next test result. An earlier test's location must never be
+        # attributed to this failure either way.
         window = []
+        saw_run = False
         for line in reversed(lines[max(0, index - 30):index]):
             if line.startswith("=== RUN"):
+                saw_run = True
                 break
             window.append(line)
+        if not saw_run:
+            window = []
+            for line in lines[index + 1:index + 31]:
+                if TEST_FAILURE.match(line) or PACKAGE_RESULT.match(line):
+                    break
+                window.append(line)
     for line in window:
         match = LOCATION.search(line)
         if not match:
@@ -85,6 +96,7 @@ def parse_log(text: str) -> tuple[list[dict], list[dict]]:
     failures = []
     slowest = []
     failed_packages = []
+    _failure_indexes = []
     for index, line in enumerate(lines):
         result = PACKAGE_RESULT.match(line)
         if result:
@@ -96,27 +108,49 @@ def parse_log(text: str) -> tuple[list[dict], list[dict]]:
         if test:
             failures.append(_failure("test_failure", test.group(1), lines,
                                      index, _location(lines, index, False)))
+            _failure_indexes.append(index)
+            continue
+        if DATA_RACE.match(line):
+            failures.append(_failure("data_race", "WARNING: DATA RACE",
+                                     lines, index,
+                                     _location(lines, index, True)))
+            _failure_indexes.append(index)
             continue
         panic = PANIC.match(line)
         if panic:
             kind = "timeout" if "test timed out" in panic.group(2) else "panic"
             failures.append(_failure(kind, panic.group(2), lines, index,
                                      _location(lines, index, True)))
+            _failure_indexes.append(index)
             continue
         build = BUILD_ERROR.match(line)
         if build:
             failures.append(_failure(
                 "build_error", build.group(3), lines, index,
                 (build.group(1), int(build.group(2)))))
+            _failure_indexes.append(index)
             continue
         package = PACKAGE_FAILURE.match(line)
         if package and not result:
             failures.append(_failure("package_failure", package.group(1),
                                      lines, index, None))
-    if not failures:
-        for index, package in failed_packages:
+            _failure_indexes.append(index)
+    # A failed package with no parsed failure in its segment (TestMain
+    # exit, binary crash) still gets a structured entry, even when
+    # another package produced a parsed failure.
+    result_indexes = [i for i, line in enumerate(lines)
+                      if PACKAGE_RESULT.match(line)]
+    boundaries = [-1] + result_indexes
+    for index, package in failed_packages:
+        start = max(b for b in boundaries if b < index)
+        if not any(start < at < index for at in _failure_indexes):
             failures.append(_failure("package_failure", package, lines,
                                      index, None))
+    # Parent and subtest both print --- FAIL; count the leaf only.
+    names = [f["name"] for f in failures if f["kind"] == "test_failure"]
+    failures = [f for f in failures if not (
+        f["kind"] == "test_failure"
+        and any(other.startswith(f["name"] + "/") for other in names))]
     slowest.sort(key=lambda row: row["seconds"], reverse=True)
     return failures, slowest[:10]
 
@@ -193,9 +227,13 @@ def markdown(report: dict) -> str:
                         if failure["file"] else "")
             lines.append(f"| {failure['kind']} | {name} | {location} |")
         if report["annotations_truncated"]:
+            in_json = min(report["failure_count"], 200)
             lines.append(f"\n{report['annotations_truncated']} more failures "
-                         "are in the JSON report and full log, beyond the "
-                         "annotation cap.")
+                         f"beyond the annotation cap; {in_json} failures "
+                         "are in the JSON report"
+                         + (f", {report['failures_truncated']} more only "
+                            "in the full log."
+                            if report["failures_truncated"] else "."))
     else:
         lines.append("No structured failure was parsed from the log; "
                      "see the full log artifact.")
@@ -238,8 +276,10 @@ def main(argv: list[str] | None = None) -> int:
     report.update({"run_id": os.environ.get("GITHUB_RUN_ID"),
                    "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT")})
     args.json_output.parent.mkdir(parents=True, exist_ok=True)
-    args.json_output.write_text(json.dumps(report, indent=2) + "\n",
-                                encoding="utf-8")
+    temporary = args.json_output.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(report, indent=2) + "\n",
+                         encoding="utf-8")
+    temporary.replace(args.json_output)
     if args.summary_file:
         with args.summary_file.open("a", encoding="utf-8") as summary:
             summary.write(markdown(report))

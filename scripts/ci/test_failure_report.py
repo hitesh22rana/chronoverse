@@ -79,11 +79,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(report["failures"]), 5)
         self.assertEqual(len(failure_report.annotations(report)), 2)
         self.assertIsNone(report["shard"])
-        self.assertIn("3 more failures are in the JSON report",
+        self.assertIn("3 more failures beyond the annotation cap",
                       failure_report.markdown(report))
 
     def test_annotation_escaping_and_location(self):
-        log = "    pkg/a_test.go:1: 100% bad, really: yes\n--- FAIL: TestA (0.00s)\n"
+        log = "--- FAIL: TestA (0.00s)\n    pkg/a_test.go:1: 100% bad, really: yes\n"
         report = failure_report.build_report("test", "jobs", "abc",
                                              "make test", 1, log, 20)
         annotation = failure_report.annotations(report)[0]
@@ -194,6 +194,33 @@ class SiblingTests(unittest.TestCase):
         self.assertIn("--- FAIL: TestA", failures[0]["excerpt"])
         failures, _ = failure_report.parse_log("panic: " + "y" * 5000 + "\n")
         self.assertEqual(len(failures[0]["name"]), 500)
+
+
+class PostPushTests(unittest.TestCase):
+    def test_failed_package_without_parsed_failure_kept(self):
+        log = ("--- FAIL: TestA (0.00s)\nFAIL\tgithub.com/example/a\t0.1s\n"
+               "FAIL\tgithub.com/example/b\t0.2s\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual([f["kind"] for f in failures],
+                         ["test_failure", "package_failure"])
+        self.assertEqual(failures[1]["name"], "github.com/example/b")
+
+    def test_nonverbose_location_not_from_previous_test(self):
+        log = ("--- FAIL: TestA (0.00s)\n    internal/a/a_test.go:10: x\n"
+               "--- FAIL: TestB (0.00s)\n    internal/b/b_test.go:20: y\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual(failures[0]["file"], "internal/a/a_test.go")
+        self.assertEqual(failures[1]["file"], "internal/b/b_test.go")
+
+    def test_subtest_parent_not_double_counted(self):
+        log = ("    --- FAIL: TestA/sub (0.00s)\n--- FAIL: TestA (0.00s)\n"
+               "FAIL\tgithub.com/example/a\t0.1s\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual([f["name"] for f in failures], ["TestA/sub"])
+
+    def test_data_race_kind(self):
+        failures, _ = failure_report.parse_log("WARNING: DATA RACE\n")
+        self.assertEqual(failures[0]["kind"], "data_race")
 
 
 if __name__ == "__main__":

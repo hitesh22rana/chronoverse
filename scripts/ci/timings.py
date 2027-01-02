@@ -24,8 +24,9 @@ SCHEMA_VERSION = 1
 BUCKETS = ("checkout", "setup", "cache", "build", "test", "other")
 STEP_KEYWORDS = (
     ("checkout", ("check out", "checkout")),
-    ("cache", ("cache",)),
-    ("setup", ("setup", "set up", "install", "pull container")),
+    ("cache", ("cache", "restore tools", "save tools")),
+    ("setup", ("setup", "set up", "install", "pull container",
+               "validate inputs")),
     ("build", ("build",)),
     ("test", ("test", "lint", "check", "validate", "run")),
 )
@@ -194,20 +195,21 @@ def markdown(report: dict, warnings: list[str]) -> str:
             "Per-job wait includes dependency (`needs`) wait, not only "
             "runner queueing.",
             "",
-            "| Job | Execution p50 | Execution p95 | Wait p50 | Wait p95 |",
-            "|---|---:|---:|---:|---:|",
+            "| Job | n | Execution p50 | Execution p95 | Wait p50 | Wait p95 |",
+            "|---|---:|---:|---:|---:|---:|",
         ]
         for job, values in group["jobs"].items():
             execution, waiting = values["execution_seconds"], values["wait_seconds"]
             lines.append(
-                f"| {job.replace('|', chr(92) + '|')} | "
+                f"| {job.replace('|', chr(92) + '|')} | {execution['n']} | "
                 f"{_seconds(execution['p50'])} | {_seconds(execution['p95'])} | "
                 f"{_seconds(waiting['p50'])} | {_seconds(waiting['p95'])} |")
         lines += ["", "Step buckets are total runner-seconds across jobs, "
                   "not wall time:", "",
-                  "| Bucket | p50 | p95 |", "|---|---:|---:|"]
+                  "| Bucket | n | p50 | p95 |", "|---|---:|---:|---:|"]
         for bucket, values in group["step_runner_seconds"].items():
-            lines.append(f"| {bucket} | {_seconds(values['p50'])} | "
+            lines.append(f"| {bucket} | {values['n']} | "
+                         f"{_seconds(values['p50'])} | "
                          f"{_seconds(values['p95'])} |")
         lines.append("")
     return "\n".join(lines)
@@ -222,9 +224,13 @@ def get_json(url: str, token: str) -> dict:
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
-    except urllib.error.HTTPError:
-        raise
-    except (urllib.error.URLError, TimeoutError, http.client.HTTPException):
+    except urllib.error.HTTPError as error:
+        if error.code < 500:
+            raise
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException,
+            OSError):
         # One retry: an API hiccup should not turn the weekly report, or
         # a pull request touching this code, red. A second failure is
         # reported honestly by failing the run.

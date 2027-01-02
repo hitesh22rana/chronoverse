@@ -20,7 +20,7 @@ def job_blocks(text: str) -> dict[str, str]:
     jobs_at = lines.index("jobs:")
     lines = lines[jobs_at + 1:]
     starts = [(index, match.group(1)) for index, line in enumerate(lines)
-              if (match := re.match(r'  "?([A-Za-z_][A-Za-z0-9_-]*)"?:(\s|$)', line))]
+              if (match := re.match(r'''  ["']?([A-Za-z_][A-Za-z0-9_-]*)["']?\s*:(\s|$)''', line))]
     blocks = {}
     for position, (index, name) in enumerate(starts):
         end = starts[position + 1][0] if position + 1 < len(starts) else len(lines)
@@ -35,8 +35,9 @@ def uncovered(text: str) -> list[str]:
             continue
         code = "\n".join(line for line in block.splitlines()
                          if not line.strip().startswith("#"))
-        if ("failure_report.py" not in code
+        if (not re.search(r"python (\.\./)?scripts/ci/failure_report\.py", code)
                 or "failure()" not in code
+                or "uses: actions/upload-artifact" not in code
                 or "Upload failure report" not in code):
             missing.append(name)
     return sorted(missing)
@@ -58,6 +59,8 @@ class WorkflowGuardTests(unittest.TestCase):
             "jobs:\n  new: {uses: ./.github/workflows/x.yaml}\n",
             "jobs:\n  lint:\n    # failure_report.py\n    steps: []\n",
             "jobs:\n  lint:\n    steps:\n      - run: python failure_report.py\n",
+            "jobs:\n  'new-job':\n    steps: []\n",
+            "jobs:\n  new-job :\n    steps: []\n",
         ):
             self.assertEqual(len(uncovered(text)), 1, text)
 
@@ -70,6 +73,7 @@ class WorkflowGuardTests(unittest.TestCase):
         # Pull requests only run it when the timings code itself changes.
         self.assertIn("paths:", text)
         self.assertIn("scripts/ci/**", text)
+        self.assertIn(".github/workflows/ci-timings.yaml", text)
 
 
 if __name__ == "__main__":

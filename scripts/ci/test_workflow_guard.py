@@ -50,15 +50,21 @@ def uncovered(text: str) -> list[str]:
         reporter = code.rsplit("- name: Report failure", 1)[-1]
         upload = reporter.rsplit("- name: Upload failure report", 1)[-1]
         reporter = reporter.split("- name: Upload failure report", 1)[0]
-        trailing = re.search(r"^\s*- (?:name:|run:|uses:)", upload,
-                             re.MULTILINE)
-        if (not re.search(r"python (\.\./)?scripts/ci/failure_report\.py",
-                          reporter)
+        # Any step entry after the upload, whatever its first key or
+        # style, can fail unreported. Step entries sit at six-space
+        # indent in this workflow; nested list items sit deeper.
+        trailing = re.search(r"^      - ", upload, re.MULTILINE)
+        condition = r"^\s*if: \$\{\{ failure\(\) \|\| cancelled\(\) \}\}\s*$"
+        output = re.search(r"--json-output (\S+)", reporter)
+        if (not re.search(r"^\s*python (\.\./)?scripts/ci/failure_report\.py",
+                          reporter, re.MULTILINE)
                 or steps[-2:] != ["Report failure", "Upload failure report"]
                 or trailing is not None
-                or "if: ${{ failure() || cancelled() }}" not in reporter
-                or "if: ${{ failure() || cancelled() }}" not in upload
-                or "uses: actions/upload-artifact" not in upload):
+                or not re.search(condition, reporter, re.MULTILINE)
+                or not re.search(condition, upload, re.MULTILINE)
+                or not re.search(r"^\s*uses: actions/upload-artifact",
+                                 upload, re.MULTILINE)
+                or output is None or output.group(1) not in upload):
             missing.append(name)
     return sorted(missing)
 
@@ -89,41 +95,46 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"
              "      - name: Later step\n        run: true\n"),
             # Reporter condition weakened to success().
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ success() }}\n"
-             "        run: python scripts/ci/failure_report.py\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        uses: actions/upload-artifact@v7\n"),
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
             # Upload condition weakened or removed.
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ success() }}\n"
-             "        uses: actions/upload-artifact@v7\n"),
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
              "      - name: Upload failure report\n"
-             "        uses: actions/upload-artifact@v7\n"),
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
             # Unnamed step after the upload.
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"
              "      - run: true\n"),
             # Reporter command only echoed in an earlier step.
             ("jobs:\n  lint:\n    steps:\n"
@@ -134,7 +145,53 @@ class WorkflowGuardTests(unittest.TestCase):
              "        run: true\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        uses: actions/upload-artifact@v7\n"),
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
+            # Echo or comment inside the reporter step itself.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: echo python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: true # python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
+            # Trailing step with id first, and flow style.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"
+             "      - id: later\n        run: true\n"),
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"
+             "      - {run: true}\n"),
+            # Reporter writes a different file than the upload reads.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py --json-output target/other.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
         ):
             self.assertEqual(len(uncovered(text)), 1, text)
 

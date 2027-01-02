@@ -8,7 +8,7 @@ import failure_report
 
 UNIT_LOG = """\
 --- FAIL: TestThing (0.01s)
-    thing_test.go:42: expected 1, got 2
+    internal/thing_test.go:42: expected 1, got 2
 FAIL
 FAIL\tgithub.com/example/pkg\t0.123s
 ok  \tgithub.com/example/other\t2.500s
@@ -38,7 +38,7 @@ class ParseLogTests(unittest.TestCase):
         self.assertEqual(failures[0]["kind"], "test_failure")
         self.assertEqual(failures[0]["name"], "TestThing")
         self.assertEqual((failures[0]["file"], failures[0]["line"]),
-                         ("thing_test.go", 42))  # relativized in report
+                         ("internal/thing_test.go", 42))
         self.assertEqual(slowest[0], {"package": "github.com/example/other",
                                       "seconds": 2.5})
 
@@ -201,8 +201,9 @@ class SiblingTests(unittest.TestCase):
         self.assertIsNone(failure_report._relative(None, ""))
 
     def test_basename_location_dropped(self):
+        log = "--- FAIL: TestA (0s)\n    thing_test.go:42: boom\n"
         report = failure_report.build_report(
-            "test", "", "abc", "make test", 1, UNIT_LOG, 10)
+            "test", "", "abc", "make test", 1, log, 10)
         self.assertIsNone(report["failures"][0]["file"])
 
     def test_excerpt_contains_failure_and_name_capped(self):
@@ -371,6 +372,38 @@ class BoundaryTests(unittest.TestCase):
                "--- FAIL: TestB (0s)\n")
         failures, _ = failure_report.parse_log(log, verbose=True)
         self.assertIsNone(failures[0]["file"])
+
+
+class SettleUpTests(unittest.TestCase):
+    def test_silent_then_attributed_package_no_duplicate(self):
+        log = ("FAIL\tpkg1\t0.1s\nok  \tpkg2\t0.1s\n"
+               "--- FAIL: TestB (0s)\nFAIL\tpkg3\t0.1s\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual([(f["kind"], f["name"]) for f in failures],
+                         [("package_failure", "pkg1"),
+                          ("test_failure", "TestB")])
+
+    def test_cached_coverage_suffix_is_boundary(self):
+        log = ("--- FAIL: TestA (0s)\n"
+               "ok  \tpkg1\t(cached)\tcoverage: 80.0% of statements\n"
+               "FAIL\tpkg3\t0.2s\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual([f["kind"] for f in failures],
+                         ["test_failure", "package_failure"])
+        verbose = ("    internal/a/a_test.go:10: x\n"
+                   "ok  \tpkg1\t(cached)\tcoverage: 80.0% of statements\n"
+                   "--- FAIL: TestB (0s)\n")
+        failures, _ = failure_report.parse_log(verbose, verbose=True)
+        self.assertIsNone(failures[0]["file"])
+
+    def test_scan_continues_past_unannotatable_frame(self):
+        log = ("panic: boom\n"
+               "\tgithub.com/example/dep/x.go:1 +0x1\n"
+               "\t/home/runner/work/repo/repo/internal/b/b.go:20 +0x1\n")
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, log, 10,
+            "/home/runner/work/repo/repo")
+        self.assertEqual(report["failures"][0]["file"], "internal/b/b.go")
 
 
 if __name__ == "__main__":

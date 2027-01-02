@@ -23,7 +23,8 @@ BUILD_ERROR = re.compile(r"^([^\s:]+\.go):(\d+)(?::\d+)?: (.+)")
 PACKAGE_RESULT = re.compile(r"^(ok|FAIL)\s+(\S+)\s+(\d+(?:\.\d+)?)s(?:\s|$)")
 PACKAGE_FAILURE = re.compile(r"^FAIL\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$")
 PACKAGE_UNTIMED = re.compile(
-    r"^(?:ok|\?)\s+\S+\s+(?:\(cached\)|\[no test files\])\s*$")
+    r"^(?:ok|\?)\s+\S+\s+(?:\(cached\)|\[no test files\])"
+    r"(?:\s+coverage:.*)?\s*$")
 LOCATION = re.compile(r"(?<![\w./\-])([A-Za-z0-9_.\-/]+\.go):(\d+)\b")
 
 
@@ -39,6 +40,20 @@ def _is_boundary(line: str) -> bool:
             or PACKAGE_RESULT.match(line) is not None
             or PACKAGE_FAILURE.match(line) is not None
             or PACKAGE_UNTIMED.match(line) is not None)
+
+
+def _annotatable(path: str) -> bool:
+    """Whether a candidate path can become a repo annotation.
+
+    Scanning continues past candidates that cannot, so a later
+    workspace frame in the window is not lost to an earlier module,
+    stdlib or basename frame.
+    """
+    if path.startswith("../") or "/" not in path:
+        return False
+    if path.startswith("/"):
+        return "/work/" in path
+    return "." not in path.split("/", 1)[0]
 
 
 def _location(lines: list[str], index: int, forward: bool,
@@ -72,10 +87,7 @@ def _location(lines: list[str], index: int, forward: bool,
         if not match:
             continue
         path = match.group(1)
-        # Skip stdlib and module-cache frames; keep scanning for a
-        # workspace frame GitHub can annotate.
-        if forward and (path.startswith("../") or "/" not in path
-                        or (path.startswith("/") and "/work/" not in path)):
+        if not _annotatable(path):
             continue
         return path, int(match.group(2))
     return None
@@ -178,10 +190,11 @@ def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]
                          if PACKAGE_RESULT.match(line)
                          or PACKAGE_FAILURE.match(line)
                          or PACKAGE_UNTIMED.match(line)]
+    parsed_indexes = list(_failure_indexes)
     for index, package in failed_packages:
         start = boundaries[bisect.bisect_left(boundaries, index) - 1]
-        first = bisect.bisect_right(_failure_indexes, start)
-        if first >= len(_failure_indexes) or _failure_indexes[first] >= index:
+        first = bisect.bisect_right(parsed_indexes, start)
+        if first >= len(parsed_indexes) or parsed_indexes[first] >= index:
             failures.append(_failure("package_failure", package, lines,
                                      index, None))
             _failure_indexes.append(index)
@@ -198,9 +211,10 @@ def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]
         parts = failure["name"].split("/")
         for depth in range(1, len(parts)):
             ancestors.add((segment(at), "/".join(parts[:depth])))
-    failures = [f for f, at in zip(failures, _failure_indexes) if not (
+    paired = [(at, f) for f, at in zip(failures, _failure_indexes) if not (
         f["kind"] == "test_failure"
         and (segment(at), f["name"]) in ancestors)]
+    failures = [f for _, f in sorted(paired, key=lambda pair: pair[0])]
     slowest.sort(key=lambda row: row["seconds"], reverse=True)
     return failures, slowest[:10]
 

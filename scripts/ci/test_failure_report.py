@@ -199,6 +199,8 @@ class SiblingTests(unittest.TestCase):
         self.assertEqual(failure_report._relative("./pkg/x.go", ""), "pkg/x.go")
         self.assertIsNone(failure_report._relative("../x.go", ""))
         self.assertIsNone(failure_report._relative(None, ""))
+        self.assertIsNone(failure_report._relative(
+            "github.com/example/pkg/x.go", ""))
 
     def test_basename_location_dropped(self):
         log = "--- FAIL: TestA (0s)\n    thing_test.go:42: boom\n"

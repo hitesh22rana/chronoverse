@@ -46,17 +46,20 @@ def _relative(path: str | None, workspace: str) -> str | None:
     """Map a runner-absolute path to a repo path GitHub can annotate."""
     if path is None:
         return None
+    proven = False
     if workspace and path.startswith(workspace.rstrip("/") + "/"):
         path = path[len(workspace.rstrip("/")) + 1:]
+        proven = True
     if path.startswith("./"):
         path = path[2:]
+        proven = True
     # A basename or parent-relative path cannot be resolved to a repo
     # file by GitHub; annotating it would point nowhere.
     if path.startswith("/") or path.startswith("../") or "/" not in path:
         return None
     # A module path (github.com/owner/repo/internal/x.go) is not a repo
     # path; annotating it points nowhere.
-    if "." in path.split("/", 1)[0]:
+    if not proven and "." in path.split("/", 1)[0]:
         return None
     return path
 

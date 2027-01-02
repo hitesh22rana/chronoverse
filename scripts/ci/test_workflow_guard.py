@@ -30,8 +30,19 @@ def job_blocks(text: str) -> dict[str, str]:
     lines = text.splitlines()
     jobs_at = lines.index("jobs:")
     lines = lines[jobs_at + 1:]
+    # Job indent is derived from the first job key, so a validly
+    # reindented jobs mapping does not make every job invisible.
+    indent = None
+    for line in lines:
+        if line.strip() and not line.strip().startswith("#"):
+            indent = line[:len(line) - len(line.lstrip())]
+            break
+    if indent is None:
+        return {}
+    pattern = (rf'''{re.escape(indent)}["']?([A-Za-z_][A-Za-z0-9_-]*)["']?'''
+               r'''\s*:(\s|$)''')
     starts = [(index, match.group(1)) for index, line in enumerate(lines)
-              if (match := re.match(r'''  ["']?([A-Za-z_][A-Za-z0-9_-]*)["']?\s*:(\s|$)''', line))]
+              if (match := re.match(pattern, line))]
     blocks = {}
     for position, (index, name) in enumerate(starts):
         end = starts[position + 1][0] if position + 1 < len(starts) else len(lines)
@@ -39,9 +50,55 @@ def job_blocks(text: str) -> dict[str, str]:
     return blocks
 
 
+def _working_directory(text: str) -> str | None:
+    """Effective defaults working directory in a workflow or job text."""
+    flow = re.search(r"defaults:\s*\{[^}]*working-directory:\s*([^,}]+)",
+                     text)
+    if flow:
+        return flow.group(1).strip().strip("'\"")
+    block = re.search(
+        r"^\s*defaults:\n(?:.*\n)*?\s*working-directory: (.+)$",
+        text, re.MULTILINE)
+    return block.group(1).strip().strip("'\"") if block else None
+
+
+def _invocations_ok(name: str, code: str) -> bool:
+    """Every failure_report.py invocation carries its required args.
+
+    Argument tokens are matched with a boundary and a value, exactly
+    once each, so --shard cannot mask a deleted --sha and a duplicate
+    --json-output cannot redirect the report away from the upload.
+    """
+    joined = code.replace("\\\n", " ")
+    # Folded run blocks put arguments on following lines, so an
+    # invocation runs until the next named step.
+    invocations = re.findall(
+        r"^\s*python (?:\.\./)?scripts/ci/failure_report\.py(?=\s|$)"
+        r"(.*?)(?=^\s*- name:|\Z)",
+        joined, re.MULTILINE | re.DOTALL)
+    if not invocations:
+        return False
+    value = r"""(?:\s+|=)(?:"[^"]+"|'[^']+'|(?!--)\S+)"""
+    for invocation in invocations:
+        for arg in ("--job", "--sha", "--repro", "--json-output"):
+            if len(re.findall(rf"{arg}(?=[\s=]){value}", invocation)) != 1:
+                return False
+        if name in ("test", "integration"):
+            if len(re.findall(rf"--log(?=[\s=]){value}", invocation)) != 1:
+                return False
+        verbose = len(re.findall(r"--verbose(?=\s|$)", invocation))
+        if verbose != (1 if name == "integration" else 0):
+            return False
+    return True
+
+
 def uncovered(text: str) -> list[str]:
+    blocks = job_blocks(text)
+    if not blocks:
+        return ["<no jobs>"]
+    workflow_default = _working_directory(text.split("jobs:", 1)[0])
     missing = []
-    for name, block in job_blocks(text).items():
+    for name, block in blocks.items():
         if name in RELEASE or name in EXEMPT:
             continue
         code = "\n".join(line for line in block.splitlines()
@@ -65,31 +122,28 @@ def uncovered(text: str) -> list[str]:
         uploaded = output is not None and re.search(
             rf"^\s*(?:path:|- )?\s*{re.escape(output.group(1))}\s*$",
             upload, re.MULTILINE) is not None
-        # A job whose defaults set a working directory must override
-        # it on the reporter step, or the script and output paths
-        # resolve under that directory and the upload misses.
-        defaults = re.search(
-            r"^\s*defaults:\n(?:.*\n)*?\s*working-directory: (\S+)",
-            code, re.MULTILINE)
+        # The reporter must run at the workspace root: an effective
+        # defaults working directory (workflow or job, block or flow
+        # style) other than the workspace needs an explicit override,
+        # and a reporter-step working directory must be the workspace.
+        effective = _working_directory(code) or workflow_default
+        override = re.search(
+            r"^\s*working-directory: (.+)$", reporter, re.MULTILINE)
+        override_value = (override.group(1).strip().strip("'\"")
+                          if override else None)
         working_dir_ok = (
-            defaults is None
-            or defaults.group(1) == "${{"
-            or re.search(r"^\s*working-directory: \$\{\{ github\.workspace \}\}\s*$",
-                         reporter, re.MULTILINE) is not None)
-        required = all(arg in reporter
-                       for arg in ("--job", "--sha", "--repro"))
-        log_ok = name not in ("test", "integration") or "--log" in reporter
-        if (not re.search(
-                r"^\s*python (\.\./)?scripts/ci/failure_report\.py(?=\s|$)",
-                reporter, re.MULTILINE)
-                or steps[-2:] != ["Report failure", "Upload failure report"]
+            (override_value is None
+             and effective in (None, "${{ github.workspace }}"))
+            or override_value == "${{ github.workspace }}")
+        if (steps[-2:] != ["Report failure", "Upload failure report"]
                 or trailing is not None
                 or not re.search(condition, reporter, re.MULTILINE)
                 or not re.search(condition, upload, re.MULTILINE)
                 or not re.search(
                     r"^\s*uses: actions/upload-artifact(?=@|\s|$)",
                     upload, re.MULTILINE)
-                or not uploaded or not required or not log_ok
+                or not uploaded
+                or not _invocations_ok(name, code)
                 or not working_dir_ok):
             missing.append(name)
     return sorted(missing)
@@ -275,6 +329,39 @@ class WorkflowGuardTests(unittest.TestCase):
              "    - run: true\n"),
         ):
             self.assertEqual(len(uncovered(text)), 1, text)
+
+    def test_real_workflow_mutations_caught(self):
+        text = (ROOT / ".github/workflows/ci.yaml").read_text(
+            encoding="utf-8")
+        mutations = [
+            # --shard must not mask a deleted --sha.
+            text.replace('--shard "$SHARD" --sha "$GITHUB_SHA"',
+                         '--shard "$SHARD"', 1),
+            text.replace("--job lint", "--jobs lint", 1),
+            text.replace('--log target/unit-tests.log', '--log-file x', 1),
+            # Inline primary reporter loses --verbose or --log.
+            text.replace("--job integration --verbose", "--job integration", 1),
+            text.replace("--log target/integration-tests.log", "", 1),
+            # Duplicate --json-output redirects the report.
+            text.replace("--json-output target/failure-lint.json",
+                         "--json-output target/failure-lint.json "
+                         "--json-output target/other.json", 1),
+            # Working-directory siblings.
+            text.replace("working-directory: dashboard",
+                         "working-directory: ${{ github.workspace }}/dashboard", 1)
+                .replace("working-directory: ${{ github.workspace }}\n", "", 1),
+            "defaults:\n  run:\n    working-directory: dashboard\n" + text,
+            text.replace("- name: Report failure\n        if:",
+                         "- name: Report failure\n"
+                         "        working-directory: dashboard\n        if:", 1),
+            # Whole jobs mapping reindented, reporter deleted in lint.
+            "\n".join("  " + line if line.startswith("  ") else line
+                      for line in text.splitlines())
+                .replace("python scripts/ci/failure_report.py --job lint",
+                         "true", 1),
+        ]
+        for mutated in mutations:
+            self.assertNotEqual(uncovered(mutated), [], mutated[:200])
 
     def test_timings_workflow_is_off_the_pr_critical_path(self):
         text = (ROOT / ".github/workflows/ci-timings.yaml").read_text(

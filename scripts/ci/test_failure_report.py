@@ -454,5 +454,15 @@ class PredicateTests(unittest.TestCase):
         self.assertEqual(failures[1]["file"], "internal/c/c.go")
 
 
+class DottedWorkspaceTests(unittest.TestCase):
+    def test_dotted_top_level_directory_proven_by_workspace(self):
+        log = ("panic: boom\n"
+               "\t/home/runner/work/repo/repo/v1.2/b.go:20 +0x1\n"
+               "\t/home/runner/work/repo/repo/internal/c/c.go:30 +0x1\n")
+        failures, _ = failure_report.parse_log(
+            log, workspace="/home/runner/work/repo/repo")
+        self.assertEqual(failures[0]["file"], "v1.2/b.go")
+
+
 if __name__ == "__main__":
     unittest.main()

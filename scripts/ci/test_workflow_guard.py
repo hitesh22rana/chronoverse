@@ -72,7 +72,10 @@ PRIMARY = {'integration': 'cpus=$(getconf _NPROCESSORS_ONLN)\n'
                 '    status=${results[1]}\n'
                 '  fi\n'
                 '}\n'
-                'echo "::$token::"\n'
+                '# Test output may not end with a newline; the restoration\n'
+                '# token must start its own line or the runner never\n'
+                '# re-enables workflow commands for the reporter.\n'
+                'printf \'\\n::%s::\\n\' "$token"\n'
                 'if [ "$status" -eq 0 ]; then\n'
                 '  echo "Integration tests ($SHARD): $((SECONDS - started))s; package '
                 'parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY" || '
@@ -104,7 +107,10 @@ PRIMARY = {'integration': 'cpus=$(getconf _NPROCESSORS_ONLN)\n'
          '    status=${results[1]}\n'
          '  fi\n'
          '}\n'
-         'echo "::$token::"\n'
+         '# Test output may not end with a newline; the restoration\n'
+         '# token must start its own line or the runner never\n'
+         '# re-enables workflow commands for the reporter.\n'
+         'printf \'\\n::%s::\\n\' "$token"\n'
          'if [ "$status" -eq 0 ]; then\n'
          '  exit 0\n'
          'fi\n'
@@ -265,6 +271,20 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertEqual(uncovered(text), [])
         self.assertEqual(uncovered(text + "\n  new: {steps: []}\n"), ["new"])
 
+    def test_restoration_starts_a_new_line(self):
+        # Test output that does not end with a newline must not swallow
+        # the restoration token into its last line.
+        import subprocess
+        for name in ("test", "integration"):
+            line, = [entry for entry in PRIMARY[name].splitlines()
+                     if entry.startswith("printf ")]
+            with self.subTest(job=name):
+                result = subprocess.run(
+                    ["bash", "-c",
+                     "token=tok; printf partial; " + line],
+                    capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout, "partial\n::tok::\n")
+
     def test_decoded_steps(self):
         text = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
         for old, new in (
@@ -286,6 +306,8 @@ class WorkflowGuardTests(unittest.TestCase):
             ("  lint:\n", "  lint:\n    env: {PATH: ./bin}\n"),
             ("  lint:\n    permissions:", "  lint:\n    needs: [build]\n    permissions:"),
             ('echo "::stop-commands::$token"', "true"),
+            ("printf '\\n::%s::\\n' \"$token\"", 'echo "::$token::"'),
+            (r"printf '\n::%s::\n'", r"printf '::%s::\n'"),
             ("status=0\n          token=", "status=0\n          exit 0\n          token="),
             ("make test/short", "set +o pipefail\n          make test/short"),
             ('if [ "$status" -eq 0 ]', 'if [ "$status" -ne 0 ]'),

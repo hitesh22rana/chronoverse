@@ -171,7 +171,10 @@ jobs:
               status=${results[1]}
             fi
           }
-          echo "::$token::"
+          # Test output may not end with a newline; the restoration
+          # token must start its own line or the runner never
+          # re-enables workflow commands for the reporter.
+          printf '\n::%s::\n' "$token"
           if [ "$status" -eq 0 ]; then
             exit 0
           fi
@@ -310,7 +313,10 @@ jobs:
               status=${results[1]}
             fi
           }
-          echo "::$token::"
+          # Test output may not end with a newline; the restoration
+          # token must start its own line or the runner never
+          # re-enables workflow commands for the reporter.
+          printf '\n::%s::\n' "$token"
           if [ "$status" -eq 0 ]; then
             echo "Integration tests ($SHARD): $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY" || echo "::warning::Could not write the integration summary"
             exit 0

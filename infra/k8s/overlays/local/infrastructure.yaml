@@ -382,7 +382,7 @@ spec:
           mountPath: /clickhouse-client
       containers:
       - name: clickhouse
-        image: clickhouse/clickhouse-server:26.12.2.9-alpine
+        image: clickhouse/clickhouse-server:26.12.15.4-alpine
         imagePullPolicy: IfNotPresent
         ports:
         - name: clickhouse
@@ -507,7 +507,7 @@ spec:
           readOnly: true
       containers:
       - name: kafka
-        image: confluentinc/cp-kafka:8.4.1
+        image: confluentinc/cp-kafka:8.4.2
         imagePullPolicy: IfNotPresent
         ports:
         - name: kafka

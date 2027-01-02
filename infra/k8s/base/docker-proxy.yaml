@@ -201,7 +201,7 @@ spec:
           periodSeconds: 1
           timeoutSeconds: 2
           failureThreshold: 60
-        image: haproxy:3.5.1-alpine3.25
+        image: haproxy:3.5.2-alpine3.25
         imagePullPolicy: IfNotPresent
         command: ["/bin/sh", "-ec"]
         args:

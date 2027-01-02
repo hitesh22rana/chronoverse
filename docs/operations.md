@@ -345,9 +345,16 @@ failures and missing Secret or ConfigMap references.
 ## Dependency Security Maintenance
 
 `.github/dependabot.yml` groups Go and frontend security update PRs and disables
-routine version-update PRs. Both `/dashboard` and `/static` npm lockfiles are
-covered. Security updates are event-driven; the weekly schedule does not delay
-security fixes. Review and merge update PRs through the normal CI checks.
+routine version-update PRs for them. Both `/dashboard` and `/static` npm
+lockfiles are covered. Security updates are event-driven; the weekly schedule
+does not delay security fixes. Docker and Docker Compose have no Dependabot
+security-update path, so those entries are grouped routine version updates,
+covering the Dockerfiles and the Compose files. GitHub Actions supports both
+security updates and grouped routine version updates for the workflows plus
+composite actions. Kubernetes manifest image tags, image references in tests
+and CI shard lists, and the Python tooling pins in CI have no Dependabot
+coverage and are reviewed manually. Review and merge update PRs through the
+normal CI checks.
 
 The file does not enable repository security settings. An administrator must enable
 Dependabot alerts and Dependabot security updates in GitHub's repository security

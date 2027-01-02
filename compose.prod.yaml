@@ -94,7 +94,7 @@ services:
 
   clickhouse:
     <<: *database-limits
-    image: clickhouse/clickhouse-server:26.12.2.9
+    image: clickhouse/clickhouse-server:26.12.15.4
     container_name: clickhouse
     environment:
       CLICKHOUSE_USER: chronoverse-client
@@ -201,7 +201,7 @@ services:
 
   kafka:
     <<: *database-limits
-    image: confluentinc/cp-kafka:8.4.1
+    image: confluentinc/cp-kafka:8.4.2
     hostname: kafka
     container_name: kafka
     restart: on-failure
@@ -255,7 +255,7 @@ services:
       - chronoverse
 
   init-kafka-topics:
-    image: confluentinc/cp-kafka:8.4.1
+    image: confluentinc/cp-kafka:8.4.2
     container_name: init-kafka-topics
     environment:
       KAFKA_BOOTSTRAP_SERVER: kafka:9094
@@ -380,7 +380,7 @@ services:
 
   docker-proxy:
     <<: *services-limit
-    image: haproxy:3.5.1-alpine3.25
+    image: haproxy:3.5.2-alpine3.25
     container_name: docker-proxy
     healthcheck:
       test: ["CMD", "nc", "-z", "-w", "1", "127.0.0.1", "2376"]

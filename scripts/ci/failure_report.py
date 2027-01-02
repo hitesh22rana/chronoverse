@@ -42,22 +42,28 @@ def _is_boundary(line: str) -> bool:
             or PACKAGE_UNTIMED.match(line) is not None)
 
 
-def _annotatable(path: str) -> bool:
-    """Whether a candidate path can become a repo annotation.
-
-    Scanning continues past candidates that cannot, so a later
-    workspace frame in the window is not lost to an earlier module,
-    stdlib or basename frame.
-    """
-    if path.startswith("../") or "/" not in path:
-        return False
-    if path.startswith("/"):
-        return "/work/" in path
-    return "." not in path.split("/", 1)[0]
+def _relative(path: str | None, workspace: str) -> str | None:
+    """Map a runner-absolute path to a repo path GitHub can annotate."""
+    if path is None:
+        return None
+    if workspace and path.startswith(workspace.rstrip("/") + "/"):
+        path = path[len(workspace.rstrip("/")) + 1:]
+    if path.startswith("./"):
+        path = path[2:]
+    # A basename or parent-relative path cannot be resolved to a repo
+    # file by GitHub; annotating it would point nowhere.
+    if path.startswith("/") or path.startswith("../") or "/" not in path:
+        return None
+    # A module path (github.com/owner/repo/internal/x.go) is not a repo
+    # path; annotating it points nowhere.
+    if "." in path.split("/", 1)[0]:
+        return None
+    return path
 
 
 def _location(lines: list[str], index: int, forward: bool,
-              verbose: bool = False) -> tuple[str, int] | None:
+              verbose: bool = False,
+              workspace: str = "") -> tuple[str, int] | None:
     if forward:
         window = []
         for line in lines[index:index + 31]:
@@ -83,33 +89,22 @@ def _location(lines: list[str], index: int, forward: bool,
                 break
             window.append(line)
     for line in window:
-        match = LOCATION.search(line)
-        if not match:
-            continue
-        path = match.group(1)
-        if not _annotatable(path):
-            continue
-        return path, int(match.group(2))
+        for match in LOCATION.finditer(line):
+            path = match.group(1)
+            # Panic and race frames are absolute or module paths; a
+            # relative frame there is stdlib (testing/testing.go),
+            # not a repo file. Test-failure locations are repo
+            # relative. Either way, scanning continues past frames
+            # that cannot become an annotation, using the same
+            # predicate that relativizes the result.
+            if forward and not (workspace and path.startswith(
+                    workspace.rstrip("/") + "/")):
+                continue
+            relative = _relative(path, workspace)
+            if relative is None:
+                continue
+            return relative, int(match.group(2))
     return None
-
-
-def _relative(path: str | None, workspace: str) -> str | None:
-    """Map a runner-absolute path to a repo path GitHub can annotate."""
-    if path is None:
-        return None
-    if workspace and path.startswith(workspace.rstrip("/") + "/"):
-        path = path[len(workspace.rstrip("/")) + 1:]
-    if path.startswith("./"):
-        path = path[2:]
-    # A basename or parent-relative path cannot be resolved to a repo
-    # file by GitHub; annotating it would point nowhere.
-    if path.startswith("/") or path.startswith("../") or "/" not in path:
-        return None
-    # A module path (github.com/owner/repo/internal/x.go) is not a repo
-    # path; annotating it points nowhere.
-    if "." in path.split("/", 1)[0]:
-        return None
-    return path
 
 
 def _excerpt(lines: list[str], index: int) -> str:
@@ -129,7 +124,8 @@ def _failure(kind: str, name: str, lines: list[str], index: int,
     }
 
 
-def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]:
+def parse_log(text: str, verbose: bool = False,
+              workspace: str = "") -> tuple[list[dict], list[dict]]:
     """Extract failures and completed package timings from a go test log.
 
     The caller states whether the log is verbose (go test -v): sniffing
@@ -151,13 +147,13 @@ def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]
         test = TEST_FAILURE.match(line)
         if test:
             failures.append(_failure("test_failure", test.group(1), lines,
-                                     index, _location(lines, index, False, verbose)))
+                                     index, _location(lines, index, False, verbose, workspace)))
             _failure_indexes.append(index)
             continue
         if DATA_RACE.match(line):
             failures.append(_failure("data_race", "WARNING: DATA RACE",
                                      lines, index,
-                                     _location(lines, index, True)))
+                                     _location(lines, index, True, workspace=workspace)))
             _failure_indexes.append(index)
             continue
         panic = PANIC.match(line)
@@ -166,7 +162,7 @@ def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]
             # A timeout dump's first workspace frame is TestMain, not
             # the stuck test; a missing location beats a wrong one.
             location = (None if kind == "timeout"
-                        else _location(lines, index, True))
+                        else _location(lines, index, True, workspace=workspace))
             failures.append(_failure(kind, panic.group(2), lines, index,
                                      location))
             _failure_indexes.append(index)
@@ -222,7 +218,7 @@ def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]
 def build_report(job: str, shard: str, sha: str, repro: str,
                  exit_code: int | None, text: str, max_annotations: int,
                  workspace: str = "", verbose: bool = False) -> dict:
-    failures, slowest = parse_log(text, verbose)
+    failures, slowest = parse_log(text, verbose, workspace)
     for failure in failures:
         failure["file"] = _relative(failure["file"], workspace)
         if failure["file"] is None:

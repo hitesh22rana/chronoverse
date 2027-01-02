@@ -43,7 +43,8 @@ class ParseLogTests(unittest.TestCase):
                                       "seconds": 2.5})
 
     def test_panic_location_comes_from_stack(self):
-        failures, _ = failure_report.parse_log(PANIC_LOG)
+        failures, _ = failure_report.parse_log(
+            PANIC_LOG, workspace="/home/runner/work")
         self.assertEqual(failures[0]["kind"], "panic")
         self.assertEqual(failures[0]["line"], 17)
 
@@ -292,9 +293,10 @@ class AttributionTests(unittest.TestCase):
                "==================\nWARNING: DATA RACE\n"
                "\t/home/runner/work/repo/repo/internal/b/b.go:20 +0x1\n"
                "==================\n")
-        failures, _ = failure_report.parse_log(log)
+        failures, _ = failure_report.parse_log(
+            log, workspace="/home/runner/work/repo/repo")
         self.assertIsNone(failures[0]["file"])
-        self.assertIn("internal/b/b.go", failures[1]["file"])
+        self.assertEqual(failures[1]["file"], "internal/b/b.go")
 
     def test_test_failure_scan_stops_at_race_and_panic_reports(self):
         verbose = ("=== RUN   TestA\n    internal/a/a_test.go:10: boom\n"
@@ -406,6 +408,50 @@ class SettleUpTests(unittest.TestCase):
             "test", "", "abc", "make test", 1, log, 10,
             "/home/runner/work/repo/repo")
         self.assertEqual(report["failures"][0]["file"], "internal/b/b.go")
+
+
+class PredicateTests(unittest.TestCase):
+    def test_workspace_without_work_segment(self):
+        log = ("--- FAIL: TestA (0s)\n"
+               "    /github/workspace/internal/a/a_test.go:10: x\n")
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, log, 10, "/github/workspace")
+        self.assertEqual(report["failures"][0]["file"],
+                         "internal/a/a_test.go")
+
+    def test_dot_relative_location(self):
+        log = "--- FAIL: TestA (0s)\n    ./internal/a/a_test.go:10: x\n"
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual(failures[0]["file"], "internal/a/a_test.go")
+        log = ("panic: boom\n\t./internal/b/b.go:20 +0x1\n"
+               "\t/home/runner/work/repo/repo/internal/c/c.go:30 +0x1\n")
+        failures, _ = failure_report.parse_log(
+            log, workspace="/home/runner/work/repo/repo")
+        self.assertEqual(failures[0]["file"], "internal/c/c.go")
+
+    def test_other_checkout_frame_skipped(self):
+        log = ("panic: boom\n"
+               "\t/home/runner/work/other/other/internal/x.go:1 +0x1\n"
+               "\t/home/runner/work/repo/repo/internal/b/b.go:20 +0x1\n")
+        failures, _ = failure_report.parse_log(
+            log, workspace="/home/runner/work/repo/repo")
+        self.assertEqual(failures[0]["file"], "internal/b/b.go")
+
+    def test_relative_stdlib_frame_not_annotated(self):
+        log = ("panic: boom\n\ttesting/testing.go:1792 +0x1\n"
+               "\truntime/panic.go:123 +0x1\n")
+        failures, _ = failure_report.parse_log(
+            log, workspace="/home/runner/work/repo/repo")
+        self.assertIsNone(failures[0]["file"])
+
+    def test_second_candidate_on_line(self):
+        log = ("--- FAIL: TestA (0s)\n"
+               "    github.com/dep/x.go:1 and internal/b/b.go:20\n"
+               "--- FAIL: TestB (0s)\n"
+               "    thing_test.go:42: see internal/c/c.go:30\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual(failures[0]["file"], "internal/b/b.go")
+        self.assertEqual(failures[1]["file"], "internal/c/c.go")
 
 
 if __name__ == "__main__":

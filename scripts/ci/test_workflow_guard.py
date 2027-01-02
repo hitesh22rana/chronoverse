@@ -51,20 +51,46 @@ def uncovered(text: str) -> list[str]:
         upload = reporter.rsplit("- name: Upload failure report", 1)[-1]
         reporter = reporter.split("- name: Upload failure report", 1)[0]
         # Any step entry after the upload, whatever its first key or
-        # style, can fail unreported. Step entries sit at six-space
-        # indent in this workflow; nested list items sit deeper.
-        trailing = re.search(r"^      - ", upload, re.MULTILINE)
+        # style, can fail unreported. The step indent is derived from
+        # the upload step itself; nested list items sit deeper.
+        upload_step = re.search(r"^( *)- name: Upload failure report$",
+                                code, re.MULTILINE)
+        indent = upload_step.group(1) if upload_step else "      "
+        trailing = re.search(rf"^{indent}- ", upload, re.MULTILINE)
         condition = r"^\s*if: \$\{\{ failure\(\) \|\| cancelled\(\) \}\}\s*$"
         output = re.search(r"--json-output (\S+)", reporter)
-        if (not re.search(r"^\s*python (\.\./)?scripts/ci/failure_report\.py",
-                          reporter, re.MULTILINE)
+        # The upload must read the exact file the reporter writes, as
+        # its own path line or list item, not as a substring of a
+        # longer path or the artifact name.
+        uploaded = output is not None and re.search(
+            rf"^\s*(?:path:|- )?\s*{re.escape(output.group(1))}\s*$",
+            upload, re.MULTILINE) is not None
+        # A job whose defaults set a working directory must override
+        # it on the reporter step, or the script and output paths
+        # resolve under that directory and the upload misses.
+        defaults = re.search(
+            r"^\s*defaults:\n(?:.*\n)*?\s*working-directory: (\S+)",
+            code, re.MULTILINE)
+        working_dir_ok = (
+            defaults is None
+            or defaults.group(1) == "${{"
+            or re.search(r"^\s*working-directory: \$\{\{ github\.workspace \}\}\s*$",
+                         reporter, re.MULTILINE) is not None)
+        required = all(arg in reporter
+                       for arg in ("--job", "--sha", "--repro"))
+        log_ok = name not in ("test", "integration") or "--log" in reporter
+        if (not re.search(
+                r"^\s*python (\.\./)?scripts/ci/failure_report\.py(?=\s|$)",
+                reporter, re.MULTILINE)
                 or steps[-2:] != ["Report failure", "Upload failure report"]
                 or trailing is not None
                 or not re.search(condition, reporter, re.MULTILINE)
                 or not re.search(condition, upload, re.MULTILINE)
-                or not re.search(r"^\s*uses: actions/upload-artifact",
-                                 upload, re.MULTILINE)
-                or output is None or output.group(1) not in upload):
+                or not re.search(
+                    r"^\s*uses: actions/upload-artifact(?=@|\s|$)",
+                    upload, re.MULTILINE)
+                or not uploaded or not required or not log_ok
+                or not working_dir_ok):
             missing.append(name)
     return sorted(missing)
 
@@ -95,7 +121,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -105,7 +131,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ success() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -114,7 +140,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ success() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -122,7 +148,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        uses: actions/upload-artifact@v7\n"
              "        with: {path: target/f.json}\n"),
@@ -130,7 +156,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -151,7 +177,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: echo python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: echo python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -159,7 +185,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: true # python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: true # python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -168,7 +194,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -177,7 +203,7 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/f.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
@@ -187,11 +213,66 @@ class WorkflowGuardTests(unittest.TestCase):
             ("jobs:\n  lint:\n    steps:\n"
              "      - name: Report failure\n"
              "        if: ${{ failure() || cancelled() }}\n"
-             "        run: python scripts/ci/failure_report.py --json-output target/other.json\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/other.json\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"
              "        with: {path: target/f.json}\n"),
+            # Upload path is a longer path containing the output name.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json.bak}\n"),
+            # Lookalike action and script names.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact-evil@v7\n"
+             "        with: {path: target/f.json}\n"),
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py.bak --job lint --sha x --repro make --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
+            # Required reporter argument removed.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py --job lint --repro make --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
+            # Job defaults working directory without reporter override.
+            ("jobs:\n  lint:\n    defaults:\n      run:\n"
+             "        working-directory: dashboard\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "        with: {path: target/f.json}\n"),
+            # Four-space step indent with unnamed trailing step.
+            ("jobs:\n  lint:\n    steps:\n"
+             "    - name: Report failure\n"
+             "      if: ${{ failure() || cancelled() }}\n"
+             "      run: python scripts/ci/failure_report.py --job lint --sha x --repro make --json-output target/f.json\n"
+             "    - name: Upload failure report\n"
+             "      if: ${{ failure() || cancelled() }}\n"
+             "      uses: actions/upload-artifact@v7\n"
+             "      with: {path: target/f.json}\n"
+             "    - run: true\n"),
         ):
             self.assertEqual(len(uncovered(text)), 1, text)
 

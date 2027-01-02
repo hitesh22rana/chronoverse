@@ -357,5 +357,21 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(len(failures), 5000)
 
 
+class BoundaryTests(unittest.TestCase):
+    def test_cached_package_is_boundary_for_silent_failure(self):
+        log = ("--- FAIL: TestA (0s)\nok  \tpkg1\t(cached)\n"
+               "?   \tpkg2\t[no test files]\nFAIL\tpkg3\t0.2s\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual([f["kind"] for f in failures],
+                         ["test_failure", "package_failure"])
+        self.assertEqual(failures[1]["name"], "pkg3")
+
+    def test_verbose_scan_stops_at_cached_boundary(self):
+        log = ("    internal/a/a_test.go:10: x\nok  \tpkg1\t(cached)\n"
+               "--- FAIL: TestB (0s)\n")
+        failures, _ = failure_report.parse_log(log, verbose=True)
+        self.assertIsNone(failures[0]["file"])
+
+
 if __name__ == "__main__":
     unittest.main()

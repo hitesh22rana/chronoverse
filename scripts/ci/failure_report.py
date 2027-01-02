@@ -22,6 +22,8 @@ DATA_RACE = re.compile(r"^WARNING: DATA RACE")
 BUILD_ERROR = re.compile(r"^([^\s:]+\.go):(\d+)(?::\d+)?: (.+)")
 PACKAGE_RESULT = re.compile(r"^(ok|FAIL)\s+(\S+)\s+(\d+(?:\.\d+)?)s(?:\s|$)")
 PACKAGE_FAILURE = re.compile(r"^FAIL\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$")
+PACKAGE_UNTIMED = re.compile(
+    r"^(?:ok|\?)\s+\S+\s+(?:\(cached\)|\[no test files\])\s*$")
 LOCATION = re.compile(r"(?<![\w./\-])([A-Za-z0-9_.\-/]+\.go):(\d+)\b")
 
 
@@ -35,7 +37,8 @@ def _is_boundary(line: str) -> bool:
             or PANIC.match(line) is not None
             or BUILD_ERROR.match(line) is not None
             or PACKAGE_RESULT.match(line) is not None
-            or PACKAGE_FAILURE.match(line) is not None)
+            or PACKAGE_FAILURE.match(line) is not None
+            or PACKAGE_UNTIMED.match(line) is not None)
 
 
 def _location(lines: list[str], index: int, forward: bool,
@@ -51,7 +54,8 @@ def _location(lines: list[str], index: int, forward: bool,
         # the previous test boundary however long the test ran. A
         # missing location beats a wrong one.
         window = []
-        for line in reversed(lines[:index]):
+        for at in range(index - 1, -1, -1):
+            line = lines[at]
             if _is_boundary(line):
                 break
             window.append(line)
@@ -172,10 +176,12 @@ def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]
     # another package produced a parsed failure.
     boundaries = [-1] + [i for i, line in enumerate(lines)
                          if PACKAGE_RESULT.match(line)
-                         or PACKAGE_FAILURE.match(line)]
+                         or PACKAGE_FAILURE.match(line)
+                         or PACKAGE_UNTIMED.match(line)]
     for index, package in failed_packages:
-        start = max(b for b in boundaries if b < index)
-        if not any(start < at < index for at in _failure_indexes):
+        start = boundaries[bisect.bisect_left(boundaries, index) - 1]
+        first = bisect.bisect_right(_failure_indexes, start)
+        if first >= len(_failure_indexes) or _failure_indexes[first] >= index:
             failures.append(_failure("package_failure", package, lines,
                                      index, None))
             _failure_indexes.append(index)

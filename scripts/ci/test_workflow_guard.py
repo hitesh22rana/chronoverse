@@ -50,9 +50,14 @@ def uncovered(text: str) -> list[str]:
         reporter = code.rsplit("- name: Report failure", 1)[-1]
         upload = reporter.rsplit("- name: Upload failure report", 1)[-1]
         reporter = reporter.split("- name: Upload failure report", 1)[0]
-        if (not re.search(r"python (\.\./)?scripts/ci/failure_report\.py", code)
+        trailing = re.search(r"^\s*- (?:name:|run:|uses:)", upload,
+                             re.MULTILINE)
+        if (not re.search(r"python (\.\./)?scripts/ci/failure_report\.py",
+                          reporter)
                 or steps[-2:] != ["Report failure", "Upload failure report"]
+                or trailing is not None
                 or "if: ${{ failure() || cancelled() }}" not in reporter
+                or "if: ${{ failure() || cancelled() }}" not in upload
                 or "uses: actions/upload-artifact" not in upload):
             missing.append(name)
     return sorted(missing)
@@ -94,6 +99,39 @@ class WorkflowGuardTests(unittest.TestCase):
              "      - name: Report failure\n"
              "        if: ${{ success() }}\n"
              "        run: python scripts/ci/failure_report.py\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"),
+            # Upload condition weakened or removed.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ success() }}\n"
+             "        uses: actions/upload-artifact@v7\n"),
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py\n"
+             "      - name: Upload failure report\n"
+             "        uses: actions/upload-artifact@v7\n"),
+            # Unnamed step after the upload.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: python scripts/ci/failure_report.py\n"
+             "      - name: Upload failure report\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        uses: actions/upload-artifact@v7\n"
+             "      - run: true\n"),
+            # Reporter command only echoed in an earlier step.
+            ("jobs:\n  lint:\n    steps:\n"
+             "      - name: Echo\n"
+             "        run: echo python scripts/ci/failure_report.py\n"
+             "      - name: Report failure\n"
+             "        if: ${{ failure() || cancelled() }}\n"
+             "        run: true\n"
              "      - name: Upload failure report\n"
              "        if: ${{ failure() || cancelled() }}\n"
              "        uses: actions/upload-artifact@v7\n"),

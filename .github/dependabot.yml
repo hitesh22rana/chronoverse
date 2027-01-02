@@ -23,8 +23,8 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
-  # Docker, Compose and Actions have no Dependabot security-update path, so
-  # these are routine version updates, grouped to one PR each per week.
+  # Check Docker, Compose and Actions weekly, grouping version updates by
+  # ecosystem. Actions also supports event-driven security updates.
   - package-ecosystem: docker
     directory: /
     schedule:

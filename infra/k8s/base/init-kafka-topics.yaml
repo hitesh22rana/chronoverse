@@ -22,7 +22,7 @@ spec:
       restartPolicy: OnFailure
       containers:
       - name: init-kafka-topics
-        image: confluentinc/cp-kafka:8.4.1
+        image: confluentinc/cp-kafka:8.4.2
         imagePullPolicy: IfNotPresent
         env:
         - name: KAFKA_BOOTSTRAP_SERVER

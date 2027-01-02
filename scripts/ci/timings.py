@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import time
 from pathlib import Path
 import http.client
 import urllib.error
@@ -131,8 +132,13 @@ def summarize(runs: list[dict]) -> dict:
         group = _run_group(run, dropped)
         if group:
             _collect(groups[group], run)
+    created = [run["created_at"] for run in runs
+               if parse_time(run.get("created_at")) is not None]
     report = {"schema_version": SCHEMA_VERSION, "runs_considered": len(runs),
-              "dropped": dropped, "groups": {}}
+              "dropped": dropped, "groups": {},
+              "sample_created_at": {
+                  "earliest": min(created) if created else None,
+                  "latest": max(created) if created else None}}
     for name, group in groups.items():
         report["groups"][name] = {
             "runs": group["runs"],
@@ -191,19 +197,21 @@ def markdown(report: dict, warnings: list[str]) -> str:
             "",
             f"Wall p50 {_seconds(wall['p50'])}, p95 {_seconds(wall['p95'])} "
             f"(n={wall['n']}); "
-            f"queue p50 {_seconds(queue['p50'])}, p95 {_seconds(queue['p95'])}. "
+            f"queue p50 {_seconds(queue['p50'])}, p95 {_seconds(queue['p95'])} "
+            f"(n={queue['n']}). "
             "Per-job wait includes dependency (`needs`) wait, not only "
             "runner queueing.",
             "",
-            "| Job | n | Execution p50 | Execution p95 | Wait p50 | Wait p95 |",
-            "|---|---:|---:|---:|---:|---:|",
+            "| Job | Exec n | Execution p50 | Execution p95 | Wait n | Wait p50 | Wait p95 |",
+            "|---|---:|---:|---:|---:|---:|---:|",
         ]
         for job, values in group["jobs"].items():
             execution, waiting = values["execution_seconds"], values["wait_seconds"]
             lines.append(
                 f"| {job.replace('|', chr(92) + '|')} | {execution['n']} | "
                 f"{_seconds(execution['p50'])} | {_seconds(execution['p95'])} | "
-                f"{_seconds(waiting['p50'])} | {_seconds(waiting['p95'])} |")
+                f"{waiting['n']} | {_seconds(waiting['p50'])} | "
+                f"{_seconds(waiting['p95'])} |")
         lines += ["", "Step buckets are total runner-seconds across jobs, "
                   "not wall time:", "",
                   "| Bucket | n | p50 | p95 |", "|---|---:|---:|---:|"]
@@ -213,6 +221,23 @@ def markdown(report: dict, warnings: list[str]) -> str:
                          f"{_seconds(values['p95'])} |")
         lines.append("")
     return "\n".join(lines)
+
+
+def _retry_delay(error: urllib.error.HTTPError) -> float | None:
+    """Seconds to wait before one retry, or None to fail fast."""
+    if error.code >= 500:
+        return 0.0
+    headers = error.headers or {}
+    retry_after = headers.get("Retry-After")
+    rate_limited = error.code == 429 or (
+        error.code == 403 and (retry_after is not None
+                               or headers.get("X-RateLimit-Remaining") == "0"))
+    if not rate_limited:
+        return None
+    try:
+        return min(max(float(retry_after), 0.0), 60.0)
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def get_json(url: str, token: str) -> dict:
@@ -225,15 +250,17 @@ def get_json(url: str, token: str) -> dict:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        if error.code < 500:
+        delay = _retry_delay(error)
+        if delay is None:
             raise
+        # One retry: an API hiccup or transient rate limit should not
+        # turn the weekly report, or a pull request touching this
+        # code, red. A second failure is reported honestly.
+        time.sleep(delay)
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
     except (urllib.error.URLError, TimeoutError, http.client.HTTPException,
             OSError):
-        # One retry: an API hiccup should not turn the weekly report, or
-        # a pull request touching this code, red. A second failure is
-        # reported honestly by failing the run.
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
 
@@ -299,9 +326,13 @@ def main(argv: list[str] | None = None) -> int:
 
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
     report = summarize(fetch_runs(args.repo, args.workflow, args.limit, token))
-    report.update({"repo": args.repo, "workflow": args.workflow,
-                   "limit": args.limit})
     warnings = budget_warnings(report, args.budget_p50, args.budget_p95)
+    report.update({"repo": args.repo, "workflow": args.workflow,
+                   "limit": args.limit,
+                   "generated_at": datetime.now(timezone.utc).isoformat(),
+                   "budget_seconds": {"p50": args.budget_p50,
+                                      "p95": args.budget_p95},
+                   "budget_warnings": warnings})
     args.json_output.parent.mkdir(parents=True, exist_ok=True)
     args.json_output.write_text(json.dumps(report, indent=2) + "\n",
                                 encoding="utf-8")

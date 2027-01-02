@@ -95,7 +95,9 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(report["groups"]["failing"]["runs"], 2)
         text = timings.markdown(report, [])
         self.assertIn("Passing runs (2)", text)
-        self.assertIn("| test | 2 | 300s |", text)
+        self.assertIn("| test | 2 | 300s | 300s | 2 | 10s | 10s |", text)
+        self.assertEqual(report["sample_created_at"]["earliest"],
+                         "2027-01-01T00:00:00Z")
 
     def test_empty_and_budget_warnings(self):
         report = timings.summarize([])
@@ -157,6 +159,10 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(status, 0)
             report = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(report["groups"]["passing"]["runs"], 1)
+            self.assertIn("generated_at", report)
+            self.assertEqual(report["budget_seconds"],
+                             {"p50": 1.0, "p95": 2.0})
+            self.assertEqual(report["budget_warnings"], [])
             self.assertIn("CI timings", summary.read_text(encoding="utf-8"))
 
 
@@ -306,6 +312,33 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(timings.classify_step("Restore tools directory"),
                          "cache")
         self.assertEqual(timings.classify_step("Validate inputs"), "setup")
+
+
+class RateLimitTests(unittest.TestCase):
+    def _error(self, code, headers):
+        return timings.urllib.error.HTTPError(
+            "https://example.test", code, "x", headers, None)
+
+    def test_rate_limit_retried_honoring_retry_after(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"ok": true}'
+        for error in (self._error(429, {"Retry-After": "5"}),
+                      self._error(403, {"X-RateLimit-Remaining": "0"}),
+                      self._error(403, {"Retry-After": "bogus"}),
+                      self._error(429, {})):
+            with mock.patch.object(timings.urllib.request, "urlopen",
+                                   side_effect=[error, response]), \
+                    mock.patch.object(timings.time, "sleep") as sleep:
+                self.assertEqual(
+                    timings.get_json("https://example.test", ""),
+                    {"ok": True})
+            sleep.assert_called_once()
+
+    def test_retry_after_capped(self):
+        self.assertEqual(
+            timings._retry_delay(self._error(429, {"Retry-After": "9999"})),
+            60.0)
+        self.assertIsNone(timings._retry_delay(self._error(404, {})))
 
 
 if __name__ == "__main__":

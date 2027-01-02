@@ -423,17 +423,25 @@ summary and as an annotation only, and only once at least ten passing runs are i
 queue and runner variance would make a hard timing gate flaky, and a
 flaky gate trains reruns. Per-job wait includes dependency (`needs`)
 wait, not only runner queueing, and wall time ends at the run's
-`updated_at`, an approximation of completion.
+`updated_at`, an approximation of completion. The JSON artifact carries
+its generation time, the sample date range, the budget values and any
+budget warnings, so it stands alone without the job summary. A transient
+rate limit or 5xx from the Actions API is retried once, honoring
+`Retry-After` up to a cap; other 4xx responses fail fast.
 
 `scripts/ci/failure_report.py` turns a failed job into a structured
 report: versioned JSON artifact, `file:line` annotations where the log
 carries a repo-relative location, a summary table and a local repro
 command for the job's main check. Unit and integration jobs parse their
-test logs and preserve the original exit code; a reporter crash there
+test logs and preserve the original exit code, with the workflow stating
+whether the log is verbose (`go test -v`) rather than the reporter
+sniffing log text that test output could contain; a reporter crash there
 degrades to a warning and never masks the result. The other non-release
 jobs report the job, SHA and repro command on failure or cancellation,
 without a fabricated exit code. A checkout failure leaves no reporter
 script on disk, so that one case still produces no structured report. The coverage job already publishes its own
 structured report and `integration-complete` is a single test over shard
-results, so both are exempt; a guard test fails if any other non-release
-job is added without the reporter.
+results, so both are exempt by explicit name, as are the release jobs; a
+guard test fails if any other non-release job is added without the
+reporter as its last two steps, so a failure in any later step is still
+reported.

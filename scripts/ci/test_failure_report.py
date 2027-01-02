@@ -276,6 +276,20 @@ class AttributionTests(unittest.TestCase):
         self.assertIsNone(failures[0]["file"])
         self.assertIn("internal/b/b.go", failures[1]["file"])
 
+    def test_test_failure_scan_stops_at_race_and_panic_reports(self):
+        verbose = ("=== RUN   TestA\n    internal/a/a_test.go:10: boom\n"
+                   "==================\nWARNING: DATA RACE\n"
+                   "    /home/runner/work/repo/repo/internal/b/b.go:20 +0x1\n"
+                   "==================\n--- FAIL: TestA (0.00s)\n")
+        failures, _ = failure_report.parse_log(verbose)
+        test_failure = [f for f in failures if f["kind"] == "test_failure"][0]
+        self.assertIsNone(test_failure["file"])
+        nonverbose = ("--- FAIL: TestA (0.00s)\npanic: boom\n"
+                      "    /home/runner/work/repo/repo/internal/b/b.go:20 +0x1\n")
+        failures, _ = failure_report.parse_log(nonverbose)
+        test_failure = [f for f in failures if f["kind"] == "test_failure"][0]
+        self.assertIsNone(test_failure["file"])
+
     def test_verbose_failure_without_run_boundary(self):
         log = "--- FAIL: TestA (0s)\n=== RUN   TestB\n"
         failures, _ = failure_report.parse_log(log)

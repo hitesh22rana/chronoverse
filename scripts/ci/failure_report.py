@@ -29,7 +29,11 @@ def _is_boundary(line: str) -> bool:
     stripped = line.lstrip()
     return (stripped.startswith(("=== RUN", "=== CONT", "=== NAME",
                                   "=== PAUSE", "--- PASS", "--- SKIP",
-                                  "--- FAIL", "--- BENCH"))
+                                  "--- FAIL", "--- BENCH",
+                                  "=================="))
+            or DATA_RACE.match(line) is not None
+            or PANIC.match(line) is not None
+            or BUILD_ERROR.match(line) is not None
             or PACKAGE_RESULT.match(line) is not None
             or PACKAGE_FAILURE.match(line) is not None)
 
@@ -39,10 +43,7 @@ def _location(lines: list[str], index: int, forward: bool,
     if forward:
         window = []
         for line in lines[index:index + 31]:
-            if window and (_is_boundary(line)
-                           or line.startswith("==================")
-                           or DATA_RACE.match(line)
-                           or PANIC.match(line)):
+            if window and _is_boundary(line):
                 break
             window.append(line)
     elif verbose:

@@ -25,29 +25,38 @@ PACKAGE_FAILURE = re.compile(r"^FAIL\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$")
 LOCATION = re.compile(r"([^\s:]+\.go):(\d+)\b")
 
 
+def _is_boundary(line: str) -> bool:
+    stripped = line.lstrip()
+    return (stripped.startswith(("=== RUN", "=== CONT", "=== NAME",
+                                  "=== PAUSE", "--- PASS", "--- SKIP",
+                                  "--- FAIL", "--- BENCH"))
+            or PACKAGE_RESULT.match(line) is not None
+            or PACKAGE_FAILURE.match(line) is not None)
+
+
 def _location(lines: list[str], index: int, forward: bool,
               verbose: bool = False) -> tuple[str, int] | None:
     if forward:
-        window = lines[index:index + 31]
+        window = []
+        for line in lines[index:index + 31]:
+            if window and _is_boundary(line):
+                break
+            window.append(line)
     elif verbose:
         # Verbose output puts the location before --- FAIL, bounded by
-        # === RUN however long the test ran.
+        # the previous test boundary however long the test ran. A
+        # missing location beats a wrong one.
         window = []
         for line in reversed(lines[:index]):
-            if (line.startswith(("=== RUN", "=== CONT", "=== NAME",
-                                 "--- PASS", "--- SKIP"))
-                    or TEST_FAILURE.match(line)
-                    or PACKAGE_RESULT.match(line)
-                    or PACKAGE_FAILURE.match(line)):
+            if _is_boundary(line):
                 break
             window.append(line)
     else:
         # Non-verbose unit output puts the location after --- FAIL,
-        # bounded by the next test result.
+        # bounded by the next test boundary.
         window = []
         for line in lines[index + 1:index + 31]:
-            if (TEST_FAILURE.match(line) or PACKAGE_RESULT.match(line)
-                    or line.startswith("=== RUN")):
+            if _is_boundary(line):
                 break
             window.append(line)
     for line in window:

@@ -241,6 +241,24 @@ class AttributionTests(unittest.TestCase):
         failures, _ = failure_report.parse_log(log)
         self.assertIsNone(failures[0]["file"])
 
+    def test_indented_subtest_result_is_boundary(self):
+        for result in ("PASS", "SKIP"):
+            log = ("=== RUN   TestParent\n=== RUN   TestParent/sub\n"
+                   "    x_test.go:4: out\n"
+                   "        internal/b/b.go:20: something\n"
+                   f"    --- {result}: TestParent/sub (0.00s)\n"
+                   "--- FAIL: TestParent (0.05s)\n")
+            failures, _ = failure_report.parse_log(log)
+            self.assertIsNone(failures[0]["file"], result)
+
+    def test_panic_scan_stops_at_package_boundary(self):
+        log = ("panic: boom\n\t/usr/local/go/src/runtime/panic.go:1 +0x1\n"
+               "FAIL\tpkg1\t0.1s\n=== RUN   TestB\n"
+               "    internal/b/b_test.go:20: y\n--- FAIL: TestB (0s)\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual(failures[0]["kind"], "panic")
+        self.assertIsNone(failures[0]["file"])
+
     def test_verbose_failure_without_run_boundary(self):
         log = "--- FAIL: TestA (0s)\n=== RUN   TestB\n"
         failures, _ = failure_report.parse_log(log)

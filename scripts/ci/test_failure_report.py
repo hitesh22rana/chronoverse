@@ -259,6 +259,23 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(failures[0]["kind"], "panic")
         self.assertIsNone(failures[0]["file"])
 
+    def test_timeout_has_no_misattributed_location(self):
+        log = ("panic: test timed out after 20m0s\n"
+               "\t/home/runner/work/repo/repo/internal/jobs/x_test.go:41 +0x1\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual(failures[0]["kind"], "timeout")
+        self.assertIsNone(failures[0]["file"])
+
+    def test_first_race_does_not_take_second_race_location(self):
+        log = ("WARNING: DATA RACE\n"
+               "\t/home/runner/go/pkg/mod/dep/x.go:1 +0x1\n"
+               "==================\nWARNING: DATA RACE\n"
+               "\t/home/runner/work/repo/repo/internal/b/b.go:20 +0x1\n"
+               "==================\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertIsNone(failures[0]["file"])
+        self.assertIn("internal/b/b.go", failures[1]["file"])
+
     def test_verbose_failure_without_run_boundary(self):
         log = "--- FAIL: TestA (0s)\n=== RUN   TestB\n"
         failures, _ = failure_report.parse_log(log)

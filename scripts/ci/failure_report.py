@@ -39,7 +39,10 @@ def _location(lines: list[str], index: int, forward: bool,
     if forward:
         window = []
         for line in lines[index:index + 31]:
-            if window and _is_boundary(line):
+            if window and (_is_boundary(line)
+                           or line.startswith("==================")
+                           or DATA_RACE.match(line)
+                           or PANIC.match(line)):
                 break
             window.append(line)
     elif verbose:
@@ -66,7 +69,8 @@ def _location(lines: list[str], index: int, forward: bool,
         path = match.group(1)
         # Skip stdlib and module-cache frames; keep scanning for a
         # workspace frame GitHub can annotate.
-        if forward and path.startswith("/") and "/work/" not in path:
+        if forward and (path.startswith("../") or "/" not in path
+                        or (path.startswith("/") and "/work/" not in path)):
             continue
         return path, int(match.group(2))
     return None
@@ -134,8 +138,12 @@ def parse_log(text: str) -> tuple[list[dict], list[dict]]:
         panic = PANIC.match(line)
         if panic:
             kind = "timeout" if "test timed out" in panic.group(2) else "panic"
+            # A timeout dump's first workspace frame is TestMain, not
+            # the stuck test; a missing location beats a wrong one.
+            location = (None if kind == "timeout"
+                        else _location(lines, index, True))
             failures.append(_failure(kind, panic.group(2), lines, index,
-                                     _location(lines, index, True)))
+                                     location))
             _failure_indexes.append(index)
             continue
         build = BUILD_ERROR.match(line)

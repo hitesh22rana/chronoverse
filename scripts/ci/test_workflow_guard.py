@@ -126,8 +126,13 @@ def _invocations_ok(name: str, code: str) -> bool:
         return False
     for position, invocation in enumerate(invocations):
         inline = name in LOGS and position == 0
-        lines = [line.strip() for line in invocation.splitlines()
-                 if line.strip()]
+        # Internal blank and comment lines are part of the command:
+        # a blank line in a folded block splits it, a comment line
+        # comments out the remaining arguments. Only trailing
+        # blanks before the next step are trimmed.
+        lines = [line.strip() for line in invocation.splitlines()]
+        while lines and not lines[-1]:
+            lines.pop()
         if lines != _expected_lines(name, inline):
             return False
     # The reporter step form is part of the command: folded scalar
@@ -206,7 +211,7 @@ def uncovered(text: str) -> list[str]:
                     r"^\s*uses: actions/upload-artifact(?=@|\s|$)",
                     upload, re.MULTILINE)
                 or not uploaded
-                or not _invocations_ok(name, code)
+                or not _invocations_ok(name, block)
                 or not working_dir_ok):
             missing.append(name)
     return sorted(missing)
@@ -464,6 +469,14 @@ class WorkflowGuardTests(unittest.TestCase):
                          "python ../scripts/ci/failure_report.py", 1),
             text.replace("if [ ! -f target/failure-test.json ]",
                          "if [ -f target/failure-test.json ]", 1),
+        ]
+        mutations += [
+            text.replace("--job lint\n          --sha",
+                         "--job lint\n\n          --sha", 1),
+            text.replace("--job lint\n          --sha",
+                         "--job lint\n          # report it\n          --sha", 1),
+            text.replace("--job test \\\n            --sha",
+                         "--job test \\\n\n            --sha", 1),
         ]
         for mutated in mutations:
             self.assertNotEqual(uncovered(mutated), [], mutated[:200])

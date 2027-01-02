@@ -233,6 +233,14 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(failures[0]["file"], "internal/a/a_test.go")
         self.assertEqual(failures[1]["file"], "internal/b/b_test.go")
 
+    def test_parallel_silent_fail_not_attributed_to_passed_test(self):
+        log = ("=== RUN   TestA\n=== RUN   TestB\n=== CONT  TestB\n"
+               "    x_test.go:4: script output:\n"
+               "        internal/b/b.go:20: something\n"
+               "--- PASS: TestB (0.00s)\n--- FAIL: TestA (0.05s)\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertIsNone(failures[0]["file"])
+
     def test_verbose_failure_without_run_boundary(self):
         log = "--- FAIL: TestA (0s)\n=== RUN   TestB\n"
         failures, _ = failure_report.parse_log(log)

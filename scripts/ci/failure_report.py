@@ -33,8 +33,12 @@ def _location(lines: list[str], index: int, forward: bool,
         # Verbose output puts the location before --- FAIL, bounded by
         # === RUN however long the test ran.
         window = []
-        for line in reversed(lines[max(0, index - 500):index]):
-            if line.startswith("=== RUN") or TEST_FAILURE.match(line):
+        for line in reversed(lines[:index]):
+            if (line.startswith(("=== RUN", "=== CONT", "=== NAME",
+                                 "--- PASS", "--- SKIP"))
+                    or TEST_FAILURE.match(line)
+                    or PACKAGE_RESULT.match(line)
+                    or PACKAGE_FAILURE.match(line)):
                 break
             window.append(line)
     else:

@@ -71,23 +71,36 @@ REPRO = {
 }
 LOGS = {"test": "target/unit-tests.log",
         "integration": "target/integration-tests.log"}
-INLINE_SUFFIX = (' || echo "::warning title=Failure reporter::'
-                 'failure_report.py failed; the original test result '
-                 'stands" exit "$status"')
 
 
-def _expected(name: str, inline: bool) -> str:
-    parts = [f"--job {name}"]
-    if name == "integration":
-        parts += ["--verbose", '--shard "$SHARD"']
-    parts += ['--sha "$GITHUB_SHA"', f'--repro "{REPRO[name]}"']
+def _expected_lines(name: str, inline: bool) -> list[str]:
+    """Exact invocation lines, continuations included.
+
+    Line structure is part of the command: a folded run block made
+    literal, or a deleted continuation backslash, runs the reporter
+    without its remaining arguments, so whitespace-normalized
+    comparison would miss exactly that accident.
+    """
+    sha = '--sha "$GITHUB_SHA"'
+    repro = f'--repro "{REPRO[name]}"'
+    output = f"--json-output target/failure-{name}.json"
+    summary = '--summary-file "$GITHUB_STEP_SUMMARY"'
+    if name not in LOGS:
+        if name in ("dashboard", "static-site"):
+            return [f"--job {name}", sha, repro, output, summary]
+        return [f"--job {name}", f"{sha} {repro}", output, summary]
+    if name == "test":
+        head = ["--job test \\", f"{sha} {repro} \\"]
+    else:
+        head = ["--job integration --verbose \\",
+                f'--shard "$SHARD" {sha} \\', f"{repro} \\"]
     if inline:
-        parts.append('--exit-code "$status"')
-    if name in LOGS:
-        parts.append(f"--log {LOGS[name]}")
-    parts += [f"--json-output target/failure-{name}.json",
-              '--summary-file "$GITHUB_STEP_SUMMARY"']
-    return " ".join(parts)
+        return head + [f'--exit-code "$status" --log {LOGS[name]} \\',
+                       f"{output} \\", f"{summary} \\",
+                       '|| echo "::warning title=Failure reporter::'
+                       'failure_report.py failed; the original test '
+                       'result stands"', 'exit "$status"']
+    return head + [f"--log {LOGS[name]} \\", f"{output} \\", summary, "fi"]
 
 
 def _invocations_ok(name: str, code: str) -> bool:
@@ -95,28 +108,40 @@ def _invocations_ok(name: str, code: str) -> bool:
 
     The invocations are fully determined by job name and position
     (inline with the original exit code, then fallback, for test
-    and integration; once elsewhere), so they are compared exactly
-    rather than parsed. A stray token, an emptied value, a renamed
-    or duplicated argument, or a copy-pasted block with one value
-    not updated all fail closed. A new job must add a REPRO entry,
-    which is the conscious decision this guard exists to force.
+    and integration; once elsewhere), so they are compared exactly,
+    line structure included, rather than parsed. A stray token, an
+    emptied value, a renamed or duplicated argument, a copy-pasted
+    block with one value not updated, a folded block made literal,
+    or a deleted continuation all fail closed. A new job must add
+    a REPRO entry, which is the conscious decision this guard
+    exists to force.
     """
     if name not in REPRO:
         return False
-    joined = code.replace("\\\n", " ")
-    # Folded run blocks put arguments on following lines, so an
-    # invocation runs until the next named step.
     invocations = re.findall(
-        r"^\s*python (?:\.\./)?scripts/ci/failure_report\.py(?=\s|$)"
+        r"^\s*python scripts/ci/failure_report\.py(?=\s|$)"
         r"(.*?)(?=^\s*- name:|\Z)",
-        joined, re.MULTILINE | re.DOTALL)
+        code, re.MULTILINE | re.DOTALL)
     if len(invocations) != (2 if name in LOGS else 1):
         return False
     for position, invocation in enumerate(invocations):
         inline = name in LOGS and position == 0
-        suffix = INLINE_SUFFIX if inline else (" fi" if name in LOGS else "")
-        if " ".join(invocation.split()) != _expected(name, inline) + suffix:
+        lines = [line.strip() for line in invocation.splitlines()
+                 if line.strip()]
+        if lines != _expected_lines(name, inline):
             return False
+    # The reporter step form is part of the command: folded scalar
+    # for the single-invocation jobs, literal block with the exact
+    # fallback opening condition for test and integration.
+    reporter = code.rsplit("- name: Report failure", 1)[-1]
+    reporter = reporter.split("- name: Upload failure report", 1)[0]
+    if name in LOGS:
+        opening = f"if [ ! -f target/failure-{name}.json ]; then"
+        if not re.search(r"^\s*run: \|\s*$", reporter, re.MULTILINE) \
+                or opening not in reporter:
+            return False
+    elif not re.search(r"^\s*run: >-\s*$", reporter, re.MULTILINE):
+        return False
     # A working directory on any step containing an invocation
     # resolves the script, log and output paths under it.
     for step in re.split(r"(?m)^\s*- name: ", code)[1:]:
@@ -431,6 +456,14 @@ class WorkflowGuardTests(unittest.TestCase):
             text.replace('--repro "make lint"', '--repro "make build/all"', 1),
             text.replace("--json-output target/failure-test.json",
                          "--json-output target/other.json", 1),
+        ]
+        mutations += [
+            text.replace("run: >-", "run: |", 1),
+            text.replace("--job test \\\n", "--job test\n", 1),
+            text.replace("python scripts/ci/failure_report.py",
+                         "python ../scripts/ci/failure_report.py", 1),
+            text.replace("if [ ! -f target/failure-test.json ]",
+                         "if [ -f target/failure-test.json ]", 1),
         ]
         for mutated in mutations:
             self.assertNotEqual(uncovered(mutated), [], mutated[:200])

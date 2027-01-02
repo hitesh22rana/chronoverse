@@ -457,8 +457,10 @@ class HandwrittenSourcesTest(unittest.TestCase):
         self.assertEqual(self.select(["internal/static/search.go"]), ["internal/static/search.go"])
 
     def test_tool_sources_are_not_confused_with_test_or_report_directories(self):
-        names = ["scripts/coverage/crap_report.py", "scripts/test/integration_exec.py",
+        names = ["scripts/ci/timings.py", "scripts/coverage/crap_report.py",
+                 "scripts/test/integration_exec.py",
                  "scripts/timezone/generate_timezone_tables.py",
+                 "scripts/ci/test_timings.py",
                  "scripts/coverage/test_crap_report.py", "scripts/coverage/__pycache__/cached.py",
                  "scripts/timezone/test_generate_timezone_tables.py",
                  "scripts/coverage/tests/helper.py", "coverage/generated.py"]
@@ -467,7 +469,8 @@ class HandwrittenSourcesTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("def work(): return 1\n", encoding="utf-8")
         self.assertEqual(self.select(names),
-                         ["scripts/coverage/crap_report.py", "scripts/test/integration_exec.py",
+                         ["scripts/ci/timings.py", "scripts/coverage/crap_report.py",
+                          "scripts/test/integration_exec.py",
                           "scripts/timezone/generate_timezone_tables.py"])
 
     def test_generated_trees_are_excluded(self):

@@ -253,7 +253,7 @@ Python tooling, minus tests,
 and generated code: files carrying Go's generated-code marker (`// Code generated ... DO NOT
 EDIT.`) and everything under `pkg/proto/` are left out. crapper's own skip list removes
 build output, dependency trees, and report directories. The source directories
-`scripts/coverage/`, `scripts/test/`, and `scripts/timezone/` are explicitly distinguished from generated
+`scripts/ci/`, `scripts/coverage/`, `scripts/test/`, and `scripts/timezone/` are explicitly distinguished from generated
 coverage output and test suites; test filenames and nested test/output directories remain excluded.
 `git ls-files` is the starting
 set, so untracked output never enters. The snapshot and the inventory are built from that
@@ -409,3 +409,31 @@ The completion report therefore marks those totals and infrastructure/unsupporte
 language contract evidence unavailable. Even a clean function inventory does not
 establish repository completion; the gate covers the measured function inventory
 only.
+
+## CI timings and failure reports
+
+`scripts/ci/timings.py` measures pull request CI from Actions run history:
+wall, queue and per-job execution at p50/p95 (nearest-rank), passing and
+failing runs separately, with cancelled, unfinished and rerun attempts
+dropped and counted. The `CI timings` workflow runs weekly and on manual
+dispatch, off the pull request critical path, and publishes the table to
+its job summary plus a `ci-timings` JSON artifact. Pull requests run it
+only when `scripts/ci/` itself changes. Timing budgets warn in the
+summary and as an annotation only, and only once at least ten passing runs are in the sample;
+queue and runner variance would make a hard timing gate flaky, and a
+flaky gate trains reruns. Per-job wait includes dependency (`needs`)
+wait, not only runner queueing, and wall time ends at the run's
+`updated_at`, an approximation of completion.
+
+`scripts/ci/failure_report.py` turns a failed job into a structured
+report: versioned JSON artifact, `file:line` annotations where the log
+carries a repo-relative location, a summary table and a local repro
+command for the job's main check. Unit and integration jobs parse their
+test logs and preserve the original exit code; a reporter crash there
+degrades to a warning and never masks the result. The other non-release
+jobs report the job, SHA and repro command on failure or cancellation,
+without a fabricated exit code. A checkout failure leaves no reporter
+script on disk, so that one case still produces no structured report. The coverage job already publishes its own
+structured report and `integration-complete` is a single test over shard
+results, so both are exempt; a guard test fails if any other non-release
+job is added without the reporter.

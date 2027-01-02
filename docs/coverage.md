@@ -113,7 +113,7 @@ make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.o
 make dashboard/wasm-coverage
 cd dashboard && npm ci && npm run test:coverage && cd ..
 
-# 4. Tooling coverage (coverage.py and PyYAML are pinned in CI).
+# 4. Tooling coverage (coverage.py, tree-sitter-language-pack and PyYAML are pinned in CI).
 make coverage/tooling PYTHON=/path/to/venv/bin/python
 
 # 5. Run static test:coverage when installed; absent input is reported unmeasured.
@@ -142,6 +142,11 @@ python3 -m venv "$CRAPPER_VENV"
 
 make coverage/crap PYTHON="$CRAPPER_VENV/bin/python"
 ```
+
+`tree-sitter-language-pack` stays at 1.29.0 even though 2.4.0 is current:
+2.x removed the `download` and `get_parser` APIs the pinned crapper imports,
+so the pin is load-bearing. Bump it only with a crapper revision that no
+longer uses those APIs, and re-run the coverage script tests when doing so.
 
 If you would rather keep the environment in the work tree, add `.venv` to `.gitignore` first.
 

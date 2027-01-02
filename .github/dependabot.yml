@@ -23,23 +23,34 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+  # Docker, Compose and Actions have no Dependabot security-update path, so
+  # these are routine version updates, grouped to one PR each per week.
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
     groups:
-      docker-security:
-        applies-to: security-updates
+      docker-images:
         patterns:
           - "*"
-  - package-ecosystem: github-actions
+  - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
     groups:
-      actions-security:
-        applies-to: security-updates
+      compose-images:
+        patterns:
+          - "*"
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
         patterns:
           - "*"

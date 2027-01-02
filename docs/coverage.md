@@ -137,7 +137,7 @@ untracked dependency tree would otherwise show up in `git status`:
 CRAPPER_VENV="${HOME}/.venvs/chronoverse-crapper"
 python3 -m venv "$CRAPPER_VENV"
 "$CRAPPER_VENV/bin/python" -m pip install \
-  "coverage==7.18.0" "PyYAML==6.0.5" \
+  "coverage==7.18.1" "tree-sitter-language-pack==1.29.0" "PyYAML==6.0.5" \
   "crapper @ git+https://github.com/unclebob/crapper@$(sed -n 's/^CRAPPER_REVISION = "\([0-9a-f]\{40\}\)"$/\1/p' scripts/coverage/crap_report.py)"
 
 make coverage/crap PYTHON="$CRAPPER_VENV/bin/python"

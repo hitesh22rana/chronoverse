@@ -174,6 +174,15 @@ jobs:
             || echo "::warning title=Failure reporter::failure_report.py failed; the original test result stands"
           exit "$status"
 
+      - name: Upload unit coverage profile
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-unit
+          path: target/coverage-inputs/unit/coverage.out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
       # A setup failure never reaches the reporter inside the run
       # step; report the job itself in that case. A checkout failure
       # leaves no reporter script on disk, so that case still fails
@@ -198,15 +207,6 @@ jobs:
             target/failure-test.json
             target/unit-tests.log
           if-no-files-found: warn
-          overwrite: true
-          retention-days: 14
-
-      - name: Upload unit coverage profile
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: coverage-unit
-          path: target/coverage-inputs/unit/coverage.out
-          if-no-files-found: error
           overwrite: true
           retention-days: 14
 
@@ -298,7 +298,7 @@ jobs:
             exit 0
           fi
           echo "Integration tests ($SHARD) failed after $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
-          python scripts/ci/failure_report.py --job integration \
+          python scripts/ci/failure_report.py --job integration --verbose \
             --shard "$SHARD" --sha "$GITHUB_SHA" \
             --repro "make test/integration" \
             --exit-code "$status" --log target/integration-tests.log \
@@ -306,32 +306,6 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY" \
             || echo "::warning title=Failure reporter::failure_report.py failed; the original test result stands"
           exit "$status"
-
-      - name: Report failure
-        if: ${{ failure() || cancelled() }}
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: |
-          if [ ! -f target/failure-integration.json ]; then
-            python scripts/ci/failure_report.py --job integration \
-              --shard "$SHARD" --sha "$GITHUB_SHA" \
-              --repro "make test/integration" \
-              --log target/integration-tests.log \
-              --json-output target/failure-integration.json \
-              --summary-file "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload failure report
-        if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: failure-integration-${{ matrix.shard }}
-          path: |
-            target/failure-integration.json
-            target/integration-tests.log
-          if-no-files-found: warn
-          overwrite: true
-          retention-days: 14
 
       - name: Summarize integration package runtimes
         if: ${{ always() }}
@@ -374,6 +348,31 @@ jobs:
           overwrite: true
           retention-days: 14
 
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ ! -f target/failure-integration.json ]; then
+            python scripts/ci/failure_report.py --job integration --verbose \
+              --shard "$SHARD" --sha "$GITHUB_SHA" \
+              --repro "make test/integration" \
+              --log target/integration-tests.log \
+              --json-output target/failure-integration.json \
+              --summary-file "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-integration-${{ matrix.shard }}
+          path: |
+            target/failure-integration.json
+            target/integration-tests.log
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
   # Keeps the pre-sharding required check name reporting once, green only
   # when every integration shard succeeded.

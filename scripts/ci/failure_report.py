@@ -22,7 +22,7 @@ DATA_RACE = re.compile(r"^WARNING: DATA RACE")
 BUILD_ERROR = re.compile(r"^([^\s:]+\.go):(\d+)(?::\d+)?: (.+)")
 PACKAGE_RESULT = re.compile(r"^(ok|FAIL)\s+(\S+)\s+(\d+(?:\.\d+)?)s(?:\s|$)")
 PACKAGE_FAILURE = re.compile(r"^FAIL\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$")
-LOCATION = re.compile(r"([^\s:]+\.go):(\d+)\b")
+LOCATION = re.compile(r"(?<![\w./\-])([A-Za-z0-9_.\-/]+\.go):(\d+)\b")
 
 
 def _is_boundary(line: str) -> bool:
@@ -89,6 +89,10 @@ def _relative(path: str | None, workspace: str) -> str | None:
     # file by GitHub; annotating it would point nowhere.
     if path.startswith("/") or path.startswith("../") or "/" not in path:
         return None
+    # A module path (github.com/owner/repo/internal/x.go) is not a repo
+    # path; annotating it points nowhere.
+    if "." in path.split("/", 1)[0]:
+        return None
     return path
 
 
@@ -109,10 +113,14 @@ def _failure(kind: str, name: str, lines: list[str], index: int,
     }
 
 
-def parse_log(text: str) -> tuple[list[dict], list[dict]]:
-    """Extract failures and completed package timings from a go test log."""
+def parse_log(text: str, verbose: bool = False) -> tuple[list[dict], list[dict]]:
+    """Extract failures and completed package timings from a go test log.
+
+    The caller states whether the log is verbose (go test -v): sniffing
+    for === RUN misattributes locations when a non-verbose log merely
+    contains that text in test output.
+    """
     lines = text.splitlines()
-    verbose = any(line.startswith("=== RUN") for line in lines)
     failures = []
     slowest = []
     failed_packages = []
@@ -177,21 +185,24 @@ def parse_log(text: str) -> tuple[list[dict], list[dict]]:
     def segment(at: int) -> int:
         return bisect.bisect_right(boundaries, at)
 
-    leaves = [(segment(at), f["name"]) for f, at
-              in zip(failures, _failure_indexes)
-              if f["kind"] == "test_failure"]
+    ancestors = set()
+    for failure, at in zip(failures, _failure_indexes):
+        if failure["kind"] != "test_failure":
+            continue
+        parts = failure["name"].split("/")
+        for depth in range(1, len(parts)):
+            ancestors.add((segment(at), "/".join(parts[:depth])))
     failures = [f for f, at in zip(failures, _failure_indexes) if not (
         f["kind"] == "test_failure"
-        and any(seg == segment(at) and other.startswith(f["name"] + "/")
-                for seg, other in leaves))]
+        and (segment(at), f["name"]) in ancestors)]
     slowest.sort(key=lambda row: row["seconds"], reverse=True)
     return failures, slowest[:10]
 
 
 def build_report(job: str, shard: str, sha: str, repro: str,
                  exit_code: int | None, text: str, max_annotations: int,
-                 workspace: str = "") -> dict:
-    failures, slowest = parse_log(text)
+                 workspace: str = "", verbose: bool = False) -> dict:
+    failures, slowest = parse_log(text, verbose)
     for failure in failures:
         failure["file"] = _relative(failure["file"], workspace)
         if failure["file"] is None:
@@ -294,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repro", required=True)
     parser.add_argument("--exit-code", type=int)
     parser.add_argument("--log", type=Path)
+    parser.add_argument("--verbose", action="store_true",
+                        help="log came from go test -v")
     parser.add_argument("--json-output", type=Path, required=True)
     parser.add_argument("--summary-file", type=Path)
     # GitHub displays at most 10 error annotations per step.
@@ -305,7 +318,8 @@ def main(argv: list[str] | None = None) -> int:
         text = args.log.read_text(encoding="utf-8", errors="replace")
     report = build_report(args.job, args.shard, args.sha, args.repro,
                           args.exit_code, text, args.max_annotations,
-                          os.environ.get("GITHUB_WORKSPACE", ""))
+                          os.environ.get("GITHUB_WORKSPACE", ""),
+                          args.verbose)
     report.update({"run_id": os.environ.get("GITHUB_RUN_ID"),
                    "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT")})
     args.json_output.parent.mkdir(parents=True, exist_ok=True)

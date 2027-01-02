@@ -7,9 +7,8 @@ import failure_report
 
 
 UNIT_LOG = """\
-=== RUN   TestThing
-    thing_test.go:42: expected 1, got 2
 --- FAIL: TestThing (0.01s)
+    thing_test.go:42: expected 1, got 2
 FAIL
 FAIL\tgithub.com/example/pkg\t0.123s
 ok  \tgithub.com/example/other\t2.500s
@@ -119,6 +118,24 @@ class ReportTests(unittest.TestCase):
             self.assertIn("Slowest completed packages",
                           summary.read_text(encoding="utf-8"))
 
+    def test_main_verbose_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "integration.log"
+            log.write_text(
+                "=== RUN   TestA\n    internal/a/a_test.go:10: boom\n"
+                "--- FAIL: TestA (0s)\n", encoding="utf-8")
+            output = root / "report.json"
+            status = failure_report.main([
+                "--job", "integration", "--verbose", "--sha", "abc",
+                "--repro", "make test/integration", "--exit-code", "1",
+                "--log", str(log), "--json-output", str(output),
+            ])
+            self.assertEqual(status, 0)
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(report["failures"][0]["file"],
+                             "internal/a/a_test.go")
+
     def test_main_without_log_or_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "report.json"
@@ -149,7 +166,7 @@ class EdgeTests(unittest.TestCase):
     def test_location_not_attributed_across_tests(self):
         log = ("=== RUN   TestA\n    a_test.go:10: note\n--- PASS: TestA (0.00s)\n"
                "=== RUN   TestB\n--- FAIL: TestB (0.00s)\n")
-        failures, _ = failure_report.parse_log(log)
+        failures, _ = failure_report.parse_log(log, verbose=True)
         self.assertIsNone(failures[0]["file"])
 
     def test_bare_package_failure_parsed(self):
@@ -229,7 +246,7 @@ class AttributionTests(unittest.TestCase):
                + "    internal/a/a_test.go:10: boom\n--- FAIL: TestA (1s)\n"
                "=== RUN   TestB\n    internal/b/b_test.go:20: boom\n"
                "--- FAIL: TestB (1s)\n")
-        failures, _ = failure_report.parse_log(log)
+        failures, _ = failure_report.parse_log(log, verbose=True)
         self.assertEqual(failures[0]["file"], "internal/a/a_test.go")
         self.assertEqual(failures[1]["file"], "internal/b/b_test.go")
 
@@ -238,7 +255,7 @@ class AttributionTests(unittest.TestCase):
                "    x_test.go:4: script output:\n"
                "        internal/b/b.go:20: something\n"
                "--- PASS: TestB (0.00s)\n--- FAIL: TestA (0.05s)\n")
-        failures, _ = failure_report.parse_log(log)
+        failures, _ = failure_report.parse_log(log, verbose=True)
         self.assertIsNone(failures[0]["file"])
 
     def test_indented_subtest_result_is_boundary(self):
@@ -248,7 +265,7 @@ class AttributionTests(unittest.TestCase):
                    "        internal/b/b.go:20: something\n"
                    f"    --- {result}: TestParent/sub (0.00s)\n"
                    "--- FAIL: TestParent (0.05s)\n")
-            failures, _ = failure_report.parse_log(log)
+            failures, _ = failure_report.parse_log(log, verbose=True)
             self.assertIsNone(failures[0]["file"], result)
 
     def test_panic_scan_stops_at_package_boundary(self):
@@ -281,7 +298,7 @@ class AttributionTests(unittest.TestCase):
                    "==================\nWARNING: DATA RACE\n"
                    "    /home/runner/work/repo/repo/internal/b/b.go:20 +0x1\n"
                    "==================\n--- FAIL: TestA (0.00s)\n")
-        failures, _ = failure_report.parse_log(verbose)
+        failures, _ = failure_report.parse_log(verbose, verbose=True)
         test_failure = [f for f in failures if f["kind"] == "test_failure"][0]
         self.assertIsNone(test_failure["file"])
         nonverbose = ("--- FAIL: TestA (0.00s)\npanic: boom\n"
@@ -292,7 +309,7 @@ class AttributionTests(unittest.TestCase):
 
     def test_verbose_failure_without_run_boundary(self):
         log = "--- FAIL: TestA (0s)\n=== RUN   TestB\n"
-        failures, _ = failure_report.parse_log(log)
+        failures, _ = failure_report.parse_log(log, verbose=True)
         self.assertIsNone(failures[0]["file"])
 
     def test_same_parent_name_other_package_kept(self):
@@ -307,6 +324,37 @@ class AttributionTests(unittest.TestCase):
                "FAIL\tpkg2\t0.2s\n")
         failures, _ = failure_report.parse_log(log)
         self.assertIn("pkg2", [f["name"] for f in failures])
+
+
+class ReviewFixTests(unittest.TestCase):
+    def test_run_text_in_output_does_not_flip_attribution(self):
+        log = ("--- FAIL: TestA (0s)\n    internal/a/a_test.go:10: x\n"
+               "--- FAIL: TestB (0s)\n    internal/b/b_test.go:20: y\n"
+               "=== RUN   TestFake\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertEqual(failures[0]["file"], "internal/a/a_test.go")
+        self.assertEqual(failures[1]["file"], "internal/b/b_test.go")
+
+    def test_module_and_parenthesized_locations(self):
+        log = ("--- FAIL: TestA (0s)\n"
+               "    github.com/hitesh22rana/chronoverse/internal/a/a_test.go:10: x\n"
+               "--- FAIL: TestB (0s)\n"
+               "    (internal/b/b_test.go:20) y\n")
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, log, 10)
+        self.assertIsNone(report["failures"][0]["file"])
+        self.assertEqual(report["failures"][1]["file"],
+                         "internal/b/b_test.go")
+
+    def test_many_subtest_failures_dedupe_fast(self):
+        import time
+        log = "".join(
+            f"    --- FAIL: TestA/sub{i} (0s)\n" for i in range(5000))
+        log += "--- FAIL: TestA (0s)\nFAIL\tpkg\t0.1s\n"
+        started = time.monotonic()
+        failures, _ = failure_report.parse_log(log)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(len(failures), 5000)
 
 
 if __name__ == "__main__":

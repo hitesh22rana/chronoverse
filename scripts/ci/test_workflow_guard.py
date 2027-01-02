@@ -63,11 +63,16 @@ def _working_directory(text: str) -> str | None:
 
 
 def _invocations_ok(name: str, code: str) -> bool:
-    """Every failure_report.py invocation carries its required args.
+    """Every failure_report.py invocation carries exactly its args.
 
-    Argument tokens are matched with a boundary and a value, exactly
-    once each, so --shard cannot mask a deleted --sha and a duplicate
-    --json-output cannot redirect the report away from the upload.
+    Argument tokens are matched with a boundary and a non-empty
+    value, exactly once each, against an allowlist, so --shard
+    cannot mask a deleted --sha, a duplicate --json-output cannot
+    redirect the report away from the upload, and an unknown or
+    renamed argument cannot crash the reporter in argparse only
+    when a job fails. Test and integration run the reporter inline
+    (with the original exit code) and again as a fallback; every
+    other job runs it once.
     """
     joined = code.replace("\\\n", " ")
     # Folded run blocks put arguments on following lines, so an
@@ -76,18 +81,57 @@ def _invocations_ok(name: str, code: str) -> bool:
         r"^\s*python (?:\.\./)?scripts/ci/failure_report\.py(?=\s|$)"
         r"(.*?)(?=^\s*- name:|\Z)",
         joined, re.MULTILINE | re.DOTALL)
-    if not invocations:
+    expected = 2 if name in ("test", "integration") else 1
+    if len(invocations) != expected:
         return False
-    value = r"""(?:\s+|=)(?:"[^"]+"|'[^']+'|(?!--)\S+)"""
-    for invocation in invocations:
-        for arg in ("--job", "--sha", "--repro", "--json-output"):
-            if len(re.findall(rf"{arg}(?=[\s=]){value}", invocation)) != 1:
-                return False
-        if name in ("test", "integration"):
-            if len(re.findall(rf"--log(?=[\s=]){value}", invocation)) != 1:
-                return False
-        verbose = len(re.findall(r"--verbose(?=\s|$)", invocation))
+    allowed = {"--job", "--shard", "--sha", "--repro", "--exit-code",
+               "--log", "--json-output", "--summary-file", "--verbose"}
+    value = r"""(?:\s+|=)("[^"]+"|'[^']+'|(?!--)\S+)"""
+    logs = {"test": "target/unit-tests.log",
+            "integration": "target/integration-tests.log"}
+    for position, invocation in enumerate(invocations):
+        # Arguments end where the shell command does.
+        invocation = invocation.split("||", 1)[0]
+        tokens = re.findall(r"--[A-Za-z][A-Za-z0-9-]*", invocation)
+        if not set(tokens) <= allowed:
+            return False
+        values = {}
+        for arg in allowed - {"--verbose"}:
+            found = re.findall(rf"{arg}(?=[\s=]){value}", invocation)
+            values[arg] = [item.strip("'\"") for item in found]
+        required = ["--job", "--sha", "--repro", "--json-output",
+                    "--summary-file"]
+        if name in logs:
+            required.append("--log")
+        if name == "integration":
+            required.append("--shard")
+        if any(len(values[arg]) != 1 for arg in required):
+            return False
+        optional = allowed - set(required) - {"--verbose", "--exit-code"}
+        if any(values[arg] for arg in optional):
+            return False
+        # Only the inline invocation carries the original exit code.
+        exit_codes = 1 if name in logs and position == 0 else 0
+        if len(values["--exit-code"]) != exit_codes:
+            return False
+        if values["--job"] != [name]:
+            return False
+        if values["--summary-file"] != ["$GITHUB_STEP_SUMMARY"]:
+            return False
+        if name in logs and values["--log"] != [logs[name]]:
+            return False
+        verbose = len(re.findall(r"--verbose(?=[\s=]|$)", invocation))
         if verbose != (1 if name == "integration" else 0):
+            return False
+    # A working directory on any step containing an invocation
+    # resolves the script, log and output paths under it.
+    for step in re.split(r"(?m)^\s*- name: ", code)[1:]:
+        if "scripts/ci/failure_report.py" not in step:
+            continue
+        directory = re.search(r"^\s*working-directory: (.+)$", step,
+                              re.MULTILINE)
+        if directory and directory.group(1).strip().strip("'\"") != \
+                "${{ github.workspace }}":
             return False
     return True
 
@@ -359,6 +403,29 @@ class WorkflowGuardTests(unittest.TestCase):
                       for line in text.splitlines())
                 .replace("python scripts/ci/failure_report.py --job lint",
                          "true", 1),
+        ]
+        mutations += [
+            text.replace('--summary-file "$GITHUB_STEP_SUMMARY"', "", 1),
+            text.replace('--shard "$SHARD"', "", 1),
+            text.replace('--exit-code "$status"', "", 1),
+            text.replace("--job lint", "--job lint --bogus x", 1),
+            text.replace("--job lint", "--job lint --verbose=true", 1),
+            text.replace("--job lint", "--job build", 1),
+            text.replace("--log target/unit-tests.log",
+                         "--log target/unit-test.log", 1),
+            # Whole inline invocation deleted from the test job.
+            text.replace(
+                "          python scripts/ci/failure_report.py --job test \\\n"
+                '            --sha "$GITHUB_SHA" --repro "make test/short" \\\n'
+                '            --exit-code "$status" --log target/unit-tests.log \\\n'
+                "            --json-output target/failure-test.json \\\n"
+                '            --summary-file "$GITHUB_STEP_SUMMARY" \\\n',
+                "", 1),
+            # Working directory on the step carrying the inline reporter.
+            text.replace("- name: Run tests\n        shell: bash",
+                         "- name: Run tests\n"
+                         "        working-directory: dashboard\n"
+                         "        shell: bash", 1),
         ]
         for mutated in mutations:
             self.assertNotEqual(uncovered(mutated), [], mutated[:200])

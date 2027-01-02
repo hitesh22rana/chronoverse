@@ -439,5 +439,21 @@ class NativeReviewSiblingTests(unittest.TestCase):
             self.assertTrue(output.exists())
 
 
+
+
+class PagesBranchTests(unittest.TestCase):
+    def test_limit_truncates_mid_batch_and_duplicate_jobs_rejected(self):
+        pages = [{"total_count": 5, "workflow_runs": [run(1), run(2), run(3)]},
+                 {"total_count": 0, "jobs": []},
+                 {"total_count": 0, "jobs": []}]
+        with mock.patch.object(timings, "get_json", side_effect=pages):
+            self.assertEqual(len(timings.fetch_runs("o/r", "ci.yaml", 2, "")), 2)
+        pages = [{"total_count": 1, "workflow_runs": [run(1)]},
+                 {"total_count": 2, "jobs": [{"id": 7}, {"id": 7}]}]
+        with mock.patch.object(timings, "get_json", side_effect=pages), \
+                self.assertRaises(ValueError):
+            timings.fetch_runs("o/r", "ci.yaml", 1, "")
+
+
 if __name__ == "__main__":
     unittest.main()

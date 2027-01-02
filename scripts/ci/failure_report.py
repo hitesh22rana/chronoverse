@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Turn a failed CI job log into a structured, agent-readable report.
+
+The reporter only describes a failure; it never decides the job result.
+Callers preserve the original command exit code, so a reporter crash
+cannot turn a red job green.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+
+SCHEMA_VERSION = 1
+TEST_FAILURE = re.compile(r"^\s*--- FAIL: (\S+)")
+PANIC = re.compile(r"^(panic|fatal error): (.+)")
+BUILD_ERROR = re.compile(r"^([^\s:]+\.go):(\d+)(?::\d+)?: (.+)")
+PACKAGE_RESULT = re.compile(r"^(ok|FAIL)\s+(\S+)\s+(\d+(?:\.\d+)?)s(?:\s|$)")
+PACKAGE_FAILURE = re.compile(r"^FAIL\s+(\S+)(?:\s+\[([^\]]+)\])?\s*$")
+LOCATION = re.compile(r"([^\s:]+\.go):(\d+)\b")
+
+
+def _location(lines: list[str], index: int, forward: bool) -> tuple[str, int] | None:
+    if forward:
+        window = lines[index:index + 31]
+    else:
+        # Only lines since this test started: an earlier test's location
+        # must not be attributed to this failure.
+        window = []
+        for line in reversed(lines[max(0, index - 30):index]):
+            if line.startswith("=== RUN"):
+                break
+            window.append(line)
+    for line in window:
+        match = LOCATION.search(line)
+        if not match:
+            continue
+        path = match.group(1)
+        # Skip stdlib and module-cache frames; keep scanning for a
+        # workspace frame GitHub can annotate.
+        if forward and path.startswith("/") and "/work/" not in path:
+            continue
+        return path, int(match.group(2))
+    return None
+
+
+def _relative(path: str | None, workspace: str) -> str | None:
+    """Map a runner-absolute path to a repo path GitHub can annotate."""
+    if path is None:
+        return None
+    if workspace and path.startswith(workspace.rstrip("/") + "/"):
+        path = path[len(workspace.rstrip("/")) + 1:]
+    if path.startswith("./"):
+        path = path[2:]
+    # A basename or parent-relative path cannot be resolved to a repo
+    # file by GitHub; annotating it would point nowhere.
+    if path.startswith("/") or path.startswith("../") or "/" not in path:
+        return None
+    return path
+
+
+def _excerpt(lines: list[str], index: int) -> str:
+    before = [line[:200] for line in lines[max(0, index - 5):index]]
+    after = [line[:200] for line in lines[index + 1:index + 6]]
+    return "\n".join(before + [lines[index][:500]] + after)
+
+
+def _failure(kind: str, name: str, lines: list[str], index: int,
+             location: tuple[str, int] | None) -> dict:
+    return {
+        "kind": kind,
+        "name": name[:500],
+        "file": location[0] if location else None,
+        "line": location[1] if location else None,
+        "excerpt": _excerpt(lines, index),
+    }
+
+
+def parse_log(text: str) -> tuple[list[dict], list[dict]]:
+    """Extract failures and completed package timings from a go test log."""
+    lines = text.splitlines()
+    failures = []
+    slowest = []
+    failed_packages = []
+    for index, line in enumerate(lines):
+        result = PACKAGE_RESULT.match(line)
+        if result:
+            slowest.append({"package": result.group(2),
+                            "seconds": float(result.group(3))})
+            if result.group(1) == "FAIL":
+                failed_packages.append((index, result.group(2)))
+        test = TEST_FAILURE.match(line)
+        if test:
+            failures.append(_failure("test_failure", test.group(1), lines,
+                                     index, _location(lines, index, False)))
+            continue
+        panic = PANIC.match(line)
+        if panic:
+            kind = "timeout" if "test timed out" in panic.group(2) else "panic"
+            failures.append(_failure(kind, panic.group(2), lines, index,
+                                     _location(lines, index, True)))
+            continue
+        build = BUILD_ERROR.match(line)
+        if build:
+            failures.append(_failure(
+                "build_error", build.group(3), lines, index,
+                (build.group(1), int(build.group(2)))))
+            continue
+        package = PACKAGE_FAILURE.match(line)
+        if package and not result:
+            failures.append(_failure("package_failure", package.group(1),
+                                     lines, index, None))
+    if not failures:
+        for index, package in failed_packages:
+            failures.append(_failure("package_failure", package, lines,
+                                     index, None))
+    slowest.sort(key=lambda row: row["seconds"], reverse=True)
+    return failures, slowest[:10]
+
+
+def build_report(job: str, shard: str, sha: str, repro: str,
+                 exit_code: int | None, text: str, max_annotations: int,
+                 workspace: str = "") -> dict:
+    failures, slowest = parse_log(text)
+    for failure in failures:
+        failure["file"] = _relative(failure["file"], workspace)
+        if failure["file"] is None:
+            failure["line"] = None
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "job": job,
+        "shard": shard or None,
+        "sha": sha,
+        "repro": repro,
+        "exit_code": exit_code,
+        "failure_count": len(failures),
+        "annotations_truncated": max(0, len(failures) - max_annotations),
+        "failures_truncated": max(0, len(failures) - 200),
+        "max_annotations": max_annotations,
+        "failures": failures[:200],
+        "slowest_packages": slowest,
+    }
+
+
+def _escape_data(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_property(value: str) -> str:
+    return _escape_data(value).replace(":", "%3A").replace(",", "%2C")
+
+
+def annotations(report: dict) -> list[str]:
+    title = _escape_property(f"{report['job']} failure")
+    if not report["failures"]:
+        code = (f" with exit code {report['exit_code']}"
+                if report["exit_code"] is not None else "")
+        message = _escape_data(
+            f"Job failed{code}. Reproduce locally: {report['repro']}")
+        return [f"::error title={title}::{message}"]
+    lines = []
+    for failure in report["failures"][:report["max_annotations"]]:
+        properties = f"title={title}"
+        if failure["file"]:
+            properties = (f"file={_escape_property(failure['file'])},"
+                          f"line={failure['line']},{properties}")
+        message = _escape_data(
+            f"{failure['kind']}: {failure['name']}\n"
+            f"Reproduce locally: {report['repro']}\n{failure['excerpt']}")
+        lines.append(f"::error {properties}::{message}")
+    return lines
+
+
+def markdown(report: dict) -> str:
+    shard = f" ({report['shard']})" if report["shard"] else ""
+    code = (f"Exit code {report['exit_code']} at"
+            if report["exit_code"] is not None else "Failed at")
+    lines = [
+        f"### Failure report: {report['job']}{shard}",
+        "",
+        f"{code} `{report['sha']}`. "
+        f"Reproduce locally: `{report['repro']}`",
+        "",
+    ]
+    if report["failures"]:
+        lines += ["| Kind | Failure | Location |", "|---|---|---|"]
+        for failure in report["failures"][:report["max_annotations"]]:
+            name = failure["name"].replace("|", "\\|")
+            location = (f"`{failure['file']}:{failure['line']}`"
+                        if failure["file"] else "")
+            lines.append(f"| {failure['kind']} | {name} | {location} |")
+        if report["annotations_truncated"]:
+            lines.append(f"\n{report['annotations_truncated']} more failures "
+                         "are in the JSON report and full log, beyond the "
+                         "annotation cap.")
+    else:
+        lines.append("No structured failure was parsed from the log; "
+                     "see the full log artifact.")
+    if report["slowest_packages"]:
+        lines += ["", "Slowest completed packages:", "",
+                  "| Package | Elapsed |", "|---|---:|"]
+        for row in report["slowest_packages"]:
+            package = row["package"].replace("|", "\\|")
+            lines.append(f"| {package} | {row['seconds']}s |")
+    return "\n".join(lines) + "\n"
+
+
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--job", required=True)
+    parser.add_argument("--shard", default="")
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--repro", required=True)
+    parser.add_argument("--exit-code", type=int)
+    parser.add_argument("--log", type=Path)
+    parser.add_argument("--json-output", type=Path, required=True)
+    parser.add_argument("--summary-file", type=Path)
+    # GitHub displays at most 10 error annotations per step.
+    parser.add_argument("--max-annotations", type=_positive, default=10)
+    args = parser.parse_args(argv)
+
+    text = ""
+    if args.log and args.log.exists():
+        text = args.log.read_text(encoding="utf-8", errors="replace")
+    report = build_report(args.job, args.shard, args.sha, args.repro,
+                          args.exit_code, text, args.max_annotations,
+                          os.environ.get("GITHUB_WORKSPACE", ""))
+    report.update({"run_id": os.environ.get("GITHUB_RUN_ID"),
+                   "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT")})
+    args.json_output.parent.mkdir(parents=True, exist_ok=True)
+    args.json_output.write_text(json.dumps(report, indent=2) + "\n",
+                                encoding="utf-8")
+    if args.summary_file:
+        with args.summary_file.open("a", encoding="utf-8") as summary:
+            summary.write(markdown(report))
+    for line in annotations(report):
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

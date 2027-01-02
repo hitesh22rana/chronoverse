@@ -46,6 +46,24 @@ jobs:
       - name: Lint schedule preview wasm command
         run: GOOS=js GOARCH=wasm ./.bin/golangci-lint run ./cmd/wallcron-wasm/...
 
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        run: >-
+          python scripts/ci/failure_report.py --job lint
+          --sha "$GITHUB_SHA" --repro "make lint"
+          --json-output target/failure-lint.json
+          --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-lint
+          path: target/failure-lint.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
   build:
     permissions:
       contents: read
@@ -59,6 +77,24 @@ jobs:
 
       - name: Build code
         run: make build/all
+
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        run: >-
+          python scripts/ci/failure_report.py --job build
+          --sha "$GITHUB_SHA" --repro "make build/all"
+          --json-output target/failure-build.json
+          --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-build
+          path: target/failure-build.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
   proto-generated:
     name: Check Generated Protobuf Stubs
@@ -88,6 +124,24 @@ jobs:
             exit 1
           fi
 
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        run: >-
+          python scripts/ci/failure_report.py --job proto-generated
+          --sha "$GITHUB_SHA" --repro "make generate"
+          --json-output target/failure-proto-generated.json
+          --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-proto-generated
+          path: target/failure-proto-generated.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
   test:
     permissions:
       contents: read
@@ -107,26 +161,44 @@ jobs:
         shell: bash
         run: |
           mkdir -p target
-          if make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out 2>&1 | tee target/unit-tests.log; then
+          status=0
+          make test/short COVERPROFILE=target/coverage-inputs/unit/coverage.out 2>&1 | tee target/unit-tests.log || status=$?
+          if [ "$status" -eq 0 ]; then
             exit 0
           fi
-          python - <<'PYTHON'
-          import re
-          from pathlib import Path
+          python scripts/ci/failure_report.py --job test \
+            --sha "$GITHUB_SHA" --repro "make test/short" \
+            --exit-code "$status" --log target/unit-tests.log \
+            --json-output target/failure-test.json \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            || echo "::warning title=Failure reporter::failure_report.py failed; the original test result stands"
+          exit "$status"
 
-          lines = Path("target/unit-tests.log").read_text(errors="replace").splitlines()
-          lines = [re.sub(r"\s+coverage:.*", "", line)
-                   if re.match(r"^(?:ok|FAIL|\s*github\.com/)", line) else line for line in lines]
-          failures = [i for i, line in enumerate(lines)
-                      if re.search(r"--- FAIL:|^panic:|^fatal error:", line)]
-          if not failures:
-              failures = [i for i, line in enumerate(lines) if re.search(r"^FAIL\s|^# ", line)]
-          for i in (failures[:20] or [len(lines) - 1]):
-              excerpt = "\n".join(line[:500] for line in lines[max(0, i - 5):i + 21])[:4000]
-              escaped = excerpt.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print("::error title=Unit test failure::" + escaped)
-          PYTHON
-          exit 1
+      # A setup failure never reaches the reporter inside the run
+      # step; report the job itself in that case. A checkout failure
+      # leaves no reporter script on disk, so that case still fails
+      # this step and uploads nothing.
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        run: |
+          if [ ! -f target/failure-test.json ]; then
+            python scripts/ci/failure_report.py --job test \
+              --sha "$GITHUB_SHA" --repro "make test/short" \
+              --json-output target/failure-test.json \
+              --summary-file "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-test
+          path: |
+            target/failure-test.json
+            target/unit-tests.log
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
       - name: Upload unit coverage profile
         uses: actions/upload-artifact@v7.0.2
@@ -211,29 +283,53 @@ jobs:
       # two profiles merge instead of one masking the other.
       - name: Run integration tests
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           cpus=$(getconf _NPROCESSORS_ONLN)
           echo "::notice title=Integration runner capacity::logical CPUs: $cpus; package parallelism: $INTEGRATION_PARALLELISM"
           started=$SECONDS
           mkdir -p target
-          if make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out 2>&1 | tee target/integration-tests.log; then
-            echo "Integration tests (${{ matrix.shard }}): $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          make test/integration COVERPROFILE=target/coverage-inputs/integration/coverage.out 2>&1 | tee target/integration-tests.log || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "Integration tests ($SHARD): $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "Integration tests (${{ matrix.shard }}) failed after $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
-          python - <<'PYTHON'
-          import re
-          from pathlib import Path
+          echo "Integration tests ($SHARD) failed after $((SECONDS - started))s; package parallelism: $INTEGRATION_PARALLELISM." >> "$GITHUB_STEP_SUMMARY"
+          python scripts/ci/failure_report.py --job integration \
+            --shard "$SHARD" --sha "$GITHUB_SHA" \
+            --repro "make test/integration" \
+            --exit-code "$status" --log target/integration-tests.log \
+            --json-output target/failure-integration.json \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            || echo "::warning title=Failure reporter::failure_report.py failed; the original test result stands"
+          exit "$status"
 
-          lines = Path("target/integration-tests.log").read_text(errors="replace").splitlines()
-          failures = [i for i, line in enumerate(lines)
-                      if re.search(r"--- FAIL:|^FAIL\s|^panic:|^fatal error:|^# ", line)]
-          for i in (failures[:20] or [len(lines) - 1]):
-              excerpt = "\n".join(lines[max(0, i - 30):i + 7])[-4000:]
-              escaped = excerpt.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print("::error title=Integration test failure::" + escaped)
-          PYTHON
-          exit 1
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ ! -f target/failure-integration.json ]; then
+            python scripts/ci/failure_report.py --job integration \
+              --shard "$SHARD" --sha "$GITHUB_SHA" \
+              --repro "make test/integration" \
+              --json-output target/failure-integration.json \
+              --summary-file "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-integration-${{ matrix.shard }}
+          path: |
+            target/failure-integration.json
+            target/integration-tests.log
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
       - name: Summarize integration package runtimes
         if: ${{ always() }}
@@ -384,6 +480,26 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: >-
+          python scripts/ci/failure_report.py --job dashboard
+          --sha "$GITHUB_SHA"
+          --repro "cd dashboard && npm run test:coverage"
+          --json-output target/failure-dashboard.json
+          --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-dashboard
+          path: target/failure-dashboard.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
   coverage:
     name: CRAP report
@@ -796,6 +912,26 @@ jobs:
 
       - name: Run checks
         run: npm run check
+
+      - name: Report failure
+        if: ${{ failure() || cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: >-
+          python scripts/ci/failure_report.py --job static-site
+          --sha "$GITHUB_SHA"
+          --repro "cd static && npm run check"
+          --json-output target/failure-static-site.json
+          --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failure report
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: failure-static-site
+          path: target/failure-static-site.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
   release-users-service:
     name: Release Users Service

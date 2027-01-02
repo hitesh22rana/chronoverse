@@ -1,0 +1,200 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import failure_report
+
+
+UNIT_LOG = """\
+=== RUN   TestThing
+    thing_test.go:42: expected 1, got 2
+--- FAIL: TestThing (0.01s)
+FAIL
+FAIL\tgithub.com/example/pkg\t0.123s
+ok  \tgithub.com/example/other\t2.500s
+"""
+
+PANIC_LOG = """\
+panic: runtime error: index out of range [3] with length 2
+
+goroutine 1 [running]:
+github.com/example/pkg.Run()
+\t/home/runner/work/pkg/run.go:17 +0x20
+FAIL\tgithub.com/example/pkg\t0.010s
+"""
+
+TIMEOUT_LOG = "panic: test timed out after 20m0s\n"
+
+BUILD_LOG = """\
+# github.com/example/pkg
+pkg/thing.go:9:2: undefined: Missing
+FAIL\tgithub.com/example/pkg [build failed]
+"""
+
+
+class ParseLogTests(unittest.TestCase):
+    def test_unit_failure_has_location_and_slowest(self):
+        failures, slowest = failure_report.parse_log(UNIT_LOG)
+        self.assertEqual(failures[0]["kind"], "test_failure")
+        self.assertEqual(failures[0]["name"], "TestThing")
+        self.assertEqual((failures[0]["file"], failures[0]["line"]),
+                         ("thing_test.go", 42))  # relativized in report
+        self.assertEqual(slowest[0], {"package": "github.com/example/other",
+                                      "seconds": 2.5})
+
+    def test_panic_location_comes_from_stack(self):
+        failures, _ = failure_report.parse_log(PANIC_LOG)
+        self.assertEqual(failures[0]["kind"], "panic")
+        self.assertEqual(failures[0]["line"], 17)
+
+    def test_timeout_is_its_own_kind(self):
+        failures, _ = failure_report.parse_log(TIMEOUT_LOG)
+        self.assertEqual(failures[0]["kind"], "timeout")
+        self.assertIsNone(failures[0]["file"])
+
+    def test_build_error_and_package_failure(self):
+        failures, _ = failure_report.parse_log(BUILD_LOG)
+        self.assertEqual([f["kind"] for f in failures],
+                         ["build_error", "package_failure"])
+        self.assertEqual((failures[0]["file"], failures[0]["line"]),
+                         ("pkg/thing.go", 9))
+
+    def test_fatal_error_and_empty_and_garbage_logs(self):
+        failures, slowest = failure_report.parse_log(
+            "fatal error: all goroutines are asleep - deadlock!\n\x00\xff binary\n")
+        self.assertEqual(failures[0]["kind"], "panic")
+        self.assertEqual(slowest, [])
+        self.assertEqual(failure_report.parse_log(""), ([], []))
+        self.assertEqual(failure_report.parse_log("all good\n"), ([], []))
+
+
+class ReportTests(unittest.TestCase):
+    def test_truncation_is_counted(self):
+        log = "".join(f"--- FAIL: Test{i} (0.00s)\n" for i in range(5))
+        report = failure_report.build_report("test", "", "abc", "make test",
+                                             1, log, 2)
+        self.assertEqual(report["failure_count"], 5)
+        self.assertEqual(report["annotations_truncated"], 3)
+        self.assertEqual(len(report["failures"]), 5)
+        self.assertEqual(len(failure_report.annotations(report)), 2)
+        self.assertIsNone(report["shard"])
+        self.assertIn("3 more failures are in the JSON report",
+                      failure_report.markdown(report))
+
+    def test_annotation_escaping_and_location(self):
+        log = "    pkg/a_test.go:1: 100% bad, really: yes\n--- FAIL: TestA (0.00s)\n"
+        report = failure_report.build_report("test", "jobs", "abc",
+                                             "make test", 1, log, 20)
+        annotation = failure_report.annotations(report)[0]
+        self.assertIn("file=pkg/a_test.go,line=1", annotation)
+        self.assertIn("100%25 bad", annotation)
+        self.assertNotIn("\n", annotation)
+        self.assertIn("Failure report: test (jobs)",
+                      failure_report.markdown(report))
+
+    def test_no_parsed_failure_still_reports(self):
+        report = failure_report.build_report("lint", "", "abc", "make lint",
+                                             2, "", 20)
+        self.assertIn("exit code 2", failure_report.annotations(report)[0])
+        self.assertIn("No structured failure was parsed",
+                      failure_report.markdown(report))
+
+    def test_main_writes_json_summary_and_annotations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "unit.log"
+            log.write_text(UNIT_LOG, encoding="utf-8")
+            output = root / "nested" / "report.json"
+            summary = root / "summary.md"
+            status = failure_report.main([
+                "--job", "test", "--sha", "abc", "--repro", "make test/short",
+                "--exit-code", "1", "--log", str(log),
+                "--json-output", str(output), "--summary-file", str(summary),
+            ])
+            self.assertEqual(status, 0)
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(report["schema_version"], 1)
+            self.assertEqual(report["exit_code"], 1)
+            self.assertIn("Slowest completed packages",
+                          summary.read_text(encoding="utf-8"))
+
+    def test_main_without_log_or_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "report.json"
+            status = failure_report.main([
+                "--job", "dashboard", "--sha", "abc", "--repro", "npm test",
+                "--exit-code", "1", "--log", str(Path(tmp) / "missing.log"),
+                "--json-output", str(output),
+            ])
+            self.assertEqual(status, 0)
+            self.assertEqual(json.loads(output.read_text())["failure_count"], 0)
+
+
+
+class EdgeTests(unittest.TestCase):
+    def test_absolute_runner_path_relativized_or_dropped(self):
+        log = ("panic: boom\n\t/home/runner/work/repo/repo/internal/x.go:17 +0x20\n")
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, log, 20,
+            "/home/runner/work/repo/repo")
+        self.assertEqual(report["failures"][0]["file"], "internal/x.go")
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, log, 20, "")
+        self.assertIsNone(report["failures"][0]["file"])
+        self.assertIsNone(report["failures"][0]["line"])
+        annotation = failure_report.annotations(report)[0]
+        self.assertNotIn("file=", annotation)
+
+    def test_location_not_attributed_across_tests(self):
+        log = ("=== RUN   TestA\n    a_test.go:10: note\n--- PASS: TestA (0.00s)\n"
+               "=== RUN   TestB\n--- FAIL: TestB (0.00s)\n")
+        failures, _ = failure_report.parse_log(log)
+        self.assertIsNone(failures[0]["file"])
+
+    def test_bare_package_failure_parsed(self):
+        failures, _ = failure_report.parse_log("FAIL\tgithub.com/example/pkg\t0.123s\n")
+        self.assertEqual(failures[0]["kind"], "package_failure")
+
+    def test_unknown_exit_code_not_fabricated(self):
+        report = failure_report.build_report("lint", "", "abc", "make lint",
+                                             None, "", 20)
+        self.assertIsNone(report["exit_code"])
+        self.assertIn("Job failed.", failure_report.annotations(report)[0])
+        self.assertIn("Failed at", failure_report.markdown(report))
+
+    def test_positive_validation(self):
+        self.assertEqual(failure_report._positive("3"), 3)
+        with self.assertRaises(Exception):
+            failure_report._positive("0")
+
+
+class SiblingTests(unittest.TestCase):
+    def test_panic_skips_stdlib_frame(self):
+        log = ("panic: boom\n\t/usr/local/go/src/runtime/panic.go:1 +0x1\n"
+               "\t/home/runner/work/repo/repo/internal/x.go:17 +0x20\n")
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, log, 10,
+            "/home/runner/work/repo/repo")
+        self.assertEqual(report["failures"][0]["file"], "internal/x.go")
+
+    def test_dot_relative_location_kept(self):
+        self.assertEqual(failure_report._relative("./pkg/x.go", ""), "pkg/x.go")
+        self.assertIsNone(failure_report._relative("../x.go", ""))
+        self.assertIsNone(failure_report._relative(None, ""))
+
+    def test_basename_location_dropped(self):
+        report = failure_report.build_report(
+            "test", "", "abc", "make test", 1, UNIT_LOG, 10)
+        self.assertIsNone(report["failures"][0]["file"])
+
+    def test_excerpt_contains_failure_and_name_capped(self):
+        log = ("x" * 1000 + "\n") * 5 + "--- FAIL: TestA (0.00s)\n"
+        failures, _ = failure_report.parse_log(log)
+        self.assertIn("--- FAIL: TestA", failures[0]["excerpt"])
+        failures, _ = failure_report.parse_log("panic: " + "y" * 5000 + "\n")
+        self.assertEqual(len(failures[0]["name"]), 500)
+
+
+if __name__ == "__main__":
+    unittest.main()
